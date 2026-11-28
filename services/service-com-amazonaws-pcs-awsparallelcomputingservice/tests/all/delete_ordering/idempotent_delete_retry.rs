@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, create_cluster, create_queue, emulator};
+use crate::cluster_lifecycle::{call, create_cluster, create_compute_node_group, create_queue, emulator};
 
 /// How a call addresses a resource: by the id PCS generated for it, or by the name its
 /// create chose — the two forms `ClusterIdentifier` and `QueueIdentifier` both allow
@@ -86,6 +86,10 @@ fn longest_token() -> String {
     token
 }
 
+/// The compute node group every queue here assigns jobs to: a queue is stored only with an
+/// association, so each cluster this suite builds holds one and each queue names it.
+const ASSOCIATED_GROUP: &str = "retry-nodes";
+
 /// A `DeleteQueue` request for `queue` of `cluster`, carrying `token` when the case
 /// presents one.
 fn delete_queue(cluster: &str, queue: &str, token: Option<&str>) -> Value {
@@ -96,13 +100,24 @@ fn delete_queue(cluster: &str, queue: &str, token: Option<&str>) -> Value {
     body
 }
 
-/// Create a cluster and hand back what it was created as. The request that follows a
-/// create observes the resource settled, so no case waits on a clock.
+/// Create a cluster, with the one compute node group its queues assign jobs to, and hand
+/// back what the cluster was created as. The request that follows a create observes the
+/// resource settled, so no case waits on a clock.
 async fn active_cluster(router: &MultiServiceRouter, case: &str, name: &str) -> Created {
     let (status, created) = call(router, "CreateCluster", &create_cluster(name, "SMALL")).await;
     assert_eq!(
         status, 200,
         "case {case}: CreateCluster must succeed, got {status} with {created}"
+    );
+    let (status, group) = call(
+        router,
+        "CreateComputeNodeGroup",
+        &create_compute_node_group(name, ASSOCIATED_GROUP),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: CreateComputeNodeGroup must succeed, got {status} with {group}"
     );
     Created {
         id: created["cluster"]["id"]
@@ -120,7 +135,12 @@ async fn active_queue(
     cluster: &str,
     name: &str,
 ) -> Created {
-    let (status, created) = call(router, "CreateQueue", &create_queue(cluster, name, &[])).await;
+    let (status, created) = call(
+        router,
+        "CreateQueue",
+        &create_queue(cluster, name, &[ASSOCIATED_GROUP]),
+    )
+    .await;
     assert_eq!(
         status, 200,
         "case {case}: CreateQueue must succeed, got {status} with {created}"
@@ -381,7 +401,7 @@ async fn a_token_another_operation_used_is_a_delete_of_its_own() {
     let cluster = active_cluster(&router, case, "shared-token-cluster").await;
 
     let token = shortest_token();
-    let mut create = create_queue(&cluster.name, "shared-token-queue", &[]);
+    let mut create = create_queue(&cluster.name, "shared-token-queue", &[ASSOCIATED_GROUP]);
     create["clientToken"] = json!(token);
     let (status, created) = call(&router, "CreateQueue", &create).await;
     assert_eq!(

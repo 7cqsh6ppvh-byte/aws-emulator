@@ -321,12 +321,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A queue assigns jobs to compute node groups of its OWN cluster, so a configuration
-        // naming one the cluster does not hold — or one whose delete this service has already
-        // accepted, and therefore is not going to hold — cannot be stored: such a reference
+        // A queue assigns jobs to compute node groups of its OWN cluster, and the request's
+        // list is the WHOLE association set it would leave behind, so an update that carries
+        // the member holds it to the same two rules the create path holds a stored set to: at
+        // least `MIN_QUEUE_ASSOCIATIONS` groups named ("You must associate 1 or more compute
+        // node groups with the queue", `CreateQueue`'s statement of the rule about a QUEUE),
+        // and every named group one the cluster holds — one whose delete this service has
+        // already accepted, and therefore is not going to hold, included: such a reference
         // would dangle as soon as the record is forgotten, and no later call could repair it.
-        // This is the rule the create path holds a stored reference to as well.
+        // A request that OMITS the member writes no set at all and is asked neither question.
         if let Some(configurations) = input.compute_node_group_configurations.as_ref() {
+            if let Some(constraint) = crate::state::queue_association_violation(configurations) {
+                return Err(UpdateQueueErrorModeled::ValidationException(
+                    crate::state::field_validation("computeNodeGroupConfigurations", constraint),
+                )
+                .into());
+            }
             for configuration in configurations {
                 let Some(named) = configuration.compute_node_group_id.as_deref() else {
                     continue;

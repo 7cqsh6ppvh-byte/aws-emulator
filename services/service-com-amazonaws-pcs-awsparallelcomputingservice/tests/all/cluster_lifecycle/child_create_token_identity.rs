@@ -105,9 +105,16 @@ const CREATES: [Create; 2] = [COMPUTE_NODE_GROUP, QUEUE];
 /// whether it asks for the other name.
 type Difference = (&'static str, bool, bool);
 
+/// The compute node group a queue under test assigns jobs to, held by both clusters: a
+/// queue is stored only with an association, so every queue row names this one and the
+/// rows differ only in the resource the request asks for.
+const ASSOCIATED_GROUP: &str = "scoped-queue-nodes";
+
 /// Two clusters on one emulator, each observed `ACTIVE` by the request that follows its
-/// create, so there is nothing to wait for.
-async fn harness(case: &str) -> (MultiServiceRouter, String, String) {
+/// create, so there is nothing to wait for. When the create under test is the QUEUE one,
+/// each cluster is given [`ASSOCIATED_GROUP`] for its queues to assign jobs to; the
+/// compute-node-group rows get the clusters bare, so what they list is their own creates.
+async fn harness(create: Create, case: &str) -> (MultiServiceRouter, String, String) {
     let router = emulator();
     let mut clusters = Vec::new();
     for name in ["scope-host-one", "scope-host-two"] {
@@ -116,12 +123,23 @@ async fn harness(case: &str) -> (MultiServiceRouter, String, String) {
             status, 200,
             "case {case}: setup CreateCluster {name}: got {status} {body}"
         );
-        clusters.push(
-            body["cluster"]["id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-        );
+        let cluster_id = body["cluster"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if create.operation == "CreateQueue" {
+            let (status, group) = call(
+                &router,
+                "CreateComputeNodeGroup",
+                &create_compute_node_group(&cluster_id, ASSOCIATED_GROUP),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case}: setup CreateComputeNodeGroup in {name}: got {status} {group}"
+            );
+        }
+        clusters.push(cluster_id);
     }
     let second = clusters.pop().expect("the second cluster was created");
     let first = clusters.pop().expect("the first cluster was created");
@@ -129,12 +147,12 @@ async fn harness(case: &str) -> (MultiServiceRouter, String, String) {
 }
 
 /// The create request `create` takes for a resource called `name` in `cluster`, carrying
-/// `token`. A queue associates no compute node group, which keeps every row of the table
-/// the same request apart from the resource it names.
+/// `token`. A queue associates the one group both clusters hold, which keeps every row of
+/// the table the same request apart from the resource it names.
 fn create_request(create: Create, cluster: &str, name: &str, token: &str) -> Value {
     let mut body = match create.operation {
         "CreateComputeNodeGroup" => create_compute_node_group(cluster, name),
-        _ => create_queue(cluster, name, &[]),
+        _ => create_queue(cluster, name, &[ASSOCIATED_GROUP]),
     };
     body["clientToken"] = json!(token);
     body
@@ -178,7 +196,7 @@ async fn a_create_token_naming_another_child_conflicts_and_creates_nothing() {
     for create in CREATES {
         for (difference, other_cluster, other_name) in differences {
             let case = format!("{} retried with {difference}", create.operation);
-            let (router, first_cluster, second_cluster) = harness(&case).await;
+            let (router, first_cluster, second_cluster) = harness(create, &case).await;
 
             let (status, created) = call(
                 &router,
@@ -280,7 +298,7 @@ async fn a_create_token_naming_the_same_child_replays_the_first_call() {
     // creates nothing, in either cluster.
     for create in CREATES {
         let case = format!("{} retried for the same resource", create.operation);
-        let (router, first_cluster, second_cluster) = harness(&case).await;
+        let (router, first_cluster, second_cluster) = harness(create, &case).await;
 
         let (status, created) = call(
             &router,

@@ -231,15 +231,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // HOW MANY groups the request associates is not a ground for refusal: a queue
-        // "assigns jobs to associated compute node groups"
-        // (`CreateQueueRequest$computeNodeGroupConfigurations`), and that member is
-        // OPTIONAL on a list the model gives no minimum length, whose own
-        // `ComputeNodeGroupConfiguration` carries one optional member — so a request that
-        // names no group asks for a queue that assigns jobs to nothing YET, which
-        // `UpdateQueue` is the operation for. Only the groups a configuration NAMES are
-        // checked, below, once the cluster this create is scoped to has resolved.
-
         // A resource holds at most `MAX_TAGS_PER_RESOURCE` tags on EVERY path that writes
         // them, so a create carrying more is refused by the same question a `TagResource`
         // past the ceiling is refused by (`crate::state::tag_quota_violation`);
@@ -370,12 +361,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A queue assigns jobs to compute node groups of its own cluster, so a
+        // A queue assigns jobs to compute node groups of its own cluster, so the set this
+        // create would store has to hold at least `MIN_QUEUE_ASSOCIATIONS` of them ("You
+        // must associate 1 or more compute node groups with the queue" — this operation's
+        // own documentation), and each group it names has to be one the cluster holds: a
         // configuration naming one the cluster does not hold — or one whose delete this
         // service has already accepted, and therefore is not going to hold — cannot be
-        // stored: such a reference would dangle as soon as the record is forgotten, and no
-        // later call could repair it.
+        // stored either, because such a reference would dangle as soon as the record is
+        // forgotten, and no later call could repair it.
+        //
+        // Both questions are asked HERE, after the cluster this create is scoped to has
+        // resolved, so a request naming a cluster this service does not hold is still
+        // answered about that cluster rather than about its association list.
         let configurations = input.compute_node_group_configurations.unwrap_or_default();
+        if let Some(constraint) = crate::state::queue_association_violation(&configurations) {
+            return Err(CreateQueueErrorModeled::ValidationException(
+                crate::state::field_validation("computeNodeGroupConfigurations", constraint),
+            )
+            .into());
+        }
         for configuration in &configurations {
             let Some(named) = configuration.compute_node_group_id.as_deref() else {
                 continue;

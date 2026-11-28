@@ -8,7 +8,9 @@
 //! value, reports the queue `UPDATING` and owes it `ACTIVE` again — and refuses, without
 //! storing anything, a request whose cluster or queue does not resolve, whose queue is not
 //! settled, whose association names a compute node group the cluster does not hold, or whose
-//! lists would size the stored record past the ceiling this emulator holds one to.
+//! lists would size the stored record past the ceiling this emulator holds one to. What an
+//! update may not write is the association set a queue cannot be stored with at all, which
+//! [`crate::cluster_lifecycle::queue_associations`] holds both write paths to.
 //!
 //! Nothing here waits on the wall clock: a transition this service owes is materialised
 //! before the next request is answered.
@@ -28,6 +30,16 @@ use crate::cluster_lifecycle::{
 /// The member a queue's associations travel in, in both request shapes that place them
 /// (`smithy_query(query="shape", shape="CreateQueueRequest,UpdateQueueRequest")`).
 const ASSOCIATIONS_MEMBER: &str = "computeNodeGroupConfigurations";
+
+/// The compute node group every queue this suite creates starts out assigning jobs to: a
+/// queue is stored only with at least one association, so the setup names the first group
+/// its cluster holds.
+const INITIAL_GROUP: &str = "nodes-a";
+
+/// The association set the setup's queue carries before any update of its own.
+fn initial_associations() -> Value {
+    json!([{"computeNodeGroupId": INITIAL_GROUP}])
+}
 
 /// A cluster holding two compute node groups and one queue, as
 /// `(cluster id, queue id, [(group name, group id)])`. Every resource is settled by the
@@ -50,7 +62,7 @@ async fn cluster_with_a_queue(
         .to_string();
 
     let mut groups = Vec::new();
-    for name in ["nodes-a", "nodes-b"] {
+    for name in [INITIAL_GROUP, "nodes-b"] {
         let (status, group) = call(
             router,
             "CreateComputeNodeGroup",
@@ -73,7 +85,7 @@ async fn cluster_with_a_queue(
     let (status, created) = call(
         router,
         "CreateQueue",
-        &create_queue(&cluster_id, queue_name, &[]),
+        &create_queue(&cluster_id, queue_name, &[INITIAL_GROUP]),
     )
     .await;
     assert_eq!(status, 200, "setup: CreateQueue got {status} with {created}");
@@ -143,9 +155,9 @@ fn updatable_members(groups: &[(String, String)]) -> Vec<MemberRow> {
 
     let mut rows: Vec<MemberRow> = vec![
         // The two forms a configuration can name a group in — the generated id and the
-        // caller-chosen name — then how many it names, their ORDER, an entry naming no group
-        // at all (the shape's one member is optional), and the empty list that associates
-        // nothing.
+        // caller-chosen name — then how many it names, their ORDER, and an entry naming no
+        // group at all (the shape's one member is optional) BESIDE one that does, which is
+        // what the association minimum counts.
         (
             "associations-one-by-id".to_string(),
             json!({ASSOCIATIONS_MEMBER: [{"computeNodeGroupId": &first_id}]}),
@@ -182,11 +194,6 @@ fn updatable_members(groups: &[(String, String)]) -> Vec<MemberRow> {
             "associations-with-an-entry-naming-none".to_string(),
             json!({ASSOCIATIONS_MEMBER: [{}, {"computeNodeGroupId": &first_id}]}),
             json!({ASSOCIATIONS_MEMBER: [{}, {"computeNodeGroupId": &first_id}]}),
-        ),
-        (
-            "associations-none".to_string(),
-            json!({ASSOCIATIONS_MEMBER: []}),
-            json!({ASSOCIATIONS_MEMBER: []}),
         ),
     ];
 
@@ -386,7 +393,9 @@ async fn an_update_is_refused_when_its_cluster_or_queue_does_not_resolve() {
     let (cluster_id, queue_id, _groups) =
         cluster_with_a_queue(&router, "present-queue-cluster", "present-queue").await;
     let settled = stored_queue(&router, &cluster_id, &queue_id).await;
-    let patch = json!({ASSOCIATIONS_MEMBER: []});
+    // A patch the service would apply if the request's subject resolved, so each row is
+    // refused for the resource it names and nothing else.
+    let patch = json!({ASSOCIATIONS_MEMBER: [{"computeNodeGroupId": "nodes-b"}]});
 
     // (case, clusterIdentifier, queueIdentifier, the error the refusal names)
     let rows: [(&str, String, String, &str); 5] = [
@@ -599,7 +608,7 @@ async fn an_update_is_refused_while_the_queue_is_not_settled() {
         let read = stored_queue(&router, &cluster_id, &queue_id).await;
         assert_eq!(
             read[ASSOCIATIONS_MEMBER],
-            json!([]),
+            initial_associations(),
             "case {held}: expected the refusal to store nothing, got {read}"
         );
     }
@@ -615,14 +624,17 @@ async fn a_persisted_list_is_accepted_at_its_bound_and_refused_past_it() {
         cluster_with_a_queue(&router, "bounded-queue-cluster", "bounded-queue").await;
 
     // Rows: each unbounded list the update persists, at the published bound and one past it.
-    // Entries that name no group are what makes the list's LENGTH the only thing under test.
+    // Every association entry names the one group the cluster holds, which makes the list's
+    // LENGTH the only thing under test.
     for member in [ASSOCIATIONS_MEMBER, "slurmConfiguration.slurmCustomSettings"] {
         for (entries, expected) in [
             (MAX_STORED_LIST_ENTRIES, 200u16),
             (MAX_STORED_LIST_ENTRIES + 1, CLIENT_ERROR_STATUS),
         ] {
             let patch = if member == ASSOCIATIONS_MEMBER {
-                let configurations: Vec<Value> = (0..entries).map(|_| json!({})).collect();
+                let configurations: Vec<Value> = (0..entries)
+                    .map(|_| json!({"computeNodeGroupId": INITIAL_GROUP}))
+                    .collect();
                 json!({ASSOCIATIONS_MEMBER: configurations})
             } else {
                 let settings: Vec<Value> = (0..entries)
@@ -707,7 +719,7 @@ async fn a_reused_client_token_replays_the_first_update() {
     let (status, created) = call(
         &router,
         "CreateQueue",
-        &create_queue(&cluster_id, "other-queue", &[]),
+        &create_queue(&cluster_id, "other-queue", &[INITIAL_GROUP]),
     )
     .await;
     assert_eq!(status, 200, "setup: CreateQueue got {status} with {created}");
@@ -736,7 +748,7 @@ async fn a_reused_client_token_replays_the_first_update() {
     let read = stored_queue(&router, &cluster_id, &other_id).await;
     assert_eq!(
         read[ASSOCIATIONS_MEMBER],
-        json!([]),
+        initial_associations(),
         "case another queue on a used token: expected the refusal to store nothing, got {read}"
     );
 }

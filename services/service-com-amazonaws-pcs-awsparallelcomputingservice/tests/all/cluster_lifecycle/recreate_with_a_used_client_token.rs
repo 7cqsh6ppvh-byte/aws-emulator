@@ -122,8 +122,14 @@ const QUEUE: Create = Create {
 /// Every create under test.
 const CREATES: [Create; 3] = [CLUSTER, COMPUTE_NODE_GROUP, QUEUE];
 
+/// The compute node group a queue under test assigns jobs to: a queue is stored only with
+/// an association, so the queue rows name this one and the cluster is given it up front.
+const ASSOCIATED_GROUP: &str = "reuse-queue-nodes";
+
 /// A fresh emulator holding, for the two child creates, the cluster they are scoped to.
-/// `None` for [`CLUSTER`], whose resource has no parent.
+/// `None` for [`CLUSTER`], whose resource has no parent. The queue rows get one compute
+/// node group in that cluster for their queues to assign jobs to; the compute-node-group
+/// rows get the cluster bare, so what they list is their own creates.
 async fn harness(create: Create, case: &str) -> (MultiServiceRouter, Option<String>) {
     let router = emulator();
     if !create.inside_a_cluster {
@@ -143,6 +149,18 @@ async fn harness(create: Create, case: &str) -> (MultiServiceRouter, Option<Stri
         .as_str()
         .unwrap_or_default()
         .to_string();
+    if create.operation == "CreateQueue" {
+        let (status, group) = call(
+            &router,
+            "CreateComputeNodeGroup",
+            &create_compute_node_group(&cluster, ASSOCIATED_GROUP),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: setup CreateComputeNodeGroup: got {status} {group}"
+        );
+    }
     (router, Some(cluster))
 }
 
@@ -153,7 +171,7 @@ fn create_request(create: Create, cluster: Option<&str>, name: &str, token: &str
     let mut body = match create.operation {
         "CreateCluster" => create_cluster(name, "SMALL"),
         "CreateComputeNodeGroup" => create_compute_node_group(parent, name),
-        _ => create_queue(parent, name, &[]),
+        _ => create_queue(parent, name, &[ASSOCIATED_GROUP]),
     };
     body["clientToken"] = json!(token);
     body

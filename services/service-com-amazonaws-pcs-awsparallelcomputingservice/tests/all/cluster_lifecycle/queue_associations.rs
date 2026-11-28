@@ -4,15 +4,19 @@
 //! awsJson1_0 wire through the same router the emulator serves from, on the harness
 //! [`crate::cluster_lifecycle`] builds.
 //!
-//! RULE under test: a queue stores the associations its request wrote and HOW MANY groups
-//! they name is never itself a ground for refusal — `computeNodeGroupConfigurations` is an
-//! optional member of an unbounded list whose `ComputeNodeGroupConfiguration` carries one
-//! optional member (`smithy_query(query="shape",
-//! shape="CreateQueueRequest,ComputeNodeGroupConfigurationList,ComputeNodeGroupConfiguration")`),
-//! so a create that names no group at all is served and stores exactly that, and `UpdateQueue`
-//! is what associates a group later. The only refusal that member can earn is naming a
-//! compute node group the cluster does not hold, and the cluster the create is scoped to is
-//! reported as not found however few groups the request names.
+//! RULE under test: a queue assigns jobs to compute node groups and the service requires at
+//! least one of them — "You must associate 1 or more compute node groups with the queue"
+//! (`smithy_query(query="doc", shape="CreateQueue")`) — so a request that would store a
+//! queue associating none, however it manages that, is refused with the modelled
+//! `ValidationException` naming the member and stores nothing, on EVERY path that writes
+//! that set: the create, and an update that carries the member. What counts is the
+//! configurations that NAME a group, because `ComputeNodeGroupConfiguration`'s one member is
+//! optional (`smithy_query(query="shape",
+//! shape="ComputeNodeGroupConfigurationList,ComputeNodeGroupConfiguration")`), so an entry
+//! that omits it associates nothing; an update that OMITS the member writes no set at all
+//! and leaves the stored one alone. A named group the cluster does not hold is the member's
+//! other refusal, and the cluster a request is scoped to is reported as unresolvable before
+//! its association list is judged at all.
 //!
 //! Each test builds its own engine, so the state one test writes is invisible to the others,
 //! and nothing here waits on the wall clock.
@@ -30,6 +34,14 @@ const ASSOCIATIONS_MEMBER: &str = "computeNodeGroupConfigurations";
 /// The sentence PCS states a cluster it cannot find with: fixed text throughout, echoing no
 /// value the caller sent.
 const CLUSTER_NOT_FOUND: &str = "AWS PCS couldn't find the cluster you specified.";
+
+/// The refusal a request that would store a queue associating no compute node group earns:
+/// the service's constraint-violation sentence, naming the member and the lower bound its
+/// value failed.
+const NO_ASSOCIATION_MESSAGE: &str = "1 validation error(s) detected: Value at \
+                                      'computeNodeGroupConfigurations' failed to satisfy \
+                                      constraint: Member must have length greater than or \
+                                      equal to 1";
 
 /// A cluster holding two compute node groups, as `(cluster id, [(group name, group id)])`.
 /// Every resource is settled by the request that follows its own create, so there is
@@ -89,69 +101,146 @@ async fn queue_names(router: &MultiServiceRouter, cluster: &str) -> Vec<String> 
         .unwrap_or_default()
 }
 
-/// RULE: a create that names no compute node group is SERVED and stores the association list
-/// it wrote, whatever form "no group" took.
+/// The association lists that name NO compute node group, as `(case, the member's value or
+/// `None` for a request that omits it)` — every way a request can carry an association set
+/// that associates nothing.
+fn associates_nothing() -> Vec<(&'static str, Option<Value>)> {
+    vec![
+        ("the member absent altogether", None),
+        ("an empty list", Some(json!([]))),
+        ("one entry naming no group", Some(json!([{}]))),
+        (
+            "three entries, none naming a group",
+            Some(json!([{}, {}, {}])),
+        ),
+    ]
+}
+
+/// Assert `refused` is the modelled refusal of an association set that names no group.
+fn assert_no_association_refusal(case: &str, operation: &str, status: u16, refused: &Value) {
+    assert_eq!(
+        (status, refused["__type"].as_str()),
+        (CLIENT_ERROR_STATUS, Some("ValidationException")),
+        "case {case} on {operation}: expected the modelled validation refusal, got {status} \
+         with {refused}"
+    );
+    assert_eq!(
+        (
+            refused["message"].as_str(),
+            refused["reason"].as_str(),
+            refused["fieldList"][0]["name"].as_str(),
+        ),
+        (
+            Some(NO_ASSOCIATION_MESSAGE),
+            Some("fieldValidationFailed"),
+            Some(ASSOCIATIONS_MEMBER),
+        ),
+        "case {case} on {operation}: expected the refusal to state the association bound \
+         against the member, got {refused}"
+    );
+}
+
+/// RULE: a create that associates no compute node group is REFUSED and persists nothing,
+/// whatever form "no group" took.
 #[tokio::test]
-async fn a_create_that_names_no_compute_node_group_is_served_and_stores_what_it_wrote() {
+async fn a_create_that_associates_no_compute_node_group_is_refused_and_stores_nothing() {
     let router = emulator();
     let (cluster_id, _groups) = cluster_with_two_groups(&router).await;
 
-    // Rows: every way a request can carry no association at all — the member absent
-    // altogether, an empty list, and entries that name no group because the shape's one
-    // member is optional, from a single such entry up to several.
-    let rows: Vec<(&str, &str, Option<Value>)> = vec![
-        ("the member absent altogether", "absent", None),
-        ("an empty list", "empty", Some(json!([]))),
-        ("one entry naming no group", "unnamed-one", Some(json!([{}]))),
-        (
-            "three entries, none naming a group",
-            "unnamed-three",
-            Some(json!([{}, {}, {}])),
-        ),
-    ];
-
-    for (case, queue, configurations) in &rows {
+    for (case, configurations) in associates_nothing() {
+        let queue = "orphan";
         let mut request = json!({"clusterIdentifier": &cluster_id, "queueName": queue});
         if let Some(configurations) = configurations {
-            request[ASSOCIATIONS_MEMBER] = configurations.clone();
+            request[ASSOCIATIONS_MEMBER] = configurations;
         }
-        let (status, created) = call(&router, "CreateQueue", &request).await;
-        assert_eq!(
-            status, 200,
-            "case {case}: expected the create served, got {status} with {created}"
-        );
-        // An absent member stores the empty list; everything else stores exactly what the
-        // request wrote, entries naming no group included.
-        let stored = configurations.clone().unwrap_or_else(|| json!([]));
-        assert_eq!(
-            created["queue"][ASSOCIATIONS_MEMBER], stored,
-            "case {case}: expected the configurations the request wrote, got {created}"
-        );
+        let (status, refused) = call(&router, "CreateQueue", &request).await;
+        assert_no_association_refusal(case, "CreateQueue", status, &refused);
+
+        // Nothing was persisted: the queue the refused create named does not resolve.
         let (status, read) = call(
             &router,
             "GetQueue",
             &json!({"clusterIdentifier": &cluster_id, "queueIdentifier": queue}),
         )
         .await;
-        assert_eq!(status, 200, "case {case}: GetQueue got {status} with {read}");
         assert_eq!(
-            read["queue"][ASSOCIATIONS_MEMBER], stored,
-            "case {case}: expected the stored configurations read back, got {read}"
+            (status, read["__type"].as_str()),
+            (CLIENT_ERROR_STATUS, Some("ResourceNotFoundException")),
+            "case {case}: expected the refused create to have stored no queue, got {status} \
+             with {read}"
         );
     }
 
-    let expected: Vec<String> = rows
-        .iter()
-        .map(|(_, queue, _)| (*queue).to_string())
-        .collect();
     let names = queue_names(&router, &cluster_id).await;
-    assert_eq!(
-        names, expected,
-        "expected every served create to have persisted its queue, got {names:?}"
+    assert!(
+        names.is_empty(),
+        "expected every refused create to have persisted nothing, got {names:?}"
     );
 }
 
-/// RULE: what a create naming no group IS refused about is the cluster it is scoped to —
+/// RULE, on the OTHER path that writes a queue's associations: an update that carries the
+/// member writes the WHOLE association set, so one naming no group is refused the same way
+/// and the stored set is left alone — while an update that omits the member writes no set at
+/// all and is served.
+#[tokio::test]
+async fn an_update_that_would_leave_a_queue_associating_nothing_is_refused() {
+    let router = emulator();
+    let (cluster_id, groups) = cluster_with_two_groups(&router).await;
+    let (first_name, _first_id) = groups[0].clone();
+    let stored_associations = json!([{"computeNodeGroupId": &first_name}]);
+
+    let (status, created) = call(
+        &router,
+        "CreateQueue",
+        &json!({
+            "clusterIdentifier": &cluster_id,
+            "queueName": "updatable",
+            ASSOCIATIONS_MEMBER: &stored_associations,
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "setup: CreateQueue got {status} with {created}");
+    let queue_id = created["queue"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    for (case, configurations) in associates_nothing() {
+        let mut request =
+            json!({"clusterIdentifier": &cluster_id, "queueIdentifier": &queue_id});
+        let carries_the_member = configurations.is_some();
+        if let Some(configurations) = configurations {
+            request[ASSOCIATIONS_MEMBER] = configurations;
+        }
+        let (status, answered) = call(&router, "UpdateQueue", &request).await;
+        if carries_the_member {
+            assert_no_association_refusal(case, "UpdateQueue", status, &answered);
+        } else {
+            // The member absent asks for no change to the association set, so there is no
+            // set to judge: the update is served and the stored one stands.
+            assert_eq!(
+                status, 200,
+                "case {case}: expected an update writing no association set to be served, \
+                 got {status} with {answered}"
+            );
+        }
+
+        // Either way the stored associations are the ones the create wrote.
+        let (status, read) = call(
+            &router,
+            "GetQueue",
+            &json!({"clusterIdentifier": &cluster_id, "queueIdentifier": &queue_id}),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case}: GetQueue got {status} with {read}");
+        assert_eq!(
+            read["queue"][ASSOCIATIONS_MEMBER], stored_associations,
+            "case {case}: expected the stored associations to stand, got {read}"
+        );
+    }
+}
+
+/// RULE: what a create naming no group IS refused about FIRST is the cluster it is scoped to —
 /// a `clusterIdentifier` in the generated-id form that resolves to nothing earns the
 /// modelled cluster not-found, however few groups the request names, and persists nothing.
 #[tokio::test]
@@ -161,15 +250,11 @@ async fn a_create_on_an_absent_cluster_reports_the_cluster_whatever_it_associate
 
     // Rows: no associations at all, in each form, and one naming a group — the refusal
     // follows the cluster identifier and not the association list.
-    let rows: Vec<(&str, Option<Value>)> = vec![
-        ("the member absent altogether", None),
-        ("an empty list", Some(json!([]))),
-        ("one entry naming no group", Some(json!([{}]))),
-        (
-            "one entry naming a group",
-            Some(json!([{"computeNodeGroupId": "nodes"}])),
-        ),
-    ];
+    let mut rows: Vec<(&str, Option<Value>)> = associates_nothing();
+    rows.push((
+        "one entry naming a group",
+        Some(json!([{"computeNodeGroupId": "nodes"}])),
+    ));
 
     for (case, configurations) in rows {
         let mut request = json!({"clusterIdentifier": &absent, "queueName": "work"});

@@ -274,6 +274,15 @@ pub const MAX_STORED_LIST_ENTRIES: usize = 200;
 /// an empty list is refused by ([`length_at_least_constraint`]).
 pub const MIN_SUBNET_IDS: usize = 1;
 
+/// The fewest compute node groups a stored queue assigns jobs to: "You must associate 1 or
+/// more compute node groups with the queue" (`CreateQueue`'s own documentation, which states
+/// the requirement the member's traits do not carry — `ComputeNodeGroupConfigurationList` is
+/// an unbounded list of a structure whose one member is optional). It is the service's rule
+/// about the QUEUE, so every path that writes a queue's association set holds it
+/// ([`queue_association_violation`]) and none of them can store a queue that assigns jobs to
+/// nothing.
+pub const MIN_QUEUE_ASSOCIATIONS: usize = 1;
+
 /// The most tags one PCS resource holds, matching AWS's resource-tagging limit of 50
 /// tags per resource. Checked through [`tag_quota_violation`] on every path that writes
 /// tags — the `tags` a create carries, and the set a `TagResource` would LEAVE BEHIND, so
@@ -1679,6 +1688,35 @@ pub fn stored_list_violation(entries: usize) -> Option<String> {
 /// the boundary refuses an empty list before a handler runs.
 pub fn subnet_list_violation(entries: usize) -> Option<String> {
     (entries < MIN_SUBNET_IDS).then(|| length_at_least_constraint(MIN_SUBNET_IDS))
+}
+
+/// How many of `configurations` ASSOCIATE a compute node group: the entries that name one.
+///
+/// `ComputeNodeGroupConfiguration$computeNodeGroupId` is optional, so an entry that omits it
+/// names no group and associates none — it is the named entries that make up the queue's
+/// association set, and they are what [`queue_association_violation`] counts and what the
+/// handlers resolve against the cluster.
+pub fn associated_compute_node_groups(configurations: &[ComputeNodeGroupConfiguration]) -> usize {
+    configurations
+        .iter()
+        .filter(|configuration| configuration.compute_node_group_id.is_some())
+        .count()
+}
+
+/// The constraint clause a queue's `computeNodeGroupConfigurations` failed, or `None` when
+/// the service accepts the association set it writes.
+///
+/// A queue assigns jobs to compute node groups, and the service requires at least
+/// [`MIN_QUEUE_ASSOCIATIONS`] of them, so a list that names none — however it manages that:
+/// no entries at all, or entries that name no group — is one no queue can be stored with.
+/// Stated once here so every path that WRITES that set (a create, and an update that carries
+/// the member) refuses the same lists in the same words; a request that OMITS the member on
+/// an update writes nothing and leaves the stored set alone, so it is never asked.
+pub fn queue_association_violation(
+    configurations: &[ComputeNodeGroupConfiguration],
+) -> Option<String> {
+    (associated_compute_node_groups(configurations) < MIN_QUEUE_ASSOCIATIONS)
+        .then(|| length_at_least_constraint(MIN_QUEUE_ASSOCIATIONS))
 }
 
 /// The modelled `ValidationException` a scaling configuration the cluster could never
