@@ -419,13 +419,14 @@ async fn a_service_of_each_type_is_stored_and_addressed_from_the_published_block
 async fn the_addresses_come_out_of_each_cluster_s_own_block() {
     let router = emulator();
     // The two blocks Amazon EKS assigns when a caller names none are
-    // `172.20.0.0/16` and `10.100.0.0/16` (`serviceIpv4Cidr`), so a caller-named
-    // block is taken from the private space outside the one the service assigns.
+    // `10.100.0.0/16` and `172.20.0.0/16` (`serviceIpv4Cidr`), so the caller-named
+    // block is one DISJOINT from both: an address out of it could not have come from
+    // the block the other cluster was assigned.
     let (named, named_cidr) =
-        provisioned_cluster(&router, "svc-named-block", Some("10.96.0.0/12")).await;
+        provisioned_cluster(&router, "svc-named-block", Some("192.168.0.0/16")).await;
     let (assigned, assigned_cidr) = provisioned_cluster(&router, "svc-assigned-block", None).await;
     assert_eq!(
-        named_cidr, "10.96.0.0/12",
+        named_cidr, "192.168.0.0/16",
         "the cluster must publish the block its create named, got {named_cidr}"
     );
     assert_ne!(
