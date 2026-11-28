@@ -87,27 +87,60 @@ pub const PAYMENT_CONNECTOR_SETTLE_DELAY: Duration = super::PAYMENT_MANAGER_SETT
 /// memory without bound.
 pub const MAX_CONNECTORS_PER_PAYMENT_MANAGER: usize = 1_000;
 
-/// The modelled not-found error for a payment connector nothing resolves: the
+/// The modelled not-found error a READ of one payment connector reports: the
 /// resource, then the `paymentConnectorId` the request's path carried.
 ///
-/// Every route that addresses ONE connector
-/// (`/payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}`)
-/// reports THIS error, whether the gap is the connector or the manager that
-/// would hold it: the connector is the resource the operation was asked to act
-/// on, so it is the one reported missing and the id reported is the connector's
-/// — the parent's own refusal
+/// This is what the `@readonly` route that addresses ONE connector
+/// (`GET /payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}`,
+/// `smithy_query operation=GetPaymentConnector`) answers, whether the gap is the
+/// connector or the manager that would hold it: the connector is the resource
+/// the operation was asked to read, so it is the one reported missing and the id
+/// reported is the connector's — the parent's own refusal
 /// ([`connector_parent_payment_manager_not_found`]) belongs to the route that
 /// addresses the manager's connector collection.
+///
+/// A WRITE of the same connector scopes the pair it was addressed by instead
+/// ([`payment_connector_mutation_not_found`]).
 ///
 /// The payments plane words a missing resource this way — the text around the
 /// identifier is fixed and the identifier itself is the caller's own value, taken
 /// verbatim from the request — exactly as its sibling
 /// [`super::payment_manager_not_found`] does, so one plane reports a missing
-/// resource in one sentence.
+/// resource in one sentence. The model states no message text, so the wording is
+/// the recorded one.
 pub fn payment_connector_not_found(payment_connector_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(format!(
             "Payment connector not found: {payment_connector_id}"
+        )),
+    }
+}
+
+/// The modelled not-found error a WRITE of one payment connector reports: the
+/// same resource sentence, carrying BOTH ids the request's path addressed the
+/// connector by, each under the label this surface names it with.
+///
+/// A connector id is only meaningful under the manager that holds it, so a
+/// mutating route of
+/// `/payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}` —
+/// `DELETE` and `PATCH`, the operations the model leaves without `@readonly`
+/// (`smithy_query operation=DeletePaymentConnector,UpdatePaymentConnector`) —
+/// reports the pair it was asked to act on, so the caller can tell which half of
+/// the pair resolved to nothing. The labels are the `key=value` form this
+/// surface's other manager-scoped refusals carry
+/// ([`connector_parent_payment_manager_not_found`]'s `managerId=`,
+/// [`super::payment_manager_update_conflict`]'s), the text around the two
+/// identifiers is fixed, and the identifiers themselves are the caller's own
+/// values, taken verbatim from the request path. The model states no message
+/// text, so the wording is the recorded one.
+pub fn payment_connector_mutation_not_found(
+    payment_connector_id: &str,
+    payment_manager_id: &str,
+) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!(
+            "Payment connector not found: connectorId={payment_connector_id}, \
+             managerId={payment_manager_id}"
         )),
     }
 }

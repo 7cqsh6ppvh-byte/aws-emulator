@@ -364,9 +364,9 @@ fn configuration(member: &str, credential_provider_arn: &str) -> Value {
     json!([{ member: {"credentialProviderArn": credential_provider_arn} }])
 }
 
-/// Assert the modelled not-found refusal for a payment connector: the resource the
-/// request's route addresses, with the `paymentConnectorId` that path carried, which is
-/// the one sentence every operation of this route reports a missing connector in.
+/// Assert the modelled not-found refusal a READ of a payment connector answers: the
+/// resource the request's route addresses, with the `paymentConnectorId` that path
+/// carried.
 fn assert_connector_not_found(case: &str, id: &str, status: u16, body: &Value) {
     assert_eq!(
         (status, error_code(body).as_str()),
@@ -376,6 +376,28 @@ fn assert_connector_not_found(case: &str, id: &str, status: u16, body: &Value) {
     assert_eq!(
         text(body, "message"),
         format!("Payment connector not found: {id}"),
+        "case {case:?}: unexpected not-found message, got {body}"
+    );
+}
+
+/// Assert the modelled not-found refusal a DELETE of a payment connector answers: the
+/// same resource sentence, scoped by both ids the path addressed the connector by, under
+/// the labels this surface names them with.
+fn assert_deleted_connector_not_found(
+    case: &str,
+    manager_id: &str,
+    id: &str,
+    status: u16,
+    body: &Value,
+) {
+    assert_eq!(
+        (status, error_code(body).as_str()),
+        (404, "ResourceNotFoundException"),
+        "case {case:?}: expected the modelled 404 for the connector {id:?}, got {status} ({body})"
+    );
+    assert_eq!(
+        text(body, "message"),
+        format!("Payment connector not found: connectorId={id}, managerId={manager_id}"),
         "case {case:?}: unexpected not-found message, got {body}"
     );
 }
@@ -567,7 +589,13 @@ async fn an_accepted_deletion_reports_deleting_and_then_the_connector_is_gone() 
         let refused = emulator
             .delete_connector(&manager_id, &connector_id, None)
             .await;
-        assert_connector_not_found(case, &connector_id, refused.status, &refused.body);
+        assert_deleted_connector_not_found(
+            case,
+            &manager_id,
+            &connector_id,
+            refused.status,
+            &refused.body,
+        );
     }
 }
 
@@ -887,9 +915,9 @@ async fn a_delete_of_an_absent_connector_is_the_modelled_not_found() {
     ];
     for (case, id) in absent_connectors {
         let refused = emulator.delete_connector(&manager_id, id, None).await;
-        assert_connector_not_found(case, id, refused.status, &refused.body);
-        // A read of the same connector answers exactly the same sentence: the operation
-        // asking cannot appear in it.
+        assert_deleted_connector_not_found(case, &manager_id, id, refused.status, &refused.body);
+        // A read of the same connector reports the same missing resource, in the
+        // unlabelled sentence the `@readonly` route of this pair answers.
         let read = emulator.get_connector(&manager_id, id).await;
         assert_connector_not_found(case, id, read.status, &read.body);
     }
@@ -899,8 +927,9 @@ async fn a_delete_of_an_absent_connector_is_the_modelled_not_found() {
     let refused = emulator
         .delete_connector(&other_manager_id, &connector_id, None)
         .await;
-    assert_connector_not_found(
+    assert_deleted_connector_not_found(
         "a connector created on another manager",
+        &other_manager_id,
         &connector_id,
         refused.status,
         &refused.body,
@@ -931,8 +960,9 @@ async fn a_delete_of_an_absent_connector_is_the_modelled_not_found() {
     let refused = emulator
         .delete_connector(absent_manager, &connector_id, None)
         .await;
-    assert_connector_not_found(
+    assert_deleted_connector_not_found(
         "a delete under a manager this account holds none of",
+        absent_manager,
         &connector_id,
         refused.status,
         &refused.body,

@@ -235,9 +235,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carries. This route addresses ONE connector, so the connector is the resource
         // this operation is asked to update and the one reported missing: neither a
         // manager this account holds none under nor a connector that manager does not
-        // hold resolves to a connector, so both are the modelled 404 naming the
-        // paymentConnectorId the caller asked for, rather than a connector an update
-        // minted.
+        // hold resolves to a connector, so both are the modelled 404 naming the connector
+        // the caller asked for — and, this being a write of that connector, scoped by the
+        // manager it was addressed under — rather than a connector an update minted.
         let connector = store
             .payment_managers
             .get(&input.payment_manager_id)
@@ -248,7 +248,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .ok_or_else(|| {
                 UpdatePaymentConnectorErrorModeled::ResourceNotFoundException(
-                    crate::state::payment_connector_not_found(&input.payment_connector_id),
+                    crate::state::payment_connector_mutation_not_found(
+                        &input.payment_connector_id,
+                        &input.payment_manager_id,
+                    ),
                 )
             })?;
 

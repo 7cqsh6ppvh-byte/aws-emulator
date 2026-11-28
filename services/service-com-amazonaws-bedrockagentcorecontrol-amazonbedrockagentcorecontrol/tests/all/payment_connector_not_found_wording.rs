@@ -7,10 +7,15 @@
 //! path:
 //!
 //! * a route that addresses ONE connector —
-//!   `/payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}` — reports
-//!   "Payment connector not found: <paymentConnectorId>", whether the gap is the connector
-//!   or the manager that would hold it, because the connector is what the caller asked the
-//!   operation to act on;
+//!   `/payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}` — reports the
+//!   connector, whether the gap is the connector or the manager that would hold it, because
+//!   the connector is what the caller asked the operation to act on: a READ of it (the
+//!   `@readonly` `GetPaymentConnector`) in the unlabelled "Payment connector not found:
+//!   <paymentConnectorId>", and a WRITE of it (`UpdatePaymentConnector`,
+//!   `DeletePaymentConnector`, which the model leaves without `@readonly`) in the same
+//!   sentence scoped by both ids the path addressed it by, "Payment connector not found:
+//!   connectorId=<paymentConnectorId>, managerId=<paymentManagerId>", so a caller mutating
+//!   a connector is told which half of the pair resolved to nothing;
 //! * a route that addresses a manager's connector COLLECTION —
 //!   `/payments/managers/{paymentManagerId}/connectors` — carries no connector id, so it
 //!   reports its parent manager, under the `managerId=` label this surface names that
@@ -19,10 +24,11 @@
 //!   keeps its own bare sentence, so neither wording spreads to the other.
 //!
 //! Sources: `smithy_query(query="operation",operation="GetPaymentConnector,\
-//! UpdatePaymentConnector,CreatePaymentConnector,GetPaymentManager")` for the four routes,
-//! their `@httpLabel` `@required` `paymentManagerId` / `paymentConnectorId` and the
-//! modelled `ResourceNotFoundException` (httpError 404), and for the id constraints the
-//! rows span: `PaymentConnectorId` is `length 12..211` with pattern
+//! UpdatePaymentConnector,DeletePaymentConnector,CreatePaymentConnector,GetPaymentManager")`
+//! for the five routes, their `@httpLabel` `@required` `paymentManagerId` /
+//! `paymentConnectorId`, the `@readonly` trait that separates the read of a connector from
+//! the writes of it, and the modelled `ResourceNotFoundException` (httpError 404); and for
+//! the id constraints the rows span: `PaymentConnectorId` is `length 12..211` with pattern
 //! `^([0-9a-z_][-]?){1,100}-[0-9a-z]{10}$` and `PaymentManagerId` `length 12..211` with
 //! `^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$`. The model states no message text, so the
 //! wording is the recorded one.
@@ -218,6 +224,22 @@ impl Emulator {
         .await
     }
 
+    /// `DeletePaymentConnector`: `DELETE
+    /// /payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}`, with no
+    /// `clientToken`, so nothing but the path decides the answer.
+    async fn delete_connector(
+        &self,
+        payment_manager_id: &str,
+        payment_connector_id: &str,
+    ) -> Answer {
+        self.call(
+            "DELETE",
+            &format!("/payments/managers/{payment_manager_id}/connectors/{payment_connector_id}"),
+            None,
+        )
+        .await
+    }
+
     /// `GetPaymentManager`: `GET /payments/managers/{paymentManagerId}`.
     async fn get_manager(&self, payment_manager_id: &str) -> Answer {
         self.call(
@@ -240,9 +262,18 @@ fn connector_create_body(name: &str, credential_provider_arn: &str) -> Value {
     })
 }
 
-/// The sentence a route that addresses ONE connector owes for a connector nothing resolves.
+/// The sentence a READ of ONE connector owes for a connector nothing resolves.
 fn connector_not_found(payment_connector_id: &str) -> String {
     format!("Payment connector not found: {payment_connector_id}")
+}
+
+/// The sentence a WRITE of ONE connector owes for the same gap: both ids the path
+/// addressed the connector by, under the labels this surface names them with.
+fn connector_not_found_scoped(payment_connector_id: &str, payment_manager_id: &str) -> String {
+    format!(
+        "Payment connector not found: connectorId={payment_connector_id}, \
+         managerId={payment_manager_id}"
+    )
 }
 
 /// The sentence the connector COLLECTION's route owes for a parent manager this account
@@ -278,15 +309,16 @@ fn assert_refusal(case: &str, operation: &str, answer: &Answer, expected: &str) 
 
 /// THE RULE for a route that addresses ONE connector: the connector is the resource
 /// reported missing, by the `paymentConnectorId` the path carried, whichever operation asks
-/// and whether the gap is the connector, its parent manager, or both.
+/// and whether the gap is the connector, its parent manager, or both — a read reporting it
+/// unlabelled, and every write of the pair reporting both ids under their labels.
 ///
 /// The rows differ along WHICH id resolves to nothing (the connector, the manager, both),
 /// the shape of the connector id (the shortest `PaymentConnectorId` the model admits, an
 /// underscore stem — which `PaymentConnectorId`'s pattern admits where
 /// `PaymentManagerId`'s does not — interior hyphens, a stored connector's stem with a
 /// different suffix, and the longest stem the pattern's `{1,100}` repetition admits), and
-/// the operation addressing it (`GetPaymentConnector`, `UpdatePaymentConnector`), which
-/// must answer identically.
+/// the operation addressing it (`GetPaymentConnector`, `UpdatePaymentConnector`,
+/// `DeletePaymentConnector`), where the two writes must answer identically.
 #[tokio::test]
 async fn an_operation_addressing_one_connector_reports_the_connector_id_it_was_given() {
     let emulator = Emulator::new();
@@ -359,19 +391,34 @@ async fn an_operation_addressing_one_connector_reports_the_connector_id_it_was_g
     ];
 
     for (case, manager, connector) in rows {
-        let expected = connector_not_found(&connector);
         let read = emulator.get_connector(&manager, &connector).await;
-        assert_refusal(case, "GetPaymentConnector", &read, &expected);
+        assert_refusal(
+            case,
+            "GetPaymentConnector",
+            &read,
+            &connector_not_found(&connector),
+        );
         let updated = emulator.update_connector(&manager, &connector).await;
-        assert_refusal(case, "UpdatePaymentConnector", &updated, &expected);
+        assert_refusal(
+            case,
+            "UpdatePaymentConnector",
+            &updated,
+            &connector_not_found_scoped(&connector, &manager),
+        );
+        let deleted = emulator.delete_connector(&manager, &connector).await;
+        assert_refusal(
+            case,
+            "DeletePaymentConnector",
+            &deleted,
+            &connector_not_found_scoped(&connector, &manager),
+        );
         assert_eq!(
+            deleted.message(),
             updated.message(),
-            read.message(),
-            "case {case:?}: UpdatePaymentConnector must answer exactly what GetPaymentConnector \
-             answers, so the asking operation cannot appear in the sentence, got {:?} against \
-             {:?}",
-            updated.message(),
-            read.message()
+            "case {case:?}: every write of the pair reports the gap in one sentence, so the \
+             asking operation cannot appear in it, got {:?} against {:?}",
+            deleted.message(),
+            updated.message()
         );
     }
 

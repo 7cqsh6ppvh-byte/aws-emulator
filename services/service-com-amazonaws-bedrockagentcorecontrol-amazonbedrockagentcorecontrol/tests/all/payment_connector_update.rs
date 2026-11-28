@@ -681,7 +681,10 @@ async fn a_refused_update_changes_nothing() {
             json!({"description": "never applied"}),
             404,
             "ResourceNotFoundException",
-            format!("Payment connector not found: {connector_id}"),
+            format!(
+                "Payment connector not found: connectorId={connector_id}, \
+                 managerId={absent_manager}"
+            ),
         ),
         (
             "a connector this manager does not hold",
@@ -690,7 +693,10 @@ async fn a_refused_update_changes_nothing() {
             json!({"description": "never applied"}),
             404,
             "ResourceNotFoundException",
-            format!("Payment connector not found: {absent_connector}"),
+            format!(
+                "Payment connector not found: connectorId={absent_connector}, \
+                 managerId={manager_id}"
+            ),
         ),
         (
             "a PATCH that would leave the connector with no credential provider",
