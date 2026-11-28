@@ -29,6 +29,18 @@ pub struct ThrottlingException {
     pub message: String,
 }
 
+/// The service-wide server fault, declared by this service's model
+/// (`smithy_query(query="digest")` reports it among `common_errors`) rather than by any one
+/// operation's own error list, which is why it was not emitted beside the others. An
+/// implemented operation widens it in through `#[operation_error(..., extra_errors =
+/// ["InternalServerException"])]` so the one failure that is not about the request — this
+/// service's store not being reachable at all — is answered as the modelled server fault.
+#[smithy_macros::smithy(shape = "com.amazonaws.elbproxy#InternalServerException")]
+#[derive(Debug, Clone, Default)]
+pub struct InternalServerException {
+    pub message: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.elbproxy#AccessDeniedException")]
 #[derive(Debug, Clone, Default)]
 pub struct AccessDeniedException {

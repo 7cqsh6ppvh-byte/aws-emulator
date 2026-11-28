@@ -90,13 +90,15 @@ fn elb_proxy_and_the_load_balancing_front_door_route_apart_under_one_signing_nam
             let calls: &[Call] = &[
                 Call {
                     // The rpcv2Cbor envelope that NAMES the ELB Proxy model: it reaches
-                    // that model, whose operations are still scaffolded, so the answer is
-                    // the scaffold's own 501 — reaching a stub is reaching the service.
+                    // that model, which answers `ListProxies` out of its own store —
+                    // `items`, empty on a fresh emulator. (It answered the scaffold's 501
+                    // while the operation was unimplemented; either way, what this row
+                    // pins is that the request reaches THAT service and no other.)
                     case: "the rpcv2Cbor envelope naming the ELB Proxy model",
                     path: PROXY_LIST_PATH,
                     query_body: None,
-                    expected_status: 501,
-                    expected_body_contains: &[],
+                    expected_status: 200,
+                    expected_body_contains: &["items"],
                 },
                 Call {
                     // The awsQuery envelope at the Classic API version: the front door that

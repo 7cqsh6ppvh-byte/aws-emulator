@@ -18,19 +18,38 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+# `time` beside the workspace features: a suite that waits for a clock-owed proxy
+# transition looks again on a timer instead of spinning (`tests/all/proxy_lifecycle.rs`).
+tokio = { workspace = true, features = ["time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# SHA-256, for the hashes `ConfigurationMetadata` carries over a proxy's stored
+# configuration bytes and for the id minted into a proxy's ARN and DNS name
+# (`src/state.rs`).
+sha2 = { workspace = true }
+# The rendering of that id, of those hashes, and of the opaque `nextToken` a list page
+# resumes from, as hexadecimal.
+hex = { workspace = true }
+# The Elastic Load Balancing v2 crate, whose `state::network` is this endpoint's ONE
+# reading of what Amazon EC2 says about the subnets a request names — the resolver its
+# Classic sibling places a load balancer through. The VPC a proxy's subnets belong to and
+# the Availability Zone each of them lies in are EC2's facts, so
+# `src/state/network_placement.rs` asks through that resolver rather than holding or
+# deriving them here.
+service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 automod = { workspace = true }
-sha2 = { workspace = true }
-hex = { workspace = true }
+# The Amazon EC2 service, mounted beside this one in `tests/all/proxy_lifecycle.rs`: a proxy
+# is placed in the account's subnets, so a suite that creates one materialises the account's
+# own network through EC2 and asserts against the subnets, VPC and zones EC2 holds.
+# TEST-ONLY.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # The Classic Elastic Load Balancing service, which owns the `elasticloadbalancing`
 # routing key this model's identity publishes too: `tests/all/shared_signing_name_routing.rs`
 # mounts it beside this service, because "no OTHER service claims this request" can only be

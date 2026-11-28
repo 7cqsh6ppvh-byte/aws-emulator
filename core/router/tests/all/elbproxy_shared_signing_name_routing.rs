@@ -106,11 +106,13 @@ struct Row {
     unclaimed: bool,
 }
 
-/// The marker of an answer ELB PROXY served: its operations are scaffolded, so the service
-/// that claims one answers `501` naming the operation (`crate::scaffolded`'s wording). A CBOR
-/// map writes its member values as text, so the sentence is as readable in these bytes as in
-/// a JSON body.
-const PROXY_ANSWER: &str = "ListProxies is scaffolded but not implemented";
+/// The marker of an answer ELB PROXY served: `ListProxies` is implemented, so the service
+/// that claims one answers its modelled output — the `items` list of the proxies the store
+/// holds, empty on a fresh emulator. A CBOR map writes its member NAMES as text, so the
+/// member is as readable in these bytes as in a JSON body. (While the operation was
+/// scaffolded this was the 501 sentence naming it; what the rows pin either way is WHICH
+/// service answered.)
+const PROXY_ANSWER: &str = "items";
 
 /// The markers of an answer one of the QUERY front doors served: the awsQuery envelope of the
 /// model whose API version the request named.
@@ -127,7 +129,7 @@ const ROWS: &[Row] = &[
             operation: "ListProxies",
         },
         addressed: Addressed::SharedName,
-        status: 501,
+        status: 200,
         carries: &[PROXY_ANSWER],
         withholds: &[CLASSIC_ANSWER, V2_ANSWER],
         unclaimed: false,

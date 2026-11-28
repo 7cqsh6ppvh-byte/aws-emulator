@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProxy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateProxy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateProxy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: see the handler at the bottom of this file.
+//! The proxy is persisted in [`crate::state::ComAmazonawsElbproxyElbproxyState`] with a
+//! minted id, the ARN and DNS name built from it, the configuration bytes the request
+//! submitted, the `configurationMetadata` taken over those bytes, and the network
+//! configuration resolved against the account's network; the response is rendered from the
+//! record that was just stored, so `GetProxy`, `GetProxyConfigurationContents` and
+//! `ListProxies` report the same values. A name that is already taken is a
+//! `ConflictException`, except when the request replays the `clientToken` the stored proxy
+//! was created with, which is answered with the proxy that first call made.
 //!
 //! ## Shape of an operation
 //!
@@ -133,11 +133,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-elbproxy-elbproxy.json"
 // here — hence the `CreateProxyError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.elbproxy#CreateProxy")]
+// `InternalServerException` is widened in through `extra_errors`: this SERVICE models it as
+// one of its service-wide errors and this operation's own error list does not name it, so
+// the one failure that is not about the request — a store that is not mounted — is answered
+// as the modelled server fault rather than as some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.elbproxy#CreateProxy",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum CreateProxyErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
     OperationNotPermittedException(OperationNotPermittedException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
@@ -195,18 +203,195 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateProxy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateProxyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateProxy"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateProxyErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the ELB Proxy emulator state store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+
+        // The configuration the request submitted, held as the bytes it submitted: the
+        // hashes `configurationMetadata` carries are taken over exactly these, and
+        // `GetProxyConfigurationContents` hands back exactly these.
+        let config_file = input
+            .configuration
+            .configuration_file
+            .map(|file| file.configuration_bytes);
+        let config_archive = input
+            .configuration
+            .configuration_archive
+            .map(|archive| archive.configuration_bytes);
+        // "The configuration for the proxy" is `@required`, and a proxy runs the
+        // configuration it was created with, so a request that names neither the file nor
+        // the archive carries no configuration at all. The model cannot state that — both
+        // members of `ProxyConfiguration` are optional on their own — so it is refused
+        // here, as the `ValidationException` this operation declares.
+        if config_file.is_none() && config_archive.is_none() {
+            return Err(CreateProxyErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(
+                        "1 validation error detected: Value at 'configuration' failed to \
+                         satisfy constraint: Member must specify configurationFile, \
+                         configurationArchive, or both"
+                            .to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // What one request may ask this service to resolve and to store. The model bounds
+        // the configuration bytes and the tag map, but not these three lists, and each is
+        // work a create does and state it keeps — so each has a ceiling, past which the
+        // request is refused rather than served.
+        for (member, named, limit) in [
+            (
+                "networkConfiguration.vpcConfiguration.subnets",
+                input.network_configuration.vpc_configuration.subnets.len(),
+                crate::state::MAX_SUBNETS_PER_PROXY,
+            ),
+            (
+                "networkConfiguration.vpcConfiguration.securityGroups",
+                input
+                    .network_configuration
+                    .vpc_configuration
+                    .security_groups
+                    .len(),
+                crate::state::MAX_SECURITY_GROUPS_PER_PROXY,
+            ),
+            (
+                "attributes",
+                input.attributes.as_ref().map_or(0, Vec::len),
+                crate::state::MAX_ATTRIBUTES_PER_PROXY,
+            ),
+        ] {
+            if named > limit {
+                return Err(CreateProxyErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::list_too_long_message(member, limit)),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // Where the proxy sits in the account's network, resolved BEFORE this service's own
+        // store is locked: the service that OWNS subnets is asked, and what it answers is
+        // what gets stored on the proxy. An id it holds no subnet for places the proxy
+        // nowhere, so there is nothing to create: the sentence EC2 worded about that id is
+        // relayed as the `ValidationException` this operation declares.
+        let network_configuration = match crate::state::resolve_network_configuration(
+            ctx,
+            &region,
+            &input.network_configuration,
+        )
+        .await
+        {
+            Ok(network_configuration) => network_configuration,
+            Err(refused) => {
+                return Err(CreateProxyErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(refused),
+                    },
+                )
+                .into());
+            }
+        };
+        let identity = crate::state::mint_identity(
+            &region,
+            &crate::state::announced_zone(ctx),
+            &input.name,
+            now,
+        );
+        let candidate = crate::state::Proxy {
+            arn: identity.arn,
+            name: input.name,
+            proxy_type: input.r#type,
+            proxy_version: input.proxy_version,
+            dns_name: identity.dns_name,
+            role_arn: input.role_arn,
+            network_configuration,
+            created_at: now,
+            // A create hands back a proxy that is still being built, so the clock owes it
+            // `active` from here ([`crate::state::PROXY_READY_AFTER`]).
+            ready_at: now + crate::state::PROXY_READY_AFTER,
+            customer_kms_key_arn: input.customer_kms_key_arn,
+            configuration_metadata: crate::state::configuration_metadata(
+                config_file.as_deref(),
+                config_archive.as_deref(),
+                now,
+            ),
+            config_file,
+            config_archive,
+            // "Attributes that you don't specify are set to their default values"
+            // (`$attributes`): the defaults belong to `GetProxyAttributes`, which reports
+            // them, so what is stored here is what the request specified.
+            attributes: input
+                .attributes
+                .unwrap_or_default()
+                .into_iter()
+                .map(|attribute| (attribute.key, attribute.value))
+                .collect(),
+            tags: input.tags.unwrap_or_default().into_iter().collect(),
+            certificate_associations: ::std::collections::BTreeMap::new(),
+            client_token: input.client_token,
+        };
+
+        let mut store = state.lock();
+
+        // `clientToken` is an `@idempotencyToken`, so the same create replayed is answered
+        // with the proxy it already made rather than making a second one.
+        if let Some(token) = candidate.client_token.clone() {
+            if let Some(existing) = store.proxy_of_client_token(&token) {
+                if existing.is_replay_of(&candidate) {
+                    return Ok(existing.to_create_output(now));
+                }
+                return Err(CreateProxyErrorModeled::ConflictException(ConflictException {
+                    message: format!(
+                        "The client token {token} was used for a previous request with \
+                         different parameters. Retry the request with a new client token."
+                    ),
+                })
+                .into());
+            }
+        }
+
+        // "The name must be unique within your account for the Region" (`$name`).
+        if store.proxies_by_name.contains_key(&candidate.name) {
+            return Err(CreateProxyErrorModeled::ConflictException(ConflictException {
+                message: format!(
+                    "A proxy with the name {} already exists in this account.",
+                    candidate.name
+                ),
+            })
+            .into());
+        }
+
+        // The store is bounded: past the proxies-per-account ceiling a create is refused
+        // rather than growing it further.
+        if store.proxies.len() >= crate::state::MAX_PROXIES_PER_ACCOUNT {
+            return Err(CreateProxyErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "You have reached the maximum number of proxies ({}) allowed for \
+                         this account.",
+                        crate::state::MAX_PROXIES_PER_ACCOUNT
+                    ),
+                    resource_id: Some(candidate.name.clone()),
+                    resource_type: Some("proxy".to_string()),
+                    service_code: Some(crate::state::ARN_NAMESPACE.to_string()),
+                    ..Default::default()
+                },
+            )
+            .into());
+        }
+
+        // Render the response from the STORED record rather than from the value just built,
+        // so a create can never report something a later read would not.
+        Ok(store.insert_proxy(candidate).to_create_output(now))
     }
 }

@@ -128,11 +128,12 @@ const CASES: &[Case] = &[
             service: "ELBProxy",
             operation: "ListProxies",
         },
-        // Every ELB Proxy operation is still a scaffold, so the service that claims this
-        // request answers its own 501 — what matters here is that one service claimed it and
-        // that the path named a modelled operation of that model (an unroutable RPC v2 CBOR
-        // path is a 404 from the same service).
-        expected_status: 501,
+        // `ListProxies` is implemented, so the service that claims this request answers its
+        // own modelled output — what matters here is that one service claimed it and that
+        // the path named a modelled operation of that model (an unroutable RPC v2 CBOR path
+        // is a 404 from the same service). It was that operation's scaffold 501 until the
+        // operation was written.
+        expected_status: 200,
     },
 ];
 

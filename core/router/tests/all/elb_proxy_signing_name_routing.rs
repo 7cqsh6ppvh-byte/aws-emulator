@@ -93,17 +93,18 @@ struct Case {
 const CASES: &[Case] = &[
     Case {
         // The ELB Proxy wire form, signed the way an AWS SDK for ELB Proxy signs it: the
-        // shared name. The 501 is this operation's own scaffold answer, which only the ELB
-        // Proxy crate can give — reaching it at all is what proves exactly one service
-        // claimed the request.
+        // shared name. `ListProxies` is implemented, so the answer is its modelled output —
+        // the `items` list of the proxies the store holds, which only the ELB Proxy crate
+        // can give; reaching it at all is what proves exactly one service claimed the
+        // request. (It was the operation's scaffold 501 until the operation was written.)
         name: "an ELB Proxy CBOR request signed with the shared name",
         host: "elb-proxy.us-east-1.amazonaws.com",
         wire: Wire::RpcV2Cbor {
             operation: "ListProxies",
         },
         who: "ELB Proxy",
-        status: 501,
-        marker: "ListProxies",
+        status: 200,
+        marker: "items",
     },
     Case {
         // The same wire form on a loopback endpoint: the host does not decide, the path
@@ -114,8 +115,8 @@ const CASES: &[Case] = &[
             operation: "ListProxies",
         },
         who: "ELB Proxy",
-        status: 501,
-        marker: "ListProxies",
+        status: 200,
+        marker: "items",
     },
     Case {
         // And the pair whose traffic the ELB Proxy claim must not swallow: a Classic

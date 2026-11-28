@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteProxy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteProxy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteProxy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: see the handler at the bottom of this file.
+//! The proxy `proxyIdentifier` names is removed from
+//! [`crate::state::ComAmazonawsElbproxyElbproxyState`] — with the tags, attributes and
+//! certificate associations its record carried — so `GetProxy` answers
+//! `ResourceNotFoundException` for it afterwards and `ListProxies` no longer reports it.
+//! What the account still knows about it is kept as a [`crate::state::DeletedProxy`], which
+//! is what makes this `@idempotent` operation answer a repeat with the same `arn` and
+//! `name` the first call reported, out of state rather than out of the request. An
+//! identifier this account never held a proxy for names no identity to report, and is
+//! refused with the `ValidationException` this operation declares.
 //!
 //! ## Shape of an operation
 //!
@@ -86,9 +87,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-elbproxy-elbproxy.json"
 // here — hence the `DeleteProxyError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.elbproxy#DeleteProxy")]
+// `InternalServerException` is widened in through `extra_errors`: this SERVICE models it as
+// one of its service-wide errors and this operation's own error list does not name it, so
+// the one failure that is not about the request — a store that is not mounted — is answered
+// as the modelled server fault rather than as some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.elbproxy#DeleteProxy",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum DeleteProxyErrorModeled {
+    InternalServerException(InternalServerException),
     OperationNotPermittedException(OperationNotPermittedException),
     ValidationException(ValidationException),
 }
@@ -142,20 +151,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteProxy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteProxyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteProxy"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteProxyErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the ELB Proxy emulator state store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The proxy, if this account holds one, and otherwise what it still knows about the
+        // one it deleted: either way the answer is the identity STATE carries for that
+        // identifier, which is what makes a repeat of this `@idempotent` call report the
+        // same proxy as the first.
+        if let Some(deleted) = store.delete_proxy(&input.proxy_identifier, now) {
+            return Ok(deleted.to_delete_output(now));
+        }
+
+        // An identifier this account has never held a proxy for places this call on no
+        // proxy: the model declares no not-found error for the operation, and its output
+        // requires the `arn` and `name` of the proxy the call deleted, so there is no
+        // identity to report and the request is refused as the `ValidationException` this
+        // operation declares.
+        Err(DeleteProxyErrorModeled::ValidationException(ValidationException {
+            message: Some(crate::state::proxy_identifier_refusal_message(
+                &input.proxy_identifier,
+            )),
+        })
+        .into())
     }
 }

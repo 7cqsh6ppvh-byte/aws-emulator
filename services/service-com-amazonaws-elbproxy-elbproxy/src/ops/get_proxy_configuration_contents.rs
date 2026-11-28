@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetProxyConfigurationContents
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetProxyConfigurationContents`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetProxyConfigurationContents::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: see the handler at the bottom of this file.
+//! A READ: the configuration bytes `CreateProxy` stored for the proxy `proxyIdentifier`
+//! names are handed back as submitted — the file only when `includeConfigFile` asked for
+//! it, the archive only when `includeConfigArchive` did — beside the stored
+//! `configurationMetadata`, whose hashes are taken over exactly those bytes. An identifier
+//! this account holds no proxy for is a `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -98,10 +95,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-elbproxy-elbproxy.json"
 // here — hence the `GetProxyConfigurationContentsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.elbproxy#GetProxyConfigurationContents")]
+// `InternalServerException` is widened in through `extra_errors`: this SERVICE models it as
+// one of its service-wide errors and this operation's own error list does not name it, so
+// the one failure that is not about the request — a store that is not mounted — is answered
+// as the modelled server fault rather than as some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.elbproxy#GetProxyConfigurationContents",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetProxyConfigurationContentsErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
 }
@@ -155,20 +160,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetProxyConfigurationContents` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetProxyConfigurationContentsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetProxyConfigurationContents"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                GetProxyConfigurationContentsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the ELB Proxy emulator state store is unavailable".to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+        let store = state.lock();
+
+        let Some(proxy) = store.proxy(&input.proxy_identifier) else {
+            return Err(
+                GetProxyConfigurationContentsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::proxy_not_found_message(&input.proxy_identifier),
+                    },
+                )
+                .into(),
+            );
+        };
+        // Neither flag is `@required` and neither declares a default, so a request that
+        // names neither asks for no contents at all and is answered with the metadata
+        // alone.
+        Ok(proxy.to_configuration_contents(
+            input.include_config_file.unwrap_or(false),
+            input.include_config_archive.unwrap_or(false),
+        ))
     }
 }

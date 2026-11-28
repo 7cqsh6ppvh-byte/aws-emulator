@@ -198,15 +198,17 @@ fn each_service_of_the_shared_signing_name_answers_its_own_requests() {
                     expected_body_contains: &["<DescribeLoadBalancersResponse"],
                 },
                 Dispatched {
-                    // ELB Proxy's operations are scaffolds, so the honest answer is its
-                    // `501 NotImplemented` — reaching that answer at all is what the
-                    // ambiguity refusal made impossible.
+                    // `ListProxies` is implemented, so the honest answer is its modelled
+                    // output — the `items` list of the proxies the store holds, empty on a
+                    // fresh emulator. Reaching that answer at all is what the ambiguity
+                    // refusal made impossible. (It was the scaffold's `501 NotImplemented`
+                    // until the operation was written.)
                     case: "an rpcv2Cbor request naming the ELB Proxy service",
                     path: proxy_path("ListProxies"),
                     cbor: true,
                     body: String::new(),
-                    expected_status: 501,
-                    expected_body_contains: &["NotImplemented"],
+                    expected_status: 200,
+                    expected_body_contains: &["items"],
                 },
                 Dispatched {
                     // No service of this family claims it, so the router says so rather

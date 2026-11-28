@@ -74,9 +74,13 @@ const V2_VERSION: &str = "2015-12-01";
 const CLASSIC_ANSWER: &str = "http://elasticloadbalancing.amazonaws.com/doc/2012-06-01/";
 const V2_ANSWER: &str = "http://elasticloadbalancing.amazonaws.com/doc/2015-12-01/";
 
-/// The marker of an answer ELB PROXY served: its operations are scaffolded, so the service
-/// that claims one answers `501` with the `NotImplemented` code naming the operation.
-const PROXY_ANSWER: &str = "NotImplemented";
+/// The marker of an answer ELB PROXY served: `ListProxies` is implemented, so the service
+/// that claims one answers its modelled output — the `items` list of the proxies its store
+/// holds, empty on a fresh emulator. A CBOR map writes its member NAMES as text, so the
+/// member is as readable in these bytes as in a JSON body. (It was the scaffold's
+/// `NotImplemented` while the operation was unwritten; either way the rows pin WHICH
+/// service answered.)
+const PROXY_ANSWER: &str = "items";
 
 /// The markers of the query front door's own refusal of a request that reached its endpoint
 /// naming no action it can resolve: its awsQuery error envelope and that refusal's code.
@@ -251,8 +255,8 @@ const ROWS: &[Row] = &[
         addressed: Addressed::Signed(SHARED_SIGNING_NAME),
         claimants: &[PROXY],
         answer: Some(Answer {
-            status: 501,
-            carries: &[PROXY_ANSWER, "ListProxies"],
+            status: 200,
+            carries: &[PROXY_ANSWER],
             withholds: &[CLASSIC_ANSWER, V2_ANSWER, NO_CLAIMANT],
         }),
     },
@@ -267,8 +271,8 @@ const ROWS: &[Row] = &[
         addressed: Addressed::Signed(SHARED_SIGNING_NAME),
         claimants: &[PROXY],
         answer: Some(Answer {
-            status: 501,
-            carries: &[PROXY_ANSWER, "ListProxies"],
+            status: 200,
+            carries: &[PROXY_ANSWER],
             withholds: &[CLASSIC_ANSWER, V2_ANSWER, NO_CLAIMANT],
         }),
     },
@@ -305,8 +309,8 @@ const ROWS: &[Row] = &[
         addressed: Addressed::Anonymous,
         claimants: &[PROXY],
         answer: Some(Answer {
-            status: 501,
-            carries: &[PROXY_ANSWER, "ListProxies"],
+            status: 200,
+            carries: &[PROXY_ANSWER],
             withholds: &[CLASSIC_ANSWER, V2_ANSWER, NO_CLAIMANT],
         }),
     },
