@@ -18,11 +18,12 @@
 //! comments, the `#[[ … ]]#` block that is written out unparsed, the `#return` a service may
 //! publish for ending an evaluation early, the expression grammar — whose logical and
 //! relational operators carry both of their spellings, the symbols and the words (`and`, `or`,
-//! `not`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`) — and
+//! `not`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`), and whose list literal spells a RANGE
+//! (`[from..to]`) beside a list of elements — and
 //! the line break a directive's own line ends with — and the VALUE model its operators and
 //! METHODS are defined over ([`truthy`], [`equal`], [`ordering`], [`arithmetic`], [`rendered`],
-//! [`number`], [`method`]), which is JSON because a template's values are the ones its call
-//! carries.
+//! [`number`], [`range_elements`], [`method`]), which is JSON because a template's values are
+//! the ones its call carries.
 //!
 //! Each service drives it from its own renderer: it walks the [`Node`]s this produces,
 //! resolves a [`Reference`] against its own surface, decides WHICH of the value methods it
@@ -116,6 +117,11 @@ pub enum Expr {
     Interpolated(Vec<Node>),
     Reference(Reference),
     List(Vec<Expr>),
+    /// `[from..to]`: the RANGE, which is the list of every whole number from one end to the
+    /// other, both of them included, and which is what a `#foreach` over a literal range
+    /// iterates. The endpoints are expressions, so either end may be computed
+    /// ([`range_endpoints`] decides what the two of them come to).
+    Range(Box<Expr>, Box<Expr>),
     Map(Vec<(Expr, Expr)>),
     Not(Box<Expr>),
     Negate(Box<Expr>),
@@ -172,6 +178,9 @@ pub enum Expected {
     OperandDoneArgument,
     /// Just past a complete element of a `[ … ]` list, or of an index.
     OperandDoneCloseBracket,
+    /// Just past the FIRST element of a `[ … ]`, which a `..` may still make a RANGE of: the
+    /// only position of the grammar where the range separator is accepted.
+    OperandDoneRange,
     /// Just past a complete value of a `{ … }` map.
     OperandDoneCloseCurly,
     /// Just past a map's key, which its value follows a colon.
@@ -223,6 +232,9 @@ impl Expected {
             Self::OperandDoneCloseParen => after_operand(&[CLOSE_PAREN_TOKEN]),
             Self::OperandDoneArgument => after_operand(&[CLOSE_PAREN_TOKEN, COMMA_TOKEN]),
             Self::OperandDoneCloseBracket => after_operand(&[CLOSE_BRACKET_TOKEN, COMMA_TOKEN]),
+            Self::OperandDoneRange => {
+                after_operand(&[CLOSE_BRACKET_TOKEN, COMMA_TOKEN, RANGE_TOKEN])
+            }
             Self::OperandDoneCloseCurly => after_operand(&[CLOSE_CURLY_TOKEN, COMMA_TOKEN]),
             Self::MapSeparator => vec![COLON_TOKEN, WHITESPACE_TOKEN],
             Self::DirectiveArguments => vec![OPEN_PAREN_TOKEN, WHITESPACE_TOKEN],
@@ -1063,26 +1075,44 @@ impl Parse<'_> {
             }
             Some('[') => {
                 self.at += 1;
-                let mut elements = Vec::new();
                 self.skip_spaces();
                 if self.peek(0) == Some(']') {
                     self.at += 1;
-                    return Ok(Expr::List(elements));
+                    return Ok(Expr::List(Vec::new()));
                 }
-                loop {
-                    elements.push(self.expression()?);
+                let first = self.expression()?;
+                self.skip_spaces();
+                // `[from..to]` is the RANGE of the two ends written around the separator, not
+                // a list of them: the separator is accepted here, just past the first element,
+                // and nowhere else.
+                if self.matches(&['.', '.']) {
+                    self.at += 2;
+                    let last = self.expression()?;
                     self.skip_spaces();
+                    if self.peek(0) != Some(']') {
+                        return Err(
+                            self.expecting(Expected::OperandDoneCloseBracket, NOT_AN_EXPRESSION)
+                        );
+                    }
+                    self.at += 1;
+                    return Ok(Expr::Range(Box::new(first), Box::new(last)));
+                }
+                let mut elements = vec![first];
+                let mut expected = Expected::OperandDoneRange;
+                loop {
                     match self.peek(0) {
                         Some(',') => self.at += 1,
                         Some(']') => {
                             self.at += 1;
                             return Ok(Expr::List(elements));
                         }
-                        _ => {
-                            return Err(self
-                                .expecting(Expected::OperandDoneCloseBracket, NOT_AN_EXPRESSION))
-                        }
+                        _ => return Err(self.expecting(expected, NOT_AN_EXPRESSION)),
                     }
+                    elements.push(self.expression()?);
+                    self.skip_spaces();
+                    // Past the first element the list is a list: a `..` no longer makes a range
+                    // of what is written around it.
+                    expected = Expected::OperandDoneCloseBracket;
                 }
             }
             Some('{') => {
@@ -1294,6 +1324,54 @@ pub fn number(produced: f64) -> Json {
         return Json::Number((produced as i64).into());
     }
     ::serde_json::Number::from_f64(produced).map_or(Json::Null, Json::Number)
+}
+
+/// The two ENDS a range expression `[from..to]` is written over, as the language takes them:
+/// whole numbers, which is what a range is a list of.
+///
+/// `None` where either end is not a whole number — a fraction, a string, anything else — which
+/// is a range that names no list at all: Velocity's own range operator answers nothing for
+/// those, so a loop over one iterates nothing.
+///
+/// The ends are answered in the order they were WRITTEN, because a range counts downwards as
+/// readily as upwards ([`range_elements`]).
+#[must_use]
+pub fn range_endpoints(from: &Json, to: &Json) -> Option<(i64, i64)> {
+    let whole = |end: &Json| match end {
+        Json::Number(number) => number.as_i64(),
+        _ => None,
+    };
+    Some((whole(from)?, whole(to)?))
+}
+
+/// How many elements the range between `from` and `to` has: every whole number from one end to
+/// the other, both of them included, so the two ends themselves count.
+///
+/// A caller that must not ALLOCATE a range larger than it may hold asks this first, before
+/// building the elements.
+#[must_use]
+pub fn range_length(from: i64, to: i64) -> usize {
+    usize::try_from(from.abs_diff(to)).unwrap_or(usize::MAX).saturating_add(1)
+}
+
+/// The ELEMENTS of that range, in the order the ends were written: upwards where the first end
+/// is the lower one, and downwards where it is the higher, as Velocity's range operator builds
+/// one.
+#[must_use]
+pub fn range_elements(from: i64, to: i64) -> Vec<Json> {
+    let mut elements = Vec::with_capacity(range_length(from, to));
+    let mut at = from;
+    loop {
+        elements.push(Json::Number(at.into()));
+        if at == to {
+            return elements;
+        }
+        at = if from <= to {
+            at.saturating_add(1)
+        } else {
+            at.saturating_sub(1)
+        };
+    }
 }
 
 /// An empty object, as the value a template that builds one starts from.
@@ -1532,6 +1610,8 @@ const WHITESPACE_TOKEN: &str = "<WHITESPACE>";
 const COMMA_TOKEN: &str = "\",\"";
 /// The `]` a list or an index closes with.
 const CLOSE_BRACKET_TOKEN: &str = "\"]\"";
+/// The `..` that makes a range of the two ends written around it.
+const RANGE_TOKEN: &str = "<DOUBLEDOT>";
 /// The `}` a map closes with, and the `:` its key is followed by.
 const CLOSE_CURLY_TOKEN: &str = "\"}\"";
 /// See [`CLOSE_CURLY_TOKEN`].
@@ -1792,6 +1872,95 @@ mod tests {
             rendered(&number(3.0)),
             "3",
             "case \"an integral number\": expected 3"
+        );
+    }
+
+    /// RULE: `[from..to]` is read as the RANGE of the two ends written around the separator —
+    /// not as a list of them — and what it comes to is every whole number between those ends,
+    /// both included, in the order they were written; ends that are not whole numbers name no
+    /// list at all.
+    ///
+    /// The rows differ along what the rule generalises over: which direction the range counts,
+    /// how many elements it has, whether its ends are negative, and whether they are whole
+    /// numbers.
+    #[test]
+    fn a_range_expression_is_read_as_the_whole_numbers_between_its_ends() {
+        use ::serde_json::json;
+
+        // What each bracketed expression is READ as: a range, or a list of elements.
+        let shapes: &[(&str, &str, &str)] = &[
+            ("two ends around the separator", "#set($x = [1..3])", "Range"),
+            ("ends written with spaces", "#set($x = [ 1 .. 3 ])", "Range"),
+            ("computed ends", "#set($x = [$a..$a + 2])", "Range"),
+            ("a list of elements", "#set($x = [1, 3])", "List"),
+            ("a list of one element", "#set($x = [1])", "List"),
+            ("an empty list", "#set($x = [])", "List"),
+        ];
+        for (case, template, expected) in shapes {
+            let parsed = parse(template);
+            let nodes = parsed
+                .as_ref()
+                .unwrap_or_else(|why| panic!("case {case:?}: expected a parse, got {why}"));
+            let shape = match nodes.first() {
+                Some(Node::Set {
+                    value: Expr::Range(_, _),
+                    ..
+                }) => "Range",
+                Some(Node::Set {
+                    value: Expr::List(_),
+                    ..
+                }) => "List",
+                other => panic!("case {case:?}: expected a binding of a bracket, got {other:?}"),
+            };
+            assert_eq!(
+                shape, *expected,
+                "case {case:?}: expected a {expected} value, got {shape}"
+            );
+        }
+
+        // (case, the ends as written, the elements the range comes to)
+        let ranges: &[(&str, i64, i64, &[i64])] = &[
+            ("counted upwards", 1, 4, &[1, 2, 3, 4]),
+            ("a single element", 3, 3, &[3]),
+            ("counted downwards", 3, 1, &[3, 2, 1]),
+            ("crossing zero", -2, 1, &[-2, -1, 0, 1]),
+            ("between two negative ends", -1, -3, &[-1, -2, -3]),
+        ];
+        for (case, from, to, expected) in ranges {
+            let elements = range_elements(*from, *to);
+            let numbers: Vec<i64> = elements.iter().filter_map(Json::as_i64).collect();
+            assert_eq!(
+                numbers, *expected,
+                "case {case:?}: expected {expected:?}, got {numbers:?}"
+            );
+            assert_eq!(
+                range_length(*from, *to),
+                expected.len(),
+                "case {case:?}: expected {} element(s), got {}",
+                expected.len(),
+                range_length(*from, *to)
+            );
+        }
+
+        // Ends that are not whole numbers name no range: there is nothing to iterate.
+        let unusable: &[(&str, Json, Json)] = &[
+            ("a fractional end", json!(1), json!(2.5)),
+            ("a string end", json!("a"), json!("c")),
+            ("a boolean end", json!(true), json!(3)),
+            ("an absent end", Json::Null, json!(3)),
+        ];
+        for (case, from, to) in unusable {
+            assert_eq!(
+                range_endpoints(from, to),
+                None,
+                "case {case:?}: expected no range at all, got {:?}",
+                range_endpoints(from, to)
+            );
+        }
+        assert_eq!(
+            range_endpoints(&json!(2), &json!(5)),
+            Some((2, 5)),
+            "case \"two whole ends\": expected the ends as written"
         );
     }
 }

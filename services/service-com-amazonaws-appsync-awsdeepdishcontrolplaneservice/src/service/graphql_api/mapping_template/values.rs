@@ -67,6 +67,27 @@ pub fn number(produced: f64) -> Json {
     ::service_common::velocity_template::number(produced)
 }
 
+/// The two ENDS a range expression `[from..to]` is written over, as whole numbers — `None`
+/// where either end is not one, which is a range that names no list at all.
+#[must_use]
+pub fn range_endpoints(from: &Json, to: &Json) -> Option<(i64, i64)> {
+    ::service_common::velocity_template::range_endpoints(from, to)
+}
+
+/// How many elements that range has, both ends included: asked before the elements are built,
+/// by a run that must not allocate a value larger than it may hold.
+#[must_use]
+pub fn range_length(from: i64, to: i64) -> usize {
+    ::service_common::velocity_template::range_length(from, to)
+}
+
+/// The ELEMENTS of that range, in the order its ends were written: upwards or downwards, as the
+/// language's range operator builds one.
+#[must_use]
+pub fn range_elements(from: i64, to: i64) -> Vec<Json> {
+    ::service_common::velocity_template::range_elements(from, to)
+}
+
 /// Call `name` on `target` with `args`, and answer what it returned — `None` for a method
 /// that returns nothing.
 ///

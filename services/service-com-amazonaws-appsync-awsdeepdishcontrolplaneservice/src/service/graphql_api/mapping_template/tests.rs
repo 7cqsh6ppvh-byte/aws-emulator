@@ -223,14 +223,24 @@ fn a_template_past_the_length_bound_is_refused() {
 /// A `#foreach` whose body does more work than the step budget allows is stopped by it, so a
 /// loop a template writes cannot hold the endpoint.
 ///
-/// Eleven loops over the same three elements, nested: the WORK is their product, which is
-/// what the budget bounds — no single level of it is large.
+/// Four loops over the same three elements, nested, each pass of the innermost one copying a
+/// value of tens of kilobytes: the WORK is the product of the levels and the BYTES each pass
+/// copies, which is what the budget bounds — no single level of it is large, and the whole run
+/// performs far fewer passes than the service's own processing limit allows
+/// ([`super::MAX_ITERATIONS`]), so it is the step budget that stops it.
 #[test]
 fn a_loop_past_the_step_budget_is_stopped() {
-    let mut template = "$ctx.args.text".to_string();
-    for _ in 0..11 {
-        template = format!("#foreach($n in $ctx.result.items){template}#end");
+    // Doubled to tens of kilobytes first, which stays well inside the value a run may hold:
+    // copying it is what spends the steps.
+    let mut template = format!("#set($s = \"{}\")", "x".repeat(1024));
+    for _ in 0..6 {
+        template.push_str("#set($s = $s + $s)");
     }
+    let mut body = "#set($t = $s + $s)".to_string();
+    for _ in 0..4 {
+        body = format!("#foreach($n in $ctx.result.items){body}#end");
+    }
+    template.push_str(&body);
     let fault = evaluated(&template)
         .err()
         .unwrap_or_else(|| panic!("a loop past the step budget must be stopped"));
@@ -238,5 +248,58 @@ fn a_loop_past_the_step_budget_is_stopped() {
         fault.message().contains("steps"),
         "expected the step budget to stop the run, got {:?}",
         fault.message()
+    );
+}
+
+/// A `#foreach` past the ITERATIONS one evaluation performs is stopped by the service's own
+/// processing limit ([`super::MAX_ITERATIONS`]) rather than by a host guard, and what it states
+/// is the service's own sentence for a limit an evaluation exceeded.
+///
+/// The ceiling is the EVALUATION's: the rows spend its passes different ways — one loop past it,
+/// two loops that only together pass it, and nested loops whose passes multiply — while a run
+/// inside the ceiling renders.
+#[test]
+fn a_loop_past_the_iteration_ceiling_is_a_processing_limit() {
+    let past = super::MAX_ITERATIONS + 1;
+    let two_thirds = (super::MAX_ITERATIONS * 2) / 3;
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "one range loop past the ceiling",
+            format!("#foreach($n in [1..{past}])$n#end"),
+        ),
+        (
+            "two loops that only together pass it",
+            format!(
+                "#foreach($n in [1..{two_thirds}])$n#end#foreach($n in [1..{two_thirds}])$n#end"
+            ),
+        ),
+        (
+            "nested loops whose passes multiply",
+            format!("#foreach($a in [1..{past}])#foreach($b in [1..{past}])$b#end#end"),
+        ),
+    ];
+    for (case, template) in &rows {
+        let fault = evaluated(template)
+            .err()
+            .unwrap_or_else(|| panic!("case {case:?}: a run past the ceiling must be stopped"));
+        assert_eq!(
+            fault.message(),
+            super::PROCESSING_LIMIT,
+            "case {case:?}: expected the service's processing-limit sentence, got {:?}",
+            fault.message()
+        );
+    }
+    // A run AT the ceiling still renders: the pass that exceeds it is the one that is not run.
+    let at_ceiling = format!(
+        "#foreach($n in [1..{}])#end$velocityCount",
+        super::MAX_ITERATIONS
+    );
+    let evaluation = evaluated(&at_ceiling)
+        .unwrap_or_else(|fault| panic!("case at the ceiling: expected a rendering: {fault:?}"));
+    assert_eq!(
+        evaluation.text, "$velocityCount",
+        "case at the ceiling: expected the loop to run through and leave its count unbound, got \
+         {:?}",
+        evaluation.text
     );
 }

@@ -257,8 +257,8 @@ enum Answered {
     /// logged and the errors it appended — and, where it RAISED, the error it raised.
     Rendered(Evaluation),
     /// The template could not be evaluated at all: it does not parse, it names something this
-    /// reader does not implement, or it ran past one of its bounds. The diagnostic is what the
-    /// answer reports.
+    /// reader does not implement, it ran past one of its bounds, or it exceeded one of the
+    /// service's own processing limits. The diagnostic is what the answer reports.
     Unevaluable(String),
     /// The render did not finish, or did not come back at all.
     DidNotFinish(String),
@@ -306,7 +306,8 @@ async fn rendered(template: String, context: ::serde_json::Value) -> Answered {
 /// * a run a RAISE ended answers with that error's own message, no `evaluationResult` and no
 ///   log list either — the template refused what it renders for;
 /// * a template that could not be EVALUATED at all — one that does not parse, one naming
-///   something this reader does not publish, one that ran past a bound — answers with that
+///   something this reader does not publish, one that ran past a bound, one that exceeded one
+///   of the service's processing limits — answers with that
 ///   diagnostic as the `error` message, and with the stash it would have started from: nothing
 ///   ran, and the request was not what was wrong with it.
 ///

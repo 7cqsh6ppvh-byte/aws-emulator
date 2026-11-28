@@ -592,8 +592,8 @@ impl Render<'_> {
                 _ => Err(unperformed()),
             },
             // A value this plane builds nothing from: the arithmetic of the language, and the
-            // list and map an expression may carry.
-            Expr::Negate(_) | Expr::List(_) | Expr::Map(_) => {
+            // list, the range and the map an expression may carry.
+            Expr::Negate(_) | Expr::List(_) | Expr::Range(_, _) | Expr::Map(_) => {
                 let _ = truthy(None);
                 Err(unperformed())
             }

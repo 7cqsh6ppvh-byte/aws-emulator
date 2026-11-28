@@ -23,8 +23,9 @@
 //!   the `$util.log` lines a run reports and the `$util.error` that refuses a field among
 //!   them;
 //! * the DIRECTIVES that make it a template rather than a document: `#set`, `#if` /
-//!   `#elseif` / `#else` / `#end`, `#foreach` / `#end` with `$foreach` and `$velocityCount`,
-//!   `#break`, `#stop`, the `#return` that ends an evaluation where it stands, the `##` and
+//!   `#elseif` / `#else` / `#end`, `#foreach` / `#end` with `$foreach` and `$velocityCount`
+//!   — over a list, a map, or the `[from..to]` RANGE a loop counts through — `#break`,
+//!   `#stop`, the `#return` that ends an evaluation where it stands, the `##` and
 //!   `#* … *#` comments and the `#[[ … ]]#` block that is written out unparsed.
 //!
 //! Every run is bounded in host code the template cannot reach — how long it may run (the
@@ -44,6 +45,11 @@
 //! FAULT naming it, so the field is reported as one that did not resolve rather than
 //! answered with a value nothing computed. So is text that does not PARSE, which is reported
 //! as the diagnostic the Velocity parser states for it ([`parse_diagnostic`]).
+//!
+//! AppSync's own PROCESSING LIMIT on an evaluation is not one of those host guards: how many
+//! `#foreach` passes one evaluation performs ([`MAX_ITERATIONS`]) is a service limit, so the
+//! pass that would exceed it is not run and the evaluation states the service's own sentence
+//! for a limit it exceeded ([`PROCESSING_LIMIT`]).
 
 pub mod utilities;
 pub mod values;
@@ -84,6 +90,14 @@ const MAX_TEMPLATE_BYTES: usize = 65_536;
 /// How many steps one evaluation may take: a reference resolved, an expression evaluated or
 /// one pass of a loop body. An emulator resource guard, not an AWS quota.
 const MAX_STEPS: usize = 100_000;
+
+/// How many `#foreach` passes one evaluation may perform. AppSync's own PROCESSING LIMIT on a
+/// mapping template, published with its resolver mapping-template quotas as the maximum number
+/// of iterations of a `#foreach` an evaluation performs — a service limit rather than one of
+/// the host guards beside it, so the pass that would exceed it is not run and the evaluation is
+/// reported as one that exceeded a processing limit ([`PROCESSING_LIMIT`]) rather than as a
+/// template this endpoint could not read.
+const MAX_ITERATIONS: usize = 1_000;
 
 /// How long one evaluation may run, whatever it spends its steps on, and the longest budget
 /// a caller may give one. The evaluation is synchronous host work, so nothing outside it can
@@ -187,6 +201,7 @@ pub fn evaluate(template: &str, context: &Json, budget: ::std::time::Duration) -
         env,
         out: String::new(),
         steps: 0,
+        iterations: 0,
         started: ::std::time::Instant::now(),
         budget: budget.min(MAX_RUN),
         appended: Vec::new(),
@@ -263,6 +278,9 @@ struct Run {
     env: JsonMap<String, Json>,
     out: String,
     steps: usize,
+    /// How many `#foreach` passes this evaluation has performed, which
+    /// [`MAX_ITERATIONS`] bounds.
+    iterations: usize,
     /// When this evaluation began, which is what its budget is measured from.
     started: ::std::time::Instant,
     /// How long this evaluation may run, at most [`MAX_RUN`].
@@ -279,6 +297,22 @@ impl Run {
     /// Charge one step against this run's budget, and against its clock.
     fn charge(&mut self) -> Result<(), Fault> {
         self.charge_steps(1)
+    }
+
+    /// Charge one `#foreach` pass against the ITERATIONS one evaluation performs
+    /// ([`MAX_ITERATIONS`]), and refuse the pass that would take it past them.
+    ///
+    /// This is AppSync's own processing limit rather than one of the host guards beside it, so
+    /// what it states is the service's sentence for a limit an evaluation exceeded
+    /// ([`PROCESSING_LIMIT`]) — reported to the caller the way every other answer about the
+    /// template is, through the response's `error` member
+    /// (`crate::ops::evaluate_mapping_template`).
+    fn iteration(&mut self) -> Result<(), Fault> {
+        self.iterations = self.iterations.saturating_add(1);
+        if self.iterations > MAX_ITERATIONS {
+            return Err(Fault::Fault(PROCESSING_LIMIT.to_string()));
+        }
+        Ok(())
     }
 
     /// Charge `steps` of them at once — what copying a value costs, by the byte
@@ -418,6 +452,7 @@ impl Run {
         let held_count = self.env.get(COUNT_VARIABLE).cloned();
         let mut flow = Flow::Continue;
         for (index, element) in elements.iter().enumerate() {
+            self.iteration()?;
             self.charge()?;
             self.env.insert(name.to_string(), element.clone());
             let count = index.saturating_add(1);
@@ -489,6 +524,23 @@ impl Run {
                     values.push(self.expr(element)?);
                 }
                 Ok(Json::Array(values))
+            }
+            Expr::Range(from, to) => {
+                let from = self.expr(from)?;
+                let to = self.expr(to)?;
+                // A range is a list of WHOLE numbers, so a range written over ends that are not
+                // whole numbers names no list at all — and a loop over it iterates nothing.
+                let Some((first, last)) = values::range_endpoints(&from, &to) else {
+                    return Ok(Json::Null);
+                };
+                // Asked BEFORE the elements are built, so the range a run may not hold is never
+                // allocated: the same ceiling every other value of a run is held to.
+                within_value_bytes(
+                    values::range_length(first, last)
+                        .saturating_mul(::std::mem::size_of::<Json>()),
+                )
+                .map_err(Fault::Fault)?;
+                Ok(Json::Array(values::range_elements(first, last)))
             }
             Expr::Map(entries) => {
                 let mut map = JsonMap::new();
@@ -1107,6 +1159,13 @@ const MAX_TOKEN_CHARACTERS: usize = 32;
 /// the operator spellings the one reader of this language takes
 /// (`::service_common::velocity_template`).
 const TWO_CHARACTER_OPERATORS: [&str; 6] = ["==", "!=", "<=", ">=", "&&", "||"];
+
+/// AppSync's own sentence for an evaluation that exceeded one of its PROCESSING LIMITS, which
+/// is wholly fixed text: the limits are the service's, so what one of them states is the
+/// service's wording rather than a diagnostic of the template. Stated through the response's
+/// `error` member, like every other answer about the template
+/// (`crate::ops::evaluate_mapping_template`).
+const PROCESSING_LIMIT: &str = "A processing limit has been exceeded";
 
 /// The sentences a template fault states. The ones the SYNTAX states are the language's own
 /// ([`::service_common::velocity_template`]); these are what a RUN of a parsed template
