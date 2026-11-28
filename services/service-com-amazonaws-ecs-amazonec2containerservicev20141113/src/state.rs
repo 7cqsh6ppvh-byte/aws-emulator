@@ -4774,7 +4774,7 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// The delete takes the daemon's own record away and `DaemonStatus` carries no value for
     /// a daemon that is gone, so this is what the account still holds about it: that the ARN
     /// named a daemon of its own and that daemon was deleted
-    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::daemon_delete_was_asked_for`]).
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::daemon_delete_stage`]).
     /// Bounded like the daemons themselves ([`MAX_DELETED_DAEMONS`]), so a caller creating
     /// and deleting without end cannot grow the store without end.
     pub deleted_daemons: BTreeMap<String, SystemTime>,

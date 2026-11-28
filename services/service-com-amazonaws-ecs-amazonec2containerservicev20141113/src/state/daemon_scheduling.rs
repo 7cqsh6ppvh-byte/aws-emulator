@@ -95,16 +95,55 @@ pub fn daemon_not_found_message(reference: &str) -> String {
 pub const DAEMON_METADATA_NOT_FOUND_MESSAGE: &str = "No daemon metadata found.";
 
 /// `InvalidParameterException$message` for a call that would CHANGE a daemon whose delete
-/// this account has already asked for.
+/// this account asked for and that is STILL BEING CARRIED OUT.
 ///
-/// The template AWS words for that condition: the identifier the request carried, followed
-/// by the fixed text stating what is happening to the daemon it names — so a client reading
-/// the refusal is told which daemon of the ones it asked about is on its way out. ONE
-/// sentence for the whole condition, whether the delete is still being carried out or has
-/// taken the daemon's record away already: what the refusal states is the delete, which is
-/// the same fact either way.
+/// The template AWS words for that stage: the identifier the request carried, followed by
+/// the fixed text stating what is happening to the daemon it names — so a client reading
+/// the refusal is told which daemon of the ones it asked about is on its way out, and that
+/// looking again is worth its while. Once the delete has been carried out there is no
+/// daemon left to name, and the refusal says so instead
+/// ([`DELETED_DAEMON_GONE_MESSAGE`]).
 pub fn daemon_deletion_in_progress_message(reference: &str) -> String {
     format!("{} deletion is in progress", reference.trim())
+}
+
+/// `InvalidParameterException$message` for a call that would CHANGE a daemon whose delete
+/// has been CARRIED OUT — the record is gone and the read of it answers
+/// `DaemonNotFoundException`.
+///
+/// ONE fixed sentence, naming nothing of the request: there is no daemon left for the
+/// refusal to report anything about, and the identifier the caller sent is the identifier
+/// it already holds. What this tells a client the in-flight sentence does not
+/// ([`daemon_deletion_in_progress_message`]) is that nothing is happening to the daemon any
+/// more, so a cleanup loop stops looking and recreates instead of polling forever.
+pub const DELETED_DAEMON_GONE_MESSAGE: &str = "Daemon service not found";
+
+/// WHERE the DELETE of one daemon this account asked for has got to, as far as a call that
+/// would CHANGE that daemon is concerned
+/// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::daemon_delete_stage`]).
+///
+/// The delete ends a daemon's lifecycle, so no call can change the daemon afterwards — but
+/// the two stages are not the same answer to a client: one says to look again, the other
+/// says there is nothing left to look at, which is what each stage's own sentence states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonDeleteStage {
+    /// The delete is still being carried out: the record is there, in
+    /// [`DAEMON_DELETE_IN_PROGRESS`], with its tasks draining.
+    StillBeingCarriedOut,
+    /// The delete has been carried out: the record is gone, and a read of the daemon
+    /// answers that it is not found.
+    CarriedOut,
+}
+
+impl DaemonDeleteStage {
+    /// `InvalidParameterException$message` a call that would change the daemon is refused
+    /// with at this stage, over the `reference` that call carried.
+    pub fn refusal_message(self, reference: &str) -> String {
+        match self {
+            Self::StillBeingCarriedOut => daemon_deletion_in_progress_message(reference),
+            Self::CarriedOut => DELETED_DAEMON_GONE_MESSAGE.to_string(),
+        }
+    }
 }
 
 /// How many DELETED daemons this store remembers having deleted
@@ -447,8 +486,9 @@ pub struct DaemonDeploymentRecord {
     /// `DaemonDeployment$statusReason`: "Information about why the daemon deployment is in
     /// the current status", and `None` while it is simply under way.
     pub status_reason: Option<String>,
-    /// The revision this rollout is deploying, and `None` for the DRAIN a delete starts:
-    /// there the daemon is going and no revision is being deployed in its place.
+    /// The revision this rollout is working on: the one it is deploying, and for the DRAIN
+    /// a delete starts the one it is taking off the container instances. `None` only for a
+    /// rollout of a daemon that was holding no revision at all when it started.
     pub target_revision_arn: Option<String>,
     /// The revisions it is replacing — the ones deployed when it started, newest first.
     pub source_revision_arns: Vec<String>,
@@ -634,21 +674,28 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         self.daemons.values().find(|daemon| daemon.arn == reference)
     }
 
-    /// Whether the DELETE of the daemon `reference` names has already been asked for: the
-    /// daemon is on its way out ([`DAEMON_DELETE_IN_PROGRESS`]), or the delete has been
-    /// carried out and the record is gone ([`Self::deleted_daemons`]).
+    /// WHERE the DELETE of the daemon `reference` names has got to, and `None` when this
+    /// account never asked for one: the daemon is on its way out
+    /// ([`DAEMON_DELETE_IN_PROGRESS`]), or the delete has been carried out and the record
+    /// is gone ([`Self::deleted_daemons`]).
     ///
     /// What tells a reference to a daemon of this account that was DELETED from a reference
     /// to no daemon at all: once the record is gone the two are the same lookup
     /// ([`Self::daemon_from_arn`] resolves neither), and they are not the same request — one
-    /// names a resource whose lifecycle this account ended, the other names none.
-    pub fn daemon_delete_was_asked_for(&self, reference: &str) -> bool {
+    /// names a resource whose lifecycle this account ended, the other names none. And what
+    /// tells the two STAGES of that delete apart, because a client polling a cleanup has to
+    /// know whether the daemon is still going or already gone
+    /// ([`DaemonDeleteStage`]).
+    pub fn daemon_delete_stage(&self, reference: &str) -> Option<DaemonDeleteStage> {
         let reference = reference.trim();
         match self.daemon_from_arn(reference) {
-            Some(daemon) => {
-                daemon.removal_due_at.is_some() || daemon.status == DAEMON_DELETE_IN_PROGRESS
-            }
-            None => self.deleted_daemons.contains_key(reference),
+            Some(daemon) => (daemon.removal_due_at.is_some()
+                || daemon.status == DAEMON_DELETE_IN_PROGRESS)
+                .then_some(DaemonDeleteStage::StillBeingCarriedOut),
+            None => self
+                .deleted_daemons
+                .contains_key(reference)
+                .then_some(DaemonDeleteStage::CarriedOut),
         }
     }
 
@@ -965,10 +1012,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // container instances are asked to stop by this very call.
             status: DAEMON_DEPLOYMENT_IN_PROGRESS.to_string(),
             status_reason: Some(DAEMON_DEPLOYMENT_DRAINING_REASON.to_string()),
-            // No revision is being DEPLOYED by a drain: the daemon itself is going, and the
-            // revisions whose tasks it takes off the instances are the ones it is replacing.
-            target_revision_arn: None,
-            source_revision_arns: daemon.current_revision_arn.clone().into_iter().collect(),
+            // The revision this drain is working on: the one the daemon is running, whose
+            // tasks it takes off the container instances —
+            // `DaemonDeploymentRevisionDetail$totalDrainingInstanceCount` is "the total
+            // number of instances being drained for this revision during the deployment",
+            // so the revision a drain reports is the revision it is draining.
+            target_revision_arn: daemon.current_revision_arn.clone(),
+            // And nothing is REPLACING it: "the currently deployed daemon revisions that
+            // are being replaced" are the ones a rollout onto a NEW revision supersedes,
+            // and the daemon this drain belongs to is going rather than moving on.
+            source_revision_arns: Vec::new(),
             deployment_configuration: daemon.deployment_configuration.clone(),
             created_at: at,
             started_at: Some(at),
@@ -1679,8 +1732,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             cluster_arn: Some(deployment.cluster_arn.clone()),
             status: Some(deployment.status.clone()),
             status_reason: deployment.status_reason.clone(),
-            // The revision this rollout is deploying, with the counts its tasks add up to —
-            // and absent for the DRAIN a delete starts, which deploys none.
+            // The revision this rollout is working on, with the counts its tasks add up to:
+            // the one it is deploying, or the one the drain of a deleted daemon is taking
+            // off the container instances.
             target_daemon_revision: daemon.zip(deployment.target_revision_arn.as_deref()).map(
                 |(daemon, target)| self.daemon_deployment_revision_detail(daemon, target),
             ),

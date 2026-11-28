@@ -156,7 +156,11 @@ pub(crate) async fn create_daemon(
 }
 
 /// `DescribeDaemon` for one daemon.
-async fn describe_daemon(router: &MultiServiceRouter, daemon_arn: &str, case: &str) -> Value {
+pub(crate) async fn describe_daemon(
+    router: &MultiServiceRouter,
+    daemon_arn: &str,
+    case: &str,
+) -> Value {
     let body = ok(
         router,
         "DescribeDaemon",
@@ -206,7 +210,7 @@ async fn deployment_arns(router: &MultiServiceRouter, daemon_arn: &str, case: &s
 }
 
 /// `DescribeDaemonDeployments` for one rollout.
-async fn describe_deployment(
+pub(crate) async fn describe_deployment(
     router: &MultiServiceRouter,
     deployment_arn: &str,
     case: &str,
@@ -225,7 +229,11 @@ async fn describe_deployment(
 }
 
 /// `DescribeDaemonRevisions` for one revision.
-async fn describe_revision(router: &MultiServiceRouter, revision_arn: &str, case: &str) -> Value {
+pub(crate) async fn describe_revision(
+    router: &MultiServiceRouter,
+    revision_arn: &str,
+    case: &str,
+) -> Value {
     let body = ok(
         router,
         "DescribeDaemonRevisions",
@@ -2209,13 +2217,19 @@ async fn an_update_states_the_whole_configuration_and_the_revision_it_captures_s
     }
 }
 
-/// `InvalidParameterException$message` an update of a daemon this account deleted is refused
-/// with, whichever stage the delete has reached: the identifier the request carried and the
-/// fixed text that states what is happening to the daemon it names.
-fn deleted_daemon_update_refusal(daemon_arn: &str) -> (String, String) {
+/// The refusal an update of a daemon this account deleted earns: one error class for the
+/// condition, and the message the STAGE of the delete states — the identifier the request
+/// carried with the fixed text stating what is happening to the daemon it names while the
+/// delete is still being carried out, and one fixed sentence naming nothing once the delete
+/// has been carried out, since there is no daemon left to report anything about.
+pub fn deleted_daemon_update_refusal(daemon_arn: &str, carried_out: bool) -> (String, String) {
     (
         "InvalidParameterException".to_string(),
-        format!("{daemon_arn} deletion is in progress"),
+        if carried_out {
+            "Daemon service not found".to_string()
+        } else {
+            format!("{daemon_arn} deletion is in progress")
+        },
     )
 }
 
@@ -2263,7 +2277,9 @@ async fn deleted_daemon_is_gone(router: &MultiServiceRouter, daemon_arn: &str, c
 
 /// RULE: a `daemonArn` naming a daemon this account DELETED names a daemon that can no
 /// longer take an update, whichever stage the delete has reached, so `UpdateDaemon` is
-/// refused for the parameter naming it — while an ARN that named no daemon of this account
+/// refused for the parameter naming it, in the message that stage states
+/// ([`crate::daemon_delete_stage_and_rollout_target`] holds that message over the stages) —
+/// while an ARN that named no daemon of this account
 /// at all is still the daemon-not-found refusal every read of one daemon answers, and a
 /// daemon created AGAIN under that ARN takes an update like any other
 /// ("If you have previously deleted a daemon, you can re-create it with CreateDaemon").
@@ -2321,7 +2337,8 @@ async fn an_update_of_a_daemon_this_account_deleted_is_refused_for_the_daemon_it
             stage,
         )
         .await;
-        let (expected_code, expected_message) = deleted_daemon_update_refusal(&daemon_arn);
+        let (expected_code, expected_message) =
+            deleted_daemon_update_refusal(&daemon_arn, wait_for_the_record_to_go);
         assert_eq!(
             (code.as_str(), message.as_str()),
             (expected_code.as_str(), expected_message.as_str()),

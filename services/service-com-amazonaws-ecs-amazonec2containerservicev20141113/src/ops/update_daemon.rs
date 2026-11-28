@@ -22,9 +22,10 @@
 //! The update ACTS in the daemon's cluster — it replaces what runs there — so a `daemonArn`
 //! whose cluster this account does not hold is refused about the cluster
 //! (`ClusterNotFoundException`), an ARN under a cluster that IS there naming no stored
-//! daemon is `DaemonNotFoundException`, and a daemon this account DELETED — whether the
-//! delete is still being carried out or has taken the record away already — names a daemon
-//! that can no longer take an update, which is `InvalidParameterException`.
+//! daemon is `DaemonNotFoundException`, and a daemon this account DELETED names a daemon
+//! that can no longer take an update, which is `InvalidParameterException` — worded for the
+//! stage the delete has reached, since a delete still being carried out and one that has
+//! taken the record away are not the same answer to a client.
 //!
 //! ## Shape of an operation
 //!
@@ -360,15 +361,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // A daemon this account DELETED is not a daemon that was never there: the delete
         // ended that daemon's lifecycle, so an update of it names a daemon that can no
-        // longer take one — whether the delete is still being carried out or has taken the
-        // record away already, which is ONE request class and one refusal
-        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::daemon_delete_was_asked_for`]).
-        if guard.daemon_delete_was_asked_for(&input.daemon_arn) {
+        // longer take one, which is `InvalidParameterException`. WHICH sentence it carries
+        // is the stage the delete has reached — still being carried out, or carried out and
+        // the record gone — because a client reading the refusal decides on it whether to
+        // keep polling the cleanup or to stop and create the daemon again
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::daemon_delete_stage`]).
+        if let Some(stage) = guard.daemon_delete_stage(&input.daemon_arn) {
             return Err(UpdateDaemonErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(crate::state::daemon_deletion_in_progress_message(
-                        &input.daemon_arn,
-                    )),
+                    message: Some(stage.refusal_message(&input.daemon_arn)),
                 },
             )
             .into());
