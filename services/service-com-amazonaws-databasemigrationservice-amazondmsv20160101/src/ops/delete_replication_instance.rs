@@ -194,13 +194,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         instance.status = crate::state::INSTANCE_DELETING.to_string();
-        // `deleting` is not terminal: the instance is owed removal, which is also what
-        // frees the `ReplicationInstanceIdentifier` it holds, so a caller that reads
-        // straight after the delete still sees the instance leaving.
-        instance.pending = Some(crate::state::Pending::after(
-            now,
-            crate::state::Owed::Removal,
-        ));
+        // The removal is owed at this call — and it is what frees the
+        // `ReplicationInstanceIdentifier` the instance holds — so `deleting` is the last
+        // reading of the instance: the account does not hold it once this answer is served.
+        instance.pending = Some(crate::state::Pending::removal(now));
 
         // "The replication instance that was deleted", through the one projection every
         // operation that answers with an instance goes through: the record is read back

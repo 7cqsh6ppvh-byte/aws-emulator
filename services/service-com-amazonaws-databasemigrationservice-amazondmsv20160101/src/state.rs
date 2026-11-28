@@ -57,11 +57,10 @@ use crate::ops::types::{
 pub const INSTANCE_CREATING: &str = "creating";
 /// A replication instance that finished provisioning.
 pub const INSTANCE_AVAILABLE: &str = "available";
-/// The status a replication instance `DeleteReplicationInstance` has accepted carries
-/// while it is on its way out of the account: the record is owed removal
-/// ([`Owed::Removal`]), so a caller that reads straight after the delete still sees the
-/// instance leaving. One of the values the `ReplicationInstance$ReplicationInstanceStatus`
-/// doc publishes.
+/// The status a replication instance `DeleteReplicationInstance` has accepted carries: the
+/// instance is on its way out of the account, which is the last reading of it the delete
+/// answers with ([`Pending::removal`]). One of the values the
+/// `ReplicationInstance$ReplicationInstanceStatus` doc publishes.
 pub const INSTANCE_DELETING: &str = "deleting";
 
 /// The status a replication instance carries while a setting whose change needs an
@@ -76,9 +75,9 @@ pub const INSTANCE_MODIFYING: &str = "modifying";
 /// it provisions nothing — so this is the status every create reports.
 pub const ENDPOINT_ACTIVE: &str = "active";
 
-/// The status an endpoint `DeleteEndpoint` has accepted carries while it is on its way
-/// out of the account: the record is owed removal ([`Owed::Removal`]), so a caller that
-/// reads straight after the delete still sees the endpoint leaving.
+/// The status an endpoint `DeleteEndpoint` has accepted carries: the endpoint is on its way
+/// out of the account, which is the last reading of it the delete answers with
+/// ([`Pending::removal`]).
 pub const ENDPOINT_DELETING: &str = "deleting";
 
 /// A task `CreateReplicationTask` has accepted but not finished creating: "the task
@@ -100,15 +99,20 @@ pub const TASK_STOPPING: &str = "stopping";
 pub const TASK_STOPPED: &str = "stopped";
 /// A task `DeleteReplicationTask` has accepted: "the task is being deleted in
 /// response to running the DeleteReplicationTask operation" (`ReplicationTask$Status`
-/// doc).
+/// doc), which is the last reading of it the delete answers with ([`Pending::removal`]).
 pub const TASK_DELETING: &str = "deleting";
 
-/// How long after the call that starts it a status transition this emulator owes
+/// How long after the call that starts it a STATUS transition this emulator owes
 /// becomes due (`creating` -> `available` for an instance, `creating` -> `ready` and
-/// `starting` -> `running` for a task, `deleting` -> gone). A chosen span, not an
+/// `starting` -> `running` for a task, `modifying` -> `available`). A chosen span, not an
 /// AWS-documented duration: it only has to be non-zero, so a caller that acts
-/// straight after a create, start or delete still observes the transient status and
+/// straight after a create, start or modify still observes the transient status and
 /// the state errors that go with it.
+///
+/// The REMOVAL a delete owes carries no span of its own ([`Pending::removal`]): there is no
+/// further reading of a resource the account has given up, so a span there would only hold
+/// that resource — and everything whose own delete waits on it — past the call that gave it
+/// up.
 pub const TRANSITION_DELAY: Duration = Duration::from_millis(400);
 
 /// The region used to build ARNs and name Availability Zones when a request carries
@@ -428,6 +432,22 @@ impl Pending {
         Self {
             due: now + TRANSITION_DELAY,
             owed,
+        }
+    }
+
+    /// The removal a delete owes, due at the delete itself.
+    ///
+    /// A delete is the resource's last appearance: the operation answers with the resource
+    /// in its `deleting` status, and from that call on the account does not hold it. A
+    /// status transition is given a span because a caller can still act on the resource
+    /// while it carries the transient status, and each one has its own state errors;
+    /// a resource the account has given up takes no further call, so a span there would only
+    /// make a client that deletes a resource and then reads it back — or deletes a resource
+    /// that referenced it — wait out a window in which nothing can happen.
+    pub fn removal(now: SystemTime) -> Self {
+        Self {
+            due: now,
+            owed: Owed::Removal,
         }
     }
 }
@@ -1101,7 +1121,7 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     /// was owed at `now` whether or not anybody called, so applying it here is what
     /// makes a read and a later read agree.
     pub fn settle(&mut self, now: SystemTime) {
-        // A replication instance whose `deleting` span has elapsed leaves the store, and
+        // A replication instance whose removal has fallen due leaves the store, and
         // the `ReplicationInstanceIdentifier` it held becomes free for a new instance: an
         // identifier is unique only among the instances the account HOLDS.
         let removed: Vec<(String, String)> = self
@@ -1138,7 +1158,7 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
             }
         }
 
-        // An endpoint whose `deleting` span has elapsed leaves the store, and the
+        // An endpoint whose removal has fallen due leaves the store, and the
         // `EndpointIdentifier` it held becomes free for a new endpoint: an identifier is
         // unique only among the endpoints the account HOLDS.
         let removed: Vec<(String, String)> = self
@@ -1175,7 +1195,7 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
             }
         }
 
-        // A task whose `deleting` span has elapsed leaves the store, and its
+        // A task whose removal has fallen due leaves the store, and its
         // identifier becomes free again.
         let removed: Vec<(String, String)> = self
             .replication_tasks

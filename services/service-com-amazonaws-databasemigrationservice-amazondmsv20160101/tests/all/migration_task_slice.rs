@@ -4104,6 +4104,20 @@ async fn polled_instance(emulator: &Emulator, case: &str, identifier: &str) -> S
     arn
 }
 
+/// The `CreateReplicationTask` body for a task of `migration_type` between the case's
+/// endpoints — the one place a case's create body is written, so a case that mints the same
+/// task twice sends the same request both times.
+fn task_create_body(identifier: &str, migration_type: &str, endpoints: &TaskEndpoints) -> Value {
+    json!({
+        "ReplicationTaskIdentifier": identifier,
+        "SourceEndpointArn": endpoints.source,
+        "TargetEndpointArn": endpoints.target,
+        "ReplicationInstanceArn": endpoints.instance,
+        "MigrationType": migration_type,
+        "TableMappings": table_mappings(),
+    })
+}
+
 /// Create a replication task of `migration_type` between the case's endpoints, and answer
 /// its ARN.
 async fn task_of(
@@ -4117,14 +4131,7 @@ async fn task_of(
         .ok(
             case,
             "CreateReplicationTask",
-            &json!({
-                "ReplicationTaskIdentifier": identifier,
-                "SourceEndpointArn": endpoints.source,
-                "TargetEndpointArn": endpoints.target,
-                "ReplicationInstanceArn": endpoints.instance,
-                "MigrationType": migration_type,
-                "TableMappings": table_mappings(),
-            }),
+            &task_create_body(identifier, migration_type, endpoints),
         )
         .await;
     text(&created, "/ReplicationTask/ReplicationTaskArn")
@@ -4464,6 +4471,271 @@ async fn a_task_on_no_run_is_refused_as_not_running() {
             text(&after, "/ReplicationTasks/0/Status"),
             *expected_status,
             "case {row:?}: a refused stop must leave the task where it was, got {after}"
+        );
+    }
+}
+
+// ---- what a delete leaves behind ---------------------------------------------------
+//
+// RULE: a delete DMS accepts is the resource's LAST appearance. The call answers with the
+// resource carrying the `deleting` status its own status member publishes, and from that
+// call on the account does not hold it: the next read of it reports it absent, a second
+// delete of the same ARN finds nothing, the identifier it held is free again, and anything
+// whose own delete was waiting on it goes through on the call that follows. A status a
+// caller can still act on is what this emulator gives a span — each one has its own state
+// errors — while a resource the account has given up takes no further call, so nothing
+// about it is owed to the clock.
+//
+// The rows span what the rule generalises over: which resource kind the delete names
+// (replication instance, endpoint, replication task), which endpoint type and engine an
+// endpoint is, and which of the states a kind's delete accepts the resource is in (an
+// instance that finished provisioning, a task that has never run, a task that ran its full
+// load and stopped).
+
+/// One row of the removal table: a resource of one kind, in a state its own delete accepts,
+/// with the requests that delete it, report it and mint it again under the identifier it
+/// held.
+struct Removal {
+    /// What this row is about.
+    case: &'static str,
+    /// The delete, as `(operation, request)`.
+    delete: (&'static str, Value),
+    /// Where the status of the resource the delete answers with sits in that answer.
+    deleted_status: &'static str,
+    /// The status that answer carries, as this kind's own status member publishes it.
+    deleting: &'static str,
+    /// The report that answers for this resource, narrowed to it, as `(operation, request)`.
+    describe: (&'static str, Value),
+    /// The create that mints the resource again under the identifier it held, as
+    /// `(operation, request)`.
+    recreate: (&'static str, Value),
+}
+
+#[tokio::test]
+async fn a_delete_is_the_resources_last_appearance() {
+    let case = "what a delete leaves behind";
+    let emulator = Emulator::new();
+
+    // A replication instance and two endpoints no task names, so each one's own delete is
+    // the only thing in its way.
+    let instance_arn = polled_instance(&emulator, case, "gone-instance").await;
+    let source_arn = emulator.endpoint("gone-src", "source", "s3").await;
+    let target_arn = emulator.endpoint("gone-tgt", "target", "postgres").await;
+
+    // Two tasks on resources of their own: one that has never run, and one that ran its full
+    // load and stopped when that load finished.
+    let endpoints = TaskEndpoints::new(&emulator, case, "gone-task").await;
+    let ready_arn = task_of(&emulator, case, "gone-ready", "cdc", &endpoints).await;
+    poll_until_task_status(&emulator, case, &ready_arn, TASK_READY).await;
+    let stopped_arn = task_of(
+        &emulator,
+        case,
+        "gone-stopped",
+        FULL_LOAD_ONLY,
+        &endpoints,
+    )
+    .await;
+    poll_until_task_status(&emulator, case, &stopped_arn, TASK_READY).await;
+    emulator
+        .ok(
+            case,
+            "StartReplicationTask",
+            &json!({
+                "ReplicationTaskArn": stopped_arn,
+                "StartReplicationTaskType": "start-replication",
+            }),
+        )
+        .await;
+    poll_until_task_status(&emulator, case, &stopped_arn, TASK_STOPPED).await;
+
+    let rows = vec![
+        Removal {
+            case: "a replication instance that finished provisioning",
+            delete: (
+                "DeleteReplicationInstance",
+                json!({ "ReplicationInstanceArn": instance_arn }),
+            ),
+            deleted_status: "/ReplicationInstance/ReplicationInstanceStatus",
+            deleting: INSTANCE_DELETING,
+            describe: (
+                "DescribeReplicationInstances",
+                by_instance_arn(&instance_arn),
+            ),
+            recreate: (
+                "CreateReplicationInstance",
+                json!({
+                    "ReplicationInstanceIdentifier": "gone-instance",
+                    "ReplicationInstanceClass": "dms.t3.medium",
+                }),
+            ),
+        },
+        Removal {
+            case: "a source endpoint of the s3 engine",
+            delete: ("DeleteEndpoint", json!({ "EndpointArn": source_arn })),
+            deleted_status: "/Endpoint/Status",
+            deleting: ENDPOINT_DELETING,
+            describe: ("DescribeEndpoints", by_endpoint_arn(&source_arn)),
+            recreate: (
+                "CreateEndpoint",
+                json!({
+                    "EndpointIdentifier": "gone-src",
+                    "EndpointType": "source",
+                    "EngineName": "s3",
+                }),
+            ),
+        },
+        Removal {
+            case: "a target endpoint of the postgres engine",
+            delete: ("DeleteEndpoint", json!({ "EndpointArn": target_arn })),
+            deleted_status: "/Endpoint/Status",
+            deleting: ENDPOINT_DELETING,
+            describe: ("DescribeEndpoints", by_endpoint_arn(&target_arn)),
+            recreate: (
+                "CreateEndpoint",
+                json!({
+                    "EndpointIdentifier": "gone-tgt",
+                    "EndpointType": "target",
+                    "EngineName": "postgres",
+                }),
+            ),
+        },
+        Removal {
+            case: "a replication task that has never run",
+            delete: (
+                "DeleteReplicationTask",
+                json!({ "ReplicationTaskArn": ready_arn }),
+            ),
+            deleted_status: "/ReplicationTask/Status",
+            deleting: TASK_DELETING,
+            describe: ("DescribeReplicationTasks", by_task_arn(&ready_arn)),
+            recreate: (
+                "CreateReplicationTask",
+                task_create_body("gone-ready", "cdc", &endpoints),
+            ),
+        },
+        Removal {
+            case: "a replication task that ran its full load and stopped",
+            delete: (
+                "DeleteReplicationTask",
+                json!({ "ReplicationTaskArn": stopped_arn }),
+            ),
+            deleted_status: "/ReplicationTask/Status",
+            deleting: TASK_DELETING,
+            describe: ("DescribeReplicationTasks", by_task_arn(&stopped_arn)),
+            recreate: (
+                "CreateReplicationTask",
+                task_create_body("gone-stopped", FULL_LOAD_ONLY, &endpoints),
+            ),
+        },
+    ];
+
+    for row in &rows {
+        let (delete_operation, delete_request) = &row.delete;
+        let deleted = emulator.ok(row.case, delete_operation, delete_request).await;
+        assert_eq!(
+            text(&deleted, row.deleted_status),
+            row.deleting,
+            "case {:?}: expected {delete_operation} to answer with the resource on its way \
+             out of the account, got {deleted}",
+            row.case
+        );
+
+        // The NEXT call, with nothing waited out in between: the account does not hold it.
+        let (describe_operation, describe_request) = &row.describe;
+        let (status, reported) = emulator.call(describe_operation, describe_request).await;
+        assert_eq!(
+            (status, error_code(&reported).contains("ResourceNotFoundFault")),
+            (400, true),
+            "case {:?}: expected the read after the delete to find the resource gone, got \
+             {status} {reported}",
+            row.case
+        );
+
+        // And so a second delete of the same ARN finds nothing to delete, rather than a
+        // resource still on its way out.
+        let (status, refused) = emulator.call(delete_operation, delete_request).await;
+        assert_eq!(
+            (status, error_code(&refused).contains("ResourceNotFoundFault")),
+            (400, true),
+            "case {:?}: expected the second {delete_operation} to find nothing, got {status} \
+             {refused}",
+            row.case
+        );
+
+        // The identifier the resource held is free on that same next call.
+        let (create_operation, create_request) = &row.recreate;
+        emulator
+            .ok(row.case, create_operation, create_request)
+            .await;
+    }
+}
+
+/// Nothing is held back by a resource whose delete has been accepted: the endpoints and the
+/// replication instance a task named — each refused while the task was held — are deleted on
+/// the calls that FOLLOW the task's delete, with nothing waited out in between.
+#[tokio::test]
+async fn a_deleted_task_frees_what_it_named_on_the_next_call() {
+    let case = "the resources a deleted task named";
+    let emulator = Emulator::new();
+    let endpoints = TaskEndpoints::new(&emulator, case, "freed").await;
+    let task_arn = task_of(&emulator, case, "freed-task", FULL_LOAD_ONLY, &endpoints).await;
+    poll_until_task_status(&emulator, case, &task_arn, TASK_READY).await;
+
+    // Each resource the task names, the delete that names it, and where the status of the
+    // resource that delete answers with sits.
+    let named: [(&str, &str, Value, &str, &str); 3] = [
+        (
+            "the source endpoint",
+            "DeleteEndpoint",
+            json!({ "EndpointArn": endpoints.source }),
+            "/Endpoint/Status",
+            ENDPOINT_DELETING,
+        ),
+        (
+            "the target endpoint",
+            "DeleteEndpoint",
+            json!({ "EndpointArn": endpoints.target }),
+            "/Endpoint/Status",
+            ENDPOINT_DELETING,
+        ),
+        (
+            "the replication instance",
+            "DeleteReplicationInstance",
+            json!({ "ReplicationInstanceArn": endpoints.instance }),
+            "/ReplicationInstance/ReplicationInstanceStatus",
+            INSTANCE_DELETING,
+        ),
+    ];
+
+    // While the account still holds the task, every one of them is refused.
+    for (held, operation, request, _, _) in &named {
+        let (status, refused) = emulator.call(operation, request).await;
+        assert_eq!(
+            (
+                status,
+                error_code(&refused).contains("InvalidResourceStateFault")
+            ),
+            (400, true),
+            "case {case:?}: expected {held} of a task the account still holds to be refused, \
+             got {status} {refused}"
+        );
+    }
+
+    emulator
+        .ok(
+            case,
+            "DeleteReplicationTask",
+            &json!({ "ReplicationTaskArn": task_arn }),
+        )
+        .await;
+
+    for (freed, operation, request, pointer, deleting) in &named {
+        let deleted = emulator.ok(case, operation, request).await;
+        assert_eq!(
+            text(&deleted, pointer),
+            *deleting,
+            "case {case:?}: expected {freed} to be deletable on the call after the task's \
+             delete, got {deleted}"
         );
     }
 }

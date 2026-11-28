@@ -191,13 +191,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         endpoint.status = crate::state::ENDPOINT_DELETING.to_string();
-        // `deleting` is not terminal: the endpoint is owed removal, which is also what
-        // frees the `EndpointIdentifier` it holds, so a caller that reads straight after
-        // the delete still sees the endpoint leaving.
-        endpoint.pending = Some(crate::state::Pending::after(
-            now,
-            crate::state::Owed::Removal,
-        ));
+        // The removal is owed at this call — and it is what frees the `EndpointIdentifier`
+        // the endpoint holds — so `deleting` is the last reading of the endpoint: the account
+        // does not hold it once this answer is served.
+        endpoint.pending = Some(crate::state::Pending::removal(now));
 
         // "The endpoint that was deleted", through the one projection every operation
         // that answers with an endpoint goes through.

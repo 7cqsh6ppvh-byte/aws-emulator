@@ -169,12 +169,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         task.status = crate::state::TASK_DELETING.to_string();
-        // `deleting` is not terminal: the task is owed removal, so a caller that reads
-        // straight after the delete still sees it leaving.
-        task.pending = Some(crate::state::Pending::after(
-            now,
-            crate::state::Owed::Removal,
-        ));
+        // The removal is owed at this call, so `deleting` is the last reading of the task:
+        // the account does not hold it once this answer is served, and whatever named it can
+        // be deleted straight away.
+        task.pending = Some(crate::state::Pending::removal(now));
 
         Ok(DeleteReplicationTaskOutput {
             replication_task: Some(task.to_shape(false)),
