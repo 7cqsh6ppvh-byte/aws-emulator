@@ -490,16 +490,21 @@ async fn deleting_the_stack_deletes_the_table_from_dynamodb() {
 /// shallow success the provisioner refuses to report.
 #[tokio::test]
 async fn a_property_the_provisioner_does_not_apply_fails_the_resource() {
-    // The property left is an IMPORT rather than a create: an `AWS::DynamoDB::Table`
-    // carrying it asks for a table built from data in Amazon S3 (`ImportTable`), which
-    // nothing here makes. The properties that ARE calls of their own on a created table are
-    // applied (`dynamodb_table_settings.rs`), so none of them is here.
+    // What is left is a MEMBER of a property the provisioner translates: the type's own
+    // `StreamSpecification` also carries a resource policy over the STREAM, which is a
+    // sub-resource of the stream rather than a member of either table call, so nothing here
+    // puts one. (The properties that ARE calls of their own on a created table are applied —
+    // `dynamodb_table_settings.rs` — and the import that fills a table from Amazon S3 is a
+    // create of its own — `dynamodb_table_import_source.rs` — so neither is here.)
     let cases: &[(&str, &str, Value)] = &[(
-        "an import source",
-        "ddb-unapplied-import",
-        json!({"S3BucketSource": {"S3Bucket": "exports"}, "InputFormat": "DYNAMODB_JSON"}),
+        "a resource policy over the stream",
+        "ddb-unapplied-stream-policy",
+        json!({
+            "StreamViewType": "KEYS_ONLY",
+            "ResourcePolicy": {"PolicyDocument": {"Version": "2012-10-17"}},
+        }),
     )];
-    let unapplied = ["ImportSourceSpecification"];
+    let unapplied = ["StreamSpecification"];
     for ((case, stack, value), property) in cases.iter().zip(unapplied) {
         let router = router();
         let mut declared = properties(Some("unapplied-table"), false, true, Some("KEYS_ONLY"));

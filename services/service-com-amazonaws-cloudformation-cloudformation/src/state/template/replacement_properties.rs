@@ -1071,6 +1071,18 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             "OutpostArn",
             "SnapshotId",
         ],
+        // An Amazon DynamoDB TABLE whose declaration seeds it from Amazon S3 keeps the source
+        // it was filled from: `ImportSourceSpecification` declares an IMPORT, which is the
+        // create that fills the table ([`crate::state::provisioning::dynamodb_table`] makes
+        // that call), and DynamoDB publishes no call that imports into a table that already
+        // exists — so a declaration naming another bucket, prefix, format or compression asks
+        // for a DIFFERENT table, which CloudFormation replaces. (The table's NAME is in that
+        // position through [`name_is_create_only`], which is what makes such a replacement one
+        // CloudFormation refuses for a custom-named table —
+        // [`crate::state::custom_named_replacement`].)
+        crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE => {
+            &[crate::state::provisioning::dynamodb_table::import_source::IMPORT_SOURCE_PROPERTY]
+        }
         // An AWS Batch JOB QUEUE keeps the KIND of queue it is: `jobQueueType` is a member of
         // `CreateJobQueue` and of no part of `UpdateJobQueue` — which takes a queue's
         // priority, state, scheduling policy and ordered lists and nothing else — so a

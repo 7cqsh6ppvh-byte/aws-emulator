@@ -56,8 +56,9 @@
 //! than its declaration asked for is the shallow success this arm exists to avoid, and a
 //! declaration of one of them that this service refuses fails the resource rather than
 //! leaving the property dropped. `ImportSourceSpecification` is not a property applied to a
-//! created table at all but a different create, so a declaration carrying THAT is still
-//! refused ([`refuse_unapplied_properties`]).
+//! created table at all but a different CREATE — `ImportTable` rather than `CreateTable` — so
+//! a declaration carrying it is created by that call instead ([`import_source`]), and the
+//! table a client then reads holds the items the declared source carried.
 //!
 //! `CreateTable` answers a table whose `TableStatus` is `CREATING` — "You can perform read
 //! and write operations only on an ACTIVE table" — so the resource's creation IS held open on
@@ -90,6 +91,10 @@ use crate::state::StoredResource;
 /// The properties DynamoDB applies through a call of its own on the table that already
 /// exists, and reports through a read of its own.
 mod settings;
+
+/// The one property that is a DIFFERENT CREATE of that service rather than a member of this
+/// one: the import that fills the table from Amazon S3.
+pub(crate) mod import_source;
 
 /// `AWS::DynamoDB::GlobalTable`: the same table, declared for a GROUP of Regions. Its arm
 /// lives beside this one because it makes the same calls of the same service, through the
@@ -299,6 +304,19 @@ pub(super) async fn create(
     // ...and the one rule the handler holds the declaration's own two key properties to,
     // before the owning service is called at all ([`refuse_undefined_key_attributes`]).
     refuse_undefined_key_attributes(&resource.properties)?;
+    // A declaration that states where the table's DATA comes from asks for the create that
+    // fills it from there, which is a different call of this service ([`import_source`]): the
+    // table a client reads back holds the items of that source, and the declaration's other
+    // properties are put into force on the table that create made.
+    //
+    // BOXED, for the reason every arm of this provisioning chain that calls another one is
+    // ([`super::owner::Owner::create`]): the import's own path awaits a chain of calls of its
+    // own, and a future nested inline here would make the state machine of EVERY create of
+    // this type as large as that whole chain — which is stack this deeply nested call path
+    // spends whether the declaration carries a source or not.
+    if import_source::declared(&resource.properties).is_some() {
+        return Box::pin(import_source::create(ctx, region, resource, propagated)).await;
+    }
     let mut request = Map::new();
     // The table is created under the identifier CloudFormation decided for the resource,
     // which is what `Ref` resolves to and what a client calls DynamoDB with.
@@ -851,12 +869,15 @@ fn holds_no_table(refusal: &Refusal) -> bool {
 /// the type publishes. A description member whose value the type spells differently is
 /// translated instead ([`SUMMARISED_PROPERTIES`], [`actual_configuration`]).
 ///
-/// `AttributeDefinitions` is deliberately NOT among them: DynamoDB reports the definitions in
-/// an order of its own rather than the declared one, and the comparison walks a list element
-/// by element, so comparing the two would read that order as a changed configuration. Nor is
-/// `TableName`: it is the resource's own IDENTITY, which the read this answer comes from was
-/// ADDRESSED by, and the comparison leaves that property out for exactly that reason
-/// ([`super::super::drift`]).
+/// `AttributeDefinitions` and the tag set are reported through [`aligned_entries`] rather than
+/// as that service answers them, because each is a SET keyed by one member while the
+/// comparison walks a list element by element.
+///
+/// `TableName` IS among them: it is a property that service's own read answers for, and what a
+/// drift record reports is the configuration the resource HAS, so the table's own name is part
+/// of it. Reporting it decides nothing about the COMPARISON — the resource's identity is the
+/// one property a drift check establishes nothing about, which it leaves out on its own
+/// ([`super::super::drift`]) because the read that answered was ADDRESSED by that identity.
 const REPORTED_MEMBERS: &[&str] = &[
     "DeletionProtectionEnabled",
     "GlobalSecondaryIndexes",
@@ -864,6 +885,7 @@ const REPORTED_MEMBERS: &[&str] = &[
     "LocalSecondaryIndexes",
     "OnDemandThroughput",
     "ProvisionedThroughput",
+    TABLE_NAME_PROPERTY,
     "WarmThroughput",
 ];
 
@@ -889,16 +911,16 @@ const SUMMARISED_PROPERTIES: &[(&str, &[&str])] = &[
 /// properties of `AWS::DynamoDB::Table` that service answers for, each under the name the
 /// TYPE declares it as. A table that service no longer holds was deleted (`None`).
 ///
-/// Two reads stand behind it, which is how the type's properties are configured in the first
-/// place ([`create`]): `DescribeTable` for the table itself, and the read that owns each
-/// SETTING the declaration carries ([`settings::reported_configuration`]) — a property no
-/// member of `DescribeTable` carries is one no `DescribeTable` answer can report.
+/// Three reads stand behind it, which is how the type's properties are configured in the first
+/// place ([`create`]): `DescribeTable` for the table itself, `ListTagsOfResource` for its tag
+/// set — which no member of the description carries — and the read that owns each SETTING the
+/// declaration carries ([`settings::reported_configuration`]).
 ///
-/// A property neither read reports is left out rather than guessed at: the comparison takes
+/// A property no read reports is left out rather than guessed at: the comparison takes
 /// an absent property as no evidence about the resource, which is what a service reporting
 /// the configuration it models rather than every property a template may declare means. Left
-/// out for that reason are the table's tag set and its resource-based policy, neither of
-/// which `DescribeTable` carries, and `SSESpecification`, which the description spells under
+/// out for that reason are the table's resource-based policy, which no read here reports, and
+/// `SSESpecification`, which the description spells under
 /// other member names (`SSEDescription`) and whose key it names by the ARN that service
 /// resolved, where a declaration may state an alias or a key id.
 ///
@@ -929,6 +951,32 @@ pub(super) async fn actual_configuration(
             reported.insert((*property).to_string(), value.clone());
         }
     }
+    // The attributes the table has types for, aligned to the order the declaration lists them
+    // in ([`aligned_entries`]): the list is a set rather than a sequence, so the order that
+    // service answers in says nothing about the resource.
+    if let Some(definitions) = declared_in(&description, ATTRIBUTE_DEFINITIONS_PROPERTY) {
+        reported.insert(
+            ATTRIBUTE_DEFINITIONS_PROPERTY.to_string(),
+            aligned_entries(
+                declared_in(&resource.properties, ATTRIBUTE_DEFINITIONS_PROPERTY),
+                definitions,
+                ATTRIBUTE_NAME_MEMBER,
+            ),
+        );
+    }
+    // The table's TAG SET, which this service reports through a read of its own rather than as
+    // a member of the description ([`held_tags`], the same read a deployment's tag
+    // reconciliation is carried out against), for the keys the declaration states
+    // ([`tags_in_force`]).
+    if let Some(arn) = declared_in(&description, TABLE_ARN_MEMBER).and_then(Value::as_str) {
+        reported.insert(
+            TAGS_PROPERTY.to_string(),
+            tags_in_force(
+                declared_in(&resource.properties, TAGS_PROPERTY),
+                &held_tags(ctx, region, arn).await?,
+            ),
+        );
+    }
     // "The current DynamoDB Streams configuration for the table", which the read reports only
     // for a table whose stream is ON: a table it reports none for has no stream, which the
     // API's own specification spells as the flag turned off — the same form a declaration
@@ -954,6 +1002,77 @@ pub(super) async fn actual_configuration(
     };
     reported.extend(settings);
     Ok(Some(Value::Object(reported)))
+}
+
+/// The table's tag set as a drift check reports it: the pairs that service HOLDS for the keys
+/// the declaration states, in the declared order.
+///
+/// A key the declaration does not state is left out, because CloudFormation gives a resource
+/// tags of its own beside the declared ones — the stack-level `Tags` it propagates
+/// ([`tags_of`]) — and "only resource properties explicitly defined in the stack template are
+/// checked for drift", so reporting those would read CloudFormation's own propagation as a
+/// changed resource. A declared key the table no longer carries IS left out of the answer, which
+/// is the comparison reporting the tag the resource has lost; a declared key whose value that
+/// service reports differently is reported with the value it reports.
+///
+/// A declaration that states no tag set at all has nothing for the comparison to be about, so
+/// the whole set that service holds is reported: what the table carries is still what the read
+/// answered.
+fn tags_in_force(declared: Option<&Value>, held: &[(String, String)]) -> Value {
+    let Some(Value::Array(declared)) = declared else {
+        return tag_list(held);
+    };
+    let mut in_force: Vec<(String, String)> = Vec::new();
+    for key in declared.iter().filter_map(|tag| {
+        tag.get(TAG_KEY_MEMBER)
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    }) {
+        if let Some(pair) = held.iter().find(|(held_key, _)| *held_key == key) {
+            in_force.push(pair.clone());
+        }
+    }
+    tag_list(&in_force)
+}
+
+/// One list-valued property as the drift comparison reports it: the entries the owning
+/// service answered, in the order the DECLARATION lists them where both name the same entries.
+///
+/// Read for `AttributeDefinitions`, which is a SET rather than a sequence — "an array of
+/// attributes that describe the key schema for the table", one entry per attribute, which that
+/// service reports ordered by name whatever order the create submitted them in — while the
+/// comparison walks a list element by element ([`super::super::drift`]): an answer left in the
+/// service's own order would read a declaration listing the same attributes in another order as
+/// a changed configuration.
+///
+/// Aligning decides nothing else: an entry the declaration names that the answer does not
+/// carry, and one whose other members differ, are still reported, and an entry the answer
+/// carries beside the declared ones follows them, so nothing that service reported is dropped.
+fn aligned_entries(declared: Option<&Value>, reported: &Value, key_member: &str) -> Value {
+    let (Some(Value::Array(declared)), Value::Array(reported)) = (declared, reported) else {
+        return reported.clone();
+    };
+    let key_of = |entry: &Value| {
+        entry
+            .get(key_member)
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    };
+    let mut aligned: Vec<Value> = Vec::new();
+    for key in declared.iter().filter_map(&key_of) {
+        if let Some(entry) = reported
+            .iter()
+            .find(|entry| key_of(entry).as_deref() == Some(key.as_str()))
+        {
+            aligned.push(entry.clone());
+        }
+    }
+    for entry in reported {
+        if !aligned.contains(entry) {
+            aligned.push(entry.clone());
+        }
+    }
+    Value::Array(aligned)
 }
 
 /// One value inside a description, at the path of member names `path` names, or `None` where
@@ -1317,16 +1436,15 @@ fn changed_outside_update_members(in_force: &Value, declared: &Value) -> bool {
 /// was: refusing is what keeps a table from being reported created with less than its
 /// declaration asked for.
 ///
-/// What is left is `ImportSourceSpecification`: it is not a property applied to a table this
-/// arm created but a different create — `ImportTable` rather than `CreateTable` — so a
-/// declaration carrying it asks for a table nothing here makes, filed as its own gap rather
-/// than dropped from a create that answered success. Every other property of the type is
-/// either a member of the create or a call of this service's own on the table that exists,
-/// which [`settings`] makes.
+/// Every property of the type is either a member of the create, a member of the IMPORT that
+/// creates a table from a source ([`import_source`]), or a call of this service's own on the
+/// table that exists, which [`settings`] makes — so what this refuses is a property outside all
+/// three, which a create that answered success would have dropped.
 ///
 /// A property this arm TRANSLATES is checked member by member for the same reason: the
-/// translation carries the members it names ([`STREAM_SPECIFICATION_MEMBERS`]), so one it does
-/// not name would be dropped from a create that answered success.
+/// translation carries the members it names ([`STREAM_SPECIFICATION_MEMBERS`],
+/// [`import_source::refuse_unapplied_members`]), so one it does not name would be dropped from
+/// a create that answered success.
 fn refuse_unapplied_properties(properties: &Value, resource_type: &str) -> Result<(), Refusal> {
     let Value::Object(members) = properties else {
         return Ok(());
@@ -1353,7 +1471,9 @@ fn refuse_unapplied_properties(properties: &Value, resource_type: &str) -> Resul
             }
         }
     }
-    Ok(())
+    // And the import's own specification, member by member, together with the properties no
+    // call of this service can put into force on a table an import created.
+    import_source::refuse_unapplied_members(properties, resource_type)
 }
 
 /// The refusal itself, worded over the declared property it names.
@@ -1438,6 +1558,9 @@ fn applies(name: &str) -> bool {
             RESOURCE_POLICY_PROPERTY,
             SSE_SPECIFICATION_PROPERTY,
             STREAM_SPECIFICATION_PROPERTY,
+            // The source a declaration fills the table from, which is a create of this
+            // service's own ([`import_source`]).
+            import_source::IMPORT_SOURCE_PROPERTY,
         ]
         .contains(&name)
 }
@@ -1543,9 +1666,10 @@ mod tests {
     /// it does apply is admitted.
     #[test]
     fn an_unapplied_property_is_refused() {
-        // An import is not a property applied to a table this arm created but a different
-        // create, so a declaration carrying it is refused.
-        let refused: &[&str] = &["ImportSourceSpecification"];
+        // A property of the type that is no member of either create and no call of this
+        // service's own on the table is refused, and so is a member of one of the structures
+        // this arm translates that the translation does not carry.
+        let refused: &[&str] = &["SomethingThisTypeDoesNotPublish"];
         for property in refused {
             let mut properties = Map::new();
             properties.insert(
@@ -1574,6 +1698,9 @@ mod tests {
             "ContributorInsightsSpecification": { "Enabled": true },
             "KinesisStreamSpecification": {
                 "StreamArn": "arn:aws:kinesis:us-east-1:000000000000:stream/changes" },
+            "ImportSourceSpecification": {
+                "S3BucketSource": { "S3Bucket": "exports", "S3KeyPrefix": "items/" },
+                "InputFormat": "DYNAMODB_JSON" },
             "Tags": [{ "Key": "Tier", "Value": "gold" }],
         }));
         let answer = refuse_unapplied_properties(&applied.properties, &applied.resource_type);
@@ -1582,6 +1709,131 @@ mod tests {
             "case {:?}: expected every applied property to be admitted, got {answer:?}",
             "a fully declared table"
         );
+    }
+
+    /// The entries of a list-valued property a drift check reports are the ones that service
+    /// answered, in the order the declaration lists them.
+    ///
+    /// The rows span what the rule generalises over: an answer in that service's own order
+    /// against a declaration in another, a declaration that names an entry the answer does not
+    /// carry, an answer carrying one the declaration does not name, and a resource whose
+    /// declaration states no such list at all.
+    #[test]
+    fn the_reported_entries_follow_the_declared_order() {
+        let cases: &[(&str, &str, Option<Value>, Value, Value)] = &[
+            (
+                "the declaration's own order, against the answer's",
+                ATTRIBUTE_NAME_MEMBER,
+                Some(serde_json::json!([
+                    { "AttributeName": "sk", "AttributeType": "N" },
+                    { "AttributeName": "pk", "AttributeType": "S" },
+                ])),
+                serde_json::json!([
+                    { "AttributeName": "pk", "AttributeType": "S" },
+                    { "AttributeName": "sk", "AttributeType": "N" },
+                ]),
+                serde_json::json!([
+                    { "AttributeName": "sk", "AttributeType": "N" },
+                    { "AttributeName": "pk", "AttributeType": "S" },
+                ]),
+            ),
+            (
+                "an attribute the answer no longer carries",
+                ATTRIBUTE_NAME_MEMBER,
+                Some(serde_json::json!([
+                    { "AttributeName": "pk", "AttributeType": "S" },
+                    { "AttributeName": "gone", "AttributeType": "S" },
+                ])),
+                serde_json::json!([{ "AttributeName": "pk", "AttributeType": "S" }]),
+                serde_json::json!([{ "AttributeName": "pk", "AttributeType": "S" }]),
+            ),
+            (
+                "an entry the declaration does not name follows the declared ones",
+                ATTRIBUTE_NAME_MEMBER,
+                Some(serde_json::json!([
+                    { "AttributeName": "pk", "AttributeType": "S" },
+                ])),
+                serde_json::json!([
+                    { "AttributeName": "extra", "AttributeType": "B" },
+                    { "AttributeName": "pk", "AttributeType": "S" },
+                ]),
+                serde_json::json!([
+                    { "AttributeName": "pk", "AttributeType": "S" },
+                    { "AttributeName": "extra", "AttributeType": "B" },
+                ]),
+            ),
+            (
+                "a declaration that states none: the answer as it stands",
+                ATTRIBUTE_NAME_MEMBER,
+                None,
+                serde_json::json!([{ "AttributeName": "pk", "AttributeType": "S" }]),
+                serde_json::json!([{ "AttributeName": "pk", "AttributeType": "S" }]),
+            ),
+        ];
+        for (case, key_member, declared, reported, expected) in cases {
+            let aligned = aligned_entries(declared.as_ref(), reported, key_member);
+            assert_eq!(
+                &aligned, expected,
+                "case {case:?}: expected the entries {expected}, got {aligned}"
+            );
+        }
+    }
+
+    /// The tag set a drift check reports is what that service HOLDS for the keys the
+    /// declaration states.
+    ///
+    /// The rows span what the rule generalises over: the declared keys in the declared order
+    /// against a set the service reports in another, a key CloudFormation propagated that the
+    /// declaration does not state, a declared key whose value differs, a declared key the table
+    /// no longer carries, and a declaration that states no tag set at all.
+    #[test]
+    fn the_reported_tags_are_the_ones_the_declaration_states() {
+        let held: &[(&str, &str)] = &[
+            ("Owner", "platform"),
+            ("Tier", "silver"),
+            ("aws-propagated", "from the stack"),
+        ];
+        let held: Vec<(String, String)> = held
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        let cases: &[(&str, Option<Value>, Value)] = &[
+            (
+                "the declared keys, in the declared order",
+                Some(serde_json::json!([
+                    { "Key": "Tier", "Value": "gold" },
+                    { "Key": "Owner", "Value": "platform" },
+                ])),
+                serde_json::json!([
+                    { "Key": "Tier", "Value": "silver" },
+                    { "Key": "Owner", "Value": "platform" },
+                ]),
+            ),
+            (
+                "a declared key the table no longer carries",
+                Some(serde_json::json!([
+                    { "Key": "Owner", "Value": "platform" },
+                    { "Key": "Gone", "Value": "removed" },
+                ])),
+                serde_json::json!([{ "Key": "Owner", "Value": "platform" }]),
+            ),
+            (
+                "a declaration that states no tag set: the whole set the service holds",
+                None,
+                serde_json::json!([
+                    { "Key": "Owner", "Value": "platform" },
+                    { "Key": "Tier", "Value": "silver" },
+                    { "Key": "aws-propagated", "Value": "from the stack" },
+                ]),
+            ),
+        ];
+        for (case, declared, expected) in cases {
+            let reported = tags_in_force(declared.as_ref(), &held);
+            assert_eq!(
+                &reported, expected,
+                "case {case:?}: expected the tags {expected}, got {reported}"
+            );
+        }
     }
 
     /// The template's `SSEEnabled` reaches the API as its own `Enabled` member, and the
