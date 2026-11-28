@@ -26,8 +26,10 @@ use bytes::Bytes;
 use service_com_amazonaws_polly_parrot_v1::ops::start_speech_synthesis_stream::{
     MODELED_PATH as STREAM_PATH, STREAMING_ENGINE,
 };
-use service_com_amazonaws_polly_parrot_v1::ops::types::LANGUAGE_CODE_VALUES;
-use service_com_amazonaws_polly_parrot_v1::service::validation::STATED_LANGUAGE_CODE_VALUES;
+use service_com_amazonaws_polly_parrot_v1::ops::types::{LANGUAGE_CODE_VALUES, TASK_STATUS_VALUES};
+use service_com_amazonaws_polly_parrot_v1::service::validation::{
+    STATED_LANGUAGE_CODE_VALUES, STATED_TASK_STATUS_VALUES,
+};
 
 use crate::lexicons_and_speech::{error_code, json, Polly};
 
@@ -39,6 +41,12 @@ const OBSERVED_LANGUAGE_CODE_SET: &str = "en-IE, ar-AE, en-US, fr-BE, en-IN, es-
                                           en-NZ, en-GB-WLS, hi-IN, de-CH, arb, nl-BE, cy-GB, \
                                           cs-CZ, cmn-CN, da-DK, en-AU, pt-BR, nb-NO, sv-SE, \
                                           ja-JP, es-US, ca-ES, fr-CA, en-GB, de-AT";
+
+/// The accepted `TaskStatus` values Amazon Polly's own refusal lists, in the order it
+/// lists them, as the recorded response carries them (recorded traces
+/// `polly-list-speech-synthesis-tasks-filter-rejected` and
+/// `polly-list-speech-synthesis-tasks-paging-rejected`).
+const OBSERVED_TASK_STATUS_SET: &str = "completed, scheduled, inProgress, failed";
 
 /// The declared value sets of three other enums of this model, in the order the model
 /// declares them (`smithy_query(query="shape",shape="OutputFormat,Engine,TextType")`).
@@ -272,6 +280,84 @@ async fn an_enum_with_no_published_statement_is_stated_as_the_model_declares_it(
             );
         }
     }
+}
+
+/// RULE, for the enum a synthesis-task filter targets: a `Status` outside the
+/// `TaskStatus` enum is HTTP 400 `ValidationException` stating the service's own set, in
+/// the service's own order — and every value the model declares is accepted.
+///
+/// The rows span what the rule generalises over: several forms of rejected value (a
+/// synonym, the wrong case, a status of another resource, a declared value with a suffix),
+/// the filter alone and the filter beside the paging members, and every declared value on
+/// the accepting side.
+#[tokio::test]
+async fn the_task_status_filter_states_the_published_set() {
+    let polly = Polly::new();
+    // The paging members are carried beside the filter in one of the two variants, so the
+    // refusal cannot be a property of the query carrying the filter alone.
+    let queries: [(&str, &str); 2] = [
+        ("the filter alone", ""),
+        ("the filter beside the paging members", "&MaxResults=10&NextToken=any"),
+    ];
+    for value in ["finished", "Completed", "active", "completedd", "in-progress"] {
+        for (shape, extra) in queries {
+            let case = format!("{shape}: Status {value:?}");
+            let response = polly
+                .call(
+                    "GET",
+                    &format!("/v1/synthesisTasks?Status={value}{extra}"),
+                    "",
+                )
+                .await;
+            assert_eq!(
+                (response.status().as_u16(), error_code(&response)),
+                (400, "ValidationException".to_string()),
+                "case {case:?}: a value outside the enum is refused, got {:?}",
+                String::from_utf8_lossy(response.body())
+            );
+            let actual = message(&case, &response);
+            assert_eq!(
+                actual,
+                one_violation("status", value, OBSERVED_TASK_STATUS_SET),
+                "case {case:?}: wrong message, got {actual:?}"
+            );
+        }
+    }
+
+    // Membership, not only order: every value the model declares is accepted, because
+    // what a member admits is the enum it targets and not the order a refusal lists.
+    for value in TASK_STATUS_VALUES {
+        let response = polly
+            .call("GET", &format!("/v1/synthesisTasks?Status={value}"), "")
+            .await;
+        assert_eq!(
+            response.status().as_u16(),
+            200,
+            "Status {value:?} is declared by the model, so it is accepted; got {} {:?}",
+            response.status(),
+            String::from_utf8_lossy(response.body())
+        );
+    }
+
+    // The stated set is the service's own: neither sorted nor the model's declaration
+    // order, and every value in it is one the model declares.
+    let stated: Vec<&str> = STATED_TASK_STATUS_VALUES.to_vec();
+    assert_eq!(
+        stated.join(", "),
+        OBSERVED_TASK_STATUS_SET,
+        "the stated set must be the one Amazon Polly's own refusal lists, got {stated:?}"
+    );
+    for value in &stated {
+        assert!(
+            TASK_STATUS_VALUES.contains(value),
+            "stated value {value:?} is not one the model declares"
+        );
+    }
+    assert_ne!(
+        stated,
+        TASK_STATUS_VALUES.to_vec(),
+        "the stated order is not the sorted order the generated catalog holds"
+    );
 }
 
 /// RULE: the statement is per clause, so a request breaking two enums states the

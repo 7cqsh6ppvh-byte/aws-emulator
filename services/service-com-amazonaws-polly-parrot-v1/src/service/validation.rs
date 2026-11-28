@@ -12,7 +12,8 @@
 //! targeting one enum — of any operation, at any depth, body-bound, query-bound or
 //! header-bound — states that enum's set alike.
 //!
-//! Only the DATA is this crate's: [`STATED_LANGUAGE_CODE_VALUES`] and the table it sits
+//! Only the DATA is this crate's: [`STATED_LANGUAGE_CODE_VALUES`],
+//! [`STATED_TASK_STATUS_VALUES`] and the table they sit
 //! in. The restatement itself, the clause and the envelope all come from the shared home
 //! for boundary-refusal wording ([`service_common::validation_message`]) and from the
 //! framework underneath it, so this service cannot word a constraint differently from
@@ -37,7 +38,7 @@
 use service_common::validation_message::{in_stated_enum_order, StatedEnumValueSets};
 use smithy_server_runtime::{Refusal, Refused, Violation};
 
-use crate::ops::types::LANGUAGE_CODE_VALUES;
+use crate::ops::types::{LANGUAGE_CODE_VALUES, TASK_STATUS_VALUES};
 
 /// The error code this service answers a request-shape refusal with.
 ///
@@ -65,14 +66,29 @@ pub const STATED_LANGUAGE_CODE_VALUES: [&str; 41] = [
     "de-AT",
 ];
 
+/// The task statuses Amazon Polly STATES when it refuses a value outside the
+/// `TaskStatus` enum, in the order it states them in.
+///
+/// OBSERVED: the bracketed list of the `ValidationException` a synthesis-task `Status`
+/// filter outside the enum earns (recorded traces
+/// `polly-list-speech-synthesis-tasks-filter-rejected` and
+/// `polly-list-speech-synthesis-tasks-paging-rejected`). Like every stated set it is the
+/// service's own: neither sorted nor the order the model declares the enum in
+/// (`smithy_query(query="shape", shape="TaskStatus")` declares
+/// `scheduled, inProgress, completed, failed`), and every value in it is one the model
+/// declares, which the suite checks.
+pub const STATED_TASK_STATUS_VALUES: [&str; 4] = ["completed", "scheduled", "inProgress", "failed"];
+
 /// Every enum this service publishes its own statement of the value set for, keyed by
 /// the set the MODEL declares for that enum (`crate::ops::types::*_VALUES`).
 ///
 /// One row per enum whose stated set is known to differ from the declared one. An enum
 /// absent from this table is stated as the model declares it, because this service has
 /// shown no other statement of it.
-pub const STATED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> =
-    &[(LANGUAGE_CODE_VALUES, &STATED_LANGUAGE_CODE_VALUES)];
+pub const STATED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> = &[
+    (LANGUAGE_CODE_VALUES, &STATED_LANGUAGE_CODE_VALUES),
+    (TASK_STATUS_VALUES, &STATED_TASK_STATUS_VALUES),
+];
 
 /// One violation as THIS SERVICE states it: an enum value set replaced by the service's
 /// own statement of that set.

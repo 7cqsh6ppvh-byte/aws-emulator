@@ -21,17 +21,24 @@
 //! billed one: one character past either is refused with HTTP 400
 //! `TextLengthExceededException`, the bound itself is accepted, and SSML markup counts
 //! towards the total while billing nothing.
+//!
+//! RULE 4: speech marks are produced by the ENGINE that speaks the text, so a request
+//! asking for any mark type with an engine that produces none is refused with HTTP 400
+//! `ValidationException` naming the mark type it asked for and the engine it named, while
+//! the same request on an engine that does produce marks is served the mark stream.
 
 use bytes::Bytes;
 use service_com_amazonaws_polly_parrot_v1::ops::start_speech_synthesis_task::{
     MAX_BILLED_CHARACTERS as TASK_BILLED_BOUND, MAX_TOTAL_CHARACTERS as TASK_TOTAL_BOUND,
 };
 use service_com_amazonaws_polly_parrot_v1::ops::synthesize_speech::{
-    MAX_BILLED_CHARACTERS as SPEECH_BILLED_BOUND, MAX_TOTAL_CHARACTERS as SPEECH_TOTAL_BOUND,
+    ENGINES_WITHOUT_SPEECH_MARKS, MAX_BILLED_CHARACTERS as SPEECH_BILLED_BOUND,
+    MAX_TOTAL_CHARACTERS as SPEECH_TOTAL_BOUND,
 };
+use service_com_amazonaws_polly_parrot_v1::ops::types::ENGINE_VALUES;
 use service_com_amazonaws_polly_parrot_v1::service::errors;
 
-use crate::lexicons_and_speech::{error_code, header, json, pls, Polly};
+use crate::lexicons_and_speech::{error_code, header, json, pls, voices, Polly};
 use crate::synthesis_tasks::{list, task_ids};
 
 /// The Region every row below is signed for, unless it is about another one.
@@ -597,3 +604,162 @@ async fn each_synthesis_api_enforces_its_own_documented_text_bounds() {
          got {held:?}"
     );
 }
+
+/// The engines that produce NO speech marks, as Amazon Polly's own refusals show: a
+/// request asking for marks on one of them is refused, for every mark type.
+///
+/// OBSERVED (recorded traces `polly-generative-engine-speech-marks-rejected` and
+/// `polly.start-speech-synthesis-task-generative-speech-marks-rejected`), and pinned here
+/// as data rather than read from the crate, so a change of the service's set shows up as a
+/// failure of this suite.
+const ENGINES_WITHOUT_MARKS: &[&str] = &["generative"];
+
+/// The sentence a refusal of marks on `engine` carries for the mark type `mark`.
+///
+/// Fixed text around the two variable parts: the offending mark type the request asked for
+/// and the engine it named.
+fn marks_unsupported_message(mark: &str, engine: &str) -> String {
+    format!("The selected speech mark type - {mark} - is not supported for this engine: {engine}")
+}
+
+/// One voice the catalog lists for each modelled engine, read off `DescribeVoices` so a
+/// row's voice and engine cannot disagree with the catalog the synthesis path checks
+/// against. An engine the catalog lists no voice for yields no row, because no request can
+/// reach the mark rule with it.
+async fn voice_per_engine(polly: &Polly) -> Vec<(&'static str, String)> {
+    let mut rows: Vec<(&'static str, String)> = Vec::new();
+    for engine in ENGINE_VALUES {
+        let listed = voices(polly, &format!("?Engine={engine}")).await;
+        if let Some(voice) = listed
+            .first()
+            .and_then(|voice| voice["Id"].as_str())
+            .map(str::to_string)
+        {
+            rows.push((engine, voice));
+        }
+    }
+    rows
+}
+
+/// RULE 4: a request asking for speech marks is refused when the engine it names produces
+/// none — HTTP 400 `ValidationException` naming the mark type and the engine, with no
+/// stream and no task behind it — and is served when the engine does produce them.
+///
+/// The rows span what the rule generalises over: every engine the catalog lists a voice
+/// for, every modelled mark type, the mark list at its modelled maximum, and both
+/// synthesis APIs.
+#[tokio::test]
+async fn speech_marks_are_refused_by_an_engine_that_produces_none() {
+    assert_eq!(
+        ENGINES_WITHOUT_SPEECH_MARKS, ENGINES_WITHOUT_MARKS,
+        "the service's set of engines without speech marks must be the observed one, got \
+         {ENGINES_WITHOUT_SPEECH_MARKS:?}"
+    );
+
+    let polly = Polly::new();
+    let engines = voice_per_engine(&polly).await;
+    assert!(
+        engines.len() >= 2
+            && engines
+                .iter()
+                .any(|(engine, _)| ENGINES_WITHOUT_MARKS.contains(engine)),
+        "the table must span engines with and without speech marks, got {engines:?}"
+    );
+
+    let mut accepted_tasks = 0usize;
+    for (engine, voice) in &engines {
+        for (label, marks, text_type, text) in mark_sets() {
+            for api in Api::ALL {
+                let case = format!(
+                    "{label} with Engine {engine} (voice {voice}) on {}",
+                    api.name()
+                );
+                let request = serde_json::json!({
+                    "Text": text,
+                    "TextType": text_type,
+                    "VoiceId": voice,
+                    "Engine": engine,
+                    "OutputFormat": "json",
+                    "SpeechMarkTypes": marks,
+                });
+                let response = api.call(&polly, REGION, &request).await;
+                if ENGINES_WITHOUT_MARKS.contains(engine) {
+                    let offending = marks.first().expect("every row asks for a mark type");
+                    assert_refused(
+                        &case,
+                        &response,
+                        400,
+                        "ValidationException",
+                        &marks_unsupported_message(offending, engine),
+                    );
+                    // The refusal is an error document, not the mark stream a served
+                    // request carries, and it names its shape the way every other refusal
+                    // of this service does.
+                    let content_type = header(&response, "content-type");
+                    assert_eq!(
+                        content_type, "application/json",
+                        "case {case:?}: a refusal is an error document, got \
+                         {content_type:?}"
+                    );
+                    let errortype = header(&response, "x-amzn-errortype");
+                    assert!(
+                        errortype.starts_with("ValidationException"),
+                        "case {case:?}: the refusal must name its shape, got {errortype:?}"
+                    );
+                } else {
+                    assert_accepted(&case, &response);
+                    if api == Api::SynthesizeSpeech {
+                        // The other side of the rule: this engine produces marks, so the
+                        // request is served the mark stream of the types it asked for.
+                        let content_type = header(&response, "content-type");
+                        assert_eq!(
+                            content_type, "application/x-json-stream",
+                            "case {case:?}: a served mark request carries the mark \
+                             stream, got {content_type:?}"
+                        );
+                        let stream = String::from_utf8_lossy(response.body()).to_string();
+                        let types: Vec<String> = stream
+                            .lines()
+                            .map(|line| {
+                                serde_json::from_str::<serde_json::Value>(line)
+                                    .unwrap_or_else(|e| {
+                                        panic!("case {case:?}: mark line {line:?}: {e}")
+                                    })["type"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_string()
+                            })
+                            .collect();
+                        assert!(
+                            types.iter().all(|t| marks.contains(&t.as_str())),
+                            "case {case:?}: the stream must carry only the types asked \
+                             for, got {types:?}"
+                        );
+                        // A mark type the utterance itself carries must be in the stream;
+                        // only the `ssml` type depends on the document placing a `<mark>`,
+                        // and these documents place none.
+                        if marks.iter().any(|mark| *mark != "ssml") {
+                            assert!(
+                                !types.is_empty(),
+                                "case {case:?}: this engine produces marks, so the stream \
+                                 must carry them, got {stream:?}"
+                            );
+                        }
+                    } else {
+                        accepted_tasks += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // A refused request minted nothing: only the accepted starts are held.
+    let held = held_tasks(&polly).await;
+    assert_eq!(
+        held.len(),
+        accepted_tasks,
+        "a refused request must record no task: expected {accepted_tasks} held tasks, \
+         got {held:?}"
+    );
+}
+

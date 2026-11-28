@@ -34,7 +34,11 @@
 //! billed character count, the resolved output location, the lexicons resolved in the
 //! request's Region, and the voice's engine and language, all read through the same helpers
 //! `SynthesizeSpeech` uses so the synchronous and the asynchronous path cannot disagree
-//! about one request.
+//! about one request — including the speech-mark rules, so a request asking for marks with
+//! an output format that carries none, with a text type that has none, or with an engine
+//! that produces none
+//! ([`super::synthesize_speech::speech_marks_unsupported_for_engine`]) is refused here too,
+//! before any task is minted.
 //!
 //! THE CREATION RESPONSE CARRIES ONE MEMBER THE MODEL DOES NOT DECLARE. Beside the task's
 //! modelled members, this response reports the SDK feature toggles the service applied to
@@ -184,7 +188,8 @@ use super::types::*;
 // `@generated` type modules (see `crate::service::types_local`).
 use crate::service::types_local::StartedSynthesisTask;
 use super::synthesize_speech::{
-    billed_characters, content_type_for, resolve_sample_rate, DEFAULT_ENGINE, DEFAULT_TEXT_TYPE,
+    billed_characters, content_type_for, resolve_sample_rate, speech_marks_unsupported_for_engine,
+    DEFAULT_ENGINE, DEFAULT_TEXT_TYPE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -369,6 +374,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+        // Speech marks are produced by the engine that speaks the text, so an engine that
+        // produces none refuses the request — the same rule the synchronous path applies,
+        // because it is a property of the request — and it is refused BEFORE any task is
+        // minted, so nothing is scheduled and nothing is written.
+        if let Some(message) = speech_marks_unsupported_for_engine(&marks, engine) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
         // The asynchronous API's own two text bounds. `Text` carries no modeled length

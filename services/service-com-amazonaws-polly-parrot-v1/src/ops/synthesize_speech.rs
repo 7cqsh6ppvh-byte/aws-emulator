@@ -51,7 +51,10 @@
 //!   `Text`, `viseme` carries the mouth shape of each phoneme as it is spoken and `ssml`
 //!   carries each `<mark>` the document placed, each at the time the renderer produces
 //!   it; a request naming no mark type gets an empty stream, for every `TextType`,
-//!   rather than a refusal Amazon Polly does not declare.
+//!   rather than a refusal Amazon Polly does not declare — but a request that DOES name a
+//!   mark type is refused when the engine it names produces no speech marks
+//!   ([`speech_marks_unsupported_for_engine`]), which is a request-shape refusal naming
+//!   the mark type and the engine, answered before any stream is produced.
 //!
 //! Two formats are not rendered: `mp3` needs an MPEG Layer III encoder, whose only
 //! published Rust binding is under a licence this project cannot take, and `ogg_opus`
@@ -982,6 +985,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+        // Speech marks are produced by the engine that speaks the text, so an engine that
+        // produces none refuses the request ([`speech_marks_unsupported_for_engine`]) —
+        // the same rule the asynchronous path applies, and applied BEFORE any stream is
+        // produced. Amazon Polly answers it as a request-shape failure, which is the only
+        // refusal it has for a combination its model declares no error for.
+        if let Some(message) = speech_marks_unsupported_for_engine(&marks, engine) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
         // The two documented text limits. `Text` carries no modeled length

@@ -8,6 +8,39 @@
 //! of `Text` and report its byte offsets; a `viseme` and an `ssml` mark are points in
 //! time and report none.
 
+/// The engines that produce NO speech marks, so a request asking for marks on one of
+/// them is refused rather than served.
+///
+/// Speech marks are a property of the ENGINE that speaks the text, not of the mark type
+/// or of the operation that asked for them, so the set lives here once and both synthesis
+/// paths read it. OBSERVED: the `generative` engine refuses every mark type (recorded
+/// traces `polly-generative-engine-speech-marks-rejected` and
+/// `polly.start-speech-synthesis-task-generative-speech-marks-rejected`); the model
+/// declares no error for the combination at all
+/// (`smithy_query(query="operation", operation="SynthesizeSpeech")`), so this is recorded
+/// behaviour. An engine absent from this set produces marks, which is why asking for them
+/// with it is served.
+pub const ENGINES_WITHOUT_SPEECH_MARKS: &[&str] = &["generative"];
+
+/// Why a request asking for `marks` while naming `engine` is refused, or `None` when that
+/// engine produces speech marks (or when the request asked for none, which asks nothing of
+/// the engine).
+///
+/// The sentence is Amazon Polly's own for this refusal: fixed text around the offending
+/// mark type and the engine the request named, both taken from the request. The offending
+/// type is the first the request listed, because the refusal reports one mark type and
+/// reports it as the request spelled it.
+pub fn speech_marks_unsupported_for_engine(marks: &[String], engine: &str) -> Option<String> {
+    if !ENGINES_WITHOUT_SPEECH_MARKS.contains(&engine) {
+        return None;
+    }
+    let offending = marks.first()?;
+    Some(format!(
+        "The selected speech mark type - {offending} - is not supported for this engine: \
+         {engine}"
+    ))
+}
+
 /// One speech mark, as Amazon Polly's `application/x-json-stream` carries it: one JSON
 /// object per line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +62,45 @@ pub struct SpeechMark {
 mod tests {
     use super::super::audio::speech_marks_stream;
     use super::*;
+    use crate::ops::types::{ENGINE_VALUES, SPEECH_MARK_TYPE_VALUES};
+
+    /// RULE: an engine that produces no speech marks refuses every mark type, naming the
+    /// type the request asked for and the engine it named; an engine that produces them
+    /// refuses none.
+    #[test]
+    fn an_engine_that_produces_no_marks_refuses_every_mark_type() {
+        for engine in ENGINE_VALUES {
+            for mark in SPEECH_MARK_TYPE_VALUES {
+                let requested = [(*mark).to_string()];
+                let refusal = speech_marks_unsupported_for_engine(&requested, engine);
+                let case = format!("engine {engine:?} with mark {mark:?}");
+                if ENGINES_WITHOUT_SPEECH_MARKS.contains(engine) {
+                    assert_eq!(
+                        refusal.as_deref(),
+                        Some(
+                            format!(
+                                "The selected speech mark type - {mark} - is not supported \
+                                 for this engine: {engine}"
+                            )
+                            .as_str()
+                        ),
+                        "case {case:?}: wrong refusal, got {refusal:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        refusal, None,
+                        "case {case:?}: this engine produces marks, got {refusal:?}"
+                    );
+                }
+            }
+            // A request that asks for no mark type asks nothing of the engine.
+            assert_eq!(
+                speech_marks_unsupported_for_engine(&[], engine),
+                None,
+                "engine {engine:?}: no mark type was asked for, so nothing is refused"
+            );
+        }
+    }
 
     /// RULE: a mark that covers a stretch of the text reports its offsets, and one that
     /// is a point in time reports none.
