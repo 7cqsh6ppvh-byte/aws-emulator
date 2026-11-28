@@ -39,10 +39,12 @@ pub struct Portal {
     /// client to the portal (`Preview$PreviewUrl`) names one address for the life of the
     /// record.
     ///
-    /// It is NOT the value `EndpointConfigurationResponse$PortalDefaultDomainName` publishes:
-    /// that member is a domain NAME and carries no port, while this is the `host:port` a
-    /// client dials. On an emulator that could open no socket at all this carries the address
-    /// the create was addressed at instead ([`announced_portal_site_base`]).
+    /// It is also the value `EndpointConfigurationResponse$PortalDefaultDomainName`
+    /// publishes: that member is the domain API Gateway "generated and managed", so what it
+    /// names has to be a host this emulator ANSWERS for that portal, and the create settles
+    /// both from this one address rather than announcing a name of AWS's form that nothing on
+    /// this machine reaches. On an emulator that could open no socket at all this carries the
+    /// address the create was addressed at instead ([`announced_portal_site_base`]).
     pub site_base: String,
     pub included_portal_product_arns: Vec<String>,
     /// The logo image URI the caller supplied, if any. Not a member of any modelled
