@@ -24,7 +24,8 @@
 //! * `implementation_type` / `implementation_identifier` are the implementing service's
 //!   own published identifiers: an AWS Config managed rule identifier
 //!   (`MULTI_REGION_CLOUD_TRAIL_ENABLED`), a Security Hub control id (`CloudTrail.1`),
-//!   or — for a service control policy, which has no per-control identifier — `None`.
+//!   or — for a control deployed as an Organizations policy, which IS the control and so
+//!   has no per-control identifier of its own — `None`.
 //!   Both members' character classes come from the model: `ImplementationType` is
 //!   `^[A-Za-z0-9]+(::[A-Za-z0-9_]+){2,3}$` and `ImplementationIdentifier`
 //!   `^[a-zA-Z0-9_\.-]+$` (`smithy_query(query="shape", shape="ImplementationType")`).
@@ -102,6 +103,8 @@ pub(super) const OPTIONAL: &str = "OPTIONAL";
 
 /// Regions exempted from the control.
 const ALLOWED_REGIONS: &str = "AllowedRegions";
+/// API actions exempted from the control.
+const EXEMPTED_ACTIONS: &str = "ExemptedActions";
 /// IAM principal ARNs exempted from the control.
 const EXEMPTED_PRINCIPAL_ARNS: &str = "ExemptedPrincipalArns";
 /// Resource ARNs exempted from the control.
@@ -140,10 +143,19 @@ const GLOBAL: &str = "GLOBAL";
 const REGIONAL: &str = "REGIONAL";
 
 /// Implementation types this catalog publishes controls for.
+///
+/// An implementation type names the service that implements the control, in the
+/// `SERVICE-PROVIDER::SERVICE-NAME::RESOURCE-NAME` form, plus "an optional fourth
+/// segment, which is present for applicable implementation types" — the kind of resource
+/// the implementing service deploys the control as, which is what distinguishes the two
+/// kinds of Organizations policy a control can be deployed as
+/// (`smithy_query(query="shape", shape="ImplementationDetails")`).
 pub(super) const CONFIG_RULE: &str = "AWS::Config::ConfigRule";
 pub(super) const SECURITY_HUB_CONTROL: &str = "AWS::SecurityHub::SecurityControl";
 pub(super) const SERVICE_CONTROL_POLICY: &str =
     "AWS::Organizations::Policy::SERVICE_CONTROL_POLICY";
+pub(super) const RESOURCE_CONTROL_POLICY: &str =
+    "AWS::Organizations::Policy::RESOURCE_CONTROL_POLICY";
 pub(super) const CLOUDFORMATION_HOOK: &str = "AWS::CloudFormation::Type::HOOK";
 
 /// The `SH.` designator prefix a Security Hub control is published under. The
@@ -1280,6 +1292,82 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
             // "Audit log history is retained for at least 12 months".
             (PCI_DSS_V4_0, "10.5.1"),
         ],
+    },
+    // --- resource control policies: preventive controls ---------------------
+    //
+    // The other kind of Organizations policy a control is deployed as: a RESOURCE control
+    // policy governs what a RESOURCE may be asked to do — it is evaluated against every
+    // request that reaches the resource, whoever makes it — where a service control
+    // policy governs what a PRINCIPAL in the organization may do. The catalog publishes
+    // each such control under the implementation type whose fourth segment names the
+    // policy kind the implementing service deploys it as, and the policy IS the control,
+    // so the row records no implementation identifier and the served
+    // `ImplementationSummary` carries its `Type` alone.
+    ControlSeed {
+        slug: "restrict-s3-access-to-organization-identities",
+        name: "Disallow access to Amazon S3 buckets by principals outside your \
+               organization",
+        description: "Prevents a principal that does not belong to your organization from \
+                      accessing an Amazon S3 bucket, whatever access the bucket's own \
+                      resource-based policy grants.",
+        behavior: PREVENTIVE,
+        severity: HIGH,
+        implementation_type: RESOURCE_CONTROL_POLICY,
+        // A resource control policy is the control; like a service control policy it
+        // carries no identifier of its own.
+        implementation_identifier: None,
+        control_tower_identifier: None,
+        designators: &["CT.S3.PV.8"],
+        // A control implemented by an Organizations policy governs every Region.
+        scope: GLOBAL,
+        deployable_regions: NO_REGIONS,
+        parameters: &[(EXEMPTED_PRINCIPAL_ARNS, OPTIONAL)],
+        governed_resources: &["AWS::S3::Bucket"],
+        governed_providers: AWS,
+        implements: "restrict-public-access",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
+    ControlSeed {
+        slug: "require-s3-access-over-tls",
+        name: "Require that requests to Amazon S3 buckets are sent over TLS",
+        description: "Prevents a request to an Amazon S3 bucket that is not sent over a \
+                      TLS connection, whatever access the bucket's own resource-based \
+                      policy grants.",
+        behavior: PREVENTIVE,
+        severity: MEDIUM,
+        implementation_type: RESOURCE_CONTROL_POLICY,
+        implementation_identifier: None,
+        control_tower_identifier: None,
+        designators: &["CT.S3.PV.9"],
+        scope: GLOBAL,
+        deployable_regions: NO_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::S3::Bucket"],
+        governed_providers: AWS,
+        implements: "enforce-encryption-in-transit",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
+    ControlSeed {
+        slug: "restrict-kms-key-use-to-organization-identities",
+        name: "Disallow use of AWS KMS keys by principals outside your organization",
+        description: "Prevents a principal that does not belong to your organization from \
+                      using an AWS KMS key, whatever access the key's own policy grants.",
+        behavior: PREVENTIVE,
+        severity: HIGH,
+        implementation_type: RESOURCE_CONTROL_POLICY,
+        implementation_identifier: None,
+        control_tower_identifier: None,
+        designators: &["CT.KMS.PV.1"],
+        scope: GLOBAL,
+        deployable_regions: NO_REGIONS,
+        parameters: &[
+            (EXEMPTED_PRINCIPAL_ARNS, OPTIONAL),
+            (EXEMPTED_ACTIONS, OPTIONAL),
+        ],
+        governed_resources: &["AWS::KMS::Key"],
+        governed_providers: AWS,
+        implements: "restrict-public-access",
+        frameworks: NO_FRAMEWORK_ITEMS,
     },
     // --- CloudFormation hooks: proactive controls ---------------------------
     ControlSeed {
@@ -3088,6 +3176,14 @@ pub(super) const RELATED_CONTROLS: &[(&str, &str, &str)] = &[
         "s3-bucket-public-write-prohibited",
         "COMPLEMENTARY",
     ),
+    // A control deployed as a resource control policy prevents what the AWS Config
+    // managed rule beside it only reports, so the two reinforce one another: two
+    // distinct checks over one setting, not one check on two surfaces.
+    (
+        "s3-bucket-ssl-requests-only",
+        "require-s3-access-over-tls",
+        "COMPLEMENTARY",
+    ),
     // Each of these pairs is one Config rule behind two published controls — the
     // account-wide control and the log-archive one — so either satisfies the common
     // control they both implement.
@@ -3700,6 +3796,38 @@ pub(super) fn framework_mappings(seed: &ControlSeed) -> Vec<(&'static str, Strin
     mappings
 }
 
+/// Is the control deployed as an Organizations policy — a service control policy or a
+/// resource control policy?
+///
+/// The implementation type's optional fourth segment names the kind of resource the
+/// implementing service deploys the control as, which is what tells the two policy kinds
+/// apart (`smithy_query(query="shape", shape="ImplementationDetails")`).
+pub(super) fn is_organizations_policy(implementation_type: &str) -> bool {
+    implementation_type == SERVICE_CONTROL_POLICY || implementation_type == RESOURCE_CONTROL_POLICY
+}
+
+/// The identifier the surface that implements the control publishes for it, where it
+/// publishes one.
+///
+/// `Identifier` is "[t]he identifier originally assigned by the Amazon Web Services
+/// service that implements the control" and is OPTIONAL, while `Type` is `@required`
+/// (`smithy_query(query="shape", shape="ImplementationSummary")`): a control deployed as
+/// an Organizations policy IS that policy, so no implementing service assigns it a
+/// per-control identifier and its served implementation carries the type alone, whichever
+/// kind of policy it is deployed as. Every other surface — an AWS Config managed rule, a
+/// Security Hub control, a CloudFormation hook — issues an identifier of its own, which
+/// the row records.
+pub(super) fn implementation_identifier(seed: &ControlSeed) -> Option<&'static str> {
+    debug_assert!(
+        !is_organizations_policy(seed.implementation_type)
+            || seed.implementation_identifier.is_none(),
+        "{}: a control deployed as an Organizations policy publishes no identifier of \
+         its own",
+        seed.slug
+    );
+    seed.implementation_identifier
+}
+
 /// The aliases a control is published under.
 ///
 /// An alias is a "human-readable designator, such as SH.S3.1", and "[s]everal aliases
@@ -3762,6 +3890,55 @@ pub(super) fn parameter_requirement_summary(parameters: &[(&str, &str)]) -> &'st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A control deployed as an Organizations policy records no implementation
+    /// identifier, whichever kind of policy it is deployed as, and is still published
+    /// under a designator of its own.
+    ///
+    /// The lookup guards the first half with a `debug_assert!`, which a release build
+    /// compiles out — so the invariant is checked here as well, where it holds for every
+    /// build profile. The rows are every published control, so the rule is read off the
+    /// whole table rather than off one row, and both policy kinds have to appear for the
+    /// assertions not to be vacuous.
+    #[test]
+    fn a_control_deployed_as_an_organizations_policy_publishes_no_identifier() {
+        let mut kinds_seen: Vec<&str> = Vec::new();
+        for seed in PUBLISHED_CONTROLS {
+            if !is_organizations_policy(seed.implementation_type) {
+                assert!(
+                    seed.implementation_identifier.is_some(),
+                    "case {}: a control implemented by {} carries that surface's own \
+                     identifier",
+                    seed.slug,
+                    seed.implementation_type
+                );
+                continue;
+            }
+            assert_eq!(
+                implementation_identifier(seed),
+                None,
+                "case {}: a control deployed as {} publishes no identifier of its own",
+                seed.slug,
+                seed.implementation_type
+            );
+            assert!(
+                !aliases(seed).is_empty(),
+                "case {}: expected the designators the catalog publishes this control \
+                 under, got none",
+                seed.slug
+            );
+            if !kinds_seen.contains(&seed.implementation_type) {
+                kinds_seen.push(seed.implementation_type);
+            }
+        }
+        for kind in [SERVICE_CONTROL_POLICY, RESOURCE_CONTROL_POLICY] {
+            assert!(
+                kinds_seen.contains(&kind),
+                "case {kind}: the catalog must publish a control deployed as this kind \
+                 of Organizations policy for the rule to be tested, saw {kinds_seen:?}"
+            );
+        }
+    }
 
     /// Every ISO/IEC 27001:2022 Annex A clause this catalog cross-walks into records
     /// what it restates in the 2013 edition's numbering.

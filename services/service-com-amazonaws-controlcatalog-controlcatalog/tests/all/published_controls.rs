@@ -42,11 +42,22 @@ use crate::control_catalog::{drain, Emulator};
 /// Source: the `ImplementationType` of the controls the catalog serves, each a published
 /// identifier of the implementing surface; the modeled shape itself is an open string
 /// (`smithy_query(query="shape", shape="ImplementationType")`).
-const IMPLEMENTATION_SURFACES: [(&str, bool); 4] = [
+const IMPLEMENTATION_SURFACES: [(&str, bool); 5] = [
     ("AWS::Config::ConfigRule", false),
     ("AWS::SecurityHub::SecurityControl", false),
     ("AWS::Organizations::Policy::SERVICE_CONTROL_POLICY", true),
+    ("AWS::Organizations::Policy::RESOURCE_CONTROL_POLICY", true),
     ("AWS::CloudFormation::Type::HOOK", true),
+];
+
+/// The implementation types of a control deployed as an Organizations policy: the
+/// implementation type's optional fourth segment names the kind of policy the
+/// implementing service deploys it as (`smithy_query(query="shape",
+/// shape="ImplementationDetails")`), and such a control IS that policy, so no
+/// implementing service assigns it a per-control identifier.
+const ORGANIZATIONS_POLICY_SURFACES: [&str; 2] = [
+    "AWS::Organizations::Policy::SERVICE_CONTROL_POLICY",
+    "AWS::Organizations::Policy::RESOURCE_CONTROL_POLICY",
 ];
 
 /// The designator prefix a Security Hub control is published under, as the `Aliases`
@@ -366,13 +377,13 @@ async fn every_published_implementation_surface_is_served() {
                 Some(implementation_type),
                 "case {arn}: the filter returned a control of another surface"
             );
-            // A service control policy IS the control, so it has no per-control
-            // identifier; every other surface issues one.
-            if implementation_type == "AWS::Organizations::Policy::SERVICE_CONTROL_POLICY" {
+            // A control deployed as an Organizations policy IS that policy, so it has no
+            // per-control identifier; every other surface issues one.
+            if ORGANIZATIONS_POLICY_SURFACES.contains(&implementation_type) {
                 assert!(
                     control["Implementation"]["Identifier"].is_null(),
-                    "case {arn}: a service control policy has no identifier of its own, \
-                     got {control:?}"
+                    "case {arn}: a control deployed as an Organizations policy has no \
+                     identifier of its own, got {control:?}"
                 );
             } else {
                 assert!(
@@ -381,6 +392,113 @@ async fn every_published_implementation_surface_is_served() {
                         .is_some_and(|identifier| !identifier.is_empty()),
                     "case {arn}: expected the implementing surface's own identifier, got \
                      {control:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The `Implementation` a control deployed as an Organizations policy is served with,
+/// on the list page and on the control itself.
+///
+/// The rule: a control's `Implementation` reports the surface that implements it —
+/// `Type` is `@required` while `Identifier` is OPTIONAL and is "[t]he identifier
+/// originally assigned by the Amazon Web Services service that implements the control"
+/// (`smithy_query(query="shape", shape="ImplementationSummary")`) — so a control a
+/// service deploys as an Organizations policy, which IS the control, is published with
+/// its `Type` ALONE and no `Identifier`, under the type whose optional fourth segment
+/// names the kind of policy it is deployed as, while still carrying the designators the
+/// catalog publishes it under.
+///
+/// The rows are every kind of Organizations policy the catalog publishes a control as,
+/// plus a contrast row per surface that DOES issue a per-control identifier, so the rule
+/// is not satisfied by a catalog that serves no identifier at all. Each row is walked at
+/// more than one page size, and the control is read back through `GetControl`.
+#[tokio::test]
+async fn a_control_deployed_as_an_organizations_policy_is_served_with_its_type_alone() {
+    let emulator = Emulator::new();
+
+    // Rows: each implementation surface the catalog publishes, with whether a control of
+    // that surface carries the implementing service's own identifier.
+    for (implementation_type, _) in IMPLEMENTATION_SURFACES {
+        let is_policy = ORGANIZATIONS_POLICY_SURFACES.contains(&implementation_type);
+        // An Organizations-policy type carries the optional fourth segment that names the
+        // kind of policy; the modeled pattern admits three or four segments.
+        if is_policy {
+            let segments: Vec<&str> = implementation_type.split("::").collect();
+            assert_eq!(
+                segments.len(),
+                4,
+                "case type {implementation_type}: a policy-deployed control's type names \
+                 the policy kind in a fourth segment, got {segments:?}"
+            );
+        }
+
+        let body =
+            format!(r#"{{"Filter":{{"Implementations":{{"Types":["{implementation_type}"]}}}}}}"#);
+        // Page sizes: the service's default, one control per page and the modeled maximum
+        // of `MaxListControlsResults` (`@range 1..100`), so the class is reached however
+        // the catalog is walked.
+        for page_size in [None, Some(1u32), Some(100u32)] {
+            let listed = drain(&emulator, "/list-controls", "Controls", page_size, &body).await;
+            assert!(
+                !listed.is_empty(),
+                "case type {implementation_type} maxResults={page_size:?}: the catalog \
+                 must publish a control implemented this way"
+            );
+
+            for summary in &listed {
+                let arn = summary["Arn"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("case {summary:?}: a control carries its ARN"));
+                let case = format!("{implementation_type} control {arn} maxResults={page_size:?}");
+                let served_members: BTreeSet<&str> = summary["Implementation"]
+                    .as_object()
+                    .unwrap_or_else(|| {
+                        panic!("case {case}: expected an Implementation object, got {summary:?}")
+                    })
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                let expected_members: BTreeSet<&str> = if is_policy {
+                    ["Type"].into_iter().collect()
+                } else {
+                    ["Identifier", "Type"].into_iter().collect()
+                };
+                assert_eq!(
+                    served_members, expected_members,
+                    "case {case}: expected the Implementation members \
+                     {expected_members:?}, got {:?}",
+                    summary["Implementation"]
+                );
+                let served_aliases = aliases(summary);
+                if is_policy {
+                    // A control the catalog deploys as a policy is still published under
+                    // the designator a client looks it up by, so the absent identifier
+                    // leaves it no less identifiable.
+                    assert!(
+                        !served_aliases.is_empty(),
+                        "case {case}: expected the designators the catalog publishes this \
+                         control under, got {:?}",
+                        summary["Aliases"]
+                    );
+                }
+
+                // The summary is a projection of the record GetControl answers with, so
+                // the control reports the same implementation and the same designators.
+                let read_back = emulator
+                    .ok("/get-control", &format!(r#"{{"ControlArn":"{arn}"}}"#))
+                    .await;
+                assert_eq!(
+                    read_back["Implementation"], summary["Implementation"],
+                    "case {case}: GetControl and ListControls must report one \
+                     implementation, got {read_back:?}"
+                );
+                assert_eq!(
+                    aliases(&read_back),
+                    served_aliases,
+                    "case {case}: GetControl and ListControls must report one designator \
+                     set, got {read_back:?}"
                 );
             }
         }

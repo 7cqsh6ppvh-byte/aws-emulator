@@ -1134,7 +1134,11 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
                 },
                 implementation: Some(Implementation {
                     implementation_type: seed.implementation_type.to_string(),
-                    identifier: seed.implementation_identifier.map(str::to_string),
+                    // The identifier the implementing surface publishes for the control,
+                    // which a control deployed as an Organizations policy has none of:
+                    // the policy IS the control.
+                    identifier: published_controls::implementation_identifier(seed)
+                        .map(str::to_string),
                 }),
                 // A summary OF the parameter list below, never an independent fact
                 // about the control.
