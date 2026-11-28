@@ -343,6 +343,7 @@ mod tests {
             metadata_token_required: false,
             instance_profile: None,
             block_devices: Vec::new(),
+            managed_ssh_keys: Vec::new(),
         }
     }
 

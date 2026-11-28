@@ -13,7 +13,9 @@
 //!   what EC2 answers decides it; this registry is what a push reads only when no EC2 can
 //!   be asked at all (see [`seed_instances`]).
 //! * `pushed_keys` / `serial_console_keys` — the keys that were pushed, each with the
-//!   instant it expires. An expired key is treated as absent on lookup.
+//!   instant it expires. An expired key is treated as absent on lookup. A key pushed for an
+//!   OS user also lands on the MACHINE it was pushed at, which is Amazon EC2's and is where a
+//!   program inside the guest reads it from ([`instance_guest`]).
 //! * `serial_console_access_enabled` — the account-level serial-console toggle that
 //!   `SerialConsoleAccessDisabledException` reports.
 //! * `requests` — a bounded log of the calls served, so a caller can tell a recorded call
@@ -35,6 +37,7 @@ use aws_smithy_schema_server::constraints::{path, Violation, ViolationKind};
 
 pub mod authorization;
 pub mod ec2;
+pub mod instance_guest;
 
 /// The Region a hop into another service is made in when the request carries no SigV4
 /// credential scope to read one from (an unsigned call). Matches the Region the emulator's
@@ -284,9 +287,10 @@ fn unanchored(regex: &str) -> &str {
 /// An instance's lifecycle state, as EC2 names `instance-state-name`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InstanceState {
-    /// Launching; not yet reachable.
+    /// Launching; its guest has not come up yet, and a key pushed at it is stored for the
+    /// guest to be served once it has ([`InstanceState::blocks_connect`]).
     Pending,
-    /// Running — the only state a key can be pushed to.
+    /// Running.
     Running,
     /// Being stopped.
     Stopping,
@@ -298,15 +302,21 @@ pub enum InstanceState {
     Terminated,
 }
 
-/// Why an instance in a given state cannot be connected to.
+/// Why an instance in a given state cannot be pushed a key.
 ///
 /// Both operations model both outcomes, and each maps this to its own error variant, so the
 /// state-to-outcome rule lives in one place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectBlocked {
-    /// The instance exists but has not finished launching: the modelled
+    /// The instance exists but is not available to be pushed a key: the modelled
     /// `EC2InstanceUnavailableException` ("The instance is currently unavailable. Wait a few
     /// minutes and try again.").
+    ///
+    /// NOTHING reaches this today: the condition it names is a transient unavailability of an
+    /// instance that exists and could otherwise take a key, which this service holds no state
+    /// for, and no lifecycle state maps to it ([`InstanceState::blocks_connect`]). It is kept
+    /// declared because it is the answer for that condition and not for a state refusal,
+    /// which is the other variant.
     NotYetAvailable,
     /// The instance is shutting down, stopped or terminated: the modelled
     /// `EC2InstanceStateInvalidException` ("Connecting to a stopped or terminated instance is
@@ -316,10 +326,20 @@ pub enum ConnectBlocked {
 
 impl InstanceState {
     /// `None` when a key may be pushed to an instance in this state, else why it may not.
+    ///
+    /// What a push DOES is store a key against the instance for the 60 seconds it stays, which
+    /// the instance's own metadata service then serves to its guest — so what decides a push
+    /// is whether the instance can still take one at all, not whether a session could be
+    /// opened on it this instant. The states that cannot are the ones the refusal itself
+    /// names: "connecting to a stopped or terminated instance is not supported. If the
+    /// instance is stopped, start your instance, and try to connect again"
+    /// (`EC2InstanceStateInvalidException`) — a stopped or terminated instance, and one on its
+    /// way to either, which is where it is going. An instance that is still LAUNCHING is on
+    /// its way to `running`: the key it is pushed is stored against it and is there for its
+    /// guest when that guest comes up, which is the whole of what a push leaves behind.
     pub fn blocks_connect(self) -> Option<ConnectBlocked> {
         match self {
-            Self::Running => None,
-            Self::Pending => Some(ConnectBlocked::NotYetAvailable),
+            Self::Pending | Self::Running => None,
             Self::Stopping | Self::Stopped | Self::ShuttingDown | Self::Terminated => {
                 Some(ConnectBlocked::InvalidState)
             }

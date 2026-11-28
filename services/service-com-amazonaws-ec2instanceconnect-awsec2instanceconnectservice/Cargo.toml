@@ -40,12 +40,12 @@ service-common = { path = "../common" }
 # state accessors rather than keeping a second copy of either fact.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The EC2 store holds the MACHINE a key is pushed at: a pushed key is read by a program
+# inside that instance's guest, through the instance's own metadata service, so the push
+# writes it into the instance's own record (`src/state/instance_guest.rs`).
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [dev-dependencies]
-# The EC2 service, mounted beside this one in tests/all/ec2_owned_instances.rs and
-# tests/all/identity_policy_authorization.rs: a push at an instance EC2 launched can only be
-# driven end to end with the owner of the instance on the same engine.
-service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # RFC 3986 percent-encoding, so tests/all/identity_policy_authorization.rs can put a whole
 # IAM policy document in an `application/x-www-form-urlencoded` component.
 percent-encoding = "2.3"

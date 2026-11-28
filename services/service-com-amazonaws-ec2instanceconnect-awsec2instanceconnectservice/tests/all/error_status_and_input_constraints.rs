@@ -184,26 +184,10 @@ async fn a_client_error_is_served_with_http_400_and_a_server_error_keeps_the_mod
             400,
             Some("client"),
         ),
-        // Still launching is a failure this service classifies as a SERVER fault, and it
-        // keeps 503 — the rule moves client errors only.
-        row(
-            Fixture::Pending,
-            SEND_SSH,
-            None,
-            503,
-            "EC2InstanceUnavailableException",
-            503,
-            Some("server"),
-        ),
-        row(
-            Fixture::Pending,
-            SEND_SERIAL,
-            None,
-            503,
-            "EC2InstanceUnavailableException",
-            503,
-            Some("server"),
-        ),
+        // Still launching is no refusal at all: an instance on its way to `running` takes the
+        // key, which its guest is served once it has come up.
+        row(Fixture::Pending, SEND_SSH, None, 200, "", 200, None),
+        row(Fixture::Pending, SEND_SERIAL, None, 200, "", 200, None),
         row(Fixture::RunningNitro, SEND_SSH, None, 200, "", 200, None),
         row(Fixture::RunningNitro, SEND_SERIAL, None, 200, "", 200, None),
     ];
@@ -274,6 +258,33 @@ async fn a_client_error_is_served_with_http_400_and_a_server_error_keeps_the_mod
             expected_stored,
             "case {case:?}: expected {expected_stored} stored key(s), state holds {}",
             emulator.stored_key_count()
+        );
+    }
+}
+
+/// Rule 1's other half, stated on the mapping itself: no state of this service answers a
+/// server-side modelled error for a push any more — a launching instance takes the key — so
+/// the half of the rule about a status that does NOT move is pinned on
+/// `scaffolded::client_error_status`, over the statuses this service's modelled shapes carry.
+///
+/// The statuses are the model's own, from
+/// `smithy_query(query="operation",operation="SendSSHPublicKey,SendSerialConsoleSSHPublicKey")`:
+/// the client shapes carry 400, 403 and 404, and the server ones 500 and 503.
+#[test]
+fn the_status_mapping_moves_a_client_status_only() {
+    let rows = [
+        ("EC2InstanceStateInvalidException's 400", 400u16, 400u16),
+        ("SerialConsoleAccessDisabledException's 403", 403, 400),
+        ("EC2InstanceNotFoundException's 404", 404, 400),
+        ("ThrottlingException's 429", 429, 400),
+        ("ServiceException's 500", 500, 500),
+        ("EC2InstanceUnavailableException's 503", 503, 503),
+    ];
+    for (case, modelled, expected) in rows {
+        let served = ec2ic::scaffolded::client_error_status(modelled);
+        assert_eq!(
+            served, expected,
+            "case {case:?}: expected HTTP {expected}, got {served}"
         );
     }
 }

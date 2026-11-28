@@ -365,6 +365,9 @@ pub fn launch<Eng: Send + Sync + 'static>(
             // And it is running nothing: what it runs is what that program installs and
             // starts, which the guest's own boot performs.
             guest_runtime: ec2::GuestRuntime::default(),
+            // And no key has been pushed at it: a pushed key lands on the machine through
+            // EC2 Instance Connect's own push, which nothing of a launch performs.
+            managed_ssh_keys: Vec::new(),
             boot_due: Some(launch_time + ec2::TRANSITION_DELAY),
             launch_time,
             // One instance per reservation, so it is that reservation's first.

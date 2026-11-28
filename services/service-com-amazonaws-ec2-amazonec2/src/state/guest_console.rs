@@ -221,6 +221,12 @@ pub struct GuestMachine {
     /// ([`super::guest_block_devices`]). Empty for a machine with nothing attached, which is a
     /// guest with no device to list.
     pub block_devices: Vec<super::guest_block_devices::GuestBlockDevice>,
+    /// The SSH public keys pushed at this instance, which its metadata service publishes to
+    /// the guest under the OS user each was pushed for
+    /// ([`super::guest_managed_ssh_keys`]). Carried with the instant each stops being usable,
+    /// so what a read publishes is what is still active when the read is made; empty for a
+    /// machine nothing was pushed a key at.
+    pub managed_ssh_keys: Vec<super::guest_managed_ssh_keys::ManagedSshKey>,
 }
 
 /// The IAM instance profile one machine runs as, as its guest's metadata service publishes
@@ -329,6 +335,10 @@ impl ComAmazonawsEc2Amazonec2State {
             metadata_endpoint_enabled: instance.detail.http_endpoint
                 == super::METADATA_ENDPOINT_ENABLED,
             metadata_token_required: instance.detail.http_tokens == super::HTTP_TOKENS_REQUIRED,
+            // The keys pushed at this instance, which its guest reads through the metadata
+            // service: carried whole, because whether one is still usable is decided when the
+            // guest READS it rather than when this machine was built.
+            managed_ssh_keys: instance.managed_ssh_keys.clone(),
             // The profile the instance runs as is this store's own record of it; the role it
             // carries is IAM's, and the credentials of that role are the token service's —
             // both filled in by the caller that has those stores in reach.
@@ -1193,6 +1203,8 @@ mod tests {
                 root: true,
                 major_minor: (259, 0),
             }],
+            // Nothing has pushed a key at this machine.
+            managed_ssh_keys: Vec::new(),
         }
     }
 

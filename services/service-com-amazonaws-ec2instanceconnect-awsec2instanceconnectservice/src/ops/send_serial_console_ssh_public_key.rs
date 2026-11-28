@@ -26,9 +26,10 @@
 //!    ([`crate::state::authorization::withheld`]);
 //! 5. the account has serial-console access, else `SerialConsoleAccessDisabledException`;
 //! 6. the instance EC2 was asked about exists, else `EC2InstanceNotFoundException`;
-//! 7. its lifecycle state admits a connection, else `EC2InstanceUnavailableException` (503,
-//!    still launching) or `EC2InstanceStateInvalidException` (going down, stopped or
-//!    terminated);
+//! 7. its lifecycle state can still take a key, else `EC2InstanceStateInvalidException` (400,
+//!    stopped, terminated or on its way to either); an instance that is still LAUNCHING takes
+//!    the key, which is stored for the 60 seconds it stays
+//!    ([`crate::state::InstanceState::blocks_connect`]);
 //! 8. its instance type supports the serial console, else `EC2InstanceTypeInvalidException`;
 //! 9. the key is stored against (instance id, serial port), replacing whatever was there and
 //!    restarting the 60-second lifetime, and `Success: true` comes back with a fresh

@@ -770,6 +770,9 @@ pub fn launch_host_instance<Eng: Send + Sync + 'static>(
         // And it is running nothing: what a guest runs is what its own program installs and
         // starts, and no user data reaches an ESX host.
         guest_runtime: ec2::GuestRuntime::default(),
+        // And no key has been pushed at it: a pushed key lands on the machine through EC2
+        // Instance Connect's own push, which nothing of a launch performs.
+        managed_ssh_keys: Vec::new(),
         boot_due: Some(::std::time::SystemTime::now() + ec2::TRANSITION_DELAY),
         launch_time: ::std::time::SystemTime::now(),
         ami_launch_index: 0,

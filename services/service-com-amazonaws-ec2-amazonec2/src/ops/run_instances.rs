@@ -1810,6 +1810,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // And it is running nothing: what it runs is what that program installs and
                 // starts ([`crate::state::guest_services`]).
                 guest_runtime: crate::state::GuestRuntime::default(),
+                // And no key has been pushed at it: a pushed key lands on the machine through
+                // EC2 Instance Connect's own push, which nothing of a launch performs.
+                managed_ssh_keys: Vec::new(),
                 boot_due: Some(launch_time + TRANSITION_DELAY),
                 launch_time,
                 ami_launch_index: i32::try_from(launch_index).unwrap_or(i32::MAX),

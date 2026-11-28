@@ -90,6 +90,23 @@ pub const IDENTITY_SIGNATURE_PATH: &str = "/latest/dynamic/instance-identity/sig
 /// The prefix of the paths that publish this instance's identity.
 const IDENTITY_PREFIX: &str = "/latest/dynamic/instance-identity";
 
+/// The category the SSH public keys PUSHED at the instance are published under (Amazon EC2
+/// User Guide, "Instance metadata categories"): the keys EC2 Instance Connect pushed, which
+/// is how a program inside the guest — the authorized-keys command the SSH daemon runs —
+/// learns which key a connection may present.
+pub const MANAGED_SSH_KEYS_PREFIX: &str = "/latest/meta-data/managed-ssh-keys";
+
+/// The path under it that publishes the keys which are still usable, one path per OS user
+/// they were pushed for: a key's own lifetime is what makes it one of the ACTIVE keys.
+pub const ACTIVE_SSH_KEYS_PATH: &str = "/latest/meta-data/managed-ssh-keys/active-keys";
+
+/// That path's own last segment, which is how the category above LISTS it.
+const ACTIVE_SSH_KEYS_SEGMENT: &str = "active-keys";
+
+/// How the listing of a metadata category names a path UNDER it, which is how a published
+/// listing names a directory rather than a value.
+const CATEGORY_SEPARATOR: char = '/';
+
 /// `version` of the identity document this metadata service publishes: the schema version
 /// AWS's own documents carry.
 pub const IDENTITY_DOCUMENT_VERSION: &str = "2017-09-30";
@@ -185,6 +202,20 @@ impl PublishedInstanceMetadata for GuestPrograms {
                 .and_then(|profile| profile.role_name.clone())
                 .map(|role_name| vec![role_name]),
             IDENTITY_DOCUMENT_PATH => one(identity_document(machine)),
+            // The keys pushed at this instance, published as the category under which an
+            // authorized-keys command inside the guest reads them. Whether a key is still one
+            // of the ACTIVE keys is decided when the read is made, so a machine whose pushed
+            // keys have all run out publishes neither the category nor any user under it —
+            // exactly as a machine nothing was ever pushed a key at does.
+            MANAGED_SSH_KEYS_PREFIX => self
+                .active_keys()
+                .map(|_| vec![format!("{ACTIVE_SSH_KEYS_SEGMENT}{CATEGORY_SEPARATOR}")]),
+            ACTIVE_SSH_KEYS_PATH => self.active_keys().map(|(keys, now)| {
+                super::guest_managed_ssh_keys::users_with_keys(&keys, now)
+                    .into_iter()
+                    .map(|user| format!("{user}{CATEGORY_SEPARATOR}"))
+                    .collect()
+            }),
             // The published signature is base64 text of the document's signature, which is
             // the form the operations that take one accept.
             IDENTITY_SIGNATURE_PATH => identity_document_signature(&identity_document(machine))
@@ -201,8 +232,48 @@ impl PublishedInstanceMetadata for GuestPrograms {
             other => other
                 .strip_prefix(IAM_SECURITY_CREDENTIALS_PATH)
                 .and_then(|under| under.strip_prefix('/'))
-                .and_then(|role_name| role_credentials(machine, role_name)),
+                .and_then(|role_name| role_credentials(machine, role_name))
+                // The keys one OS USER has on this machine, which is what the command that
+                // answers the SSH daemon's "which keys may this user present" reads: the
+                // pushed key material itself, one line per key, newest push first. A user
+                // nothing active was pushed for publishes nothing here, so a read of it is
+                // the metadata service's own 404 rather than an empty answer.
+                .or_else(|| {
+                    let os_user = other
+                        .strip_prefix(ACTIVE_SSH_KEYS_PATH)?
+                        .strip_prefix(CATEGORY_SEPARATOR)?;
+                    let (keys, now) = self.active_keys()?;
+                    let published =
+                        super::guest_managed_ssh_keys::keys_of_user(&keys, os_user, now);
+                    (!published.is_empty()).then_some(published)
+                }),
         }
+    }
+}
+
+impl GuestPrograms {
+    /// The keys pushed at this machine that are still usable, with the instant they were read
+    /// as of — and `None` when the machine has none, which is a category it publishes nothing
+    /// of at all.
+    ///
+    /// The ONE reading every published path above takes, so the category's listing, the users
+    /// it names and the keys one of those users has cannot disagree about which keys a machine
+    /// still has.
+    fn active_keys(
+        &self,
+    ) -> Option<(
+        Vec<super::guest_managed_ssh_keys::ManagedSshKey>,
+        ::std::time::SystemTime,
+    )> {
+        let now = ::std::time::SystemTime::now();
+        let active: Vec<_> = self
+            .machine
+            .managed_ssh_keys
+            .iter()
+            .filter(|key| key.active_at(now))
+            .cloned()
+            .collect();
+        (!active.is_empty()).then_some((active, now))
     }
 }
 
@@ -250,6 +321,7 @@ const METADATA_CATEGORIES: &[&str] = &[
     "local-hostname",
     "local-ipv4",
     "mac",
+    "managed-ssh-keys",
     "placement/availability-zone",
     "placement/region",
     "public-ipv4",

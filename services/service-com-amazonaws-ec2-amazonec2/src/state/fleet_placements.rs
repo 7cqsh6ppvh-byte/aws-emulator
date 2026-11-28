@@ -559,6 +559,9 @@ impl ComAmazonawsEc2Amazonec2State {
             // And it is running nothing: what it runs is what that program installs and
             // starts ([`super::guest_services`]).
             guest_runtime: super::guest_services::GuestRuntime::default(),
+            // And no key has been pushed at it: a pushed key lands on the machine through EC2
+            // Instance Connect's own push, which nothing of a launch performs.
+            managed_ssh_keys: Vec::new(),
             boot_due: Some(at + TRANSITION_DELAY),
             // The instance was launched when the placement fell due, not when somebody next
             // asked about it.

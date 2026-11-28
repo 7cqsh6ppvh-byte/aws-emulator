@@ -34,14 +34,16 @@
 //!    REPORTED and before any key is stored, so a caller holding no grant learns nothing
 //!    about what the account holds ([`crate::state::authorization::withheld`]);
 //! 6. the instance EC2 was asked about exists, else `EC2InstanceNotFoundException`;
-//! 7. its lifecycle state admits a connection, else `EC2InstanceUnavailableException` (503,
-//!    still launching) or `EC2InstanceStateInvalidException` (going down, stopped or
-//!    terminated);
+//! 7. its lifecycle state can still take a key, else `EC2InstanceStateInvalidException` (400,
+//!    stopped, terminated or on its way to either); an instance that is still LAUNCHING takes
+//!    the key, which its guest is served once it has come up
+//!    ([`crate::state::InstanceState::blocks_connect`]);
 //! 8. the `AvailabilityZone` the caller named, which by then names a zone, is the
 //!    instance's, else `InvalidArgsException`;
 //! 9. the key is stored against (instance id, OS user), replacing whatever was there and
-//!    restarting the 60-second lifetime, and `Success: true` comes back with a fresh
-//!    `RequestId`.
+//!    restarting the 60-second lifetime, and it lands on the MACHINE it was pushed at so a
+//!    program inside the guest can read it ([`crate::state::instance_guest`]); `Success: true`
+//!    comes back with a fresh `RequestId`.
 //!
 //! Every other modelled constraint on this operation's input is enforced by the framework
 //! before this handler runs, and `crate::service` words that refusal as the same
@@ -399,6 +401,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         );
         state.record_request(&request_id, Self::NAME, &input.instance_id, now);
+        // The key is pushed TO the instance, so it also lands on the MACHINE: a program inside
+        // the guest reads its user's current keys from the instance's own metadata service,
+        // which is Amazon EC2's ([`crate::state::instance_guest`]). Written with this service's
+        // guard GIVEN UP, so no guard of this store is held while the owner of the instance
+        // writes its own.
+        drop(state);
+        crate::state::instance_guest::put_on_instance(
+            &*self.engine,
+            &input.instance_id,
+            &input.instance_os_user,
+            &input.ssh_public_key,
+        );
 
         Ok(SendSSHPublicKeyOutput {
             request_id: Some(request_id),

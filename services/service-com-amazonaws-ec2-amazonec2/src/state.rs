@@ -2819,6 +2819,12 @@ pub use guest_commands::*;
 pub mod guest_metadata;
 pub use guest_metadata::*;
 
+/// The SSH public keys PUSHED AT one instance for its own guest to serve, which that guest's
+/// metadata service publishes under the OS user each was pushed for. A SUBMODULE for the same
+/// reason [`image_usage_reports`] is one.
+pub mod guest_managed_ssh_keys;
+pub use guest_managed_ssh_keys::*;
+
 /// The CREDENTIALS one instance's guest is served for the IAM role its instance profile
 /// carries — a session of that role, minted by the token service and published by the guest's
 /// own metadata service. A SUBMODULE for the same reason [`image_usage_reports`] is one.

@@ -623,6 +623,12 @@ pub struct InstanceRecord {
     /// another service reaches a workload of this instance through
     /// ([`crate::state::guest_services`]), written only by the programs that guest runs.
     pub guest_runtime: crate::state::guest_services::GuestRuntime,
+    /// The SSH public keys PUSHED AT this instance for its guest to be served, oldest push
+    /// first: what EC2 Instance Connect's `SendSSHPublicKey` put on the machine, each under
+    /// the OS user it authenticates and with the instant it stops being usable
+    /// ([`crate::state::guest_managed_ssh_keys`]). Empty for an instance nothing was pushed a
+    /// key at, whose metadata service publishes no such category at all.
+    pub managed_ssh_keys: Vec<crate::state::guest_managed_ssh_keys::ManagedSshKey>,
     /// When the guest is owed its next BOOT, or `None` when it is owed none: the instant a
     /// launch, a start or a queued reboot made the operating system due to come up. Spent by
     /// [`ComAmazonawsEc2Amazonec2State::boot_due_instance_guests`], exactly as

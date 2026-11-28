@@ -286,16 +286,13 @@ async fn a_push_stores_the_key_against_the_instance_and_user_and_a_second_push_r
 
 #[tokio::test]
 async fn the_instance_lifecycle_state_decides_the_outcome_of_both_operations() {
-    // Every state EC2 reports, with the outcome the modelled errors prescribe: a launching
-    // instance is "currently unavailable" (503), one that is going down, stopped or
-    // terminated is an invalid state (400), and only a running one takes a key.
+    // Every state EC2 reports, with the outcome the modelled errors prescribe: an instance
+    // that can still take a key takes one — a running one, and a launching one, whose guest
+    // is served the key once it has come up — while one that is going down, stopped or
+    // terminated is the invalid state the refusal names (400).
     let rows = [
         (InstanceState::Running, 200u16, ""),
-        (
-            InstanceState::Pending,
-            503,
-            "EC2InstanceUnavailableException",
-        ),
+        (InstanceState::Pending, 200, ""),
         (
             InstanceState::Stopping,
             400,

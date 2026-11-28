@@ -52,11 +52,13 @@ const PRE_NITRO_INSTANCE_TYPE: &str = "m3.medium";
 /// push is refused for the instance rather than for the shape of its id.
 const UNKNOWN_INSTANCE_ID: &str = "i-0fedcba9876543210";
 
-/// Long enough past the span EC2 owes a launched instance its next state in that the move is
-/// certainly due.
-fn past_the_transition() -> Duration {
-    ec2::state::TRANSITION_DELAY + Duration::from_millis(400)
-}
+/// How long a wait for a state EC2's clock owes may go on for before the suite gives up.
+/// Generous by design: it is a deadline, not a measurement, and nothing below asserts how
+/// long anything took.
+const GENEROUS_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long one look-again cycle pauses before polling again. Not a bound on anything.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// One emulator: a shared engine with BOTH services mounted on it, the way the router mounts
 /// every service.
@@ -200,6 +202,25 @@ impl Emulator {
             .unwrap_or_else(|| panic!("case {case:?}: the instance must report its zone: {run}"));
         (instance_id, zone)
     }
+
+    /// Look again until EC2 reports `instance_id` `running` — the CONDITION, which EC2's own
+    /// clock owes a launched instance — or [`GENEROUS_DEADLINE`] passes.
+    async fn until_running(&self, case: &str, instance_id: &str) {
+        let deadline = Instant::now() + GENEROUS_DEADLINE;
+        loop {
+            let described = self
+                .ec2(case, "DescribeInstances", &[("InstanceId.1", instance_id)])
+                .await;
+            if elements(&described, "name").iter().any(|name| name == "running") {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: EC2 must report {instance_id} running, got {described}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
 }
 
 /// A SigV4 credential scope naming `signing_name`, which is how the router picks the service
@@ -268,20 +289,25 @@ async fn a_push_is_decided_by_what_ec2_reports_about_the_instance_it_launched() 
         "the launch must answer an instance id, got {instance_id:?}"
     );
 
-    // Launching: EC2 reports the instance `pending`, so the push is refused for the state it
-    // is in — not as an unknown instance, and not with a success.
+    // Launching: EC2 reports the instance `pending`, which is an instance on its way to
+    // `running` — it takes the key, and the key is stored against it rather than refused.
+    let pushed_while_pending = ssh_key("while-pending");
     let (status, body) = emulator
-        .push_ssh(&instance_id, &ssh_key("while-pending"), None)
+        .push_ssh(&instance_id, &pushed_while_pending, None)
         .await;
     assert_eq!(
-        error_code(&body),
-        "EC2InstanceUnavailableException",
-        "while pending: expected the refusal for an instance that is still launching, got \
-         {status} {body}"
+        status, 200,
+        "while pending: expected the push at an instance that is still launching to be \
+         served, got {status} {body}"
+    );
+    assert_eq!(
+        body.get("Success").and_then(Value::as_bool),
+        Some(true),
+        "while pending: expected Success true, got {body}"
     );
 
     // One transition later EC2 reports it `running`, and the same push succeeds.
-    tokio::time::sleep(past_the_transition()).await;
+    emulator.until_running("once running", &instance_id).await;
     let key = ssh_key("running");
     let (status, body) = emulator.push_ssh(&instance_id, &key, None).await;
     assert_eq!(
@@ -393,7 +419,10 @@ async fn a_serial_console_push_reads_the_account_status_and_the_instance_type_fr
     let (pre_nitro_id, _) = emulator
         .launch("a pre-Nitro instance", PRE_NITRO_INSTANCE_TYPE)
         .await;
-    tokio::time::sleep(past_the_transition()).await;
+    emulator.until_running("a Nitro instance", &nitro_id).await;
+    emulator
+        .until_running("a pre-Nitro instance", &pre_nitro_id)
+        .await;
 
     let serial_body = |instance_id: &str, key: &str| {
         json!({

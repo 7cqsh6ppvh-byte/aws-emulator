@@ -945,6 +945,7 @@ mod tests {
             metadata_token_required: false,
             instance_profile: None,
             block_devices,
+            managed_ssh_keys: Vec::new(),
         }
     }
 }
