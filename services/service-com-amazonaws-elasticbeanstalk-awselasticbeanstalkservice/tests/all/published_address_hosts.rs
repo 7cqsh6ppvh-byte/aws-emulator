@@ -5,29 +5,27 @@
 //! RULE: every value this service publishes as an address for a client to DIAL —
 //! `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment")
 //! and the `EndpointURL` beside it ("the URL to the LoadBalancer", "the IP address
-//! of the instance") — is a HOST this emulator answers at: a name in the zone it
-//! may announce a name of its own in (the loopback zone RFC 6761 reserves for the
-//! interface the core binds its listeners on), or a loopback address literal. It
-//! is never a name in Elastic Beanstalk's public DNS zone or any other AWS
-//! production domain, which resolve to nothing on the machine this emulator runs
-//! on: the name that zone forms is a different value, reported where the service
-//! reports on a NAME rather than on an address
-//! (`CheckDNSAvailability$FullyQualifiedCNAME`), so the address a client dials and
-//! that name are never the same string. Neither value carries a port or a path —
-//! a host carries neither, and the port and the path a request needs are resolved
-//! at the listener the plane is served on.
+//! of the instance") — is an address THIS EMULATOR ANSWERS AT: the `host:port` of
+//! the socket it serves the environment plane on (a loopback address literal, or
+//! the one name a client resolves without a resolver of its own), followed by the
+//! path that names the address. It is never a name in Elastic Beanstalk's public
+//! DNS zone or any other AWS production domain, which resolve to nothing on the
+//! machine this emulator runs on, and never a name minted under a zone a client of
+//! the emulator does not resolve either: the name Elastic Beanstalk's zone forms
+//! is a different value, reported where the service reports on a NAME rather than
+//! on an address (`CheckDNSAvailability$FullyQualifiedCNAME`), so the address a
+//! client dials and that name are never the same string.
 //!
 //! `published_environment_name.rs` holds the published CNAME to its FORM — the
-//! prefix label, the environment's own sub-domain, the Region and this service's
-//! own domain, over the prefix lengths and cases `DNSCnamePrefix` admits — so this
-//! suite does not repeat that table. What it spans is what THIS rule adds: which
-//! operation minted the address (`CreateEnvironment` here, `ComposeEnvironments`
-//! in the second suite), whether the launch supplied the CNAME prefix or left it
-//! to be generated, the Region, whether an application is deployed behind the
-//! address, and whether the value is read from the launch's own answer or from a
-//! later `DescribeEnvironments`. Every published address is then dialled and has to
-//! be ANSWERED by this emulator, which an address in a public AWS zone could not
-//! be.
+//! authority the plane answers at and the path naming the prefix and the Region,
+//! over the prefix lengths and cases `DNSCnamePrefix` admits — so this suite does
+//! not repeat that table. What it spans is what THIS rule adds: which operation
+//! minted the address (`CreateEnvironment` here, `ComposeEnvironments` in the
+//! second suite), whether the launch supplied the CNAME prefix or left it to be
+//! generated, the Region, whether an application is deployed behind the address,
+//! and whether the value is read from the launch's own answer or from a later
+//! `DescribeEnvironments`. Every published address is then dialled and has to be
+//! ANSWERED by this emulator, which an address in a public AWS zone could not be.
 //!
 //! The HTTP harness (the router, the form encoder, the XML element reader, the
 //! object-storage upload and the poll for a settled status) is the one
@@ -39,7 +37,7 @@
 use crate::application_version_processing::zip_of;
 use crate::composed_environments::{compose, given_application, given_version, manifest};
 use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
-use crate::lifecycle::TEST_REGION;
+use crate::lifecycle::{assert_dialable_address, TEST_REGION};
 use crate::published_environment_name::{dialled, ok_in};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -134,52 +132,43 @@ fn rows() -> Vec<AddressRow> {
     ]
 }
 
-/// Hold one published address to this rule: a HOST this emulator answers at, and
-/// nothing of an AWS production address.
+/// Hold one published address to this rule: an address this emulator ANSWERS AT,
+/// and nothing of an AWS production address.
 ///
 /// What is asserted is the address itself: no part of it in Elastic Beanstalk's
-/// public DNS zone or an AWS production domain, no port separator and no path
-/// separator — a host carries neither — and a host a client of this emulator
-/// reaches, which is a loopback address literal or a name under the zone RFC 6761
-/// reserves for the loopback interface the core binds its listeners on. The FORM of
-/// the labels in front of that zone is `published_environment_name.rs`'s subject,
-/// not this one's.
+/// public DNS zone or an AWS production domain, and a `host:port` a client of this
+/// emulator reaches — a loopback address literal or the one name it resolves
+/// without a resolver of its own, with the port the socket serving it landed on —
+/// followed by the path that names the address. The PATH's own form is
+/// `published_environment_name.rs`'s subject, not this one's.
 fn emulator_address(case: &str, member: &str, address: &str) {
     assert!(
         !address.contains(PUBLISHED_CNAME_ZONE) && !address.contains(PRODUCTION_DOMAIN),
         "case {case:?}: the published {member} must not be an AWS production address, got \
          {address:?}"
     );
-    assert!(
-        !address.contains(':') && !address.contains('/'),
-        "case {case:?}: the published {member} is a host, carrying neither ':' nor '/', got \
-         {address:?}"
-    );
-    assert!(
-        address.split('.').all(|label| !label.is_empty()),
-        "case {case:?}: the published {member} must carry no empty label, got {address:?}"
-    );
-    let on_this_machine = address
+    let (authority, _path) = assert_dialable_address(case, member, address);
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _port)| host);
+    let on_this_machine = host
         .parse::<std::net::IpAddr>()
-        .map_or(address == LOOPBACK_NAME || address.ends_with(&format!(".{LOOPBACK_NAME}")), |ip| {
-            ip.is_loopback()
-        });
+        .map_or(host == LOOPBACK_NAME, |ip| ip.is_loopback());
     assert!(
         on_this_machine,
-        "case {case:?}: the published {member} must be a host this emulator answers at, got \
-         {address:?}"
+        "case {case:?}: the published {member} must be reached on the machine this emulator runs \
+         on, got {address:?}"
     );
 }
 
-/// The whole HTTP/1.1 answer a client gets for `GET /` of the published address
-/// `address`, named for the `member` that published it.
+/// The whole HTTP/1.1 answer a client gets for the published address `address`,
+/// named for the `member` that published it.
 ///
 /// One dial for the whole target: `published_environment_name::dialled` opens the
-/// connection to the loopback literal on the port the environment plane answers at
-/// — the published host carries none — and states that host in the request's
-/// `Host`, so what is under test is the addressing rather than the host's own
-/// resolver; [`emulator_address`] is what holds the published host itself to the
-/// loopback the core binds.
+/// connection to the `host:port` the published value itself carries and asks for
+/// the path under it, so nothing but the published value decides where the request
+/// goes; [`emulator_address`] is what holds that value to an address this emulator
+/// answers at.
 async fn answer_at(emulator: &Emulator, case: &str, member: &str, address: &str) -> String {
     dialled(emulator, &format!("{case}, the published {member}"), address).await
 }
@@ -275,14 +264,17 @@ async fn no_published_environment_address_is_an_aws_production_name() {
             "case {case:?}: the EndpointURL is the address behind the name, not the name"
         );
 
-        // The prefix the NAME carries — its first dot-label, the documented route
-        // back to it — is what the PUBLIC DNS name is formed from, and the two
-        // values are never the same string: one is an address a client dials, the
-        // other the name the service reports ON. The environment HOLDS that prefix,
-        // so the report says the name is not available and reserves none for this
-        // caller; the public name it forms is built here from the same two parts
-        // the service builds it from.
-        let prefix = cname.split('.').next().unwrap_or_default().to_string();
+        // The prefix the ADDRESS carries — the documented route back to it — is
+        // what the PUBLIC DNS name is formed from, and the two values are never the
+        // same string: one is an address a client dials, the other the name the
+        // service reports ON. The environment HOLDS that prefix, so the report says
+        // the name is not available and reserves none for this caller; the public
+        // name it forms is built here from the same two parts the service builds it
+        // from.
+        let (_region, prefix) = eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
+            panic!("case {case:?}: expected the published address to name a prefix, got {cname:?}")
+        });
+        let prefix = prefix.to_string();
         let checked = ok_in(
             &emulator,
             case,

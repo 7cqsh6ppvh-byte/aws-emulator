@@ -2,26 +2,26 @@
 
 //! The ADDRESSES an environment publishes, over the service's own HTTP surface.
 //!
-//! The rule under test: both addresses an environment publishes are HOSTS,
-//! carrying no port and no path. `EnvironmentDescription$CNAME` ("the URL to the
-//! CNAME for this environment") is the fully qualified DNS name the environment's
-//! CNAME prefix forms in its Region, under a sub-domain of that environment's own,
-//! in the zone this emulator answers in: its FIRST dot-label is the prefix the
-//! launch was given, so the prefix is recoverable from it and can be handed
-//! straight back to `CheckDNSAvailability` — which REPORTS the name that prefix
-//! forms in Elastic Beanstalk's own zone, a name rather than an address.
-//! `EndpointURL` ("for load-balanced, autoscaling environments, the URL to the
-//! LoadBalancer. For single-instance environments, the IP address of the
-//! instance") is the address of what answers BEHIND that name: the host of the
-//! load balancer the environment's own inventory holds, or the address its single
-//! instance answers at. `SwapEnvironmentCNAMEs` exchanges the NAMES, which
-//! exchanges which application answers at each of them, and leaves each
-//! environment's own address where it was.
+//! The rule under test: both values an environment publishes for a client to DIAL
+//! are addresses THIS EMULATOR ANSWERS AT. `EnvironmentDescription$CNAME` ("the
+//! URL to the CNAME for this environment") is the socket the environment plane is
+//! served on followed by the path naming the environment's CNAME prefix in its
+//! Region: the prefix is IN it, so the prefix is recoverable from it and can be
+//! handed straight back to `CheckDNSAvailability` — which REPORTS the name that
+//! prefix forms in Elastic Beanstalk's own zone, a name rather than an address,
+//! and never the same string. `EndpointURL` ("for load-balanced, autoscaling
+//! environments, the URL to the LoadBalancer. For single-instance environments,
+//! the IP address of the instance") is the same socket followed by the path
+//! naming the environment ITSELF, by its `EnvironmentId`: the address of what
+//! answers behind the name, which no swap moves. `SwapEnvironmentCNAMEs`
+//! exchanges the NAMES, which exchanges which application answers at each of
+//! them, and leaves each environment's own address where it was.
 //!
-//! The PORT and the PATH a request needs are resolved at the listener the plane is
-//! served on, not published into either member: a client that resolves a published
-//! name reaches that socket, and a client that resolves nothing but the emulator's
-//! own endpoint reaches the same plane by the path naming the Region and the prefix.
+//! A value that is no address this emulator answers at is no address at all: a
+//! name in a zone Amazon Web Services serves resolves nowhere near this process,
+//! and a name minted under a zone a client of this emulator does not resolve
+//! reaches nothing either — so the host is this machine's and the port is the one
+//! the plane's socket landed on, which is what the suite dials.
 //!
 //! The table spans what the rule generalises over: the Region the environment is
 //! launched in, whether the launch supplies the CNAME prefix or leaves it to be
@@ -29,9 +29,9 @@
 //! the `DNSCnamePrefix` `@length(4, 63)` bound and in mixed case (a CNAME prefix
 //! is a host name label, and DNS compares labels case-insensitively), an
 //! environment name carrying the delimiters that would move the authority of the
-//! address the name IS, and whether the environment is launched behind a load
-//! balancer or as a single instance — which is what decides which form its
-//! `EndpointURL` takes.
+//! address the value IS, and whether the environment is launched behind a load
+//! balancer or as a single instance — which is what decides what sits in front of
+//! its application.
 //!
 //! The HTTP harness (the router, the form encoder, the XML element reader, the
 //! object-storage upload and the unsigned GET) is the one `lifecycle.rs` owns in
@@ -39,7 +39,7 @@
 
 use crate::application_version_processing::zip_of;
 use crate::harness::{wait_for_status, Answer, Emulator, SOLUTION_STACK};
-use crate::lifecycle::{assert_published_cname, PUBLISHED_DOMAIN, TEST_REGION};
+use crate::lifecycle::{assert_dialable_address, assert_published_cname, CNAME_ZONE, TEST_REGION};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -192,28 +192,10 @@ pub(crate) async fn ok_in(
     answer
 }
 
-/// Hold `value` to the form every published address shares: a dot-separated host
-/// carrying neither a port separator nor a path separator, with no empty label at
-/// either end.
-fn assert_is_a_host(case: &str, member: &str, value: &str) {
-    assert!(
-        !value.contains(':') && !value.contains('/'),
-        "case {case:?}: {member} carries neither ':' nor '/', got {value:?}"
-    );
-    assert!(
-        !value.starts_with('.') && !value.ends_with('.'),
-        "case {case:?}: {member} must carry no empty leading or trailing label, got {value:?}"
-    );
-    assert!(
-        !value.is_empty(),
-        "case {case:?}: {member} must name a host, got {value:?}"
-    );
-}
-
 /// The name of the load balancer the environment `environment_name` holds, read
 /// back through `DescribeEnvironmentResources` — the inventory the environment is
-/// made of, which is where its `EndpointURL` comes from. `None` for an environment
-/// with no load balancer in front of it.
+/// made of, which is what sits in front of its application. `None` for an
+/// environment with no load balancer in front of it.
 async fn load_balancer_of(
     emulator: &Emulator,
     case: &str,
@@ -233,13 +215,14 @@ async fn load_balancer_of(
         .map(str::to_string)
 }
 
-/// RULE: the CNAME an environment publishes is the fully qualified DNS name its
-/// prefix forms in its Region — the name `CheckDNSAvailability` reports for that
-/// prefix, with the prefix as its first label and no port or path anywhere — and
-/// the `EndpointURL` beside it is the host of what answers behind that name: the
-/// environment's own load balancer, or the address its single instance answers at.
+/// RULE: the CNAME an environment publishes is an address this emulator ANSWERS
+/// at — the socket the environment plane is served on, then the path naming the
+/// environment's CNAME prefix in its Region, so the prefix is recoverable from it
+/// and `CheckDNSAvailability` reports it taken — and the `EndpointURL` beside it is
+/// that same socket followed by the path naming the environment ITSELF, the
+/// address of what answers behind the name.
 #[tokio::test]
-async fn an_environment_publishes_the_dns_name_its_prefix_forms() {
+async fn an_environment_publishes_an_address_this_emulator_answers_at() {
     let emulator = Emulator::new();
     ok(
         &emulator,
@@ -300,60 +283,50 @@ async fn an_environment_publishes_the_dns_name_its_prefix_forms() {
         });
         let label = service_common::data_plane_addressing::dns_label(&prefix);
 
-        // The FORM, as the shared assertion spells it: the prefix's label first,
-        // then this environment's own sub-domain, the Region, and this service's
-        // domain in the zone the emulator announces its addresses in. It answers
-        // the sub-domain label, which only the service can mint.
-        let sub_domain =
-            assert_published_cname(case, &cname, row.region, &prefix).to_string();
+        // The FORM, as the shared assertion spells it: the socket the plane is
+        // served on — a host of this machine and the port that socket landed on —
+        // then the path naming this prefix in this Region. It answers the
+        // authority, which only the emulator's own listener can mint.
+        let authority = assert_published_cname(case, &cname, row.region, &prefix).to_string();
+        assert_eq!(
+            authority,
+            emulator.plane_authority(),
+            "case {case:?}: the published address must be reached at the socket this emulator \
+             serves the environment plane on, got {cname:?}"
+        );
 
         // And the properties a client reads it for, asserted on the value itself
-        // rather than on the form the assertion composed: a DNS name, within the
-        // member's modelled length, whose first label is the prefix and whose
-        // Region label sits behind the sub-domain, with a domain of its own behind
-        // them.
-        assert_is_a_host(case, "the CNAME", &cname);
+        // rather than on the form the assertion composed: an address within the
+        // member's modelled length, which this emulator answers at and whose path
+        // names the prefix in its Region.
         assert!(
             DNS_CNAME_LENGTH.contains(&cname.len()),
             "case {case:?}: expected a CNAME within the modelled {DNS_CNAME_LENGTH:?}, got {} in \
              {cname:?}",
             cname.len()
         );
-        let labels: Vec<&str> = cname.split('.').collect();
         assert_eq!(
-            labels.first().copied(),
-            Some(label.as_str()),
-            "case {case:?}: the first label must be the environment's CNAME prefix, got {cname:?}"
-        );
-        assert_eq!(
-            labels.get(1).copied(),
-            Some(sub_domain.as_str()),
-            "case {case:?}: the second label must be the environment's own sub-domain, got \
-             {cname:?}"
-        );
-        assert_eq!(
-            labels.get(2).copied(),
-            Some(row.region),
-            "case {case:?}: the Region must be the label behind the sub-domain, got {cname:?}"
-        );
-        assert!(
-            labels.len() >= 5 && labels.iter().all(|label| !label.is_empty()),
-            "case {case:?}: expected a domain of its own behind the leading labels, got \
-             {cname:?}"
+            cname,
+            emulator.environment_address(row.region, &label),
+            "case {case:?}: the published address must be the one this emulator serves this \
+             prefix at in this Region"
         );
 
-        // The documented way back to the prefix — the first dot-label — is a
-        // prefix `CheckDNSAvailability` accepts (at least the 4 characters
+        // The documented way back to the prefix is a prefix
+        // `CheckDNSAvailability` accepts (at least the 4 characters
         // `DNSCnamePrefix` admits) and reports as taken, because this environment
         // holds it.
-        let recovered = labels
-            .first()
-            .copied()
-            .unwrap_or_else(|| panic!("case {case:?}: expected a first label in {cname:?}"));
+        let recovered = eb::state::environment_address_parts(&cname)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the Region and the prefix to read back from {cname:?}")
+            });
         assert_eq!(
-            recovered, label,
-            "case {case:?}: the first label must be the environment's CNAME prefix, got {cname:?}"
+            recovered,
+            (row.region, label.as_str()),
+            "case {case:?}: the address must read back as this prefix in this Region, got \
+             {cname:?}"
         );
+        let recovered = recovered.1;
         assert!(
             recovered.chars().count() >= 4 && eb::state::is_legal_cname_prefix(recovered),
             "case {case:?}: the recovered prefix must be a usable CNAME prefix, got \
@@ -375,42 +348,42 @@ async fn an_environment_publishes_the_dns_name_its_prefix_forms() {
         );
         // A prefix that is not available reserves nothing, so the report carries
         // no name for it: the name belongs to this environment, which publishes
-        // it as the `CNAME` above.
+        // the address it answers at as the `CNAME` above.
         assert!(
             checked.value("FullyQualifiedCNAME").is_none(),
             "case {case:?}: a prefix that is not available reserves no name, got body {}",
             checked.body
         );
-        assert_eq!(
+        // The NAME Elastic Beanstalk's own zone forms for that prefix is a
+        // different value: nothing dials it, so the address a client was handed is
+        // never that string.
+        assert_ne!(
             cname,
-            format!("{label}.{sub_domain}.{}.{PUBLISHED_DOMAIN}", row.region),
-            "case {case:?}: the published address must name this prefix in its Region under \
-             this environment's own sub-domain"
+            format!("{prefix}.{}.{CNAME_ZONE}", row.region),
+            "case {case:?}: the address a client dials must not be the public DNS name the \
+             prefix forms"
         );
 
         // The EndpointURL is the ADDRESS of what answers behind the name — "the
         // URL to the LoadBalancer" for an environment with one, "the IP address of
-        // the instance" for one without — and never the name itself.
+        // the instance" for one without — keyed by the environment itself, and
+        // never the name.
         let endpoint = launched.expect("EndpointURL", case).to_string();
-        assert_is_a_host(case, "the EndpointURL", &endpoint);
         assert_ne!(
             endpoint, cname,
             "case {case:?}: the EndpointURL is the address behind the name, not the name"
         );
-        let load_balancer = load_balancer_of(&emulator, case, row.region, row.environment_name).await;
-        let served_at = match load_balancer.as_deref() {
-            Some(load_balancer) => emulator.published_load_balancer_host(row.region, load_balancer),
-            None => emulator.published_instance_address(),
-        };
         assert_eq!(
-            endpoint, served_at,
-            "case {case:?}: the EndpointURL must be the address the environment is served at, got \
-             body {}",
+            endpoint,
+            emulator.environment_own_address(row.region, &environment_id),
+            "case {case:?}: the EndpointURL must be the address this emulator serves this \
+             environment itself at, got body {}",
             launched.body
         );
-        // A single-instance environment has no load balancer to publish, and an
-        // environment that leaves the documented default in force has one: the
-        // member follows what the environment IS.
+        // A single-instance environment has no load balancer in front of it, and
+        // an environment that leaves the documented default in force has one: what
+        // the environment IS is what its inventory reports.
+        let load_balancer = load_balancer_of(&emulator, case, row.region, row.environment_name).await;
         assert_eq!(
             load_balancer.is_none(),
             row.environment_type == Some(eb::state::ENVIRONMENT_TYPE_SINGLE_INSTANCE),
@@ -519,24 +492,30 @@ fn plane_port(emulator: &Emulator, case: &str) -> u16 {
         })
 }
 
-/// The same question asked over a REAL connection to the socket the plane is
-/// served on: the whole HTTP/1.1 answer a client gets for `GET /` with the
-/// published host `host` in the request's `Host` and nothing else naming the
-/// environment.
+/// The same question asked over a REAL connection to the socket the published
+/// address names: the whole HTTP/1.1 answer a client gets for a request to
+/// `address` exactly as the API published it — the `host:port` in it dialled, that
+/// authority stated as the request's `Host`, the path under it asked for, and
+/// nothing else naming the environment.
 ///
-/// This is the client the published name exists for, and it exercises the relay the
-/// socket performs — a request whose addressing the front door must read back
-/// exactly as the client stated it. The connection is opened to the LOOPBACK
-/// literal, the interface the core binds its listeners on and the one a resolver
-/// answers a name under the loopback zone with (RFC 6761), so what is under test is
-/// the addressing and not the host's own resolver — the published name carries no
-/// port, so the port is the plane socket's own.
+/// This is the client the published address exists for, and it exercises the relay
+/// the socket performs — a request whose addressing the front door must read back
+/// exactly as the client stated it. Nothing but the published value decides where
+/// the connection goes, which is what makes it an address at all.
 ///
 /// `pub(crate)` because a sibling suite in this same binary asks the same question
 /// of the same published addresses (`published_address_hosts.rs`): one copy of the
 /// dial, so the two cannot drift about how a published address is reached.
-pub(crate) async fn dialled(emulator: &Emulator, case: &str, host: &str) -> String {
-    dialled_request(case, plane_port(emulator, case), host, "/").await
+pub(crate) async fn dialled(emulator: &Emulator, case: &str, address: &str) -> String {
+    let _ = emulator;
+    let (authority, path) = assert_dialable_address(case, "address", address);
+    let port = authority
+        .rsplit_once(':')
+        .and_then(|(_host, port)| port.parse().ok())
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected a port in the published address {address:?}")
+        });
+    dialled_request(case, port, authority, path).await
 }
 
 /// One request written on a fresh connection to the plane socket at `port`,

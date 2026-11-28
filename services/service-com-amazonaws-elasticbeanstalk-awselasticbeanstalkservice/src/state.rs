@@ -849,16 +849,15 @@ pub fn platform_version_arn(region: &str, platform_name: &str, platform_version:
 /// model publishes.
 pub const DATA_PLANE_SEGMENT: &str = "elasticbeanstalk";
 
-/// The path one environment's application is ALSO served at on the emulator's own
-/// endpoint: `/_aws/elasticbeanstalk/<region>/<cname prefix>`, which a request
-/// path then follows.
+/// The path one environment's application is served at under the socket the
+/// environment plane answers on: `/_aws/elasticbeanstalk/<region>/<cname prefix>`,
+/// which a request path then follows.
 ///
-/// The name an environment PUBLISHES carries the Region and the prefix in its
-/// leading labels ([`fully_qualified_cname`]); this is the same addressing in a
-/// PATH, for a client that resolves nothing but the emulator's own endpoint — the
-/// shared data-plane reading of this tree, where what a host cannot carry the
-/// path carries, and where the port and the path the published name does not
-/// carry are resolved.
+/// This is what an environment's published `CNAME` carries behind the socket's
+/// `host:port` ([`environment_cname`]) — the address a client that read that member
+/// dials — and it is the same addressing for a client that resolves nothing but
+/// the emulator's own endpoint: the shared data-plane reading of this tree, where
+/// what a host cannot carry the path carries.
 ///
 /// The REGION is part of it because it is part of the name a prefix forms: an
 /// environment's CNAME sits in its own Region's zone, so the same prefix in two
@@ -884,7 +883,8 @@ pub const OWN_ADDRESS_SEGMENT: &str = "_environment";
 
 /// The path an environment's OWN address is served at:
 /// `/_aws/elasticbeanstalk/<region>/_environment/<environment id>`, which a
-/// request path then follows.
+/// request path then follows — what that environment's `EndpointURL` carries
+/// behind the socket's `host:port` ([`Environment::endpoint_url`]).
 ///
 /// Keyed by the `EnvironmentId` rather than by a CNAME prefix, because this
 /// address belongs to the ENVIRONMENT and no swap moves it: the prefix an
@@ -963,12 +963,11 @@ pub fn addressed_environment_path(path: &str) -> Option<(AddressedEnvironment<'_
 /// The Region and the CNAME PREFIX the published address `address` names, or
 /// `None` for a value that names no published environment name of this service.
 ///
-/// A published address is a HOST ([`fully_qualified_cname`]), whose leading labels
-/// are what name the environment ([`environment_address_labels`]); a value
-/// carrying a PATH is read as the plane addressing instead
-/// ([`environment_plane_path`]), which is the same prefix and Region in the
-/// segments a client that resolves nothing but the emulator's own endpoint
-/// addresses them in.
+/// A published address carries them in its PATH ([`environment_plane_path`],
+/// which is what [`environment_cname`] builds the value from), and the same two
+/// parts are the leading LABELS of a name a client may have resolved here itself
+/// ([`environment_address_labels`], [`fully_qualified_cname`]) — so either form
+/// reads back as the same prefix in the same Region.
 pub fn environment_address_parts(address: &str) -> Option<(&str, &str)> {
     match address.find('/') {
         Some(start) => match addressed_environment_path(&address[start..])? {
@@ -2304,17 +2303,17 @@ pub struct Environment {
     pub platform_arn: Option<String>,
     pub template_name: Option<String>,
     pub description: Option<String>,
-    /// The DNS name this environment ANSWERS at — "the URL to the CNAME for this
+    /// The ADDRESS this environment ANSWERS at — "the URL to the CNAME for this
     /// environment" — which it is ASSIGNED when the provisioning its launch
     /// started has finished, and which a `SwapEnvironmentCNAMEs` then moves
-    /// between two environments.
+    /// between two environments ([`published_addresses::environment_cname`]).
     ///
     /// EMPTY while the launch is still provisioning (and for a launch that never
     /// was): the environment has reserved a name but answers at none, so the
     /// reads of it report no `CNAME` at all rather than an address that is not
     /// serving.
     pub cname: String,
-    /// The CNAME this environment RESERVED: the name its own `CNAMEPrefix`
+    /// The CNAME this environment RESERVED: the address its own `CNAMEPrefix`
     /// formed when it was created.
     ///
     /// A live environment HOLDS the name it reserved from the moment of the
@@ -2323,16 +2322,14 @@ pub struct Environment {
     /// environment — so the name stays taken for as long as this environment
     /// lives. See [`environment_holding_cname_prefix`].
     pub reserved_cname: String,
-    /// The DNS zone the names this environment publishes sit in: the zone this
-    /// emulator announced its own names in when the launch minted them
-    /// ([`published_addresses::announced_zone`]). Stored, so every later read of
-    /// this environment reports the names its launch published rather than ones
-    /// re-derived from the reading caller's own request.
-    pub published_zone: String,
-    /// The address this environment's Amazon EC2 instances answer at, which is
-    /// what it publishes as its `EndpointURL` while nothing is in front of them
-    /// ([`Environment::endpoint_url`]).
-    pub instance_address: String,
+    /// The `host:port` the environment plane was served on when this
+    /// environment's launch minted its addresses
+    /// ([`published_addresses::published_addressing`]) — the address this emulator
+    /// answers its traffic at, which both of the addresses it publishes are
+    /// reached at. Stored, so every later read of this environment reports the
+    /// addresses its launch published rather than ones re-derived from the reading
+    /// caller's own request.
+    pub plane_authority: String,
     pub tier: Option<EnvironmentTier>,
     /// "A list of links to other environments in the same group", which an
     /// environment composed from a manifest declaring links carries and every
@@ -4857,17 +4854,17 @@ fn addresses(cname: &str, region: &str, cname_prefix: &str) -> bool {
 }
 
 /// The live environment in `store` the load balancer `load_balancer` in `region`
-/// fronts — the one a request to that load balancer's published host
-/// ([`load_balancer_host`], the `EndpointURL` of a load-balanced environment) is
-/// served by.
+/// fronts — the one a request naming that load balancer's host
+/// ([`load_balancer_host`], the form Amazon Web Services publishes one in) is
+/// served by, for a client that resolved such a name to this emulator.
 ///
 /// An environment's own address, not a name: a `SwapEnvironmentCNAMEs` moves the
 /// NAMES and moves neither environment, so a load balancer goes on reaching the
 /// environment it fronts — the same question [`environment_at_own_address`]
-/// answers for the plane path, asked by the host the member publishes. The
-/// comparison is against the published LABEL of the load balancer in the
-/// environment's own stored inventory, so nothing but a load balancer this service
-/// provisioned answers here.
+/// answers for the plane path, asked by a host instead. The comparison is against
+/// the published LABEL of the load balancer in the environment's own stored
+/// inventory, so nothing but a load balancer this service provisioned answers
+/// here.
 pub fn environment_behind_load_balancer<'store>(
     store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     region: &str,

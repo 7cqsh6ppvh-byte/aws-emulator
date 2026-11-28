@@ -43,7 +43,8 @@ use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 /// The application every environment below is launched under.
 const APPLICATION: &str = "running-process-app";
 
-/// The bucket the suites upload a source bundle into.
+/// The prefix of the bucket each source bundle is uploaded into — one bucket per
+/// version label, since creating a bucket that already exists is refused.
 const BUNDLE_BUCKET: &str = "eb-running-process-bundles";
 
 /// The environment property an environment sets through the API, and its value.
@@ -303,11 +304,15 @@ async fn published_bundle(
     program: (&str, &[u8]),
     files: &[(&str, &[u8])],
 ) {
+    // One bucket per version, because creating a bucket that already exists is
+    // refused: a suite that publishes two versions of its own is uploading two
+    // bundles, not re-uploading one.
+    let bucket = format!("{BUNDLE_BUCKET}-{version}");
     let key = format!("bundles/{version}.zip");
     let mut entries: Vec<(&str, &[u8])> = vec![("Procfile", procfile), program];
     entries.extend_from_slice(files);
     emulator
-        .put_object(BUNDLE_BUCKET, &key, &zip_of(&entries))
+        .put_object(&bucket, &key, &zip_of(&entries))
         .await;
     // The application is created once per emulator; a second create of the same
     // name is refused, which says nothing about this suite.
@@ -321,7 +326,7 @@ async fn published_bundle(
         &[
             ("ApplicationName", APPLICATION),
             ("VersionLabel", version),
-            ("SourceBundle.S3Bucket", BUNDLE_BUCKET),
+            ("SourceBundle.S3Bucket", &bucket),
             ("SourceBundle.S3Key", &key),
         ],
     )

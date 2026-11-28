@@ -250,11 +250,10 @@ impl Emulator {
     /// The `host:port` of the socket the environment plane is served on, which
     /// the first call that needed an address opened.
     ///
-    /// NOT a value any operation publishes: the published addresses are NAMES,
-    /// carrying neither a port nor a path ([`Emulator::published_cname`]). This is
-    /// what resolves them — the socket a client that resolved one of those names
-    /// reaches, and the authority a suite that dials the plane by PATH addresses.
-    /// Empty before any call has needed an address.
+    /// Every address an environment publishes is reached there
+    /// ([`Emulator::environment_address`]): the value an operation publishes is
+    /// this authority followed by the path naming the address, so a client that
+    /// read one dials this socket. Empty before any call has needed an address.
     pub(crate) fn plane_authority(&self) -> String {
         self.store()
             .lock()
@@ -264,10 +263,10 @@ impl Emulator {
             .unwrap_or_default()
     }
 
-    /// The `host:port` and PATH a client of this emulator reaches the environment
-    /// carrying the CNAME prefix `prefix` in `region` at: the socket above, then
-    /// the plane path naming the Region and that prefix — the port and the path the
-    /// published name does not carry, resolved at the listener.
+    /// The address a client of this emulator reaches the environment carrying the
+    /// CNAME prefix `prefix` in `region` at: the socket above, then the plane path
+    /// naming the Region and that prefix — which is exactly the value such an
+    /// environment publishes as its `CNAME`.
     pub(crate) fn environment_address(&self, region: &str, prefix: &str) -> String {
         format!(
             "{}{}",
@@ -279,37 +278,22 @@ impl Emulator {
     /// A name under the zone this emulator announces in that reaches the
     /// environment carrying the CNAME prefix `prefix` in `region`: the plane serves
     /// a request naming a prefix for whichever environment carries that prefix
-    /// now, so a suite dials this without having to know the sub-domain the
-    /// environment's own `CNAME` carries ([`assert_published_cname`] is where that
-    /// value's form is asserted).
+    /// now, so a client that pointed a name of its own at this emulator is served
+    /// the same environment — no member publishes such a name
+    /// ([`assert_published_cname`] is where the published value's form is
+    /// asserted).
     pub(crate) fn dialable_name(&self, region: &str, prefix: &str) -> String {
         format!("{prefix}.{region}.{PUBLISHED_DOMAIN}")
     }
 
-    /// The address an environment with NO load balancer in front of it publishes
-    /// as its `EndpointURL`: "the IP address of the instance", which is the host
-    /// the environment plane's socket is bound on — that socket's authority without
-    /// the port, since the member carries a host and nothing else.
-    pub(crate) fn published_instance_address(&self) -> String {
-        let authority = self.plane_authority();
-        match authority.rsplit_once(':') {
-            Some((host, _port)) => host.to_string(),
-            None => authority,
-        }
-    }
-
-    /// The host an environment whose load balancer is named `load_balancer`
-    /// publishes as its `EndpointURL`: "the URL to the LoadBalancer" — that load
-    /// balancer's own name as one DNS label, the Region, the load-balancing
-    /// service's label and this emulator's zone.
-    pub(crate) fn published_load_balancer_host(
-        &self,
-        region: &str,
-        load_balancer: &str,
-    ) -> String {
+    /// The address an environment publishes as its `EndpointURL`: its OWN address,
+    /// keyed by its `EnvironmentId` — the socket the plane is served on, then the
+    /// path that names the environment itself, which no swap of the names moves.
+    pub(crate) fn environment_own_address(&self, region: &str, environment_id: &str) -> String {
         format!(
-            "{}.{region}.elb.{ANNOUNCED_ZONE}",
-            load_balancer.to_ascii_lowercase()
+            "{}{}",
+            self.plane_authority(),
+            eb::state::environment_own_plane_path(region, environment_id)
         )
     }
 
@@ -671,58 +655,75 @@ pub(crate) fn account() -> &'static str {
 
 /// Hold `cname` to the FORM an environment's published `CNAME` carries, for the
 /// environment holding the CNAME prefix `prefix` in `region`, and answer the
-/// environment's own sub-domain label out of it.
+/// `host:port` it is reached at.
 ///
 /// The form is spelled out here rather than read off the crate, so every suite
-/// holds the service to the same one: a dot-separated DNS name carrying no port
-/// and no path, whose FIRST label is the prefix as ONE DNS label — the published
-/// value is the authority of an address a client dials, so the prefix reaches it
-/// folded through the workspace's own reading of that question
+/// holds the service to the same one: a published address is an address THIS
+/// EMULATOR ANSWERS AT, because it is what a client that read it DIALS — the
+/// `host:port` the environment plane is served on (a loopback address literal or
+/// the one name a client resolves without a resolver of its own, with the port
+/// that socket landed on), followed by the path naming the Region and the prefix
+/// as ONE DNS label — the prefix reaches the address folded through the
+/// workspace's own reading of that question
 /// (`service_common::data_plane_addressing::dns_label`), which is the documented
-/// route back to it since DNS compares labels case-insensitively — then one label
-/// the service minted for this environment alone, then the Region, then this
-/// service's own label in the zone this emulator announces its addresses in
-/// ([`PUBLISHED_DOMAIN`]).
+/// route back to it since DNS compares labels case-insensitively.
 pub(crate) fn assert_published_cname<'c>(
     case: &str,
     cname: &'c str,
     region: &str,
     prefix: &str,
 ) -> &'c str {
-    assert!(
-        !cname.contains(':') && !cname.contains('/'),
-        "case {case:?}: a published CNAME carries neither ':' nor '/', got {cname:?}"
-    );
-    let labels: Vec<&str> = cname.split('.').collect();
-    assert!(
-        labels.iter().all(|label| !label.is_empty()),
-        "case {case:?}: a published CNAME carries no empty label, got {cname:?}"
-    );
+    let (authority, path) = assert_dialable_address(case, "CNAME", cname);
     assert_eq!(
-        labels.first().copied(),
-        Some(service_common::data_plane_addressing::dns_label(prefix).as_str()),
-        "case {case:?}: the first label must be the environment's CNAME prefix as one DNS \
-         label, got {cname:?}"
+        path,
+        eb::state::environment_plane_path(
+            region,
+            &service_common::data_plane_addressing::dns_label(prefix)
+        ),
+        "case {case:?}: the published address must name the environment's CNAME prefix in its \
+         Region, got {cname:?}"
     );
-    assert_eq!(
-        labels.get(2).copied(),
-        Some(region),
-        "case {case:?}: the Region must be the label behind the sub-domain, got {cname:?}"
+    authority
+}
+
+/// Hold the published address `address` to being one a client of this emulator can
+/// DIAL, and answer its `host:port` and the path under it.
+///
+/// What makes it dialable: the host is this machine's — a loopback address literal
+/// or the one name a client resolves without a resolver of its own — and the port
+/// is the one the socket serving it landed on, so a client that was handed the
+/// value reaches this process. A name in a zone Amazon Web Services serves, or one
+/// minted under a zone no client of the emulator resolves, would be no address at
+/// all.
+pub(crate) fn assert_dialable_address<'a>(
+    case: &str,
+    member: &str,
+    address: &'a str,
+) -> (&'a str, &'a str) {
+    let at = address.find('/').unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: the published {member} must carry the path it is served at, got \
+             {address:?}"
+        )
+    });
+    let (authority, path) = address.split_at(at);
+    let (host, port) = authority.rsplit_once(':').unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: the published {member} must carry the port it is served on, got \
+             {address:?}"
+        )
+    });
+    assert!(
+        host.parse::<std::net::IpAddr>()
+            .map_or(host == ANNOUNCED_ZONE, |ip| ip.is_loopback()),
+        "case {case:?}: the published {member} must be reached on this machine, got {address:?}"
     );
     assert!(
-        cname.ends_with(&format!(".{PUBLISHED_DOMAIN}")),
-        "case {case:?}: expected an address under {PUBLISHED_DOMAIN}, got {cname:?}"
+        port.parse::<u16>().is_ok_and(|port| port > 0),
+        "case {case:?}: the published {member} must carry the port it is served on, got \
+         {address:?}"
     );
-    assert_eq!(
-        labels.len(),
-        3 + PUBLISHED_DOMAIN.split('.').count(),
-        "case {case:?}: expected the prefix, one sub-domain, the Region and this service's \
-         own domain, got {cname:?}"
-    );
-    labels
-        .get(1)
-        .copied()
-        .unwrap_or_else(|| panic!("case {case:?}: expected a sub-domain label in {cname:?}"))
+    (authority, path)
 }
 
 /// A timestamp this service rendered, as the INSTANT it names.
@@ -1022,7 +1023,8 @@ async fn the_application_and_environment_lifecycle_runs_end_to_end() {
         .expect("Environments/member/CNAME", case)
         .to_string();
     assert!(
-        cname.starts_with("my-env-1-"),
+        eb::state::environment_address_parts(&cname)
+            .is_some_and(|(_region, prefix)| prefix.starts_with("my-env-1-")),
         "case {case:?}: the assigned CNAME must carry the generated prefix of this \
          environment, got {cname:?}"
     );

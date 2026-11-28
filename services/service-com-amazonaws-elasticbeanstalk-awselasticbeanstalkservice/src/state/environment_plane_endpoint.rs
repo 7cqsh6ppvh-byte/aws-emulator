@@ -5,30 +5,26 @@
 //!
 //! `EnvironmentDescription$CNAME` is "the URL to the CNAME for this environment",
 //! and a client takes that address and sends its traffic to it — in the CLEAR,
-//! because an Elastic Beanstalk environment answers HTTP on port 80 and nothing
-//! in the published address says otherwise. The one endpoint this emulator serves
-//! its API on speaks TLS, so an address on it is not an address an `http://`
-//! client can dial: a client that followed the published address would be handed
-//! a TLS record where it expected a status line.
+//! because an Elastic Beanstalk environment answers HTTP and nothing in the
+//! published address says otherwise. The one endpoint this emulator serves its API
+//! on speaks TLS, so an address on it is not an address an `http://` client can
+//! dial: a client that followed the published address would be handed a TLS record
+//! where it expected a status line.
 //!
 //! So the environment plane gets a socket of the EMULATOR's own, opened through
-//! the core (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the
-//! bind interface and the port range), and every environment's published address
-//! is a NAME in the zone this emulator may announce in, with the environment's
-//! CNAME prefix and Region as its leading labels
-//! ([`super::fully_qualified_cname`]) — a name carrying neither a port nor a
-//! path, because a name carries neither. The PORT is this socket's own and the
-//! PATH is the request's: a client that resolves the name reaches the interface
-//! the core bound (RFC 6761 reserves the loopback zone for it), and one that
-//! resolves nothing but the emulator's own endpoint reaches the same plane by the
-//! path ([`super::environment_plane_path`]).
+//! the core (`engine.listeners()`, which owns the socket, the bind interface and
+//! the port range), and every address an environment publishes is THIS SOCKET's
+//! `host:port` followed by the path naming the address
+//! ([`super::environment_plane_path`] for the name an environment carries,
+//! [`super::environment_own_plane_path`] for the environment itself) — an address
+//! that leads back to this process, which is the only kind a client can be handed.
 //!
 //! ONE socket serves every environment of an engine: WHICH environment a request
-//! is for is in the leading labels of the host it named — or in the PATH, for a
-//! client that resolves nothing but the emulator's own endpoint
-//! ([`super::environment_plane_path`]) — so a second port would answer the same
-//! requests at another number. It is opened when the first address is needed and
-//! held on the store for the life of the engine; dropping it closes the port.
+//! is for is in the PATH it addressed, or in the leading labels of a name a client
+//! resolved here itself ([`super::published_host`]) — so a second port would answer
+//! the same requests at another number. It is opened when the first address is
+//! needed and held on the store for the life of the engine; dropping it closes the
+//! port.
 //!
 //! The socket is the ADDRESS, not the data plane: everything a request is
 //! answered BY — which environment carries the address, what its deployed

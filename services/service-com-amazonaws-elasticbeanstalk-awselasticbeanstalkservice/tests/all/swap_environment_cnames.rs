@@ -15,12 +15,12 @@
 
 use crate::harness::{Answer, Emulator, PAST_DUE, SOLUTION_STACK};
 
-/// The label every CNAME this service derives carries behind the Region — an
-/// environment's CNAME is the DNS name its prefix forms, whose first label is the
-/// prefix, whose second is the Region and whose third names this service, so the
-/// marker below is that label and the prefix is read off the value rather than
-/// repeated here.
-const CNAME_SERVICE_LABEL: &str = ".elasticbeanstalk.";
+/// The path segment every address this service publishes carries, naming this
+/// service's own data plane — an environment's CNAME is the address this emulator
+/// answers that environment's traffic at, which carries the Region and the prefix
+/// in its path, so the marker below is that segment and the prefix is read off the
+/// value rather than repeated here.
+const CNAME_SERVICE_LABEL: &str = "/elasticbeanstalk/";
 
 /// The awsQuery error envelope's `<Message>`, or `""` on an answer that carries
 /// none. Read through the shared harness's element reader, so this suite adds no
@@ -211,12 +211,12 @@ async fn the_two_selected_environments_exchange_their_cnames() {
         ] {
             assert!(
                 cname.contains(CNAME_SERVICE_LABEL),
-                "case {case:?}: the {label} CNAME must be a name this emulator announces for \
+                "case {case:?}: the {label} CNAME must be an address this emulator answers for \
                  this service, got {cname:?}"
             );
             if let Some(prefix) = prefix {
                 assert!(
-                    cname.starts_with(&format!("{prefix}.")),
+                    cname.ends_with(&format!("/{prefix}")),
                     "case {case:?}: the {label} CNAME must name its prefix {prefix:?}, got {cname:?}"
                 );
             }

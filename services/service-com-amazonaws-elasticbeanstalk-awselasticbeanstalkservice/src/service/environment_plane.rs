@@ -7,16 +7,14 @@
 //! An environment publishes the address its traffic goes to —
 //! `EnvironmentDescription$CNAME`, "the URL to the CNAME for this environment",
 //! and the `EndpointURL` beside it — and a client READS that address and dials
-//! it. Both are HOSTS this emulator announces in a zone of its own
-//! ([`crate::state::published_addresses`]): the CNAME is the name the
-//! environment's prefix forms in its Region, and the `EndpointURL` the host of
-//! the load balancer in front of it or the address its instances answer at. A
-//! client that resolves such a name to this emulator is served by the leading
-//! labels of the host it named ([`crate::state::published_host`]), and a client
-//! that resolves nothing but the emulator's own endpoint carries in the PATH what
-//! it cannot carry in the host: the plane path naming the Region and the prefix
+//! it. Both are addresses this emulator ANSWERS AT
+//! ([`crate::state::published_addresses`]): the `host:port` of the socket the
+//! plane is served on, then the plane path naming the Region and the CNAME prefix
 //! ([`crate::state::environment_plane_path`]) or the environment's own id
-//! ([`crate::state::environment_own_plane_path`]).
+//! ([`crate::state::environment_own_plane_path`]). A client that resolved a name
+//! of its own to this emulator instead is served by the leading labels of the host
+//! it named ([`crate::state::published_host`]) — the name a prefix forms in its
+//! Region, or the host of the load balancer in front of an environment.
 //!
 //! Neither addressing names a modelled operation of this service: the front door
 //! could resolve no operation for such a request and answered a routing failure,

@@ -34,8 +34,8 @@
 use crate::application_version_processing::Bundle;
 use crate::environment_info::entries;
 use crate::lifecycle::{
-    assert_published_cname, wait_for_status, Answer, Emulator, ACCOUNT_KEY_ID, PAST_DUE,
-    POLL_INTERVAL, SOLUTION_STACK, STATUS_DEADLINE, TEST_REGION,
+    assert_dialable_address, assert_published_cname, wait_for_status, Answer, Emulator,
+    ACCOUNT_KEY_ID, PAST_DUE, POLL_INTERVAL, SOLUTION_STACK, STATUS_DEADLINE, TEST_REGION,
 };
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -250,13 +250,13 @@ async fn deployed(emulator: &Emulator, case: &str, prefix: &str, bundle: Bundle)
         launched.body
     );
     // The `EndpointURL` beside the name is the address of what answers BEHIND it,
-    // which is a host too — never the name, and never a host carrying a port or a
-    // path. WHICH address it is (the environment's load balancer, or its single
-    // instance) is `published_environment_name.rs`'s table.
+    // which is an address this emulator answers at too — never the name. WHICH
+    // address it is is `published_environment_name.rs`'s table.
     let endpoint = launched.expect("EndpointURL", case);
+    let (_authority, endpoint_path) = assert_dialable_address(case, "EndpointURL", endpoint);
     assert!(
-        !endpoint.contains(':') && !endpoint.contains('/') && endpoint != address,
-        "case {case:?}: the EndpointURL must be the host of what answers behind the name, got \
+        endpoint != address && eb::state::addressed_environment_path(endpoint_path).is_some(),
+        "case {case:?}: the EndpointURL must be an address of what answers behind the name, got \
          {endpoint:?} and body {}",
         launched.body
     );

@@ -102,16 +102,11 @@ impl Environment {
             )
         });
         let created = now();
-        // The NAME this environment publishes: the prefix it carries, under a
-        // sub-domain of this environment's own, which is what makes the name an
-        // environment answers at one label longer than the name its prefix
-        // reserves ([`environment_cname`]).
-        let cname = environment_cname(
-            &addressing.zone,
-            region,
-            &new_environment_sub_domain(),
-            &cname_prefix,
-        );
+        // The ADDRESS this environment publishes: the socket the plane is served
+        // on, then the path naming the prefix it carries in its Region — an
+        // address this emulator answers at, which is what a client that reads the
+        // published `CNAME` dials ([`environment_cname`]).
+        let cname = environment_cname(&addressing.plane_authority, region, &cname_prefix);
         let mut environment = Self {
             arn: environment_arn(region, application_name, &environment_name),
             region: region.to_string(),
@@ -132,11 +127,11 @@ impl Environment {
             // report no `CNAME` yet ([`Environment::materialize_due`] assigns
             // it).
             cname: String::new(),
-            // Where the OTHER address it publishes is announced, and the address
-            // its instances answer at: what its `EndpointURL` is derived from once
-            // the resources below are provisioned ([`Environment::endpoint_url`]).
-            published_zone: addressing.zone.clone(),
-            instance_address: addressing.instance_address.clone(),
+            // Where the addresses it publishes are REACHED: the socket this
+            // emulator answers an environment's traffic on, which its
+            // `EndpointURL` is derived from once the resources below are
+            // provisioned ([`Environment::endpoint_url`]).
+            plane_authority: addressing.plane_authority.clone(),
             tier,
             option_settings,
             // A launch deploys the configuration it was given, so there is no
