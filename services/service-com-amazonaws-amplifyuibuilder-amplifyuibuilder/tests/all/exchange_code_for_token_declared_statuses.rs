@@ -25,9 +25,15 @@
 //! refresh side of this store, and [`super::emulator_store_bound_refusals`] on every other
 //! bounded store of this crate.
 //!
+//! The last two tests close the loop on the shared reader itself: its module doc enumerates
+//! the suites that read it — the one place an editor of it sees who depends on it — so that
+//! enumeration is checked against the suites of this crate that actually call its functions,
+//! this one included.
+//!
 //! Each suite in this crate carries its own request harness, so this one does too.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -411,4 +417,271 @@ async fn an_exchange_the_bound_refused_spends_the_code_it_named_on_nothing() {
         "neither refusal at the bound may grow the store, got {} session(s)",
         emulator.session_count()
     );
+}
+
+/// The module name of the shared reader this suite resolves its expectation through, which is
+/// also its file name under `tests/all/`.
+const SHARED_READER: &str = "modelled_refusal_statuses";
+
+/// The number words a count of suites can be written with, so `three` is 3. A claim is
+/// written in words in this crate's prose, so a digit is not one of these spellings.
+const NUMBER_WORDS: [&str; 10] = [
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+];
+
+/// Where this crate's suites live: one file per suite, the shared reader among them.
+fn suites_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/all")
+}
+
+/// Every suite module of this crate with its CODE: the module name, and the source with every
+/// comment line dropped, so a function a suite only MENTIONS in its prose is not counted as
+/// one it calls.
+fn suite_code() -> BTreeMap<String, String> {
+    let mut suites = BTreeMap::new();
+    for entry in std::fs::read_dir(suites_dir()).expect("this crate's tests/all directory") {
+        let path = entry.expect("an entry of tests/all").path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
+            continue;
+        }
+        let module = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("reading tests/all/{module}.rs: {error}"));
+        let code = source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<&str>>()
+            .join("\n");
+        suites.insert(module, code);
+    }
+    suites
+}
+
+/// The shared reader's own source.
+fn reader_source() -> String {
+    let path = suites_dir().join(format!("{SHARED_READER}.rs"));
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+}
+
+/// The shared reader's module doc as paragraphs: its `//!` lines joined with single spaces and
+/// cut at each blank doc line, so a claim wrapped over several lines is one string and the
+/// suites it names are the ones in its own paragraph.
+fn reader_doc_paragraphs(source: &str) -> Vec<String> {
+    let mut paragraphs: Vec<String> = vec![String::new()];
+    for line in source.lines() {
+        let Some(text) = line.trim_start().strip_prefix("//!") else {
+            continue;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            paragraphs.push(String::new());
+            continue;
+        }
+        let open = paragraphs.last_mut().expect("a paragraph is always open");
+        if !open.is_empty() {
+            open.push(' ');
+        }
+        open.push_str(text);
+    }
+    paragraphs.retain(|paragraph| !paragraph.is_empty());
+    paragraphs
+}
+
+/// Every function of the shared reader a suite can reach: its `pub(crate) fn` items.
+fn reader_functions(source: &str) -> BTreeSet<String> {
+    source
+        .lines()
+        .filter_map(|line| {
+            let name = line.trim_start().strip_prefix("pub(crate) fn ")?;
+            name.split('(').next().map(str::to_string)
+        })
+        .collect()
+}
+
+/// Whether code CALLS one named function: the name followed by its open parenthesis, at a word
+/// boundary, so a longer name ending in this one is not read as a call to it.
+fn calls(code: &str, function: &str) -> bool {
+    let needle = format!("{function}(");
+    code.match_indices(&needle).any(|(at, _)| {
+        code[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|before| !before.is_alphanumeric() && before != '_')
+    })
+}
+
+/// The suite modules a stretch of doc prose NAMES, as its `super::<module>` links spell them.
+fn named_suites(prose: &str) -> BTreeSet<String> {
+    let mut named = BTreeSet::new();
+    for (at, link) in prose.match_indices("super::") {
+        let name: String = prose[at + link.len()..]
+            .chars()
+            .take_while(|character| character.is_alphanumeric() || *character == '_')
+            .collect();
+        if !name.is_empty() {
+            named.insert(name);
+        }
+    }
+    named
+}
+
+/// Every count of SUITES a paragraph claims: a number word standing before `suite`/`suites`,
+/// or one standing after `all`, which is how a second mention of the same count reads.
+fn claimed_suite_counts(paragraph: &str) -> Vec<usize> {
+    let words: Vec<String> = paragraph
+        .split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|character| character.is_alphanumeric())
+                .collect::<String>()
+                .to_lowercase()
+        })
+        .collect();
+    let mut claims = Vec::new();
+    for (index, word) in words.iter().enumerate() {
+        let Some(position) = NUMBER_WORDS.iter().position(|number| number == word) else {
+            continue;
+        };
+        let after_all = index > 0 && words[index - 1] == "all";
+        let before_suite = words
+            .get(index + 1)
+            .is_some_and(|next| next.starts_with("suite"));
+        if after_all || before_suite {
+            claims.push(position + 1);
+        }
+    }
+    claims
+}
+
+/// Which suites of this crate read the shared reader, by the function each of them calls.
+fn readers_by_function() -> BTreeMap<String, BTreeSet<String>> {
+    let functions = reader_functions(&reader_source());
+    assert!(
+        functions.len() >= 2,
+        "the shared reader must export the functions its callers read it for, got {functions:?}"
+    );
+    let mut readers: BTreeMap<String, BTreeSet<String>> = functions
+        .iter()
+        .map(|function| (function.clone(), BTreeSet::new()))
+        .collect();
+    for (module, code) in suite_code() {
+        if module == SHARED_READER {
+            continue;
+        }
+        for function in &functions {
+            if calls(&code, function) {
+                readers
+                    .get_mut(function)
+                    .expect("every function has an entry")
+                    .insert(module.clone());
+            }
+        }
+    }
+    readers
+}
+
+/// The shared reader's module doc enumerates the suites that read it — the one place an editor
+/// of it sees who depends on it — so the enumeration names every suite of this crate that
+/// calls one of its functions, names no suite that calls none, and every count it states is
+/// the number of suites that same claim names.
+///
+/// The rows span what the rule generalises over: every `pub(crate)` function the reader
+/// exports, every suite file of this crate (read from disk, whichever of those functions it
+/// calls), every `super::` link the doc carries and every count its paragraphs state.
+#[test]
+fn the_shared_reader_doc_names_every_suite_that_reads_it() {
+    let source = reader_source();
+    let paragraphs = reader_doc_paragraphs(&source);
+    let doc = paragraphs.join(" ");
+    let named = named_suites(&doc);
+
+    let mut every_reader: BTreeSet<String> = BTreeSet::new();
+    for (function, readers) in readers_by_function() {
+        for reader in &readers {
+            assert!(
+                named.contains(reader),
+                "case {function} read by {reader}: the shared reader's doc must name every \
+                 suite that reads it, got a doc naming {named:?}"
+            );
+            every_reader.insert(reader.clone());
+        }
+    }
+
+    assert!(
+        !every_reader.is_empty(),
+        "the shared reader must have readers for its doc to enumerate, got none"
+    );
+    assert_eq!(
+        named, every_reader,
+        "the doc must name exactly the suites that read this module: expected \
+         {every_reader:?}, got {named:?}"
+    );
+
+    let mut claims = 0;
+    for paragraph in &paragraphs {
+        let claimed_in_paragraph = claimed_suite_counts(paragraph);
+        let named_in_paragraph = named_suites(paragraph).len();
+        for claimed in claimed_in_paragraph {
+            claims += 1;
+            assert_eq!(
+                claimed, named_in_paragraph,
+                "case paragraph {paragraph:?}: a stated count of suites must be the number the \
+                 same claim names, expected {named_in_paragraph}, got {claimed}"
+            );
+        }
+    }
+    assert!(
+        claims > 0,
+        "the doc must state how many suites check its rule, got no stated count in \
+         {paragraphs:?}"
+    );
+}
+
+/// The suites that resolve a declared-status expectation through `declared_statuses` — this one
+/// among them — are the suites the counting paragraph of the reader's doc enumerates, so the
+/// count it states and the suites it names are both that set.
+#[test]
+fn the_counted_paragraph_enumerates_every_reader_of_declared_statuses() {
+    let source = reader_source();
+    let paragraphs = reader_doc_paragraphs(&source);
+    let readers = readers_by_function();
+    let readers_of_statuses = readers
+        .get("declared_statuses")
+        .expect("the reader exports declared_statuses");
+    assert!(
+        readers_of_statuses.contains("exchange_code_for_token_declared_statuses"),
+        "this suite reads declared_statuses, so it must be found as a reader of it, got \
+         {readers_of_statuses:?}"
+    );
+
+    let counted: Vec<&String> = paragraphs
+        .iter()
+        .filter(|paragraph| !claimed_suite_counts(paragraph).is_empty())
+        .collect();
+    assert_eq!(
+        counted.len(),
+        1,
+        "one paragraph of the doc states how many suites check the rule, got {counted:?}"
+    );
+    let paragraph = counted[0];
+    assert_eq!(
+        &named_suites(paragraph),
+        readers_of_statuses,
+        "case the counting paragraph: it must name every suite that reads declared_statuses, \
+         expected {readers_of_statuses:?}, got {:?}",
+        named_suites(paragraph)
+    );
+    for claimed in claimed_suite_counts(paragraph) {
+        assert_eq!(
+            claimed,
+            readers_of_statuses.len(),
+            "case the counting paragraph: the count stated must be the number of suites that \
+             read declared_statuses, expected {}, got {claimed}",
+            readers_of_statuses.len()
+        );
+    }
 }

@@ -5,15 +5,26 @@
 //!
 //! A refusal of a request carries an error shape the refusing operation's own model declares
 //! for it, so the status a client classifies the answer by is one of that operation's
-//! declared statuses. Two suites check that rule — [`super::refresh_token_declared_statuses`]
-//! on `RefreshToken`, and [`super::emulator_store_bound_refusals`] on every store this
-//! emulator bounds on its own account — and both take the declared set from here rather than
-//! from a list typed into a test, so neither can expect a status the shipped model does not
-//! give the operation. `tests/all.rs` is one crate root, so the reader is written once.
+//! declared statuses. Three suites check that rule —
+//! [`super::refresh_token_declared_statuses`] on `RefreshToken`,
+//! [`super::exchange_code_for_token_declared_statuses`] on `ExchangeCodeForToken`, and
+//! [`super::emulator_store_bound_refusals`] on every store this emulator bounds on its own
+//! account — and all three take the declared set from here rather than from a list typed
+//! into a test, so none of them can expect a status the shipped model does not give the
+//! operation. `tests/all.rs` is one crate root, so the reader is written once.
 //!
 //! [`super::widened_error_contract`] reads the same model through
 //! [`declared_error_shapes`], so what an operation module's prose may call modelled is
 //! decided by the shipped model rather than by a list typed into a test.
+//!
+//! [`super::shared_page_walk`] reads the shipped file itself through [`model`], asking it
+//! which operations it binds `@paginated` rather than parsing a second copy.
+//!
+//! Those are every suite of this crate that reads this module, and the enumeration is what
+//! an editor of it weighs a change against, so a new reader belongs in it:
+//! [`super::exchange_code_for_token_declared_statuses`] checks the enumeration against the
+//! suites that actually call these functions, so one left out fails a test rather than
+//! going unnoticed.
 //!
 //! It reads one file, the model this crate ships and builds from; it starts no router,
 //! writes nothing and reaches no network.
