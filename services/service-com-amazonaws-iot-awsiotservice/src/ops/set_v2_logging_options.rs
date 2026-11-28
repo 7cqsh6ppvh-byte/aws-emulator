@@ -7,6 +7,11 @@
 //! afterwards — and, until a set has been made, what that reader refuses an account
 //! for with its modelled `NotConfiguredException`.
 //!
+//! Recording them is also what TURNS LOGGING ON: from here the message broker's own
+//! session events are delivered into CloudWatch Logs under these options
+//! ([`crate::state::v2_logging::broker_logs`]), so this call installs what the broker
+//! reports those events to.
+//!
 //! Every member of the response `GetV2LoggingOptions` hands back has a request member
 //! of the same name and shape here, so one request carries the WHOLE options document
 //! and recording it replaces the account's options in full.
@@ -165,10 +170,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The options are account-wide, so no request metadata selects what is
-        // written.
-        let _ = ctx;
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             SetV2LoggingOptionsErrorModeled::InternalException(InternalException {
                 message: Some("the IoT emulator has no state store attached".to_string()),
@@ -211,6 +212,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.disable_all_logs,
             input.event_configurations,
         ));
+
+        // What TURNS LOGGING ON is this configuration and not the call that happens to
+        // publish the broker's address: from the moment an account has configured V2
+        // logging, every event the message broker serves for one of its sessions is
+        // delivered ([`crate::state::v2_logging::broker_logs`]). So this is the ONE call
+        // that installs the sink the broker reports its session events to — a device dials
+        // whichever address this emulator announced it (the IoT data endpoint of
+        // [`crate::ops::describe_endpoint`], or the Device Advisor endpoint of
+        // `service-com-amazonaws-iotdeviceadvisor-iotsenateservice`, which opens the same
+        // broker), and an account that configured logging is logged either way. The install
+        // is idempotent and changes no session, and the Region it delivers in is the one
+        // this request was signed for — the Region whose CloudWatch Logs the account's
+        // entries go into — lowercased, because that is the spelling a Region is a hostname
+        // label in.
+        crate::state::v2_logging::broker_logs::install_session_logging(
+            &self.engine,
+            ctx,
+            &crate::state::request_region(ctx.parts()).to_ascii_lowercase(),
+        );
 
         // `SetV2LoggingOptions` targets `smithy.api#Unit`, so a successful set is an
         // empty 200 and what it persisted is read back through `GetV2LoggingOptions`.

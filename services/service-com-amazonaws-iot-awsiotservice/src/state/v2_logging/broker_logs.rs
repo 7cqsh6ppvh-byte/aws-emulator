@@ -521,10 +521,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SessionLogSink
 /// Install this service's V2 logging as what the broker's session events are LOGGED by, for the
 /// endpoint of `region`.
 ///
-/// Called by the operation that PUBLISHES the broker's address, for the same reason the rules
-/// engine is installed there ([`crate::state::rules_engine::broker_publications`]): from the
-/// moment an address exists, a session opened on it is one the account's logging options decide
-/// about. Idempotent — the first sink is kept
+/// Called by the operation that CONFIGURES the account's V2 logging
+/// ([`crate::ops::set_v2_logging_options`]): the configuration is what turns logging on, and
+/// nothing is logged before there are options to log under — so a session is delivered whichever
+/// of this emulator's operations published the socket it arrived on. Idempotent — the first sink
+/// is kept
 /// ([`::service_common::iot_mqtt_broker::MqttBrokerState::install_session_log_sink`]), and every
 /// sink reads the same options out of the same store — and it changes no session. An engine that
 /// vends no broker store installs nothing.

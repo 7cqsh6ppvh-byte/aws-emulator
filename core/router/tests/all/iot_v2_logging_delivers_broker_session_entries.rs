@@ -16,22 +16,29 @@
 //! > information (`INFO`) and a refused one is an error (`ERROR`), so `DEBUG` and `INFO` carry a
 //! > session's whole flow, `ERROR` and `WARN` carry its refusals alone and `DISABLED` carries
 //! > nothing — and `disableAllLogs` suppresses every entry whatever level is configured, so the
-//! > same options with that switch set deliver nothing and with it clear deliver again.
+//! > same options with that switch set deliver nothing and with it clear deliver again. It is
+//! > that CONFIGURATION that turns logging on, not the call that publishes the address a device
+//! > dials: a session on the broker is delivered whichever operation of this emulator announced
+//! > the socket it arrived on.
 //!
 //! Only a cross-service suite can pin this: the logging options and the broker belong to the
 //! IoT control plane, and whether a log group holds an entry at all is Amazon CloudWatch Logs'.
 //! Every assertion reads the outcome back through CloudWatch Logs' own reader
 //! (`FilterLogEvents`), so an entry that never reached that store cannot pass, and every session
-//! is a REAL MQTT connection to the address `DescribeEndpoint` published, spoken with the codec
+//! is a REAL MQTT connection to the address the control plane published, spoken with the codec
 //! the broker itself reads the protocol with — nothing of the wire is short-circuited.
 //!
 //! The rows differ along what the rule generalises over: the level configured (every value
 //! `LogLevel` declares), whether all logs are disabled, the event each entry is about (connect,
-//! subscribe, publish in, publish out, disconnect) and how the account identifies the session's
+//! subscribe, publish in, publish out, disconnect), how the account identifies the session's
 //! device (a certificate attached to the thing the client id names, a certificate the account's
-//! own policy authorizes for that client id, and a client id no record identifies a device for).
-//! The recorded case is one row of it: `defaultLogLevel=DEBUG` with `disableAllLogs=false`, then
-//! the same configuration with the flag set.
+//! own policy authorizes for that client id, and a client id no record identifies a device for),
+//! which half of the published address the device opened the connection with (in the clear, and
+//! with TLS as a device of AWS IoT dials it), and which operation published the address the
+//! session arrived on (the IoT data endpoint, and the Device Advisor endpoint of the same
+//! broker), in either order against the configuration. The recorded case is one row of it:
+//! `defaultLogLevel=DEBUG` with `disableAllLogs=false`, then the same configuration with the
+//! flag set.
 //!
 //! A negative leg never waits on a clock: after a suppressed session the suite configures
 //! logging again and runs a SENTINEL session, and the entries of that sentinel arriving is the
@@ -102,9 +109,10 @@ impl Reply {
     }
 }
 
-/// The two services this rule spans, over ONE shared engine: the IoT control plane that holds
-/// the logging options and publishes the broker's address, and the CloudWatch Logs the entries
-/// are delivered into.
+/// The services this rule spans, over ONE shared engine: the IoT control plane that holds the
+/// logging options and publishes the broker's address, the CloudWatch Logs the entries are
+/// delivered into, and IoT Device Advisor, whose own endpoint is the SAME broker socket — so a
+/// case can have that socket opened by a call of another service's.
 struct Emulator {
     router: MultiServiceRouter,
 }
@@ -123,6 +131,11 @@ impl Emulator {
             service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(Arc::clone(
                 &engine,
             )),
+        );
+        router.register_service(
+            service_com_amazonaws_iotdeviceadvisor_iotsenateservice::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
         );
         router.register_service(
             service_com_amazonaws_iot_awsiotservice::EmulatedService::new(engine),
@@ -357,6 +370,29 @@ impl Emulator {
             .to_string()
     }
 
+    /// `GET /endpoint` of IoT Device Advisor: the address a device UNDER TEST is told to dial,
+    /// which is the same message broker and is opened by this call — the other operation of
+    /// this emulator that publishes that socket, and one that knows nothing of the account's
+    /// logging options.
+    async fn device_advisor_endpoint(&self) -> String {
+        let reply = self
+            .dispatch("GET", "/endpoint", "iotdeviceadvisor", &[], Bytes::new())
+            .await;
+        assert_eq!(
+            reply.status,
+            200,
+            "setup: Device Advisor GetEndpoint must answer 200, got {} with {}",
+            reply.status,
+            reply.text()
+        );
+        reply
+            .json()
+            .get("endpoint")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("setup: no endpoint in {}", reply.text()))
+            .to_string()
+    }
+
     /// One Amazon CloudWatch Logs call over its own `awsJson1_1` wire.
     async fn logs(&self, operation: &str, body: &Value) -> Reply {
         self.dispatch(
@@ -451,6 +487,67 @@ impl Emulator {
         panic!(
             "case {case:?}: no {event_type} entry for {client_id} was ever delivered to \
              {V2_LOG_GROUP}; the group holds {seen:?}"
+        );
+    }
+
+    /// The entries a reader finds the way a client watching one device finds them: the GROUP
+    /// narrowed by TIME and by a FILTER PATTERN naming that device's client id as a quoted
+    /// string (`FilterLogEvents$filterPattern`, "the filter pattern to use. If not provided,
+    /// all the events are matched") — so an entry only passes here if the reader a client
+    /// actually uses is handed it.
+    async fn entries_filtered_for(&self, client_id: &str, start_millis: i64) -> Vec<Value> {
+        let reply = self
+            .logs(
+                "FilterLogEvents",
+                &json!({
+                    "logGroupName": V2_LOG_GROUP,
+                    "startTime": start_millis,
+                    "filterPattern": format!("\"{client_id}\""),
+                }),
+            )
+            .await;
+        if reply.status != 200 {
+            return Vec::new();
+        }
+        reply
+            .json()
+            .get("events")
+            .and_then(Value::as_array)
+            .map(|events| {
+                events
+                    .iter()
+                    .filter_map(|event| event.get("message").and_then(Value::as_str))
+                    .map(|message| serde_json::from_str(message).unwrap_or(Value::Null))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Wait until such a reader is handed an entry of `event_type` about `client_id`, answering
+    /// with it — the condition a delivery brings about, looked for again until [`DEADLINE`]
+    /// passes.
+    async fn await_filtered_entry(
+        &self,
+        case: &str,
+        client_id: &str,
+        start_millis: i64,
+        event_type: &str,
+    ) -> Value {
+        let deadline = SystemTime::now() + DEADLINE;
+        let mut seen = Vec::new();
+        while SystemTime::now() < deadline {
+            seen = self.entries_filtered_for(client_id, start_millis).await;
+            if let Some(entry) = seen
+                .iter()
+                .find(|entry| entry.get("eventType").and_then(Value::as_str) == Some(event_type))
+            {
+                return entry.clone();
+            }
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+        panic!(
+            "case {case:?}: no {event_type} entry for {client_id} was ever found in \
+             {V2_LOG_GROUP} by a reader filtering for it; that reader was handed {seen:?}"
         );
     }
 }
@@ -982,4 +1079,302 @@ async fn the_kill_switch_suspends_delivery_and_clearing_it_resumes_it() {
         delivered.is_empty(),
         "case \"the switch set\": expected no entry delivered, got {delivered:?}"
     );
+}
+
+/// The TLS connection a device of this endpoint speaks MQTT inside, and the codec above it.
+type EncryptedConnection = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
+
+/// One whole session opened the way a device of AWS IoT opens one: TLS on the published
+/// address, with MQTT 3.1.1 spoken inside it — connect, publish once at QoS 1, hang up.
+///
+/// The one published address serves BOTH halves of itself, the connection made in the clear and
+/// the one opened with a TLS record, so this is the same session as [`one_session`] over the
+/// other half. The handshake is the core's and requests no client certificate, so the
+/// certificate a device holds changes no byte of the exchange: the principal an entry names is
+/// the one this account's own records identify the session by.
+async fn one_encrypted_session(address: &str, client_id: &str, topic: &str) {
+    let port = loopback_port(address);
+    let device = client_id.to_string();
+    let about = topic.to_string();
+    // The TLS client and the MQTT codec above it are synchronous, so the session runs on a
+    // blocking thread while this runtime keeps serving the broker it is speaking to.
+    tokio::task::spawn_blocking(move || encrypted_session(port, &device, &about))
+        .await
+        .unwrap_or_else(|error| panic!("device {client_id}: the session did not run: {error}"))
+        .unwrap_or_else(|error| panic!("device {client_id}: {error}"));
+}
+
+/// Run that session, answering with what went wrong where it did not complete.
+fn encrypted_session(port: u16, client_id: &str, topic: &str) -> Result<(), String> {
+    let socket = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .map_err(|error| format!("the published port {port} must accept a connection: {error}"))?;
+    // A deadline on the socket, so a broker that answers nothing ends this session instead of
+    // holding the thread: it bounds a FAILURE and nothing a passing case waits for.
+    socket
+        .set_read_timeout(Some(DEADLINE))
+        .map_err(|error| format!("the connection takes a read deadline: {error}"))?;
+    let mut stream = EncryptedConnection::new(encrypting_client()?, socket);
+    let mut connect = v4::Connect::new(client_id.to_string());
+    connect.clean_session = true;
+    connect.keep_alive = 60;
+    write_encrypted(&mut stream, |buffer| connect.write(buffer))?;
+    let mut buffered = BytesMut::new();
+    match read_encrypted(&mut stream, &mut buffered)? {
+        v4::Packet::ConnAck(connack) if connack.code == v4::ConnectReturnCode::Success => {}
+        answered => {
+            return Err(format!(
+                "expected the broker to accept the CONNECT, got {answered:?}"
+            ))
+        }
+    }
+    let mut publish = v4::Publish::new(topic, QoS::AtLeastOnce, b"{\"temperature\":21}".to_vec());
+    publish.pkid = 2;
+    write_encrypted(&mut stream, |buffer| publish.write(buffer))?;
+    match read_encrypted(&mut stream, &mut buffered)? {
+        v4::Packet::PubAck(_) => {}
+        answered => {
+            return Err(format!(
+                "expected the PUBACK of the publication, got {answered:?}"
+            ))
+        }
+    }
+    write_encrypted(&mut stream, |buffer| v4::Disconnect.write(buffer))?;
+    let _ = stream.sock.shutdown(std::net::Shutdown::Both);
+    Ok(())
+}
+
+/// The client half of the handshake, verifying the endpoint the way a device verifies its own:
+/// against the one certificate every listener of this emulator presents.
+fn encrypting_client() -> Result<rustls::ClientConnection, String> {
+    let authority = emulator_server::TlsCertificateAuthority::for_this_process();
+    let mut anchors = rustls::RootCertStore::empty();
+    anchors
+        .add(authority.der().clone())
+        .map_err(|error| format!("the emulator's certificate is a trust anchor: {error}"))?;
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|error| format!("the library's own protocol versions: {error}"))?
+    .with_root_certificates(anchors)
+    .with_no_client_auth();
+    // The published address is dialled by ADDRESS, so this hello asks for no server name —
+    // which is what a client handed a `host:port` sends.
+    let endpoint = rustls::pki_types::ServerName::IpAddress(
+        std::net::IpAddr::V4(Ipv4Addr::LOCALHOST).into(),
+    );
+    rustls::ClientConnection::new(Arc::new(config), endpoint)
+        .map_err(|error| format!("the encrypted client is built: {error}"))
+}
+
+/// Write one packet, rendered by the codec, inside the encrypted connection.
+fn write_encrypted<Render>(stream: &mut EncryptedConnection, render: Render) -> Result<(), String>
+where
+    Render: FnOnce(&mut BytesMut) -> Result<usize, mqttbytes::Error>,
+{
+    let mut rendered = BytesMut::new();
+    render(&mut rendered).map_err(|error| format!("the packet renders: {error}"))?;
+    std::io::Write::write_all(stream, &rendered)
+        .map_err(|error| format!("the session takes it: {error}"))?;
+    std::io::Write::flush(stream).map_err(|error| format!("the session is flushed: {error}"))
+}
+
+/// Read one packet the broker wrote inside the encrypted connection.
+fn read_encrypted(
+    stream: &mut EncryptedConnection,
+    buffered: &mut BytesMut,
+) -> Result<v4::Packet, String> {
+    loop {
+        match v4::read(buffered, 256 * 1024) {
+            Ok(packet) => return Ok(packet),
+            Err(mqttbytes::Error::InsufficientBytes(_)) => {}
+            Err(error) => return Err(format!("the broker wrote no packet: {error}")),
+        }
+        let mut chunk = [0u8; 4096];
+        match std::io::Read::read(stream, &mut chunk) {
+            Ok(0) => return Err("the broker closed the connection".to_string()),
+            Ok(read) => buffered.extend_from_slice(&chunk[..read]),
+            Err(error) => return Err(format!("reading the session failed: {error}")),
+        }
+    }
+}
+
+/// RULE: what the group holds does not depend on HOW the device opened its connection — one
+/// published address serves the encrypted half as well as the clear one — so a session opened
+/// with TLS is delivered, naming the client id, the outcome, the certificate this account
+/// identifies the session by and the topic it published on; a session run while
+/// `disableAllLogs` is set is delivered nothing; and clearing the switch delivers an identical
+/// session again under the same principal.
+#[tokio::test]
+async fn an_encrypted_session_is_delivered_suppressed_and_delivered_again() {
+    let emulator = Emulator::new();
+    let case = "an encrypted session at defaultLogLevel=DEBUG, disableAllLogs=false";
+    emulator
+        .set_v2_logging_options(case, &options("DEBUG", false))
+        .await;
+    let configured = emulator.get_v2_logging_options(case).await;
+    assert_eq!(
+        (
+            configured.get("defaultLogLevel").and_then(Value::as_str),
+            configured.get("disableAllLogs").and_then(Value::as_bool),
+        ),
+        (Some("DEBUG"), Some(false)),
+        "case {case:?}: expected the level and the switch to read back as set, got {configured}"
+    );
+
+    let address = emulator.data_endpoint().await;
+    // The device's IDENTITY: one certificate of this account, carrying a policy that lets it
+    // connect under any client id — so every session below is the same device, which is what
+    // makes the principal the three legs compare the same value.
+    let (certificate_id, certificate_arn) = emulator.create_keys_and_certificate(case).await;
+    emulator
+        .given_connect_policy(case, "v2-logging-encrypted", &certificate_arn, "*")
+        .await;
+
+    let delivered_client = "encrypted-device";
+    let topic = "v2logging/encrypted/sensor-1/telemetry";
+    let from = epoch_millis(SystemTime::now()) - 1;
+    one_encrypted_session(&address, delivered_client, topic).await;
+
+    let connect = emulator
+        .await_filtered_entry(case, delivered_client, from, CONNECT_EVENT)
+        .await;
+    assert_eq!(
+        (
+            connect.get("clientId").and_then(Value::as_str),
+            connect.get("status").and_then(Value::as_str),
+            connect.get("principalId").and_then(Value::as_str),
+            connect.get("protocol").and_then(Value::as_str),
+        ),
+        (
+            Some(delivered_client),
+            Some("Success"),
+            Some(certificate_id.as_str()),
+            Some("MQTT"),
+        ),
+        "case {case:?}: expected the connect of the session this account's certificate opened, \
+         got {connect}"
+    );
+    let published = emulator
+        .await_filtered_entry(case, delivered_client, from, PUBLISH_IN_EVENT)
+        .await;
+    assert_eq!(
+        (
+            published.get("clientId").and_then(Value::as_str),
+            published.get("topicName").and_then(Value::as_str),
+        ),
+        (Some(delivered_client), Some(topic)),
+        "case {case:?}: expected the publication's own topic, got {published}"
+    );
+
+    // With the switch SET — the same role and level in every other member — a fresh encrypted
+    // session is delivered nothing.
+    let suppressed_case = "an encrypted session while disableAllLogs is set";
+    emulator
+        .set_v2_logging_options(suppressed_case, &options("DEBUG", true))
+        .await;
+    let suppressed_client = "encrypted-device-suppressed";
+    one_encrypted_session(&address, suppressed_client, topic).await;
+
+    // With the switch CLEARED again, an identical session is delivered again under the SAME
+    // principal — and those entries arriving is the condition that says every delivery the
+    // suppressed session could have owed has been made, so the negative leg waits on no clock.
+    let restored_case = "an identical encrypted session once disableAllLogs is cleared";
+    emulator
+        .set_v2_logging_options(restored_case, &options("DEBUG", false))
+        .await;
+    let restored_client = "encrypted-device-restored";
+    one_encrypted_session(&address, restored_client, topic).await;
+    let restored = emulator
+        .await_filtered_entry(restored_case, restored_client, from, CONNECT_EVENT)
+        .await;
+    assert_eq!(
+        (
+            restored.get("clientId").and_then(Value::as_str),
+            restored.get("principalId").and_then(Value::as_str),
+        ),
+        (Some(restored_client), Some(certificate_id.as_str())),
+        "case {restored_case:?}: expected the same account's certificate to name the session, \
+         got {restored}"
+    );
+
+    let suppressed = emulator
+        .entries_filtered_for(suppressed_client, from)
+        .await;
+    assert!(
+        suppressed.is_empty(),
+        "case {suppressed_case:?}: expected nothing delivered about it, got {suppressed:?}"
+    );
+}
+
+/// One row of the table below: the case, and whether the broker's address was published
+/// BEFORE the account configured its logging options.
+struct PublishedRow {
+    case: &'static str,
+    published_first: bool,
+    client_id: &'static str,
+}
+
+/// RULE: what turns V2 logging ON is the account's CONFIGURATION, not the call that happens to
+/// publish the broker's address — so a session on the address IoT Device Advisor announced (the
+/// same message broker, published by an operation of another service that knows nothing of the
+/// logging options) is delivered exactly as one on the IoT data endpoint is, whichever of the
+/// two calls came first.
+#[tokio::test]
+async fn the_configuration_turns_logging_on_whichever_call_published_the_address() {
+    // The rows differ along the ORDER the two independent calls were made in: the address
+    // published first and the options configured after it, and the other way round.
+    let rows: &[PublishedRow] = &[
+        PublishedRow {
+            case: "the Device Advisor endpoint was published before logging was configured",
+            published_first: true,
+            client_id: "advisor-device-published-first",
+        },
+        PublishedRow {
+            case: "logging was configured before the Device Advisor endpoint was published",
+            published_first: false,
+            client_id: "advisor-device-configured-first",
+        },
+    ];
+    for row in rows {
+        // One emulator per row: which call OPENED the broker's socket is the difference
+        // between the rows, and a socket is opened once per store.
+        let emulator = Emulator::new();
+        let case = row.case;
+        let mut address = None;
+        if row.published_first {
+            address = Some(emulator.device_advisor_endpoint().await);
+        }
+        emulator
+            .set_v2_logging_options(case, &options("DEBUG", false))
+            .await;
+        let address = match address {
+            Some(published) => published,
+            None => emulator.device_advisor_endpoint().await,
+        };
+
+        let topic = "v2logging/advisor/telemetry";
+        one_session(&address, row.client_id, topic).await;
+
+        // Every event of that session reaches the group, named by the client id the device
+        // under test connected under — read back through CloudWatch Logs' own reader, so an
+        // entry that was never delivered cannot pass.
+        for (event_type, about) in [
+            (CONNECT_EVENT, None),
+            (SUBSCRIBE_EVENT, Some(topic)),
+            (PUBLISH_IN_EVENT, Some(topic)),
+        ] {
+            let entry = emulator.await_entry(case, row.client_id, event_type).await;
+            assert_eq!(
+                (
+                    entry.get("clientId").and_then(Value::as_str),
+                    entry.get("topicName").and_then(Value::as_str),
+                    entry.get("status").and_then(Value::as_str),
+                ),
+                (Some(row.client_id), about, Some("Success")),
+                "case {case:?} / {event_type}: expected the event of the session on the \
+                 published address, got {entry}"
+            );
+        }
+    }
 }
