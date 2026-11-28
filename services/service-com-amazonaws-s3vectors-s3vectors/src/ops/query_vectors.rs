@@ -120,6 +120,12 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The modelled `ValidationException` this operation refuses a bad request with, and the
+// `ValidationExceptionField` naming the input that failed: hand-authored shapes, because
+// every module under `ops/types/` is rewritten by the next model update. See
+// `crate::service::types_local`.
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -231,6 +237,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             operations.push(crate::state::authorization::GET_VECTORS_OPERATION);
         }
 
+        // What this query is ranked by: "matching vector keys from a vector index ranked
+        // by vector similarity, full-text relevance, or both", so one of the two
+        // subjects has to be named. Both members are optional in the model, which cannot
+        // say that at least one is required, and neither depends on the store.
+        let query_vector = input
+            .query_vector
+            .as_ref()
+            .map(|VectorData::Float32(query)| query.as_slice());
+        let query_texts: &[QueryText] = input.query_texts.as_deref().unwrap_or_default();
+        if query_vector.is_none() && query_texts.is_empty() {
+            return Err(refusal(crate::state::LookupError::invalid_request(
+                crate::state::text_search::QUERY_SUBJECT_REQUIRED,
+            )));
+        }
+
+        // Everything this query reads out of the store, in ONE pass under ONE guard: the
+        // authorization decision, the index's own rules about the query, the candidates
+        // the filter matches and the ranking inputs. The guard's scope is this block, so
+        // the scoring after it runs with no store of this service held.
+        let (candidates, distances, corpora, languages, distance_metric) = {
         let store = state.lock();
 
         // ONE authorization decision, taken before anything is searched: the caller's own
@@ -248,15 +274,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let index = store.index(&bucket_name, &index_name).map_err(refusal)?;
-        let VectorData::Float32(query) = &input.query_vector;
         // The vector a query is run with is held to the same rules as a stored one, but
         // the READ path reports breaking them differently: one opaque sentence about the
         // query vector, whichever rule it broke, with the defect itself in the
         // `fieldList` entry for the FIELD the vector reached the validation layer as.
         // The write path's record-level sentence — which states the index's dimension and
         // the submitted width — stays on the write path.
-        if let Some(defect) = crate::state::vector_data_defect(index, query) {
+        if let Some(defect) =
+            query_vector.and_then(|query| crate::state::vector_data_defect(index, query))
+        {
             return Err(refusal(crate::state::query_vector_refusal(&defect)));
+        }
+        // A query text searches ONE metadata key, which the index has to make full-text
+        // searchable and whose analyzer has to be serving queries: a `BUILDING` analyzer
+        // "isn't yet serving queries", so the query is refused rather than answered from
+        // a corpus the analyzer has not read yet.
+        for text in query_texts {
+            match crate::state::text_search::configuration(
+                &index.text_search_configurations,
+                &text.metadata_key,
+            ) {
+                None => {
+                    return Err(refusal(crate::state::LookupError::invalid(
+                        crate::state::text_search::QUERY_TEXTS_PATH,
+                        crate::state::text_search::key_not_searchable(&text.metadata_key),
+                    )))
+                }
+                Some(configuration)
+                    if configuration.status() != crate::state::text_search::ANALYZER_ACTIVE =>
+                {
+                    return Err(refusal(crate::state::LookupError::invalid(
+                        crate::state::text_search::QUERY_TEXTS_PATH,
+                        crate::state::text_search::analyzer_building(&text.metadata_key),
+                    )))
+                }
+                Some(_) => {}
+            }
         }
 
         let filter = input.filter.unwrap_or(::aws_smithy_types::Document::Null);
@@ -270,6 +323,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // on an empty index.
         crate::state::validate_filter(&filter, non_filterable).map_err(refusal)?;
 
+        // What the ranking needs, read out of the store ONCE and owned, so the scoring
+        // below runs with no store of this service held: per candidate its key and whether
+        // it is live, the distance to the query vector, and the searchable text of each
+        // metadata key the query named — one corpus per key, in candidate order.
+        //
         // The search is exact over the vectors the index holds, so `queryMode` —
         // whether metadata filters are applied before or during an APPROXIMATE
         // search — cannot change which vectors are nearest: filtering first and
@@ -281,35 +339,129 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no room to spare is therefore short by however many tombstones outrank the
         // vectors it would otherwise have reported, and what it does report is the
         // surviving ranking's own prefix.
-        let mut scored: Vec<(f32, &crate::state::StoredVector, bool)> = Vec::new();
+        let mut candidates: Vec<(String, bool)> = Vec::new();
+        let mut distances: Vec<f32> = Vec::new();
+        let mut corpora: ::std::collections::BTreeMap<String, Vec<String>> = query_texts
+            .iter()
+            .map(|text| (text.metadata_key.clone(), Vec::new()))
+            .collect();
         for (stored, live) in index.candidate_pool() {
             if !crate::state::metadata_matches(&filter, &stored.metadata, non_filterable)
                 .map_err(refusal)?
             {
                 continue;
             }
-            let distance =
-                crate::state::vector_distance(&index.distance_metric, query, &stored.data);
-            scored.push((distance, stored, live));
+            if let Some(query) = query_vector {
+                distances.push(crate::state::vector_distance(
+                    &index.distance_metric,
+                    query,
+                    &stored.data,
+                ));
+            }
+            for (metadata_key, corpus) in &mut corpora {
+                corpus.push(crate::state::text_search::searchable_text(
+                    &stored.metadata,
+                    metadata_key,
+                ));
+            }
+            candidates.push((stored.key.clone(), live));
         }
-        // Ascending by distance — nearest first for both metrics — with the vector
-        // key breaking ties so equally distant vectors come back in a stable order.
-        scored.sort_by(|left, right| {
-            left.0
-                .total_cmp(&right.0)
-                .then_with(|| left.1.key.cmp(&right.1.key))
-        });
+        // The analyzer each queried key is configured with, and the metric the output
+        // echoes: read while the index is still at hand.
+        let languages: Vec<Option<String>> = corpora
+            .keys()
+            .map(|metadata_key| {
+                crate::state::text_search::configuration(
+                    &index.text_search_configurations,
+                    metadata_key,
+                )
+                .and_then(|configuration| configuration.language.clone())
+            })
+            .collect();
+        let distance_metric = index.distance_metric.clone();
+        (candidates, distances, corpora, languages, distance_metric)
+        };
+
+        // A yield point before the scoring: what follows is bounded (see
+        // `crate::state::text_search::relevance`) but CPU-bound, and holding no store
+        // means the wall-clock timeout and the cancellation the framework drives this
+        // handler with have somewhere to land, and no other caller of this service waits
+        // behind it.
+        ::tokio::task::yield_now().await;
+
+        // The full-text ranking, one BM25 score list per searchable metadata key the query
+        // named. Several query texts may name the SAME key — the key is what a score is
+        // reported for — so that key's corpus is analyzed ONCE and the texts naming it are
+        // scored against the one fitted analyzer. One key's scoring is one bounded chunk
+        // of work (`crate::state::text_search::relevance` states every factor), and the
+        // yield between chunks keeps a cancellation or a timeout able to land between them.
+        let mut relevances: ::std::collections::BTreeMap<String, Vec<f32>> =
+            ::std::collections::BTreeMap::new();
+        for ((metadata_key, corpus), language) in corpora.iter().zip(&languages) {
+            let texts: Vec<&str> = query_texts
+                .iter()
+                .filter(|text| &text.metadata_key == metadata_key)
+                .map(|text| text.text.as_str())
+                .collect();
+            relevances.insert(
+                metadata_key.clone(),
+                crate::state::text_search::relevance(language.as_deref(), corpus, &texts),
+            );
+            ::tokio::task::yield_now().await;
+        }
+        let vector_ranking = query_vector.is_some();
+        let scores = crate::state::text_search::fuse(
+            vector_ranking.then_some(distances.as_slice()),
+            &relevances,
+            candidates.len(),
+        );
+
+        /// One ranked candidate: the scores it was ranked by, its vector key, and whether
+        /// it is still live (a tombstone is ranked and then not reported).
+        type Candidate = (crate::state::text_search::CandidateScores, String, bool);
+        let mut scored: Vec<Candidate> = scores
+            .into_iter()
+            .zip(candidates)
+            .map(|(scores, (key, live))| (scores, key, live))
+            .collect();
+        if relevances.is_empty() {
+            // Vector similarity alone: ascending by distance — nearest first for both
+            // metrics — with the vector key breaking ties so equally distant vectors come
+            // back in a stable order.
+            scored.sort_by(|left, right| {
+                left.0
+                    .vector_distance
+                    .unwrap_or_default()
+                    .total_cmp(&right.0.vector_distance.unwrap_or_default())
+                    .then_with(|| left.1.cmp(&right.1))
+            });
+        } else {
+            // Full-text relevance, alone or fused with the vector ranking: descending by
+            // the score the candidates were fused on, the key breaking ties. A query that
+            // named no vector reports MATCHES, so a candidate no query text matched at
+            // all is not a result.
+            if !vector_ranking {
+                scored.retain(|(scores, _, _)| scores.fused > 0.0);
+            }
+            scored.sort_by(|left, right| {
+                right
+                    .0
+                    .fused
+                    .total_cmp(&left.0.fused)
+                    .then_with(|| left.1.cmp(&right.1))
+            });
+        }
         scored.truncate(usize::try_from(input.top_k.max(0)).unwrap_or(0));
 
-        // The result SET this query has: the surviving ranking, in distance order. One
+        // The result SET this query has: the surviving ranking, in its ranked order. One
         // response carries at most `QUERY_RESULTS_PER_PAGE` of it, so a `topK` above that
         // is drained over pages (the model makes this operation `@paginated` with
         // `nextToken` and `vectors`), and the ranking is recomputed the same way on every
         // call, so a later page continues the order the earlier one reported in.
-        let ranked: Vec<(f32, &crate::state::StoredVector)> = scored
+        let ranked: Vec<(crate::state::text_search::CandidateScores, String)> = scored
             .into_iter()
             .filter(|(_, _, live)| *live)
-            .map(|(distance, stored, _)| (distance, stored))
+            .map(|(scores, key, _)| (scores, key))
             .collect();
 
         // Where this page starts: at the result after the one the token names, which is
@@ -317,7 +469,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // query's ranking is not a position this operation offered.
         let start = match input.next_token.as_deref() {
             None => 0,
-            Some(token) => match ranked.iter().position(|(_, stored)| stored.key == token) {
+            Some(token) => match ranked.iter().position(|(_, key)| key == token) {
                 Some(position) => position + 1,
                 None => {
                     return Err(refusal(crate::state::LookupError::invalid(
@@ -336,24 +488,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A token is minted only while results are left, and names the last result this
         // page reported — the position the next page resumes after.
         let next_token = (end < ranked.len())
-            .then(|| page.last().map(|(_, stored)| stored.key.clone()))
+            .then(|| page.last().map(|(_, key)| key.clone()))
             .flatten();
+
+        // The metadata this page reports, read in ONE second pass over the store: only the
+        // page's own vectors, and only when the query asked for it. A vector a concurrent
+        // delete removed between the two passes is reported without metadata rather than
+        // with a copy of what it held, which is the same answer a query one moment later
+        // gives.
+        let metadata: Vec<Option<::aws_smithy_types::Document>> = if input.return_metadata {
+            let store = state.lock();
+            let index = store.index(&bucket_name, &index_name).map_err(refusal)?;
+            page.iter()
+                .map(|(_, key)| index.vectors.get(key).map(|stored| stored.metadata.clone()))
+                .collect()
+        } else {
+            vec![None; page.len()]
+        };
 
         let vectors = page
             .iter()
-            .map(|(distance, stored)| QueryOutputVector {
-                key: stored.key.clone(),
-                // Both flags default to false, and each member is populated ONLY
+            .zip(metadata)
+            .map(|((scores, key), metadata)| QueryOutputVector {
+                key: key.clone(),
+                // Every flag defaults to false, and each member is populated ONLY
                 // when its own flag is set.
-                distance: input.return_distance.then_some(*distance),
-                metadata: input.return_metadata.then(|| stored.metadata.clone()),
+                distance: input
+                    .return_distance
+                    .then_some(scores.vector_distance)
+                    .flatten(),
+                scores: input.return_scores.then(|| scores.view()),
+                metadata,
             })
             .collect();
 
         Ok(QueryVectorsOutput {
             vectors,
             // Echoed from the stored index definition, never from the request.
-            distance_metric: index.distance_metric.clone(),
+            distance_metric,
             next_token,
         })
     }

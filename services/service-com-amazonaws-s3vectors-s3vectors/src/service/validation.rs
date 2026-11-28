@@ -29,9 +29,10 @@
 //!   member's own clause as `message`, so the two halves of the body cannot word one
 //!   violation two ways.
 //!
-//! A `@required` member a particular operation states its OWN sentence for is the one
-//! exception ([`stated_absence`]): that sentence is the whole body, naming no member path,
-//! because the service does not use the framework's generic null clause for it.
+//! A refusal of a modelled constraint is always that body: no operation of this service
+//! words a sentence of its own for an absent member. A query that names neither a
+//! `queryVector` nor `queryTexts` is refused by the HANDLER, from a rule about the whole
+//! request rather than about one member.
 //!
 //! # Why this cannot live in `Service::override_refusal`
 //!
@@ -52,7 +53,7 @@ use ::aws_smithy_schema_server::constraints::{path, LengthTrait, RangeTrait};
 use ::service_common::validation::SubmittedEcho;
 use smithy_server_runtime::{Operation, Refused, ServerHttpProtocol, Violation, ViolationKind};
 
-use crate::ops::types::{
+use crate::service::types_local::{
     ValidationException, ValidationExceptionField, SCHEMA_VALIDATION_EXCEPTION,
 };
 
@@ -85,7 +86,7 @@ pub(super) fn modelled_refusal<O: Operation>(
     // how a clause can state the value it is about, which is where a `@length` clause
     // reads the length it states from.
     let violations = service_common::validation::refusing_violations_with_echoes::<O>(protocol, req);
-    let refused = refusal_for(O::NAME, &violations, Some(O::INPUT_SCHEMA))?;
+    let refused = refusal_for(&violations, Some(O::INPUT_SCHEMA))?;
     protocol
         .serialize_error(
             &refused,
@@ -96,44 +97,20 @@ pub(super) fn modelled_refusal<O: Operation>(
         .ok()
 }
 
-/// The sentence `operation` states ITSELF for the `@required` member `path`, instead of the
-/// framework's generic missing-member clause, or `None` where the generic clause is what
-/// the service answers.
-///
-/// A `@required` member is refused before any handler runs, so an operation whose own
-/// refusal for an absent member is a sentence about what the OPERATION needed — rather
-/// than a clause about the member's constraint — has to state it here. The sentence names
-/// no member path and interpolates nothing, so it is the whole body (no `fieldList`): there
-/// is no per-member half of it to carry.
-fn stated_absence(operation: &str, path: &str) -> Option<&'static str> {
-    match (operation, path) {
-        ("QueryVectors", "queryVector") => Some(crate::state::QUERY_VECTOR_REQUIRED),
-        _ => None,
-    }
-}
-
 /// `violations` as the modelled `ValidationException`, or `None` when there is nothing
 /// to state (an empty set, or a constraint class this service has no wording for).
+///
+/// Every refusal states the counted envelope over its clauses and the `fieldList`
+/// naming each member: no operation of this service words a sentence of its own for an
+/// absent member any more, since the model made `QueryVectors$queryVector` optional —
+/// what a query with no subject at all is refused with is a rule about the whole
+/// request, which is the HANDLER's
+/// ([`crate::state::text_search::QUERY_SUBJECT_REQUIRED`]) rather than this layer's.
 fn refusal_for(
-    operation: &str,
     violations: &[(Violation, SubmittedEcho)],
     input_schema: Option<&Schema>,
 ) -> Option<ValidationException> {
     let violations = &violations[..violations.len().min(MAX_VIOLATIONS)];
-    // An absent member this operation words itself: that sentence is the whole body. The
-    // deserializer reports the first `@required` member it misses and stops, so such a
-    // refusal is about one member; where several violations are collected, the first one
-    // the operation words is the one stated.
-    if let Some(sentence) = violations
-        .iter()
-        .filter(|(violation, _)| violation.kind == ViolationKind::MissingRequiredMember)
-        .find_map(|(violation, _)| stated_absence(operation, &violation.path))
-    {
-        return Some(ValidationException {
-            message: sentence.to_string(),
-            field_list: None,
-        });
-    }
     let clauses = clauses_for(violations, input_schema)?;
     Some(ValidationException {
         message: envelope(&clauses),
@@ -374,7 +351,6 @@ mod tests {
         ];
         for kind in classes {
             let refused = refusal_for(
-                "CreateIndex",
                 &[unrendered(violation("dimension", kind.clone()))],
                 None,
             )
@@ -466,7 +442,6 @@ mod tests {
     #[test]
     fn several_violations_are_counted_and_stated_together() {
         let refused = refusal_for(
-            "CreateIndex",
             &[
                 unrendered(violation(
                     "dimension",
@@ -500,7 +475,7 @@ mod tests {
     #[test]
     fn no_violation_is_no_refusal() {
         assert!(
-            refusal_for("CreateIndex", &[], None).is_none(),
+            refusal_for(&[], None).is_none(),
             "an empty violation set must not be a refusal"
         );
         assert!(
@@ -595,43 +570,37 @@ mod tests {
         }
     }
 
-    /// A `@required` member the operation words itself is answered with that sentence
-    /// alone: no counted envelope, no member path, no `fieldList`.
+    /// Every absent `@required` member is answered with the framework's generic clause,
+    /// in the counted envelope and with its own `fieldList` entry: no member of this
+    /// service's model is worded by the operation itself.
     #[test]
-    fn an_operations_own_sentence_for_an_absent_member_is_the_whole_body() {
-        let refused = refusal_for(
-            "QueryVectors",
-            &[(
-                violation("queryVector", ViolationKind::MissingRequiredMember),
-                SubmittedEcho::Absent,
-            )],
-            None,
-        )
-        .expect("an absent required member is a refusal");
-        assert_eq!(
-            (refused.message.as_str(), refused.field_list.is_none()),
-            (crate::state::QUERY_VECTOR_REQUIRED, true),
-            "expected the operation's own sentence alone, got {refused:?}"
-        );
-        // The same member on another operation, and another member on this one, keep the
-        // framework's clause.
-        for (operation, member) in [("GetVectors", "keys"), ("QueryVectors", "topK")] {
+    fn an_absent_required_member_keeps_the_frameworks_clause() {
+        for member in ["keys", "topK", "queryVector"] {
             let refused = refusal_for(
-                operation,
                 &[unrendered(violation(
                     member,
                     ViolationKind::MissingRequiredMember,
                 ))],
                 None,
             )
-            .unwrap_or_else(|| panic!("case {operation}/{member}: must be refused"));
+            .unwrap_or_else(|| panic!("case {member}: must be refused"));
             assert_eq!(
                 refused.message,
                 format!(
                     "1 validation error detected. Value at '/{member}' failed to satisfy \
                      constraint: Member must not be null"
                 ),
-                "case {operation}/{member}: expected the framework clause, got {refused:?}"
+                "case {member}: expected the framework clause, got {refused:?}"
+            );
+            assert_eq!(
+                refused
+                    .field_list
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|field| field.path)
+                    .collect::<Vec<String>>(),
+                vec![format!("/{member}")],
+                "case {member}: expected the member's own fieldList entry"
             );
         }
     }

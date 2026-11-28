@@ -11,6 +11,7 @@
 pub mod authorization;
 pub mod key_access;
 pub mod metadata_budget;
+pub mod text_search;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime};
@@ -19,8 +20,9 @@ use aws_smithy_types::{Document, Number};
 
 use crate::ops::types::{
     EncryptionConfiguration, Index, IndexSummary, MetadataConfiguration, NotFoundException,
-    ValidationException, ValidationExceptionField, VectorBucket, VectorBucketSummary,
+    VectorBucket, VectorBucketSummary,
 };
+use crate::service::types_local::{ValidationException, ValidationExceptionField};
 
 /// Region used for a generated ARN when the request carries no SigV4 credential
 /// scope to read one from (an unsigned request). Every signed request's ARNs use
@@ -71,6 +73,12 @@ pub const KMS_KEY_ARN_NOT_ALLOWED: &str =
 /// `IndexMode` enum holds `CLASSIC` and `ENHANCED`; this is the one the real service
 /// answered for a freshly created vector bucket in the recorded response.
 pub const DEFAULT_INDEX_MODE: &str = "ENHANCED";
+
+/// The `IndexMode` value a full-text analyzer is built under: `ENHANCED` "applies
+/// metadata filters before the vector search", and UpdateMetadataConfiguration requires
+/// it. The other value the model's enum holds is `CLASSIC`, which "applies metadata
+/// filters during the vector search".
+pub const INDEX_MODE_ENHANCED: &str = "ENHANCED";
 
 /// `DistanceMetric` values, from the model's enum (`cosine`, `euclidean`).
 pub const DISTANCE_METRIC_COSINE: &str = "cosine";
@@ -216,6 +224,11 @@ pub struct VectorIndexRecord {
     pub distance_metric: String,
     /// Metadata keys that may be read back but not filtered on.
     pub non_filterable_metadata_keys: Option<Vec<String>>,
+    /// The metadata keys this index makes full-text searchable, as CreateIndex and
+    /// UpdateMetadataConfiguration wrote them (`crate::state::text_search`). Empty for
+    /// an index that makes none searchable, which is every index until one is
+    /// configured.
+    pub text_search_configurations: Vec<text_search::TextSearchRecord>,
     pub encryption: EncryptionRecord,
     /// The mode this index processes queries in, which every read of the index
     /// reports. Inherited from the bucket's [`VectorBucketRecord::default_index_mode`]
@@ -500,17 +513,6 @@ pub const QUERY_VECTOR_INVALID: &str =
 /// vector reaches that layer as the vector it is, under one field name whichever member of
 /// whichever operation carried it, and this is the spelling the real service answered.
 pub const QUERY_VECTOR_PATH: &str = "vector";
-
-/// The `ValidationException` message for a query that reaches the service without a
-/// `queryVector` at all.
-///
-/// `QueryVectorsInput$queryVector` is `@required`, so an SDK refuses such a request
-/// client-side and the ones that reach the wire are hand-built or relayed by another
-/// service. This service states what the OPERATION needed — ONE fixed sentence naming the
-/// member in prose, interpolating nothing and naming no member path — rather than the
-/// framework's generic missing-member clause, so a caller reading the text learns what the
-/// far side objected to.
-pub const QUERY_VECTOR_REQUIRED: &str = "Query must provide a queryVector";
 
 /// How the READ path states a query vector the bound index cannot be searched with: the
 /// opaque sentence at the top level, and the defect itself under
@@ -1184,14 +1186,36 @@ pub fn index_view(record: &VectorIndexRecord) -> Index {
         data_type: record.data_type.clone(),
         dimension: record.dimension,
         distance_metric: record.distance_metric.clone(),
-        metadata_configuration: record.non_filterable_metadata_keys.as_ref().map(|keys| {
-            MetadataConfiguration {
-                non_filterable_metadata_keys: keys.clone(),
-            }
-        }),
+        metadata_configuration: metadata_configuration_view(record),
         encryption_configuration: Some(encryption_view(&record.encryption)),
         index_mode: Some(record.index_mode.clone()),
     }
+}
+
+/// The stored index's metadata configuration as the modelled `MetadataConfiguration`
+/// shape a read reports, or `None` for an index that declares neither non-filterable
+/// nor searchable metadata keys.
+///
+/// Both members are reported from what the index stores: the non-filterable keys as the
+/// create request declared them, and one `TextSearchConfiguration` per searchable key
+/// with the backfill status the clock decides
+/// ([`text_search::TextSearchRecord::view`]).
+pub fn metadata_configuration_view(record: &VectorIndexRecord) -> Option<MetadataConfiguration> {
+    if record.non_filterable_metadata_keys.is_none()
+        && record.text_search_configurations.is_empty()
+    {
+        return None;
+    }
+    Some(MetadataConfiguration {
+        non_filterable_metadata_keys: record.non_filterable_metadata_keys.clone(),
+        text_search_configurations: (!record.text_search_configurations.is_empty()).then(|| {
+            record
+                .text_search_configurations
+                .iter()
+                .map(text_search::TextSearchRecord::view)
+                .collect()
+        }),
+    })
 }
 
 /// The stored index as the modelled `IndexSummary` ListIndexes returns.

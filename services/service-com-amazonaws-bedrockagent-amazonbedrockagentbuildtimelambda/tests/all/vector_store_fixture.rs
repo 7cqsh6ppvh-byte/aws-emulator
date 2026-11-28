@@ -72,6 +72,9 @@ pub fn seed_index(
             dimension,
             distance_metric: DISTANCE_METRIC_COSINE.to_string(),
             non_filterable_metadata_keys: None,
+            // No metadata key of this fixture's index is full-text searchable: the
+            // retrieval under test ranks by vector similarity alone.
+            text_search_configurations: Vec::new(),
             encryption,
             index_mode,
             vectors: std::collections::BTreeMap::new(),

@@ -12,18 +12,27 @@ use super::*;
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-s3vectors-s3vectors.json");
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#QueryVectorsInput")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct QueryVectorsInput {
     pub vector_bucket_name: Option<String>,
     pub index_name: Option<String>,
     pub index_arn: Option<String>,
     pub top_k: i32,
-    pub query_vector: VectorData,
+    pub query_vector: Option<VectorData>,
     pub filter: Option<::aws_smithy_types::Document>,
     pub query_mode: Option<String>,
     pub return_metadata: bool,
     pub return_distance: bool,
+    pub query_texts: Option<Vec<QueryText>>,
+    pub return_scores: bool,
     pub next_token: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#QueryText")]
+#[derive(Debug, Clone, Default)]
+pub struct QueryText {
+    pub text: String,
+    pub metadata_key: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#QueryVectorsOutput")]
@@ -38,7 +47,23 @@ pub struct QueryVectorsOutput {
 #[derive(Debug, Clone, Default)]
 pub struct QueryOutputVector {
     pub distance: Option<f32>,
+    pub scores: Option<QueryScores>,
     pub key: String,
     pub metadata: Option<::aws_smithy_types::Document>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#QueryScores")]
+#[derive(Debug, Clone, Default)]
+pub struct QueryScores {
+    pub fused: Option<f32>,
+    pub bm25_scores: Option<Vec<Bm25Score>>,
+    pub vector_distance: Option<f32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#Bm25Score")]
+#[derive(Debug, Clone, Default)]
+pub struct Bm25Score {
+    pub metadata_key: String,
+    pub score: f32,
 }
 

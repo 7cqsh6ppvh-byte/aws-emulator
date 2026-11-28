@@ -74,6 +74,14 @@ use smithy_server_runtime::{
 /// router.
 mod validation;
 
+/// This service's hand-authored shapes — the modelled `ValidationException` and its
+/// `ValidationExceptionField` — declared here because every module under
+/// `src/ops/types/` is `@generated` and rewritten by the next model update, and
+/// `src/ops/mod.rs` is an `include!` of code `build.rs` writes. See that module's
+/// header.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// One modelled operation, served so that a request refused BEFORE its handler runs is
 /// answered in the modelled `ValidationException` — with the `fieldList` naming each
 /// input that failed — rather than in the framework's generic refusal body, which
@@ -207,6 +215,7 @@ fn modelled_validation_table<Eng: Send + Sync + 'static>(
         tag_resource::TagResource,
         untag_resource::UntagResource,
         update_index_mode::UpdateIndexMode,
+        update_metadata_configuration::UpdateMetadataConfiguration,
     );
     refusals
 }

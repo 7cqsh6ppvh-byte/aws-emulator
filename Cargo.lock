@@ -3153,6 +3153,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bm25"
+version = "2.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1cbd8ffdfb7b4c2ff038726178a780a94f90525ed0ad264c0afaa75dd8c18a64"
+dependencies = [
+ "cached 0.56.0",
+ "deunicode",
+ "fxhash",
+ "rust-stemmers",
+ "stop-words 0.9.0",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "bon"
 version = "3.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3253,7 +3267,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f64b19efc02f0dd6cac1d462e20a1098f425f09cb13624efbb1b7d63f061735"
 dependencies = [
  "bon",
- "cached",
+ "cached 0.59.0",
  "getrandom 0.4.3",
  "indenter",
  "insta",
@@ -3380,18 +3394,45 @@ dependencies = [
 
 [[package]]
 name = "cached"
+version = "0.56.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "801927ee168e17809ab8901d9f01f700cd7d8d6a6527997fee44e4b0327a253c"
+dependencies = [
+ "ahash",
+ "cached_proc_macro 0.25.0",
+ "cached_proc_macro_types",
+ "hashbrown 0.15.5",
+ "once_cell",
+ "thiserror 2.0.21",
+ "web-time",
+]
+
+[[package]]
+name = "cached"
 version = "0.59.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "53b6f5d101f0f6322c8646a45b7c581a673e476329040d97565815c2461dd0c4"
 dependencies = [
  "ahash",
- "cached_proc_macro",
+ "cached_proc_macro 0.27.0",
  "cached_proc_macro_types",
  "hashbrown 0.16.1",
  "once_cell",
  "parking_lot",
  "thiserror 2.0.21",
  "web-time",
+]
+
+[[package]]
+name = "cached_proc_macro"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9225bdcf4e4a9a4c08bf16607908eb2fbf746828d5e0b5e019726dbf6571f201"
+dependencies = [
+ "darling 0.20.11",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -4347,6 +4388,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "deunicode"
+version = "1.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "abd57806937c9cc163efc8ea3910e00a62e2aeb0b8119f1793a978088f8f6b04"
+
+[[package]]
 name = "dicom-core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5135,6 +5182,15 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "fxhash"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c31b6d751ae2c7f11320402d34e41349dd1016f8d5d45e48c4312bc8625af50c"
+dependencies = [
+ "byteorder",
 ]
 
 [[package]]
@@ -11875,7 +11931,7 @@ dependencies = [
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
  "sha2 0.10.9",
- "stop-words",
+ "stop-words 0.8.1",
  "tokio",
  "tracing",
 ]
@@ -11981,7 +12037,7 @@ dependencies = [
  "service-com-amazonaws-s3-amazons3",
  "service-common",
  "sha2 0.10.9",
- "stop-words",
+ "stop-words 0.8.1",
  "tiktoken-rs",
  "tokio",
  "tracing",
@@ -13483,7 +13539,7 @@ dependencies = [
  "serde_json",
  "service-com-amazonaws-s3-amazons3",
  "sha2 0.10.9",
- "stop-words",
+ "stop-words 0.8.1",
  "tar",
  "tokio",
  "tracing",
@@ -17059,7 +17115,7 @@ dependencies = [
  "serde_json",
  "service-common",
  "sha2 0.10.9",
- "stop-words",
+ "stop-words 0.8.1",
  "tokio",
  "tracing",
 ]
@@ -19373,7 +19429,7 @@ dependencies = [
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
  "sha2 0.10.9",
- "stop-words",
+ "stop-words 0.8.1",
  "tokio",
  "tracing",
  "unicode-normalization",
@@ -21264,6 +21320,7 @@ dependencies = [
 name = "service-com-amazonaws-s3vectors-s3vectors"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -21274,6 +21331,7 @@ dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
+ "bm25",
  "bytes",
  "hex",
  "http",
@@ -24283,6 +24341,15 @@ name = "stop-words"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c6a86be9f7fa4559b7339669e72026eb437f5e9c5a85c207fe1033079033a17"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "stop-words"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "645a3d441ccf4bf47f2e4b7681461986681a6eeea9937d4c3bc9febd61d17c71"
 dependencies = [
  "serde_json",
 ]

@@ -97,6 +97,12 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The modelled `ValidationException` this operation refuses a bad request with, and the
+// `ValidationExceptionField` naming the input that failed: hand-authored shapes, because
+// every module under `ops/types/` is rewritten by the next model update. See
+// `crate::service::types_local`.
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -218,39 +224,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             operations.push(crate::state::authorization::TAG_RESOURCE_OPERATION);
         }
 
-        let mut store = state.lock();
+        // What the index INHERITS from its parent bucket, read under the store lock and
+        // carried out of it: the encryption configuration in force and the bucket's
+        // default index mode, plus the refusals that depend on the bucket alone. The
+        // guard is released at the end of this block, so the KMS decision below — which
+        // enters another service's store through the shared engine — is taken with no
+        // store of this service held, which is the same single-lock rule the caller
+        // resolution above follows.
+        let (encryption, index_mode) = {
+            let store = state.lock();
 
-        // ONE authorization decision, taken before anything is created: the caller's own
-        // identity-based policies and the vector bucket's resource policy together, as IAM
-        // evaluates them — a deny on either side refuses, and a grant from either
-        // suffices. The index this call creates does not exist yet, so the resource the
-        // action is taken on is the vector bucket it would be created in.
-        if let Some(message) = crate::state::authorization::target(&store, ctx, &bucket_name, None)
-            .refusal(&caller, &operations)
-        {
-            return Err(CreateIndexErrorModeled::AccessDeniedException(
-                AccessDeniedException { message },
+            // ONE authorization decision, taken before anything is created: the caller's
+            // own identity-based policies and the vector bucket's resource policy
+            // together, as IAM evaluates them — a deny on either side refuses, and a
+            // grant from either suffices. The index this call creates does not exist yet,
+            // so the resource the action is taken on is the vector bucket it would be
+            // created in.
+            if let Some(message) =
+                crate::state::authorization::target(&store, ctx, &bucket_name, None)
+                    .refusal(&caller, &operations)
+            {
+                return Err(CreateIndexErrorModeled::AccessDeniedException(
+                    AccessDeniedException { message },
+                )
+                .into());
+            }
+            let bucket = store.bucket(&bucket_name).map_err(refusal)?;
+            // A name this bucket already holds an index under is the modelled 409, worded
+            // as the service words it: the one fixed sentence for this resource kind,
+            // carrying neither the index name nor the bucket name the request named.
+            if bucket.indexes.contains_key(&input.index_name) {
+                return Err(CreateIndexErrorModeled::ConflictException(ConflictException {
+                    message: crate::state::INDEX_ALREADY_EXISTS.to_string(),
+                })
+                .into());
+            }
+            // An index with no encryption configuration of its own uses the parent
+            // bucket's, and inherits the bucket's default index mode.
+            let encryption = crate::state::encryption_record(
+                input.encryption_configuration.as_ref(),
+                bucket.encryption.clone(),
             )
-            .into());
+            .map_err(refusal)?;
+            (encryption, bucket.default_index_mode.clone())
+        };
+
+        // A full-text analyzer is built on an `ENHANCED` index: UpdateMetadataConfiguration
+        // documents that "the vector index must be in ENHANCED mode", and the mode this
+        // index is created with is the one it will report, so a create that makes a
+        // metadata key searchable is held to the same rule rather than leaving behind an
+        // index whose configurations no later update could have written.
+        if input
+            .metadata_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.text_search_configurations.as_ref())
+            .is_some_and(|configurations| !configurations.is_empty())
+            && index_mode != crate::state::INDEX_MODE_ENHANCED
+        {
+            return Err(refusal(crate::state::LookupError::invalid_request(
+                crate::state::text_search::ENHANCED_MODE_REQUIRED,
+            )));
         }
-        let bucket = store.bucket(&bucket_name).map_err(refusal)?;
-        // A name this bucket already holds an index under is the modelled 409, worded
-        // as the service words it: the one fixed sentence for this resource kind,
-        // carrying neither the index name nor the bucket name the request named.
-        if bucket.indexes.contains_key(&input.index_name) {
-            return Err(CreateIndexErrorModeled::ConflictException(ConflictException {
-                message: crate::state::INDEX_ALREADY_EXISTS.to_string(),
-            })
-            .into());
-        }
-        // An index with no encryption configuration of its own uses the parent
-        // bucket's, and inherits the bucket's default index mode.
-        let encryption = crate::state::encryption_record(
-            input.encryption_configuration.as_ref(),
-            bucket.encryption.clone(),
-        )
-        .map_err(refusal)?;
-        let index_mode = bucket.default_index_mode.clone();
+
         // An index encrypted with a customer managed KMS key is created THROUGH that key,
         // so this call uses it before the index exists: a key KMS will not use refuses the
         // create and nothing is written (`crate::state::key_access`). The key in force is
@@ -265,6 +300,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateIndexErrorModeled::AccessDeniedException(
                 AccessDeniedException { message },
             )
+            .into());
+        }
+
+        // The store is taken again for the write. The bucket is resolved and the index
+        // name re-checked, because the guard was released while the key was checked: a
+        // create that won the name in between is the 409 this one answers.
+        let mut store = state.lock();
+        let bucket = store.bucket(&bucket_name).map_err(refusal)?;
+        if bucket.indexes.contains_key(&input.index_name) {
+            return Err(CreateIndexErrorModeled::ConflictException(ConflictException {
+                message: crate::state::INDEX_ALREADY_EXISTS.to_string(),
+            })
             .into());
         }
         // The store is this process's memory, so the ceilings in `crate::state`
@@ -286,7 +333,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             distance_metric: input.distance_metric,
             non_filterable_metadata_keys: input
                 .metadata_configuration
-                .map(|configuration| configuration.non_filterable_metadata_keys),
+                .as_ref()
+                .and_then(|configuration| configuration.non_filterable_metadata_keys.clone()),
+            // Each key the create request makes full-text searchable starts with its
+            // analyzer backfilling, whatever `status` the request carried: that member is
+            // the service's own answer about the analyzer ("this field is returned by
+            // GetIndex"), not an input.
+            text_search_configurations: input
+                .metadata_configuration
+                .as_ref()
+                .and_then(|configuration| configuration.text_search_configurations.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .fold(Vec::new(), |mut records, configuration| {
+                    crate::state::text_search::upsert(
+                        &mut records,
+                        configuration.metadata_key,
+                        configuration.language,
+                    );
+                    records
+                }),
             encryption,
             index_mode,
             vectors: ::std::collections::BTreeMap::new(),

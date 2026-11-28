@@ -36,6 +36,7 @@ pub mod shared_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod update_index_mode_types;
+pub mod update_metadata_configuration_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_index_types::*;
@@ -81,4 +82,6 @@ pub use tag_resource_types::*;
 pub use untag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_index_mode_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_metadata_configuration_types::*;
 

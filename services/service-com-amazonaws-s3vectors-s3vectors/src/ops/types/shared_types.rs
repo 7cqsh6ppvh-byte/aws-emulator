@@ -29,28 +29,6 @@ pub struct ConflictException {
     pub message: String,
 }
 
-/// One entry of [`ValidationException::field_list`]: the path of the member that
-/// failed validation and why it failed.
-#[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#ValidationExceptionField")]
-#[derive(Debug, Clone, Default)]
-pub struct ValidationExceptionField {
-    pub path: String,
-    pub message: String,
-}
-
-/// The service's OWN `ValidationException` (HTTP 400). Preferred over
-/// `crate::scaffolded::Scaffolded::validation`, because the modelled shape
-/// carries `fieldList` — the member path a client reads to point at the input it
-/// has to fix. It is a service-wide ("common") error rather than one listed on
-/// each operation, so an operation that returns it widens it in with
-/// `#[operation_error(.., extra_errors = ["ValidationException"])]`.
-#[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#ValidationException")]
-#[derive(Debug, Clone, Default)]
-pub struct ValidationException {
-    pub message: String,
-    pub field_list: Option<Vec<ValidationExceptionField>>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#EncryptionConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct EncryptionConfiguration {
@@ -67,7 +45,16 @@ pub struct ServiceQuotaExceededException {
 #[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#MetadataConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct MetadataConfiguration {
-    pub non_filterable_metadata_keys: Vec<String>,
+    pub non_filterable_metadata_keys: Option<Vec<String>>,
+    pub text_search_configurations: Option<Vec<TextSearchConfiguration>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#TextSearchConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct TextSearchConfiguration {
+    pub metadata_key: String,
+    pub language: Option<String>,
+    pub status: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#AccessDeniedException")]
@@ -107,6 +94,10 @@ pub enum VectorData {
     Float32(Vec<f32>),
 }
 
+/// The values `AnalyzerStatus` accepts on the wire.
+pub const ANALYZER_STATUS_VALUES: &[&str] = &["ACTIVE", "BUILDING"];
+
+
 /// The values `DataType` accepts on the wire.
 pub const DATA_TYPE_VALUES: &[&str] = &["float32"];
 
@@ -117,6 +108,10 @@ pub const DISTANCE_METRIC_VALUES: &[&str] = &["cosine", "euclidean"];
 
 /// The values `IndexMode` accepts on the wire.
 pub const INDEX_MODE_VALUES: &[&str] = &["CLASSIC", "ENHANCED"];
+
+
+/// The values `LanguageCode` accepts on the wire.
+pub const LANGUAGE_CODE_VALUES: &[&str] = &["de", "en", "es", "fr", "it", "ja", "ko", "nl", "pt", "zh"];
 
 
 /// The values `SseType` accepts on the wire.

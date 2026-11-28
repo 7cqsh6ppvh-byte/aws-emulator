@@ -68,8 +68,10 @@ const DIMENSION: u32 = 4;
 const INVALID_BUCKET_NAME: &str = "Invalid vector bucket name";
 /// The fixed sentence for a name outside the form a vector index is named by.
 const INVALID_INDEX_NAME: &str = "Invalid index name";
-/// The fixed sentence a query that carries no `queryVector` is refused with.
-const QUERY_VECTOR_REQUIRED: &str = "Query must provide a queryVector";
+/// The fixed sentence a query that names neither a `queryVector` nor `queryTexts` is
+/// refused with: with both members optional in the model, naming one of them is a rule
+/// about the whole request.
+const QUERY_SUBJECT_REQUIRED: &str = "Specify queryVector, queryTexts, or both, to query a vector index";
 /// The fixed sentence every metadata-filter defect is refused with.
 const INVALID_FILTER: &str = "Invalid filter";
 /// The opaque sentence a query vector the index cannot be searched with is refused with.
@@ -486,16 +488,18 @@ async fn a_well_formed_name_for_an_absent_resource_is_still_not_found() {
 }
 
 // =============================================================================
-// 3. A query with no query vector
+// 3. A query with no subject to rank by
 // =============================================================================
 
-/// A `QueryVectors` request that reaches the service without a `queryVector` is refused
-/// with the operation's own fixed sentence — naming no member path, so there is no
-/// `fieldList` half of it — whatever else the request carries.
+/// A `QueryVectors` request that names neither a `queryVector` nor `queryTexts` is
+/// refused with the service's fixed sentence for a query with nothing to rank by —
+/// naming no member path, so there is no `fieldList` half of it — whatever else the
+/// request carries.
 #[tokio::test]
-async fn a_query_without_a_query_vector_reports_the_operations_own_sentence() {
+async fn a_query_with_no_subject_reports_the_services_own_sentence() {
     let router = seeded().await;
-    // (case, the request, which carries every member except `queryVector`)
+    // (case, the request, which carries every member except `queryVector` and
+    //  `queryTexts`)
     let rows: Vec<(&str, Value)> = vec![
         (
             "the smallest request the operation takes",
@@ -543,9 +547,9 @@ async fn a_query_without_a_query_vector_reports_the_operations_own_sentence() {
                 BAD_REQUEST,
                 VALIDATION_EXCEPTION,
                 Some(VALIDATION_EXCEPTION),
-                QUERY_VECTOR_REQUIRED
+                QUERY_SUBJECT_REQUIRED
             ),
-            "case {case:?}: must carry the operation's own sentence, got {status} {body}"
+            "case {case:?}: must carry the service's own sentence, got {status} {body}"
         );
         assert_eq!(
             field_list(&body),
@@ -554,9 +558,9 @@ async fn a_query_without_a_query_vector_reports_the_operations_own_sentence() {
         );
     }
 
-    // The CONTROL: another absent required member of the same operation keeps the
-    // framework's generic clause, so the sentence above belongs to `queryVector` rather
-    // than to the operation's whole input.
+    // The CONTROL: an absent required member of the same operation keeps the framework's
+    // generic clause, so the sentence above belongs to a query with no subject rather
+    // than to any absent member.
     let (status, body) = call(
         &router,
         "QueryVectors",
