@@ -966,12 +966,12 @@ async fn a_filter_that_states_no_row_predicate_is_refused() {
 /// RULE: a listing reports the filters ON the table it names — the ones whose own
 /// (catalog, database, table) identity is that table's — exactly as a read of each reports
 /// it, and nothing else; a `TableWildcard` widens the listing to every table of the
-/// database, and a request that names no table at all narrows nothing.
+/// database.
 ///
 /// The rows differ along what the rule generalises over: which table is named, whether the
-/// catalog is stated or left to its documented default, whether the table is named or
-/// wildcarded, a table that holds no filter at all, a database that holds none, and a
-/// request with no `Table` member.
+/// table is named or wildcarded, a table that holds no filter at all, a database that holds
+/// none, and a catalog that holds none. That the request has to NAME its catalog at all is
+/// `catalog_identifier_validation.rs`'s rule.
 #[tokio::test]
 async fn a_listing_reports_the_filters_on_the_table_it_names() {
     let catalog = "111122223333";
@@ -1077,10 +1077,13 @@ async fn a_listing_reports_the_filters_on_the_table_it_names() {
             Vec::new(),
         ),
         (
-            // The caller's own account catalog is what an absent `CatalogId` means, and no
-            // seeded filter is in it: every one of them names a catalog of its own.
-            "a table whose catalog is left to its documented default",
-            json!({ "Table": { "DatabaseName": "sales", "Name": "orders" } }),
+            // A `Table` of a catalog nothing is stored under reports nothing; which
+            // catalog the request has to state is `catalog_identifier_validation.rs`'s
+            // rule, since a listing that states none is refused rather than served.
+            "a table of a catalog that holds no filter",
+            json!({
+                "Table": { "CatalogId": "777788889999", "DatabaseName": "sales", "Name": "orders" },
+            }),
             Vec::new(),
         ),
     ];
@@ -1112,12 +1115,17 @@ async fn a_listing_reports_the_filters_on_the_table_it_names() {
         }
     }
 
-    // A listing with no `Table` at all narrows nothing: every filter the store holds.
-    let (status, reported, _) = listed(&router, &json!({})).await;
+    // A listing is about a table of a catalog, so one naming the database's wildcard
+    // reports every filter of that database and nothing of the other catalog's.
+    let whole_database = json!({
+        "Table": { "CatalogId": catalog, "DatabaseName": "sales", "TableWildcard": {} },
+    });
+    let (status, reported, _) = listed(&router, &whole_database).await;
     assert_eq!(
         (status, reported.len()),
-        (200, stored.len()),
-        "case \"no table named\": expected every stored filter, got {status} {reported:?}"
+        (200, 3),
+        "case \"every table of the database\": expected the database's three filters, got \
+         {status} {reported:?}"
     );
 
     // And the page the caller asks for is the page it gets, with the token that resumes
@@ -1126,7 +1134,8 @@ async fn a_listing_reports_the_filters_on_the_table_it_names() {
     let mut seen: Vec<Value> = Vec::new();
     let mut token: Option<String> = None;
     for _ in 0..stored.len() + 1 {
-        let mut request = json!({ "MaxResults": page_size });
+        let mut request = whole_database.clone();
+        request["MaxResults"] = json!(page_size);
         if let Some(resume) = &token {
             request["NextToken"] = json!(resume);
         }
@@ -1147,8 +1156,9 @@ async fn a_listing_reports_the_filters_on_the_table_it_names() {
     }
     assert_eq!(
         seen.len(),
-        stored.len(),
-        "case \"a paged walk\": expected the pages to cover every filter once, got {seen:?}"
+        3,
+        "case \"a paged walk\": expected the pages to cover every filter of the database once, \
+         got {seen:?}"
     );
     assert!(
         token.is_none(),
@@ -1269,17 +1279,34 @@ async fn a_delete_removes_the_one_filter_it_addresses() {
         );
     }
 
-    // And a refused delete removed nothing: the four surviving filters are still there.
-    let (status, payload) = call(&router, "ListDataCellsFilter", &json!({})).await;
-    let remaining = payload
+    // And a refused delete removed nothing: the table the one deleted filter was on still
+    // reports its sibling, and nothing else.
+    let (status, payload) = call(
+        &router,
+        "ListDataCellsFilter",
+        &json!({
+            "Table": {
+                "CatalogId": "111122223333",
+                "DatabaseName": "sales",
+                "Name": "orders",
+            },
+        }),
+    )
+    .await;
+    let remaining: Vec<&str> = payload
         .get("DataCellsFilters")
         .and_then(Value::as_array)
-        .cloned()
+        .map(|filters| {
+            filters
+                .iter()
+                .map(|filter| filter.get("Name").and_then(Value::as_str).unwrap_or_default())
+                .collect()
+        })
         .unwrap_or_default();
     assert_eq!(
-        (status, remaining.len()),
-        (200, stored.len() - 1),
+        (status, &remaining),
+        (200, &vec!["eu-only"]),
         "case \"after the refused deletes\": expected the survivors to be untouched, got \
-         {status} {remaining:?}"
+         {status} {payload:?}"
     );
 }

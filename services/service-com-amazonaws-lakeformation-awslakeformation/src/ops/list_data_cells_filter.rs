@@ -10,8 +10,15 @@
 //! What narrows the listing is the `Table` the request states: a filter belongs to the
 //! (catalog, database, table) triple its own identity carries, so a `Table` naming one
 //! table reports that table's filters and one naming `TableWildcard` reports every filter
-//! of the database. A request that names no table at all narrows nothing: every filter the
-//! store holds is reported, in the stable key order the store enumerates in.
+//! of the database.
+//!
+//! A listing is ABOUT a table, so the request has to state one — and with it the Data
+//! Catalog that table belongs to, which this operation applies no default to. A request
+//! that states no `Table`, or a `Table` whose `CatalogId` is null, absent or empty, names
+//! no table whose filters could be listed and is refused with the modelled
+//! `InvalidInputException` before any filter is enumerated, rather than being served
+//! against the caller's own account catalog or against every filter the store holds
+//! ([`crate::state::listed_table_scope`]).
 //!
 //! The filters are reported exactly as they are held, so what a listing answers for one is
 //! what `GetDataCellsFilter` answers for it: this reader invents nothing and drops nothing,
@@ -158,29 +165,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The table a listing names is held to the choice its shape states in prose: one
-        // table, or every table of the database, and never both.
-        if let Some(table) = &input.table {
-            crate::state::validate_listed_table(table).map_err(|message| {
-                ListDataCellsFilterErrorModeled::InvalidInputException(InvalidInputException {
-                    message: Some(message),
-                })
-            })?;
+        /// The modelled refusal for a request this handler cannot serve as asked.
+        fn invalid(message: String) -> ListDataCellsFilterError {
+            ListDataCellsFilterErrorModeled::InvalidInputException(InvalidInputException {
+                message: Some(message),
+            })
+            .into()
         }
+
+        // The table this listing is about, and the triple a filter must carry to be ON it:
+        // the Data Catalog the request states for it — which this operation defaults
+        // nothing for — the database, and the table itself, which `TableWildcard` leaves
+        // open. Decided BEFORE the store is read, so a request that names no such table is
+        // refused rather than answered with a listing.
+        let (catalog_id, database_name, table_name) =
+            crate::state::listed_table_scope(input.table.as_ref()).map_err(invalid)?;
 
         // An opaque continuation token is either one this service minted — naming the
         // filter key the previous page stopped on — or not a token at all.
         let start_after = match input.next_token.as_deref() {
-            Some(token) => Some(crate::state::decode_filters_page_token(token).ok_or_else(
-                || {
-                    ListDataCellsFilterErrorModeled::InvalidInputException(InvalidInputException {
-                        message: Some(
-                            "NextToken is not a continuation token for ListDataCellsFilter"
-                                .to_string(),
-                        ),
-                    })
-                },
-            )?),
+            Some(token) => Some(
+                crate::state::decode_filters_page_token(token).ok_or_else(|| {
+                    invalid(
+                        "NextToken is not a continuation token for ListDataCellsFilter"
+                            .to_string(),
+                    )
+                })?,
+            ),
             None => None,
         };
 
@@ -189,28 +200,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(crate::state::MAX_DATA_CELLS_FILTERS_PAGE)
             .clamp(1, crate::state::MAX_DATA_CELLS_FILTERS_PAGE) as usize;
 
-        // The triple a filter must carry to be ON the table the request named: the catalog
-        // ("by default, it is the account ID of the caller"), the database, and the table
-        // itself — which `TableWildcard` leaves open.
-        let wanted = input.table.as_ref().map(|table| {
-            (
-                crate::state::resolve_catalog_id(table.catalog_id.as_deref()),
-                table.database_name.clone(),
-                table.name.clone(),
-            )
-        });
-
         let store = state.lock();
         let mut selected: Vec<(&String, &DataCellsFilter)> = store
             .data_cells_filters
             .iter()
-            .filter(|(_, filter)| match &wanted {
-                Some((catalog, database, table)) => {
-                    filter.table_catalog_id == *catalog
-                        && filter.database_name == *database
-                        && table.as_ref().is_none_or(|name| filter.table_name == *name)
-                }
-                None => true,
+            .filter(|(_, filter)| {
+                filter.table_catalog_id == catalog_id
+                    && filter.database_name == database_name
+                    && table_name
+                        .as_ref()
+                        .is_none_or(|name| filter.table_name == *name)
             })
             .filter(|(key, _)| match &start_after {
                 Some(start) => key.as_str() > start.as_str(),

@@ -2009,21 +2009,73 @@ pub fn decode_filters_page_token(token: &str) -> Option<String> {
 /// constraint of its own — so the request's own published maximum is what bounds a page.
 pub const MAX_DATA_CELLS_FILTERS_PAGE: i32 = 1000;
 
-/// Why the `Table` a listing names cannot name a table, or `Ok(())` when it names one — the
-/// message of the modelled `InvalidInputException` the reader answers with.
+/// The name the model gives the Data Catalog identifier of the `Table` a filter listing
+/// names (`smithy_query(query="shape",shape="TableResource")`): the request member a refusal
+/// about that identifier names, taken from the request rather than from any one run.
+pub const TABLE_RESOURCE_CATALOG_ID: &str = "CatalogId";
+
+/// The refusal for a request member that has to carry a value and carries none: fixed text
+/// whose one variable part is the offending member's own name.
 ///
-/// `TableResource` carries the same choice `validate_resource` holds a grant's table to:
-/// "At least one of `TableResource$Name` or `TableResource$TableWildcard` is required."
-/// (`smithy_query(query="doc",shape="TableResource",member="TableWildcard")`), and naming
-/// both names no table ([`TABLE_NAME_AND_WILDCARD`]). Stated here as well as there because
-/// a listing names its table OUTSIDE a `Resource`, and the two readings of the one rule are
-/// the same sentences.
-pub fn validate_listed_table(table: &TableResource) -> Result<(), String> {
+/// Lake Formation words a member stated as null, absent or empty this way — the recorded
+/// answer to a filter listing that states no Data Catalog for its table — and the member
+/// name comes from the request under validation, so the one site that has such a member
+/// cannot word it differently from the next.
+pub fn empty_member_refusal(member: &str) -> String {
+    format!("{member} should not be null or empty")
+}
+
+/// The (catalog, database, table) triple a filter listing narrows to — what a filter's own
+/// identity must carry to be ON the table the request names — or why the request names no
+/// such table, as the message of the modelled `InvalidInputException` the reader answers
+/// with.
+///
+/// Three rules, all about the one `Table` member:
+///
+/// * the listing is about the filters "on a table"
+///   (`smithy_query(query="operation",operation="ListDataCellsFilter")`), so the request
+///   STATES that table: a request carrying no `Table` at all names no table to list the
+///   filters of, and is refused rather than answered with every filter the store holds;
+/// * the Data Catalog that table belongs to is part of naming it, and this operation
+///   applies NO default to it: a listing whose `CatalogId` is null, absent or empty is
+///   refused with [`empty_member_refusal`] rather than served against the caller's own
+///   account catalog. (`CatalogIdString` documents an account-id default and gives the
+///   member a minimum length of one; the recorded answer to a listing that leaves the
+///   member out is this refusal, so the default documented on the SHAPE is not one this
+///   operation applies. The operations that do apply it keep it — see
+///   [`resolve_catalog_id`].)
+/// * the table itself is named one of the two ways `TableResource` states in prose: "At
+///   least one of `TableResource$Name` or `TableResource$TableWildcard` is required."
+///   (`smithy_query(query="doc",shape="TableResource",member="TableWildcard")`), and naming
+///   both names no table ([`TABLE_NAME_AND_WILDCARD`]) — the same choice
+///   [`validate_resource`] holds a grant's table to, read here because a listing names its
+///   table OUTSIDE a `Resource`.
+///
+/// The table member of the triple is `None` for a `TableWildcard`, which narrows the
+/// listing to the database rather than to one table.
+pub fn listed_table_scope(
+    table: Option<&TableResource>,
+) -> Result<(String, String, Option<String>), String> {
+    let Some(table) = table else {
+        return Err(empty_member_refusal(TABLE_RESOURCE_CATALOG_ID));
+    };
+    let Some(catalog_id) = table
+        .catalog_id
+        .as_deref()
+        .filter(|catalog_id| !catalog_id.is_empty())
+    else {
+        return Err(empty_member_refusal(TABLE_RESOURCE_CATALOG_ID));
+    };
     match (table.name.is_some(), table.table_wildcard.is_some()) {
-        (true, true) => Err(TABLE_NAME_AND_WILDCARD.to_string()),
-        (false, false) => Err("Table must name either Name or TableWildcard".to_string()),
-        _ => Ok(()),
+        (true, true) => return Err(TABLE_NAME_AND_WILDCARD.to_string()),
+        (false, false) => return Err("Table must name either Name or TableWildcard".to_string()),
+        _ => {}
     }
+    Ok((
+        catalog_id.to_string(),
+        table.database_name.clone(),
+        table.name.clone(),
+    ))
 }
 
 /// The table permissions Lake Formation records at COLUMN scope.
