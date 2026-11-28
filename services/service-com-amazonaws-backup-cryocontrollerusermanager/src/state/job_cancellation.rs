@@ -13,7 +13,9 @@
 //! (`super::job_outcome`). A job that has ALREADY reached a terminal state has nothing left
 //! to cancel, and an id this account holds no job under names nothing to cancel either; each
 //! is refused with the class AWS answers for its condition ([`JobStopRefusal`]), and nothing
-//! about the stored job changes.
+//! about the stored job changes. A value that is not an identifier a backup job can be
+//! addressed by at all is graded ahead of both, as the value of the request it is
+//! ([`rejected_backup_job_id`]).
 //!
 //! The cancellation is not instantaneous. The job reports `ABORTING` until the clock makes
 //! the `ABORTED` it is owed due — the same span every other transition of this service falls
@@ -31,7 +33,8 @@
 use std::time::SystemTime;
 
 use super::{
-    backup_vault_arn_parts, ComAmazonawsBackupCryocontrollerusermanagerState,
+    backup_vault_arn_parts, is_minted_backup_identifier,
+    ComAmazonawsBackupCryocontrollerusermanagerState, InvalidParameterValueException,
     InvalidRequestException, ResourceNotFoundException, BACKUP_JOB_STATE_CREATED, JOB_SETTLE_AFTER,
 };
 
@@ -68,18 +71,64 @@ pub const MESSAGE_BACKUP_JOB_STOPPED: &str = "Backup job was stopped by user.";
 
 /// Why a stop cannot cancel the job it named, in the class AWS answers for each condition.
 ///
-/// Two classes, because they are two different facts about the request: an id naming no job
-/// of this account is the NOT-FOUND condition ([`stop_backup_job_not_found`]), while a job
-/// that exists but cannot be cancelled is a fact about the REQUEST's fit to the stored job,
-/// which is the modelled `InvalidRequestException`. The operation lifts each into its own
-/// modelled error variant.
+/// Three classes, because they are three different facts about the request: a `BackupJobId`
+/// that is not an identifier a backup job can be addressed by at all is a fact about the
+/// VALUE the request carried, which is the modelled `InvalidParameterValueException`
+/// ([`rejected_backup_job_id`]); an id of that form naming no job of this account is the
+/// NOT-FOUND condition ([`stop_backup_job_not_found`]); and a job that exists but cannot be
+/// cancelled is a fact about the REQUEST's fit to the stored job, which is the modelled
+/// `InvalidRequestException`. The operation lifts each into its own modelled error variant.
 #[derive(Debug, Clone)]
 pub enum JobStopRefusal {
+    /// The `BackupJobId` the request carried is not of the form a backup job's id takes, so
+    /// it names no job whatever this account holds.
+    Rejected(InvalidParameterValueException),
     /// This account holds no backup job under the id the request named.
     Absent(ResourceNotFoundException),
     /// The job exists, and nothing about it can be cancelled: it has come to rest, or it is a
     /// backup of a resource type the operation does not support.
     Refused(InvalidRequestException),
+}
+
+/// `Code` AWS states for "the `BackupJobId` a stop carries is not an identifier a backup job
+/// can be addressed by" — the token of that condition ON THIS OPERATION, which AWS Backup
+/// numbers per call exactly as it numbers its not-found tokens
+/// ([`ERROR_CODE_STOP_BACKUP_JOB_NOT_FOUND`] against
+/// `super::ERROR_CODE_BACKUP_JOB_NOT_FOUND`).
+pub const ERROR_CODE_BACKUP_JOB_ID_INVALID: &str = "ERROR_3406";
+
+/// The sentence AWS states for that condition — FIXED text: it states the FORM the identifier
+/// must take, so a client learns what to fix from the sentence alone, and the value it refused
+/// is not quoted back into it. The 8-4-4-4-12 spelling in it is the UUID TEMPLATE the sentence
+/// prints, not a value of any request.
+pub const MESSAGE_BACKUP_JOB_ID_INVALID: &str =
+    "The BackupJobID must be a Universally Unique Identifier (UUID) in this format: \
+     xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx. Recheck the ID and try again.";
+
+/// Why the `BackupJobId` a stop addresses a backup job by is not a value this service can
+/// resolve, or `None` when it is one.
+///
+/// The id targets a plain string the model bounds by nothing (`smithy_query` shape
+/// `StopBackupJobInput`, member `BackupJobId`: a `@required` `@httpLabel` string), so the
+/// framework refuses nothing for it before the handler runs: a value that is not of the form
+/// a backup job's id takes — the hyphenated UUID this service mints one in
+/// ([`ComAmazonawsBackupCryocontrollerusermanagerState::next_id`], read by
+/// [`is_minted_backup_identifier`]) — is refused as a parameter value this service cannot
+/// accept, BEFORE the store is asked about it, rather than reported as a job this account does
+/// not hold: "you sent a malformed id" and "no job of this account under that id" are
+/// different conditions, and the token tells them apart.
+///
+/// A stop is where that reading applies: a READ of a backup job answers its own not-found
+/// token for EVERY id it cannot resolve, whatever form it takes
+/// (`super::ERROR_CODE_BACKUP_JOB_NOT_FOUND`), so that call resolves the id rather than
+/// grading it.
+#[must_use]
+pub fn rejected_backup_job_id(job_id: &str) -> Option<InvalidParameterValueException> {
+    (!is_minted_backup_identifier(job_id)).then(|| InvalidParameterValueException {
+        code: Some(ERROR_CODE_BACKUP_JOB_ID_INVALID.to_string()),
+        message: Some(MESSAGE_BACKUP_JOB_ID_INVALID.to_string()),
+        ..Default::default()
+    })
 }
 
 /// The sentence AWS states for "the backup job this stop names is not one this account
@@ -88,15 +137,21 @@ pub enum JobStopRefusal {
 ///
 /// A stop words this condition its OWN way, which is why this is not the sentence a READ of a
 /// backup job states (`super::MESSAGE_BACKUP_JOB_NOT_FOUND`): the two calls resolve the job in
-/// different places and AWS answers each with its own wording. No `Code`: this condition
-/// carries no observed token on this operation, where the read's does
-/// (`super::ERROR_CODE_BACKUP_JOB_NOT_FOUND`).
+/// different places and AWS answers each with its own wording — and, for the same reason, with
+/// its own token ([`ERROR_CODE_STOP_BACKUP_JOB_NOT_FOUND`]).
 pub const MESSAGE_STOP_BACKUP_JOB_NOT_FOUND: &str = "BackupJob not found";
 
-/// The modelled refusal of a stop naming an id this account holds no backup job under.
+/// `Code` AWS states for that condition on this operation: its own token, distinct from the
+/// one a READ of a backup job states for the same fact
+/// (`super::ERROR_CODE_BACKUP_JOB_NOT_FOUND`), since AWS Backup numbers its tokens per call.
+pub const ERROR_CODE_STOP_BACKUP_JOB_NOT_FOUND: &str = "ERROR_2405";
+
+/// The modelled refusal of a stop naming an id this account holds no backup job under, with
+/// its `Code`.
 #[must_use]
 pub fn stop_backup_job_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
+        code: Some(ERROR_CODE_STOP_BACKUP_JOB_NOT_FOUND.to_string()),
         message: Some(MESSAGE_STOP_BACKUP_JOB_NOT_FOUND.to_string()),
         ..Default::default()
     }
@@ -146,11 +201,13 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
     ///
     /// What it does, in the order the decisions are taken:
     ///
-    /// 1. materialises the transition the clock ALREADY owed this job, since a job whose
+    /// 1. refuses a `BackupJobId` that is not an identifier a backup job can be addressed by,
+    ///    before anything is read or written ([`rejected_backup_job_id`]);
+    /// 2. materialises the transition the clock ALREADY owed this job, since a job whose
     ///    settle instant has passed reached its terminal state at that instant whether or not
     ///    anybody called — so the stop is judged against the state the job is really in;
-    /// 2. refuses an id no stored job answers to, and a job that cannot be cancelled;
-    /// 3. moves the job to `ABORTING` with the `ABORTED` it is owed due a span later, records
+    /// 3. refuses an id no stored job answers to, and a job that cannot be cancelled;
+    /// 4. moves the job to `ABORTING` with the `ABORTED` it is owed due a span later, records
     ///    why it ended, and removes the recovery point the cancelled backup was writing, so no
     ///    vault is left holding a point of a backup that was cancelled.
     ///
@@ -162,6 +219,9 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
         job_id: &str,
         now: SystemTime,
     ) -> Result<(), JobStopRefusal> {
+        if let Some(rejected) = rejected_backup_job_id(job_id) {
+            return Err(JobStopRefusal::Rejected(rejected));
+        }
         self.settle_job(job_id, now);
         let Some(job) = self.backup_jobs.get(job_id) else {
             return Err(JobStopRefusal::Absent(stop_backup_job_not_found()));

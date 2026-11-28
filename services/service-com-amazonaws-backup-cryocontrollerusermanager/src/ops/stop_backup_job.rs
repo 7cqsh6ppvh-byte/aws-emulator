@@ -205,14 +205,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StopBackupJob<Eng
         })?;
 
         let mut store = state.lock();
-        // WHICH condition refused the call decides the class it is refused with: an id no
-        // stored job answers to is the not-found condition every reader of a job states
-        // the same way, and a job that cannot be cancelled is a fact about this request's
-        // fit to the stored job (`crate::state::JobStopRefusal`).
+        // WHICH condition refused the call decides the class it is refused with: a
+        // `BackupJobId` that is not an identifier a backup job can be addressed by at all is
+        // a value this service cannot accept, graded before any job is resolved; an id of
+        // that form which no stored job answers to is the not-found condition; and a job that
+        // cannot be cancelled is a fact about this request's fit to the stored job
+        // (`crate::state::JobStopRefusal`).
         if let Err(refusal) =
             store.stop_backup_job(&input.backup_job_id, ::std::time::SystemTime::now())
         {
             return Err(match refusal {
+                crate::state::JobStopRefusal::Rejected(rejected) => {
+                    StopBackupJobErrorModeled::InvalidParameterValueException(rejected)
+                }
                 crate::state::JobStopRefusal::Absent(absent) => {
                     StopBackupJobErrorModeled::ResourceNotFoundException(absent)
                 }

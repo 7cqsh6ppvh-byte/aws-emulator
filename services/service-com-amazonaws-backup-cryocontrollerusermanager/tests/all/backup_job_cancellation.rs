@@ -10,9 +10,11 @@
 //! refuse the call and write nothing: a job that has already come to rest (the modelled
 //! `InvalidRequestException`, whose sentence names the state the stop would have moved the
 //! job into), a job whose protected resource is of one of the types the operation's own
-//! documentation says it does not support (the same class, naming that type), and an id this
-//! account holds no job under (the not-found condition every reader of a backup job states
-//! the same way).
+//! documentation says it does not support (the same class, naming that type), and a
+//! well-formed id this account holds no job under (the not-found condition, with the sentence
+//! and the token this operation states for it). A `BackupJobId` that is not an identifier a
+//! backup job can be addressed by at all is graded ahead of all three and covered by
+//! `job_id_grammar.rs`.
 //!
 //! Each table spans what the rule generalises over rather than one request: which supported
 //! resource type the cancelled backup was of, HOW the job came to rest before the stop (the
@@ -288,14 +290,18 @@ async fn a_job_that_has_come_to_rest_cannot_be_cancelled() {
     }
 }
 
-/// An id this account holds no backup job under names nothing to cancel: the call is refused
-/// as absent, with the fixed sentence AWS states for that condition ON THIS OPERATION, which
-/// echoes no part of the request — a stop words it its own way rather than as a read of a
-/// backup job does.
+/// A well-formed id this account holds no backup job under names nothing to cancel: the call
+/// is refused as absent, with the fixed sentence AWS states for that condition ON THIS
+/// OPERATION, which echoes no part of the request — a stop words it its own way rather than as
+/// a read of a backup job does.
 ///
-/// The rows vary the FORM of the id (the form this emulator mints, a bare word, a long hex
-/// string, a single digit), and the same emulator cancels the id it did mint, so the refusal
-/// is derived from what is stored rather than answered for everything.
+/// A value that is not an identifier a backup job can be addressed by at all is a DIFFERENT
+/// condition, refused as a parameter value before any job is resolved — `job_id_grammar.rs`
+/// covers that class and the token of each.
+///
+/// The rows vary the id within the form this emulator mints (lower case, upper case, another
+/// UUID version), and the same emulator cancels the id it did mint, so the refusal is derived
+/// from what is stored rather than answered for everything.
 #[tokio::test]
 async fn an_id_naming_no_stored_job_is_refused_as_absent() {
     let router = router();
@@ -311,9 +317,14 @@ async fn an_id_naming_no_stored_job_is_refused_as_absent() {
             "the minted form, never minted",
             "db89c7cd-0000-4000-8000-000000000001",
         ),
-        ("a bare word", "no-such-job"),
-        ("a long hex string", "0123456789abcdef0123456789abcdef"),
-        ("a single digit", "7"),
+        (
+            "the same form in upper case",
+            "8F81F553-3A74-4A3F-B93D-B3360DC80C50",
+        ),
+        (
+            "a UUID of another version",
+            "f47ac10b-58cc-1372-a567-0e02b2c3d479",
+        ),
     ];
     for (case, job_id) in unknown {
         let (status, refused) = stop_job(&router, job_id).await;
