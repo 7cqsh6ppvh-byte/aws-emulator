@@ -79,7 +79,17 @@ async fn awaited_forward(
 
 /// `UpdateEventSourceMapping` setting `Enabled`, waited out to the state that setting asks
 /// for.
-async fn set_enabled(router: &MultiServiceRouter, case: &str, uuid: &str, enabled: bool) {
+///
+/// `pub(crate)` because moving a mapping through that gate is how every suite over what the
+/// setting DOES gets there ([`crate::queue_mapping_gate_over_its_reported_objects`]), so the
+/// update, its 202 and the wait for the state the clock owes live here rather than in a copy
+/// per suite.
+pub(crate) async fn set_enabled(
+    router: &MultiServiceRouter,
+    case: &str,
+    uuid: &str,
+    enabled: bool,
+) {
     let answered = call(
         router,
         "PUT",

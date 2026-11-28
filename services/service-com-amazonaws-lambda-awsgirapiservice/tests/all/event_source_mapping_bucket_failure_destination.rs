@@ -425,7 +425,11 @@ async fn listed_keys(
 }
 
 /// The text every `<name>` element of an XML document carries, in the order they appear.
-fn elements(document: &str, name: &str) -> Vec<String> {
+///
+/// `pub(crate)` because every suite of this target that reads a listing or any other value back
+/// out of an Amazon S3 document reads it this one way
+/// ([`crate::queue_mapping_gate_over_its_reported_objects`]).
+pub(crate) fn elements(document: &str, name: &str) -> Vec<String> {
     let opening = format!("<{name}>");
     let closing = format!("</{name}>");
     let mut found = Vec::new();

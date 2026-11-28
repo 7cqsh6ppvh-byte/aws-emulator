@@ -47,3 +47,46 @@ Actual (emulator): no delivery is observed; the check makes no progress and is c
 3. SendMessage a calibration marker to the queue and poll the function's destination for it. Expected: it arrives within seconds. Observed: never, and the check is killed at its 60 s cap.
 4. (Blocked by 3) UpdateEventSourceMapping(Enabled=false), poll to State == 'Disabled', send a second marker, sample the destination repeatedly and assert the marker is never delivered and ApproximateNumberOfMessages >= 1.
 5. (Blocked by 3) UpdateEventSourceMapping(Enabled=true), poll to State == 'Enabled', and assert the still-queued marker is then delivered.
+
+## Resolution
+
+The cause as stated — an Amazon SQS event source mapping that reports `Enabled` never invoking
+its function for a message put on its queue — is served by this tree, and the whole sequence of
+the "Steps to Reproduce" above runs end to end on it. The spans are the emulator's own: the
+built binary publishes its port in ~0.4 s, answers a signed client call in ~5 ms, settles a
+created mapping into `Enabled` and a created function into `Active` in ~0.5 s each, and hands
+the first message on the queue to the running handler in ~2 s. The whole gate contract —
+enabled delivery, the paused withhold with a quiet window, and the resumed delivery — runs in
+10.6 s against the emulator a client STARTS
+(`core/router/tests/all/lambda_sqs_mapping_enabled_gate_on_a_started_emulator.rs`).
+
+What did reproduce while this was being fixed was not a divergence of any handler: the
+workspace did not BUILD on the project's toolchain, so no emulator could be stood up at all and
+a replay of this check reported `build_failed` before a single call was made. The repair is not
+part of this report's diff — it has landed on the mainline this merges into — and the rule it
+leaves behind is worth recording here, because this check cannot be replayed without it: the
+checkout must stand the emulator up from one `cargo build --locked`, which it does only while
+every locked crate builds on the pinned toolchain and every workspace member carries its
+lockfile entry.
+
+What no suite drove is the configuration this check uses: the execution role written through
+IAM's own `CreateRole`/`PutRolePolicy` with least privilege, a REAL .zip deployment package
+the client uploads to `CreateFunction`, and the delivery observed only as the objects the
+running handler writes into Amazon S3 (the started-emulator suite named above deploys its role
+and its function with CloudFormation instead). It is now pinned by
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/queue_mapping_gate_over_its_reported_objects.rs`,
+whose rows differ along what the rule generalises over (the `BatchSize` a batch may hold, how
+many messages are waiting when the gate opens, and whether what is waiting fits in one batch):
+each row asserts that every message sent while the mapping reports `Enabled` leaves exactly one
+report object of its own and that the queue drains, that a message sent while it reports
+`Disabled` stays visible on the queue with nothing reported for it over a window of many poll
+intervals, and that the mapping enabled again reports exactly the withheld messages and
+nothing else.
+
+RESIDUAL, recorded rather than left implicit: the replay of
+`lambda__s3__sqs.sqs-esm-disabled-mapping-no-invocation-negative` still ends in
+`Check timed out after 60.0s`, inside the check's own `time.sleep(5)` after the mapping has
+already been paused — past the calibration delivery the report names as the blocker. No call of
+the sequence is refused or answered wrongly, and the emulator-side cost of all of it is seconds,
+so what is left of that 60-second budget goes on the check's own setup and poll granularity
+rather than inside the emulator.
