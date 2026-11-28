@@ -21,18 +21,20 @@ use crate::device_authorization_flow::{start_url, text, Emulator, REGION};
 /// RULE: `authorizationEndpoint` and `tokenEndpoint` are reported only for a registration
 /// that declared the authorization-code grant — the one flow that sends a user agent to an
 /// authorization endpoint and redeems the code it redirects back — and are then computed
-/// from the registration's own issuer when it named one, else from this service's endpoint
-/// in the request's Region. A registration that declared no such grant is answered with
-/// both members absent.
+/// from the start URL that registration resolved, which that grant cannot be registered
+/// without. A registration that declared no such grant is answered with both members
+/// absent.
 ///
 /// The table varies what the rule generalises over: how many grant types are declared,
-/// where the declared one sits in the list, whether an issuer URL is named, and whether
-/// the registration names the grant at all.
+/// where the declared one sits in the list, which form the resolved start URL takes, and
+/// whether the registration names the grant at all.
 #[tokio::test]
 async fn register_client_reports_the_authorization_endpoints_only_for_that_grant() {
     let emulator = Emulator::new();
-    let regional = format!("https://oidc.{REGION}.amazonaws.com");
-    let issuer = "https://identitycenter.amazonaws.com/ssoins-1234567890abcdef";
+    // The start URL of the account's own IAM Identity Center instance, in both forms a
+    // client is configured with, read off the instance records rather than written out.
+    let issuer = emulator.account_issuer_url();
+    let portal = emulator.account_portal_url();
 
     let rows: Vec<(&str, Value, Option<String>)> = vec![
         (
@@ -64,8 +66,10 @@ async fn register_client_reports_the_authorization_endpoints_only_for_that_grant
                 "clientName": "endpoints-code",
                 "clientType": "public",
                 "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": issuer,
+                "scopes": ["sso:account:access"],
             }),
-            Some(regional.clone()),
+            Some(issuer.clone()),
         ),
         (
             "the authorization-code grant last of three",
@@ -77,19 +81,22 @@ async fn register_client_reports_the_authorization_endpoints_only_for_that_grant
                     GRANT_TYPE_REFRESH_TOKEN,
                     GRANT_TYPE_AUTHORIZATION_CODE,
                 ],
+                "issuerUrl": portal,
+                "scopes": ["sso:account:access", "openid"],
             }),
-            Some(regional.clone()),
+            Some(portal.clone()),
         ),
         (
-            "the authorization-code grant with an issuer URL",
+            "the authorization-code grant with redirect URIs beside the issuer URL",
             json!({
                 "clientName": "endpoints-code-issuer",
                 "clientType": "public",
                 "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
                 "issuerUrl": issuer,
+                "scopes": ["sso:account:access"],
                 "redirectUris": ["http://127.0.0.1:52000/oauth/callback"],
             }),
-            Some(issuer.to_string()),
+            Some(issuer.clone()),
         ),
         (
             "the authorization-code grant with an issuer URL carrying a trailing slash",
@@ -98,8 +105,9 @@ async fn register_client_reports_the_authorization_endpoints_only_for_that_grant
                 "clientType": "public",
                 "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
                 "issuerUrl": format!("{issuer}/"),
+                "scopes": ["sso:account:access"],
             }),
-            Some(issuer.to_string()),
+            Some(issuer.clone()),
         ),
     ];
 

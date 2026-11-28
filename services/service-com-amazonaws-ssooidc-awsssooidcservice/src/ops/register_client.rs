@@ -85,6 +85,9 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400) — widened in through `extra_errors` (see below):
+//!   "You do not have sufficient access to perform this action." A shape this SERVICE
+//!   models that this operation's own `errors` list omits.
 //! * `InternalServerException` (HTTP 500) — Indicates that an error from the service occurred
 //!   while trying to process a request.
 //! * `InvalidClientMetadataException` (HTTP 400) — Indicates that the client information sent
@@ -116,9 +119,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssooidc-awsssooidcservi
 // here — hence the `RegisterClientError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ssooidc#RegisterClient")]
+//
+// `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models that
+// shape ("You do not have sufficient access to perform this action.", HTTP 400) and this
+// operation's own `errors` list omits it, while the authorization-code grant resolves the
+// registration's `issuerUrl` against the caller's own IAM Identity Center instances — an
+// issuer naming none of them is a refusal about what the caller may reach, which is that
+// shape and not a malformed request.
+#[smithy_macros::operation_error(
+    "com.amazonaws.ssooidc#RegisterClient",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum RegisterClientErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
     InvalidClientMetadataException(InvalidClientMetadataException),
     InvalidRedirectUriException(InvalidRedirectUriException),
@@ -146,6 +160,20 @@ impl From<RegisterClientErrorModeled> for RegisterClientError {
 /// Lifts one of this operation's modeled failures into its error channel.
 fn modeled(error: RegisterClientErrorModeled) -> RegisterClientError {
     error.into()
+}
+
+/// `InvalidRequestException` (400): a member the declared grant needs is missing, or
+/// carries a value nothing can be resolved from. The text is the FIXED one of the
+/// class, so the parameter is a `&'static str`: a refusal never hands back prose
+/// formatted out of the request.
+fn invalid_request(description: &'static str) -> RegisterClientError {
+    modeled(RegisterClientErrorModeled::InvalidRequestException(
+        InvalidRequestException {
+            error: Some("invalid_request".to_string()),
+            reason: None,
+            error_description: Some(description.to_string()),
+        },
+    ))
 }
 
 /// The `RegisterClient` operation.
@@ -218,27 +246,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // `grantTypes` is a plain string list the model puts no value constraint
+        // on, and it "is used to restrict the token granting flows available to
+        // the client": it is RECORDED as given, whatever it names. A grant this
+        // API does not serve restricts the client to a flow nothing here grants,
+        // which is settled where the grant is SPENT — `CreateToken`'s grant
+        // dispatch — and not at registration, so a client declaring a wider grant
+        // list than it later uses still gets its credentials.
         let grant_types = input.grant_types.clone().unwrap_or_default();
-        // `grantTypes` restricts the flows available to the client, so every entry
-        // must be a grant this service actually serves.
-        if grant_types
-            .iter()
-            .any(|grant| !st::SUPPORTED_GRANT_TYPES.contains(&grant.as_str()))
-        {
-            return Err(modeled(
-                RegisterClientErrorModeled::UnsupportedGrantTypeException(
-                    UnsupportedGrantTypeException {
-                        error: Some("unsupported_grant_type".to_string()),
-                        error_description: Some(st::DESCRIPTION_INVALID_GRANT_TYPE.to_string()),
-                    },
-                ),
-            ));
-        }
 
         // Registration RECORDS the rest of the client metadata as it is given. The
-        // service refuses only what it states a rule for — the client type, and a
-        // grant type it does not serve — and not the FORM of a value it merely
-        // stores and hands back: a redirect URI, an issuer URL and a scope are
+        // service refuses only what it states a rule for — the client type, and
+        // what the authorization-code grant needs below — and not the FORM of a
+        // value it merely stores and hands back: a redirect URI and a scope are
         // kept verbatim for the authorization endpoint that will read them, so a
         // registration is not refused for a URI or a scope the service itself
         // never has to resolve.
@@ -246,6 +266,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let scopes = input.scopes.clone().unwrap_or_default();
 
         let now = SystemTime::now();
+        // The authorization-code grant is the one flow this service has to
+        // RESOLVE a registration for: it sends a user agent to the access portal
+        // of an IAM Identity Center instance and bounds the token it redeems by
+        // the scopes the client registered. So a registration that declares that
+        // grant must name at least one scope, carry the instance's start URL
+        // (`issuerUrl`) in a form a URL can be resolved from, and name an
+        // instance this account holds — while a registration that declares any
+        // other grant records the same members unresolved, because no flow of it
+        // reads them.
+        let region = st::request_region(ctx.parts());
+        let authorization_issuer = if grant_types
+            .iter()
+            .any(|grant| grant == st::GRANT_TYPE_AUTHORIZATION_CODE)
+        {
+            // The scopes the flow's token is bounded by are read first: the
+            // registration states them up front, and a registration that names
+            // none restricts nothing.
+            if scopes.is_empty() {
+                return Err(modeled(RegisterClientErrorModeled::InvalidScopeException(
+                    InvalidScopeException {
+                        error: Some("invalid_scope".to_string()),
+                        error_description: Some(st::DESCRIPTION_SCOPES_REQUIRED.to_string()),
+                    },
+                )));
+            }
+            let Some(issuer_url) = input
+                .issuer_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|issuer| !issuer.is_empty())
+            else {
+                return Err(invalid_request(st::DESCRIPTION_START_URL_REQUIRED));
+            };
+            if !st::is_absolute_uri(issuer_url) {
+                return Err(invalid_request(st::DESCRIPTION_INVALID_START_URL));
+            }
+            let resolves = st::names_account_identity_center_instance(
+                &*self.engine,
+                issuer_url,
+                &region,
+                now,
+            )
+            .ok_or_else(|| {
+                modeled(RegisterClientErrorModeled::InternalServerException(
+                    InternalServerException {
+                        error: Some("server_error".to_string()),
+                        error_description: Some(st::DESCRIPTION_SERVER_ERROR.to_string()),
+                    },
+                ))
+            })?;
+            if !resolves {
+                return Err(modeled(RegisterClientErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        error: Some("access_denied".to_string()),
+                        reason: None,
+                        error_description: Some(st::DESCRIPTION_UNRESOLVED_INSTANCE.to_string()),
+                    },
+                )));
+            }
+            Some(issuer_url.to_string())
+        } else {
+            None
+        };
+
         let client_id_issued_at = st::epoch_seconds(now);
         let client_secret_expires_at = st::epoch_seconds(now + st::CLIENT_SECRET_LIFETIME);
         let client = st::OidcClient {
@@ -270,20 +354,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // redirects back. A registration that declared no such grant (a bare
         // device-code registration, or one that named no `grantTypes` at all) is
         // answered with both members ABSENT rather than with URLs it has no flow
-        // for. When they are reported, they are computed from the registration's
-        // own issuer when it named one, else from this service's endpoint in the
-        // region the request is addressed to.
-        let serves_authorization_code = client
-            .grant_types
-            .iter()
-            .any(|grant| grant == st::GRANT_TYPE_AUTHORIZATION_CODE);
-        let authorization_base = serves_authorization_code.then(|| {
-            let base = client
-                .issuer_url
-                .clone()
-                .unwrap_or_else(|| st::oidc_endpoint(&st::request_region(ctx.parts())));
-            base.trim_end_matches('/').to_string()
-        });
+        // for. When they are reported, they are computed from the resolved issuer
+        // of the instance that registration authorizes at.
+        let authorization_base = authorization_issuer
+            .as_deref()
+            .map(|issuer| issuer.trim_end_matches('/').to_string());
 
         let output = RegisterClientOutput {
             client_id: Some(client.client_id.clone()),

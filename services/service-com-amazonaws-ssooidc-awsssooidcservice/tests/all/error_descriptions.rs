@@ -20,10 +20,11 @@ use ssooidc::state::{
     DESCRIPTION_INVALID_AUTHORIZATION_CODE, DESCRIPTION_INVALID_CLIENT,
     DESCRIPTION_INVALID_CLIENT_ID, DESCRIPTION_INVALID_CLIENT_NAME,
     DESCRIPTION_INVALID_CLIENT_SECRET, DESCRIPTION_INVALID_CLIENT_TYPE,
-    DESCRIPTION_INVALID_DEVICE_CODE, DESCRIPTION_INVALID_GRANT_TYPE,
-    DESCRIPTION_INVALID_REFRESH_TOKEN, DESCRIPTION_INVALID_REQUEST,
-    DESCRIPTION_INVALID_SUBJECT_TOKEN, DESCRIPTION_REFRESH_TOKEN_REQUIRED,
-    DESCRIPTION_SUBJECT_TOKEN_REQUIRED, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE,
+    DESCRIPTION_INVALID_DEVICE_CODE, DESCRIPTION_INVALID_REFRESH_TOKEN,
+    DESCRIPTION_INVALID_REQUEST, DESCRIPTION_INVALID_START_URL, DESCRIPTION_INVALID_SUBJECT_TOKEN,
+    DESCRIPTION_REFRESH_TOKEN_REQUIRED, DESCRIPTION_SCOPES_REQUIRED,
+    DESCRIPTION_START_URL_REQUIRED, DESCRIPTION_SUBJECT_TOKEN_REQUIRED,
+    DESCRIPTION_UNRESOLVED_INSTANCE, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE,
     GRANT_TYPE_JWT_BEARER, GRANT_TYPE_REFRESH_TOKEN, GRANT_TYPE_TOKEN_EXCHANGE,
 };
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
@@ -141,6 +142,9 @@ async fn assert_refusal(emulator: &Emulator, row: &Row) {
 async fn every_refusal_answers_the_fixed_description_of_its_class() {
     let emulator = Emulator::new();
     let (client_id, client_secret) = emulator.registered_client(json!({})).await;
+    // The start URL of the account's own Identity Center instance, so the scopes row
+    // is turned away on its scopes rather than on an unresolvable issuer.
+    let account_issuer = emulator.account_issuer_url();
 
     let rows = vec![
         // RegisterClient: the client metadata it refuses.
@@ -189,31 +193,64 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
             "invalid_client_metadata",
             DESCRIPTION_INVALID_CLIENT_NAME,
         ),
+        // RegisterClient: what the authorization-code grant is resolved for.
         row(
-            "a grantTypes entry this service does not serve",
+            "an authorization-code registration with no issuerUrl",
             REGISTER_PATH,
             json!({
                 "clientName": "demo",
                 "clientType": "public",
-                "grantTypes": ["client_credentials"],
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "scopes": ["sso:account:access"],
             }),
             400,
-            "UnsupportedGrantTypeException",
-            "unsupported_grant_type",
-            DESCRIPTION_INVALID_GRANT_TYPE,
+            "InvalidRequestException",
+            "invalid_request",
+            DESCRIPTION_START_URL_REQUIRED,
         ),
         row(
-            "an unserved grantTypes entry beside a served one",
+            "an authorization-code registration whose issuerUrl carries no scheme",
             REGISTER_PATH,
             json!({
                 "clientName": "demo",
                 "clientType": "public",
-                "grantTypes": [GRANT_TYPE_DEVICE_CODE, "urn:ietf:params:oauth:grant-type:saml2-bearer"],
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": "issuer-url-without-a-scheme",
+                "scopes": ["sso:account:access"],
             }),
             400,
-            "UnsupportedGrantTypeException",
-            "unsupported_grant_type",
-            DESCRIPTION_INVALID_GRANT_TYPE,
+            "InvalidRequestException",
+            "invalid_request",
+            DESCRIPTION_INVALID_START_URL,
+        ),
+        row(
+            "an authorization-code registration with no scopes",
+            REGISTER_PATH,
+            json!({
+                "clientName": "demo",
+                "clientType": "public",
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": account_issuer,
+            }),
+            400,
+            "InvalidScopeException",
+            "invalid_scope",
+            DESCRIPTION_SCOPES_REQUIRED,
+        ),
+        row(
+            "an authorization-code registration naming an instance that does not exist",
+            REGISTER_PATH,
+            json!({
+                "clientName": "demo",
+                "clientType": "public",
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": ssooidc::state::instance_issuer_url("ssoins-0000000000000000"),
+                "scopes": ["sso:account:access"],
+            }),
+            400,
+            "AccessDeniedException",
+            "access_denied",
+            DESCRIPTION_UNRESOLVED_INSTANCE,
         ),
         // CreateToken: the member each grant needs, then the grant it resolves.
         row(

@@ -145,7 +145,14 @@ async fn create_token_refuses_an_unserved_grant_type_as_a_malformed_request() {
         ("a client that registered no grant types", json!({})),
         (
             "a client that registered every served grant",
-            json!({"grantTypes": SERVED_GRANT_TYPES}),
+            json!({
+                "grantTypes": SERVED_GRANT_TYPES,
+                // The authorization-code grant is resolved at registration, so this
+                // registration carries the start URL of the account's own Identity
+                // Center instance and the scopes that flow is bounded by.
+                "issuerUrl": emulator.account_issuer_url(),
+                "scopes": ["sso:account:access"],
+            }),
         ),
         (
             "a client that registered only the device-code grant",

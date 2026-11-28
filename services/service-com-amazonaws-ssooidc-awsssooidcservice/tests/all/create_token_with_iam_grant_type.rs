@@ -139,6 +139,11 @@ async fn an_unserved_grant_type_refuses_the_request_as_an_unauthenticated_client
         .registered_client(json!({
             "clientName": "every-grant",
             "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_REFRESH_TOKEN],
+            // The authorization-code grant is resolved at registration, so the
+            // registration carries the start URL of the account's own Identity Center
+            // instance and the scopes that flow's token is bounded by.
+            "issuerUrl": emulator.account_issuer_url(),
+            "scopes": ["sso:account:access"],
         }))
         .await;
     let (device_only_id, _) = emulator

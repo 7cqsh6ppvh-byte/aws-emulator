@@ -222,6 +222,26 @@ pub const DESCRIPTION_INVALID_CLIENT_NAME: &str = "Invalid client name provided"
 /// (`invalid_scope`).
 pub const DESCRIPTION_INVALID_SCOPE: &str = "Invalid scope provided";
 
+/// An authorization-code registration that named no `issuerUrl`
+/// (`invalid_request`): the start URL of the IAM Identity Center instance the
+/// client will authorize at, which that grant cannot be served without.
+pub const DESCRIPTION_START_URL_REQUIRED: &str = "Start URL is required";
+
+/// An authorization-code registration whose `issuerUrl` is no absolute URI at
+/// all, so nothing could be resolved from it (`invalid_request`).
+pub const DESCRIPTION_INVALID_START_URL: &str = "Invalid start url provided";
+
+/// An authorization-code registration that named no `scopes`
+/// (`invalid_scope`): the access token the flow ends in is bounded by the scopes
+/// the registration states up front.
+pub const DESCRIPTION_SCOPES_REQUIRED: &str = "Scopes are required for this grant";
+
+/// An `issuerUrl` that resolves to no IAM Identity Center instance of this
+/// account and Region (`access_denied`).
+pub const DESCRIPTION_UNRESOLVED_INSTANCE: &str = "Request refers to an Identity Center instance \
+                                                   that does not exist or does not exist in this \
+                                                   region.";
+
 /// A device authorization whose approval has not happened yet
 /// (`authorization_pending`).
 pub const DESCRIPTION_AUTHORIZATION_PENDING: &str = "Authorization is still pending";
@@ -1240,6 +1260,81 @@ pub fn names_account_access_portal<Eng: Send + Sync + 'static>(
             .values()
             .any(|instance| instance.identity_store_id.eq_ignore_ascii_case(&subdomain)),
     )
+}
+
+/// The host IAM Identity Center publishes an instance's OIDC issuer under: the
+/// issuer URL of an instance is `https://identitycenter.amazonaws.com/<instance
+/// id>`, the value a client is configured with as the start URL of the
+/// authorization-code flow beside the access portal form
+/// ([`access_portal_url`]).
+pub const ISSUER_HOST: &str = "identitycenter.amazonaws.com";
+
+/// The issuer URL of the IAM Identity Center instance whose id is `instance_id`.
+pub fn instance_issuer_url(instance_id: &str) -> String {
+    format!("https://{ISSUER_HOST}/{instance_id}")
+}
+
+/// Whether `value` is an absolute URI — one carrying both a scheme and a host —
+/// which is the FORM a start URL must have before anything can be resolved from
+/// it. `issuerUrl` targets `URI`, a plain string the model puts no pattern on, so
+/// the form is read here rather than at the boundary.
+pub fn is_absolute_uri(value: &str) -> bool {
+    value
+        .split('#')
+        .next()
+        .unwrap_or(value)
+        .parse::<http::Uri>()
+        .ok()
+        .is_some_and(|uri| uri.scheme().is_some() && uri.host().is_some_and(|host| !host.is_empty()))
+}
+
+/// The instance id `value` names, when `value` is the issuer URL of an IAM
+/// Identity Center instance ([`ISSUER_HOST`] with the instance id as its only
+/// path segment).
+pub fn issuer_url_instance_id(value: &str) -> Option<String> {
+    let addressed = value.split('#').next().unwrap_or(value);
+    let uri = addressed.parse::<http::Uri>().ok()?;
+    if uri.scheme_str() != Some("https") || !uri.host()?.eq_ignore_ascii_case(ISSUER_HOST) {
+        return None;
+    }
+    let instance_id = uri.path().trim_matches('/');
+    (!instance_id.is_empty() && !instance_id.contains('/')).then(|| instance_id.to_string())
+}
+
+/// Whether `issuer_url` names an IAM Identity Center instance this account holds
+/// in `region`, or `None` when IAM Identity Center's instances are not reachable
+/// at all — a fault of this service rather than of the request, which the caller
+/// answers its modelled server error for.
+///
+/// An instance is named either by its own issuer URL ([`instance_issuer_url`]) or
+/// by the access portal of its identity store ([`access_portal_url`]): both are
+/// values a client is configured with as the start URL of an Identity Center
+/// instance, and both resolve against IAM Identity Center's own instance records
+/// rather than against a copy kept here. A URL of neither form names no instance.
+pub fn names_account_identity_center_instance<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    issuer_url: &str,
+    region: &str,
+    now: SystemTime,
+) -> Option<bool> {
+    if access_portal_subdomain(issuer_url).is_some() {
+        return names_account_access_portal(engine, issuer_url, region, now);
+    }
+    let named_instance = issuer_url_instance_id(issuer_url).map(|instance_id| {
+        identity_center::state::instance_arn(&instance_id)
+    });
+    let identity_center = identity_center::state::service_state(engine)?;
+    let mut identity_center = identity_center.lock();
+    // The account's IAM Identity Center enablement is decided by the first
+    // request that needs an instance — this request needs one — and the same
+    // call applies every transition the clock already owes those instances.
+    identity_center.on_request(region, now);
+    Some(named_instance.is_some_and(|instance_arn| {
+        identity_center
+            .instances
+            .values()
+            .any(|instance| instance.instance_arn.eq_ignore_ascii_case(&instance_arn))
+    }))
 }
 
 /// The device-verification page IAM Identity Center sends a device-flow client

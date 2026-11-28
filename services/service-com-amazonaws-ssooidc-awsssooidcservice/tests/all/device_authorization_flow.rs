@@ -17,9 +17,10 @@ use service_com_amazonaws_ssoadmin_swbexternalservice as identity_center;
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 use ssooidc::state::{
     ACCESS_TOKEN_EXPIRES_IN, CLIENT_SECRET_LIFETIME, DESCRIPTION_INVALID_DEVICE_CODE,
-    DEVICE_CODE_EXPIRES_IN, DEVICE_CODE_INTERVAL, GRANT_TYPE_AUTHORIZATION_CODE,
-    GRANT_TYPE_DEVICE_CODE, GRANT_TYPE_REFRESH_TOKEN, REFRESH_TOKEN_EXPIRES_IN,
-    TOKEN_TYPE_BEARER,
+    DESCRIPTION_INVALID_REQUEST, DESCRIPTION_INVALID_START_URL, DESCRIPTION_SCOPES_REQUIRED,
+    DESCRIPTION_START_URL_REQUIRED, DESCRIPTION_UNRESOLVED_INSTANCE, DEVICE_CODE_EXPIRES_IN,
+    DEVICE_CODE_INTERVAL, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE,
+    GRANT_TYPE_REFRESH_TOKEN, REFRESH_TOKEN_EXPIRES_IN, SUPPORTED_GRANT_TYPES, TOKEN_TYPE_BEARER,
 };
 
 /// The region most cases sign for; the region table below varies it.
@@ -134,6 +135,28 @@ impl Emulator {
             .next()
             .expect("the account holds an IAM Identity Center instance");
         ssooidc::state::access_portal_url(&instance.identity_store_id)
+    }
+
+    /// The issuer URL of the account's IAM Identity Center instance, read off the
+    /// instance records IAM Identity Center holds in this same engine — the start URL an
+    /// authorization-code registration of this account can be resolved against.
+    pub(crate) fn account_issuer_url(&self) -> String {
+        let identity_center = identity_center::state::service_state(&*self.engine)
+            .expect("the IAM Identity Center state is reachable");
+        let mut identity_center = identity_center.lock();
+        identity_center.on_request(REGION, SystemTime::now());
+        let instance_arn = identity_center
+            .instances
+            .values()
+            .next()
+            .expect("the account holds an IAM Identity Center instance")
+            .instance_arn
+            .clone();
+        let instance_id = instance_arn
+            .rsplit('/')
+            .next()
+            .expect("an instance ARN ends in its instance id");
+        ssooidc::state::instance_issuer_url(instance_id)
     }
 
     pub(crate) async fn start_device_authorization(&self, body: &Value) -> (u16, Value) {
@@ -296,13 +319,17 @@ async fn register_client_mints_a_distinct_persisted_pair_for_every_registration(
             }),
         ),
         (
+            // The authorization-code grant is resolved at registration, so this row
+            // carries what that grant needs: the issuer of an instance this account
+            // holds, and the scopes the flow's token is bounded by.
             "redirect URIs and an issuer URL",
             json!({
                 "clientName": "pkce",
                 "clientType": "public",
                 "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE],
                 "redirectUris": ["http://127.0.0.1:52000/oauth/callback", "https://example.test/cb"],
-                "issuerUrl": "https://identitycenter.amazonaws.com/ssoins-1234567890abcdef",
+                "scopes": ["sso:account:access"],
+                "issuerUrl": emulator.account_issuer_url(),
             }),
         ),
         (
@@ -431,8 +458,8 @@ async fn register_client_mints_a_distinct_persisted_pair_for_every_registration(
 }
 
 /// RULE: RegisterClient refuses a registration whose metadata is outside what the
-/// model documents — `clientType` other than `public`, and a grant type the service
-/// does not serve — each with the modeled error for that member.
+/// model documents — a `clientType` other than `public`, and a `clientName` no
+/// registration can be recorded under — each with the modeled error for that member.
 #[tokio::test]
 async fn register_client_refuses_metadata_outside_the_documented_rules() {
     let emulator = Emulator::new();
@@ -472,24 +499,6 @@ async fn register_client_refuses_metadata_outside_the_documented_rules() {
             "InvalidClientMetadataException",
             "invalid_client_metadata",
         ),
-        (
-            "the client-credentials grant",
-            json!({"clientName": "demo", "clientType": "public", "grantTypes": ["client_credentials"]}),
-            400,
-            "UnsupportedGrantTypeException",
-            "unsupported_grant_type",
-        ),
-        (
-            "a supported grant beside an unsupported one",
-            json!({
-                "clientName": "demo",
-                "clientType": "public",
-                "grantTypes": [GRANT_TYPE_DEVICE_CODE, "implicit"],
-            }),
-            400,
-            "UnsupportedGrantTypeException",
-            "unsupported_grant_type",
-        ),
     ];
 
     for (case, body, status, shape, error) in rows {
@@ -499,11 +508,12 @@ async fn register_client_refuses_metadata_outside_the_documented_rules() {
 }
 
 /// RULE: RegisterClient RECORDS the client metadata it is handed and does not refuse
-/// the FORM of a value it only stores and hands back — a redirect URI, an issuer URL
-/// and a scope are kept as given, whatever they look like — so the registration is
-/// minted and authenticates afterwards. The table varies the member and the shape of
-/// the value: a relative URI, a value that is no URI at all, a scope carrying
-/// whitespace, an empty scope, and a scope no service publishes.
+/// the FORM of a value no flow of the declared grants makes it resolve — a redirect
+/// URI, an issuer URL and a scope of a registration that declared no
+/// authorization-code grant are kept as given, whatever they look like — so the
+/// registration is minted and authenticates afterwards. The table varies the member
+/// and the shape of the value: a relative URI, a value that is no URI at all, a scope
+/// carrying whitespace, an empty scope, and a scope no service publishes.
 #[tokio::test]
 async fn register_client_records_the_metadata_it_is_handed() {
     let emulator = Emulator::new();
@@ -1537,3 +1547,449 @@ async fn a_refresh_cannot_widen_the_scope_it_was_granted() {
 // `CreateTokenWithIAM` has its own suite (`tests/all/create_token_with_iam.rs`): it is
 // served on the same `/token` path with `?aws_iam=t`, and no longer answers the
 // scaffold's 501, so the case that pinned that 501 moved there as the real contract.
+
+/// RULE: `grantTypes` carries no value constraint — the member "is used to restrict the
+/// token granting flows available to the client" — so RegisterClient RECORDS the list as
+/// given, whatever it names, and a grant this API does not serve is refused where the
+/// grant is SPENT (the token endpoint) rather than at registration.
+///
+/// The table varies what the rule generalises over: how many unserved values the list
+/// carries, whether a served grant stands beside them, the form of the unserved value (an
+/// OAuth grant name, a grant URN of another flow, a value nobody defined, a served name in
+/// another case, an empty one) and the length of the list.
+#[tokio::test]
+async fn register_client_records_every_grant_type_it_is_handed() {
+    let emulator = Emulator::new();
+    let issuer = emulator.account_issuer_url();
+
+    // Each row: the `grantTypes` list as sent, and the rest of the registration.
+    let rows: Vec<(&str, Vec<String>, Value)> = vec![
+        (
+            "two unserved grants beside the device-code grant",
+            vec![
+                "password".to_string(),
+                "client_credentials".to_string(),
+                GRANT_TYPE_DEVICE_CODE.to_string(),
+            ],
+            json!({}),
+        ),
+        (
+            "a single value no OAuth specification defines",
+            vec!["not-a-grant-anyone-defined".to_string()],
+            json!({}),
+        ),
+        (
+            "a grant URN this API does not serve",
+            vec!["urn:ietf:params:oauth:grant-type:saml2-bearer".to_string()],
+            json!({}),
+        ),
+        (
+            "a served name in another case",
+            vec!["REFRESH_TOKEN".to_string()],
+            json!({}),
+        ),
+        ("an empty grant value", vec![String::new()], json!({})),
+        (
+            // Every documented grant beside two the API does not serve: the
+            // authorization-code grant is declared, so this row carries what that
+            // grant needs.
+            "every served grant beside two unserved ones",
+            SUPPORTED_GRANT_TYPES
+                .iter()
+                .map(|grant| (*grant).to_string())
+                .chain(["password".to_string(), "implicit".to_string()])
+                .collect(),
+            json!({"issuerUrl": issuer, "scopes": ["sso:account:access"]}),
+        ),
+    ];
+
+    for (case, grant_types, extra) in rows {
+        let mut body = json!({
+            "clientName": "declared-grants",
+            "clientType": "public",
+            "grantTypes": grant_types,
+        });
+        for (member, value) in extra.as_object().cloned().unwrap_or_default() {
+            body[member] = value;
+        }
+        let (status, response) = emulator.register_client(&body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the registration to be accepted, got {status} with {response}"
+        );
+        let client_id = text(&response, "clientId");
+        let client_secret = text(&response, "clientSecret");
+
+        // The list is recorded as given, read back off the persisted record.
+        let recorded = emulator
+            .state()
+            .lock()
+            .clients
+            .get(&client_id)
+            .map(|client| client.grant_types.clone())
+            .unwrap_or_else(|| panic!("case {case:?}: the registration was not persisted"));
+        assert_eq!(
+            recorded, grant_types,
+            "case {case:?}: expected grantTypes recorded as {grant_types:?}, got {recorded:?}"
+        );
+
+        // The per-grant refusal belongs to the token endpoint: every declared grant
+        // this API does not serve is a malformed token request there.
+        for unserved in grant_types
+            .iter()
+            .filter(|grant| !SUPPORTED_GRANT_TYPES.contains(&grant.as_str()))
+        {
+            let (status, refused) = emulator
+                .create_token(&json!({
+                    "clientId": client_id,
+                    "clientSecret": client_secret,
+                    "grantType": unserved,
+                }))
+                .await;
+            let case = format!("{case}: the token endpoint on {unserved:?}");
+            assert_failure(
+                &case,
+                status,
+                &refused,
+                400,
+                "InvalidRequestException",
+                "invalid_request",
+            );
+            assert_eq!(
+                refused["error_description"].as_str(),
+                Some(DESCRIPTION_INVALID_REQUEST),
+                "case {case:?}: expected the fixed text of that class, got {refused}"
+            );
+        }
+
+        // And a served grant of the same registration still reaches grant lookup:
+        // the device-code grant answers the one refusal every unredeemable device
+        // code gets.
+        let (status, refused) = emulator
+            .create_token(&json!({
+                "clientId": client_id,
+                "clientSecret": client_secret,
+                "grantType": GRANT_TYPE_DEVICE_CODE,
+                "deviceCode": "fabricated-device-code-nothing-issued",
+            }))
+            .await;
+        assert_failure(
+            case,
+            status,
+            &refused,
+            400,
+            "InvalidGrantException",
+            "invalid_grant",
+        );
+        assert_eq!(
+            refused["error_description"].as_str(),
+            Some(DESCRIPTION_INVALID_DEVICE_CODE),
+            "case {case:?}: expected the device-code refusal, got {refused}"
+        );
+    }
+}
+
+/// RULE: a registration that declares the authorization-code grant is RESOLVED at
+/// registration — that flow sends a user agent to the start URL of an IAM Identity Center
+/// instance and bounds the token it redeems by the scopes the client stated — so for that
+/// grant at least one scope is required (`InvalidScopeException`), `issuerUrl` is required
+/// (`InvalidRequestException`, the start-url-required text), it must be an absolute URI
+/// (`InvalidRequestException`, the invalid-start-url text), and it must name an IAM
+/// Identity Center instance of this account and Region (`AccessDeniedException`).
+///
+/// The rows span what the rule generalises over: which requirement is missed, the form of
+/// the offending value (absent, blank, schemeless, no URI at all, a well-formed URL of
+/// each start-url form naming nothing, a URL of neither form) and where the declared grant
+/// sits in the list.
+#[tokio::test]
+async fn an_authorization_code_registration_is_resolved_at_registration() {
+    let emulator = Emulator::new();
+    let issuer = emulator.account_issuer_url();
+
+    // Each row: the registration beyond the required members, and the whole refusal.
+    let rows: Vec<(&str, Value, &str, &str, &str)> = vec![
+        (
+            "no issuerUrl at all",
+            json!({
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "redirectUris": ["http://127.0.0.1:8080/oauth/callback"],
+                "scopes": ["sso:account:access"],
+            }),
+            "InvalidRequestException",
+            "invalid_request",
+            DESCRIPTION_START_URL_REQUIRED,
+        ),
+        (
+            "an issuerUrl of blanks",
+            json!({
+                "grantTypes": [GRANT_TYPE_DEVICE_CODE, GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": "   ",
+                "scopes": ["sso:account:access"],
+            }),
+            "InvalidRequestException",
+            "invalid_request",
+            DESCRIPTION_START_URL_REQUIRED,
+        ),
+        (
+            "an issuerUrl with no scheme",
+            json!({
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": "issuer-url-without-a-scheme",
+                "scopes": ["sso:account:access"],
+            }),
+            "InvalidRequestException",
+            "invalid_request",
+            DESCRIPTION_INVALID_START_URL,
+        ),
+        (
+            "an issuerUrl that is a bare host and path",
+            json!({
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": "identitycenter.amazonaws.com/ssoins-1234567890abcdef",
+                "scopes": ["sso:account:access"],
+            }),
+            "InvalidRequestException",
+            "invalid_request",
+            DESCRIPTION_INVALID_START_URL,
+        ),
+        (
+            "an issuerUrl that is no URI at all",
+            json!({
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": "not a url at all",
+                "scopes": ["sso:account:access"],
+            }),
+            "InvalidRequestException",
+            "invalid_request",
+            DESCRIPTION_INVALID_START_URL,
+        ),
+        (
+            "scopes omitted",
+            json!({
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": issuer,
+            }),
+            "InvalidScopeException",
+            "invalid_scope",
+            DESCRIPTION_SCOPES_REQUIRED,
+        ),
+        (
+            "an empty scopes list",
+            json!({
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_REFRESH_TOKEN],
+                "issuerUrl": issuer,
+                "scopes": [],
+            }),
+            "InvalidScopeException",
+            "invalid_scope",
+            DESCRIPTION_SCOPES_REQUIRED,
+        ),
+        (
+            // Neither requirement met: the scopes the registration states are read
+            // before the start URL it will authorize at.
+            "neither scopes nor an issuerUrl",
+            json!({"grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE]}),
+            "InvalidScopeException",
+            "invalid_scope",
+            DESCRIPTION_SCOPES_REQUIRED,
+        ),
+        (
+            "an issuer naming an instance this account does not hold",
+            json!({
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": ssooidc::state::instance_issuer_url("ssoins-0000000000000000"),
+                "scopes": ["sso:account:access"],
+            }),
+            "AccessDeniedException",
+            "access_denied",
+            DESCRIPTION_UNRESOLVED_INSTANCE,
+        ),
+        (
+            "a portal URL of an identity store this account does not hold",
+            json!({
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": ssooidc::state::access_portal_url("d-0000000000"),
+                "scopes": ["sso:account:access"],
+            }),
+            "AccessDeniedException",
+            "access_denied",
+            DESCRIPTION_UNRESOLVED_INSTANCE,
+        ),
+        (
+            "an absolute URL of neither start-url form",
+            json!({
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": "https://example.test/start",
+                "scopes": ["sso:account:access"],
+            }),
+            "AccessDeniedException",
+            "access_denied",
+            DESCRIPTION_UNRESOLVED_INSTANCE,
+        ),
+    ];
+
+    for (case, extra, shape, error, description) in rows {
+        let mut body = json!({"clientName": "pkce-client", "clientType": "public"});
+        for (member, value) in extra.as_object().cloned().unwrap_or_default() {
+            body[member] = value;
+        }
+        let (status, response) = emulator.register_client(&body).await;
+        assert_failure(case, status, &response, 400, shape, error);
+        assert_eq!(
+            response["error_description"].as_str(),
+            Some(description),
+            "case {case:?}: expected the fixed text of that class, got {response}"
+        );
+        // Nothing was minted for a refused registration.
+        assert!(
+            response["clientId"].is_null() && response["clientSecret"].is_null(),
+            "case {case:?}: a refused registration must mint no credential, got {response}"
+        );
+    }
+
+    // And a registration that meets every requirement is accepted, for each form a
+    // start URL of the account's own instance takes, and reports the endpoints of the
+    // issuer it resolved.
+    let accepted: Vec<(&str, String)> = vec![
+        ("the instance's issuer URL", issuer.clone()),
+        (
+            "the same issuer URL with a trailing slash",
+            format!("{issuer}/"),
+        ),
+        ("the instance's access portal URL", emulator.account_portal_url()),
+    ];
+    for (case, start) in accepted {
+        let (status, response) = emulator
+            .register_client(&json!({
+                "clientName": "pkce-client",
+                "clientType": "public",
+                "grantTypes": [GRANT_TYPE_AUTHORIZATION_CODE],
+                "issuerUrl": start,
+                "scopes": ["sso:account:access"],
+            }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the registration to be accepted, got {status} with {response}"
+        );
+        let base = start.trim_end_matches('/');
+        assert_eq!(
+            (
+                response["authorizationEndpoint"].as_str(),
+                response["tokenEndpoint"].as_str()
+            ),
+            (
+                Some(format!("{base}/authorize").as_str()),
+                Some(format!("{base}/token").as_str())
+            ),
+            "case {case:?}: expected the endpoints of the resolved issuer, got {response}"
+        );
+        // The pair is live: it authenticates the registration afterwards.
+        let (started, authorization) = emulator
+            .start_device_authorization(&json!({
+                "clientId": text(&response, "clientId"),
+                "clientSecret": text(&response, "clientSecret"),
+                "startUrl": start_url(),
+            }))
+            .await;
+        assert_eq!(
+            started, 200,
+            "case {case:?}: the minted pair was refused: {authorization}"
+        );
+    }
+}
+
+/// RULE (the other half): what the authorization-code grant is resolved for is resolved
+/// for THAT grant only — a registration that declares any other grant records the same
+/// members unresolved, because no flow of it reads them, and its credentials reach grant
+/// lookup.
+#[tokio::test]
+async fn the_same_members_are_left_unresolved_for_every_other_grant() {
+    let emulator = Emulator::new();
+
+    // Each row: a registration body that the authorization-code grant would be refused
+    // for — no issuer, a schemeless one, no scopes, an issuer naming nothing.
+    let offending: Vec<(&str, Value)> = vec![
+        ("no issuerUrl and no scopes", json!({})),
+        (
+            "an issuerUrl with no scheme",
+            json!({"issuerUrl": "issuer-url-without-a-scheme"}),
+        ),
+        (
+            "an issuerUrl naming an instance this account does not hold",
+            json!({
+                "issuerUrl": ssooidc::state::instance_issuer_url("ssoins-0000000000000000"),
+                "scopes": [],
+            }),
+        ),
+        (
+            "an issuerUrl of neither start-url form",
+            json!({"issuerUrl": "https://example.test/start", "scopes": ["sso:account:access"]}),
+        ),
+    ];
+
+    // The grant lists that read none of those members: the device-code grant, the
+    // refresh-token grant, both, and a registration naming no grant at all.
+    let grant_lists: Vec<(&str, Value)> = vec![
+        ("no grantTypes at all", Value::Null),
+        (
+            "the device-code grant only",
+            json!([GRANT_TYPE_DEVICE_CODE]),
+        ),
+        (
+            "the refresh-token grant only",
+            json!([GRANT_TYPE_REFRESH_TOKEN]),
+        ),
+        (
+            "the device-code and refresh-token grants",
+            json!([GRANT_TYPE_DEVICE_CODE, GRANT_TYPE_REFRESH_TOKEN]),
+        ),
+    ];
+
+    for (offending_case, extra) in &offending {
+        for (grant_case, grants) in &grant_lists {
+            let case = format!("{offending_case} with {grant_case}");
+            let mut body = json!({"clientName": "device-client", "clientType": "public"});
+            for (member, value) in extra.as_object().cloned().unwrap_or_default() {
+                body[member] = value;
+            }
+            if !grants.is_null() {
+                body["grantTypes"] = grants.clone();
+            }
+            let (status, response) = emulator.register_client(&body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the registration to be accepted, got {status} with {response}"
+            );
+            // Both endpoint members are absent: no flow of this registration sends a
+            // user agent to an authorization endpoint.
+            assert!(
+                response["authorizationEndpoint"].is_null() && response["tokenEndpoint"].is_null(),
+                "case {case:?}: a registration with no authorization-code grant must report no \
+                 endpoints, got {response}"
+            );
+            // And its credentials reach grant lookup.
+            let (status, refused) = emulator
+                .create_token(&json!({
+                    "clientId": text(&response, "clientId"),
+                    "clientSecret": text(&response, "clientSecret"),
+                    "grantType": GRANT_TYPE_DEVICE_CODE,
+                    "deviceCode": "fabricated-device-code-nothing-issued",
+                }))
+                .await;
+            assert_failure(
+                &case,
+                status,
+                &refused,
+                400,
+                "InvalidGrantException",
+                "invalid_grant",
+            );
+            assert_eq!(
+                refused["error_description"].as_str(),
+                Some(DESCRIPTION_INVALID_DEVICE_CODE),
+                "case {case:?}: expected the device-code refusal, got {refused}"
+            );
+        }
+    }
+}
