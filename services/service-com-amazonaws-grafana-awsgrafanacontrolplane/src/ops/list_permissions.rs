@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPermissions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPermissions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPermissions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports which IAM Identity Center users and groups hold a Grafana role in one
+//! workspace, a page at a time: the records `UpdatePermissions` wrote onto that
+//! workspace, projected as `PermissionEntry` and restricted to the identities the
+//! request asked about. The operation is `@readonly`, so it writes nothing of its own —
+//! the only state it touches is the settle the clock already owed the workspace it
+//! reports on.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +162,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPermissions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPermissionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPermissions"))
+        // Every member this report reads is modelled, and the permissions are stored on
+        // the workspace the request names, so nothing here depends on request metadata.
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything, so a caller whose identity-based policies do not allow this
+        // action is refused without being told anything about the workspace it named.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::workspace_arn(
+                &crate::state::request_region(ctx.parts()),
+                &input.workspace_id,
+            ),
+        )
+        .map_err(ListPermissionsErrorModeled::AccessDeniedException)?;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListPermissionsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the grafana workspace store is unavailable".to_string(),
+                    retry_after_seconds: None,
+                },
+            )
+            .into());
+        };
+
+        // "If you specify a userId or a groupId, only the roles for that user or group
+        // are returned. If you do this, you can specify only one userId or one groupId":
+        // a request naming both restricts the listing two ways at once, which is a
+        // parameter value this operation cannot honour.
+        if input.user_id.is_some() && input.group_id.is_some() {
+            return Err(ListPermissionsErrorModeled::ValidationException(
+                crate::state::one_identity_only(),
+            )
+            .into());
+        }
+
+        // `maxResults` is modelled `@range(min: 1, max: 100)` and the boundary validator
+        // refused anything outside it before this handler ran, so the only case left is
+        // an absent value: serve the largest page the model allows. The `clamp` states
+        // that invariant rather than correcting a caller — a value reaching here outside
+        // the range is a validator bug, which the debug assertion surfaces instead of
+        // silently repairing.
+        let requested = input
+            .max_results
+            .unwrap_or(crate::state::PERMISSION_PAGE_LIMIT);
+        debug_assert!(
+            (1..=crate::state::PERMISSION_PAGE_LIMIT).contains(&requested),
+            "maxResults {requested} should have been refused at the boundary"
+        );
+        let page_size = usize::try_from(requested.clamp(1, crate::state::PERMISSION_PAGE_LIMIT))
+            .expect("a page size clamped into 1..=100 fits in usize");
+
+        // The token names the identity the next page starts at — "you received this token
+        // from a previous ListPermissions operation" — so the only tokens this operation
+        // accepts are the ones it issues. Anything else is a parameter value it cannot
+        // honour, which is what the modelled `ValidationException` reports.
+        let resume_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => {
+                let Some(holder) = crate::state::PermissionHolder::from_token(token) else {
+                    return Err(ListPermissionsErrorModeled::ValidationException(
+                        crate::state::not_a_permission_token(token),
+                    )
+                    .into());
+                };
+                Some(holder)
+            }
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The permissions hang off the workspace, so an id naming no workspace is a
+        // request against a resource that does not exist. `settled_mut` materialises only
+        // what the clock already owed that workspace by `now`; this report adds nothing
+        // of its own.
+        let Some(workspace) = store.settled_mut(&input.workspace_id, now) else {
+            return Err(ListPermissionsErrorModeled::ResourceNotFoundException(
+                crate::state::workspace_not_found(&input.workspace_id),
+            )
+            .into());
+        };
+
+        // A workspace nobody has granted a role in holds no entry at all, which is
+        // reported as an empty page rather than refused.
+        let (permissions, next_token) = crate::state::permission_page(
+            &workspace.permissions,
+            &crate::state::PermissionFilter {
+                user_type: input.user_type.as_deref(),
+                user_id: input.user_id.as_deref(),
+                group_id: input.group_id.as_deref(),
+            },
+            resume_at.as_ref(),
+            page_size,
+        );
+
+        Ok(ListPermissionsOutput {
+            next_token,
+            permissions,
+        })
     }
 }

@@ -12,6 +12,20 @@
 
 use std::sync::Arc;
 
+/// The same contract driven through the operations that own a workspace's PERMISSION
+/// records: `UpdatePermissions` writes them and `ListPermissions` reports exactly what
+/// was written.
+///
+/// It is a CHILD module of this suite rather than a suite of its own because this crate
+/// still declares each suite by hand in `tests/all.rs`, which a fix may not edit; a module
+/// declared from a declared suite needs no entry there, and keeps the same place once the
+/// crate adopts the `automod` layout.
+///
+/// The `#[path]` is what points it into `state_roundtrip/`: this suite is itself declared
+/// with a `#[path]` from `tests/all.rs`, so a bare `mod` would be looked up beside it.
+#[path = "state_roundtrip/permissions.rs"]
+mod permissions;
+
 /// A probe type owned by this test. `state::<T>()` is keyed by TYPE, so a test can use
 /// its own without touching `ComAmazonawsGrafanaAwsgrafanacontrolplaneState`.
 #[derive(Default)]

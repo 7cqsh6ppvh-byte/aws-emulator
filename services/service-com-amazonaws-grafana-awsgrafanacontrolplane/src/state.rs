@@ -27,6 +27,16 @@ pub use announced_endpoint::{
     ENDPOINT_PLANE_SEGMENT,
 };
 
+/// WHO holds a Grafana role in a workspace — the records `UpdatePermissions` writes and
+/// `ListPermissions` reports.
+pub mod permissions;
+pub use permissions::{
+    apply_instruction, not_a_permission_token, one_identity_only, page as permission_page,
+    permission_quota_reached, PermissionFilter, PermissionHolder, ADD_ACTION,
+    ONE_IDENTITY_MEMBERS, PERMISSION_PAGE_LIMIT, PERMISSION_QUOTA, REVOKE_ACTION, SSO_GROUP,
+    SSO_USER,
+};
+
 /// The Grafana versions this emulator supports, OLDEST FIRST.
 ///
 /// This is the emulator's single statement of the supported set: the catalogue
@@ -359,6 +369,13 @@ pub struct Workspace {
     /// live on the workspace record, so deleting the workspace forgets them too.
     pub api_keys: BTreeMap<String, ApiKey>,
     pub tags: BTreeMap<String, String>,
+    /// The Grafana role each IAM Identity Center user and group holds in this
+    /// workspace: what `UpdatePermissions` writes and `ListPermissions`
+    /// reports, keyed by the identity that holds it (see
+    /// [`permissions`]). They live on the workspace record because they
+    /// belong to it: `DeleteWorkspace` dropping the workspace releases them
+    /// with it.
+    pub permissions: BTreeMap<PermissionHolder, String>,
     /// Every service account of this workspace, in the order
     /// `CreateWorkspaceServiceAccount` minted them — the stable total order
     /// `ListWorkspaceServiceAccounts` pages through. They live on the workspace

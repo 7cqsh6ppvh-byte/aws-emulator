@@ -372,6 +372,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // holds none.
             api_keys: ::std::collections::BTreeMap::new(),
             tags: input.tags.unwrap_or_default().into_iter().collect(),
+            // A role is granted to a user or a group by `UpdatePermissions`,
+            // never at create: a new workspace holds none.
+            permissions: ::std::collections::BTreeMap::new(),
             // Service accounts are minted by `CreateWorkspaceServiceAccount`,
             // never at create: a new workspace holds none.
             service_accounts: Vec::new(),

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdatePermissions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdatePermissions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdatePermissions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Grants and revokes the Grafana role an IAM Identity Center user or group holds in one
+//! workspace: it applies the request's instructions, in the order the batch carries
+//! them, to the permission records `ListPermissions` reports, and answers with the
+//! instructions it could not apply.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +146,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdatePermissions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdatePermissionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdatePermissions"))
+        // Every member this update reads is modelled, and the records it writes hang off
+        // the workspace the request names, so nothing here depends on request metadata.
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything, so a caller whose identity-based policies do not allow this
+        // action is refused without being told anything about the workspace it named, and
+        // nothing is written.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::workspace_arn(
+                &crate::state::request_region(ctx.parts()),
+                &input.workspace_id,
+            ),
+        )
+        .map_err(UpdatePermissionsErrorModeled::AccessDeniedException)?;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdatePermissionsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the grafana workspace store is unavailable".to_string(),
+                    retry_after_seconds: None,
+                },
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // A permission belongs to a workspace, so an id naming none is a request against
+        // a resource that does not exist.
+        let Some(workspace) = store.settled_mut(&input.workspace_id, now) else {
+            return Err(UpdatePermissionsErrorModeled::ResourceNotFoundException(
+                crate::state::workspace_not_found(&input.workspace_id),
+            )
+            .into());
+        };
+
+        // The batch is applied to a copy first, so the bound below is decided on the
+        // records the whole batch would leave: a refused batch stores nothing, rather
+        // than the instructions ahead of the one that crossed the bound.
+        let mut updated = workspace.permissions.clone();
+        for instruction in &input.update_instruction_batch {
+            crate::state::apply_instruction(&mut updated, instruction);
+        }
+        if updated.len() > crate::state::PERMISSION_QUOTA {
+            return Err(UpdatePermissionsErrorModeled::ValidationException(
+                crate::state::permission_quota_reached(&workspace.id, updated.len()),
+            )
+            .into());
+        }
+        workspace.permissions = updated;
+
+        // `errors` reports "the errors from the operation, if any", one per instruction
+        // that could not be performed. Every instruction that reaches here names a role
+        // and an action the model admits — the boundary validator refused anything else —
+        // for an identity in IAM Identity Center, whose directory this emulator does not
+        // model and so cannot report an unknown identity from. So an applied batch leaves
+        // nothing to report, and a batch that cannot be applied at all is refused above
+        // rather than reported here.
+        Ok(UpdatePermissionsOutput { errors: Vec::new() })
     }
 }

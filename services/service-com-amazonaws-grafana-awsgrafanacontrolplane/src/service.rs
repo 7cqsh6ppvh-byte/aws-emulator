@@ -99,7 +99,7 @@ const INVALID_REQUEST_BODY: &str = "Invalid request body";
 /// in the BODY, and the refusal renderer is handed the violated member without the
 /// operation, so the member is classified by the binding it has where a request
 /// body carries it at all.
-const URI_BOUND_MEMBERS: [&str; 10] = [
+const URI_BOUND_MEMBERS: [&str; 11] = [
     "workspaceId",
     "licenseType",
     "serviceAccountId",
@@ -110,6 +110,7 @@ const URI_BOUND_MEMBERS: [&str; 10] = [
     "tagKeys",
     "userId",
     "userType",
+    "groupId",
 ];
 
 /// How this service words the refusal of a URI-bound member whose value is outside
