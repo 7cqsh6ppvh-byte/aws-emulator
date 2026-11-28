@@ -15,8 +15,9 @@
 //! * a delete answers the `ClusterArn` the create minted — never a second ARN, and the
 //!   same one whether the cluster was named by name or by ARN — for clusters differing in
 //!   name shape, instance-group count and declared instance counts;
-//! * the cluster is `Deleting` from the call that asked for it, and the clock owes the
-//!   teardown from that instant, so every reader after it answers as if the cluster were
+//! * the cluster is `Deleting` from the call that asked for it and stays readable in that
+//!   status — with the instances it still holds, and holding its name — until the teardown
+//!   the clock owes it falls due, past which every reader answers as if the cluster were
 //!   gone and the name is free for another cluster, which gets a DIFFERENT ARN;
 //! * a cluster the service is already moving — one still `Creating`, or one already
 //!   `Deleting` — is refused with the modelled `ConflictException` and keeps its status;
@@ -31,7 +32,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_sagemaker_sagemaker::state as sm;
 
 use crate::hyperpod_cluster_audit_record::{audit_capture, seed_not_due};
-use crate::hyperpod_cluster_clock::{owe_removal_at, store, FAR_FROM_DUE};
+use crate::hyperpod_cluster_clock::{complete_teardown, owe_removal_at, store, FAR_FROM_DUE};
 use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emulator, ACCOUNT};
 
 /// An IAM role ARN matching `RoleArn`'s modelled pattern
@@ -126,9 +127,9 @@ async fn listed_names(emulator: &Emulator) -> Vec<String> {
 /// straight into the shared store the handler reads — the seam `seed_not_due` uses for a
 /// cluster still `Creating`. Answers its `ClusterArn`.
 ///
-/// `DeleteCluster` owes the teardown from the instant it answers
-/// (`state::transition_owed_at`), so a cluster the next request still finds `Deleting` is
-/// seeded rather than raced for.
+/// `DeleteCluster` owes the teardown a span of its own
+/// (`state::CLUSTER_RELEASED_AFTER`), so a cluster every request of a case still finds
+/// `Deleting` is seeded with the instant far out rather than raced for.
 fn seed_deleting(emulator: &Emulator, name: &str) -> String {
     let arn = seed_not_due(emulator, name);
     {
@@ -203,8 +204,28 @@ async fn a_delete_answers_the_created_arn_for_either_identifier_form() {
                  ARN, got {deleted:?}"
             );
 
-            // The teardown is owed from the instant the delete answered, so every reader
-            // after it answers as if the cluster were gone — by either identifier form.
+            // The delete only starts the teardown, so the readers that follow it still
+            // answer for the cluster, in the status it is being torn down in — by either
+            // identifier form — and it is still listed.
+            assert_eq!(
+                cluster_status(&emulator, case, &created).await.as_deref(),
+                Some("Deleting"),
+                "case {case:?} by_arn={by_arn}: expected the cluster to report its teardown"
+            );
+            assert_eq!(
+                cluster_status(&emulator, case, name).await.as_deref(),
+                Some("Deleting"),
+                "case {case:?} by_arn={by_arn}: the name must resolve to the same cluster"
+            );
+            assert_eq!(
+                listed_names(&emulator).await,
+                vec![name.clone()],
+                "case {case:?} by_arn={by_arn}: a cluster tearing down is still listed"
+            );
+
+            // Past the instant the clock owed the removal, every reader answers as if the
+            // cluster were gone.
+            complete_teardown(&emulator.engine, name);
             assert_eq!(
                 cluster_status(&emulator, case, &created).await,
                 None,
@@ -265,8 +286,16 @@ async fn a_completed_deletion_frees_the_name_for_a_new_cluster() {
             deleted, created,
             "round {round}: the delete must answer the live cluster's ARN"
         );
-        // The teardown is owed from that call, so the name is free for the next round's
-        // create — which the loop proves by getting a distinct ARN back.
+        // The teardown the clock owes releases the name for the next round's create — which
+        // the loop proves by getting a distinct ARN back.
+        assert_eq!(
+            cluster_status(&emulator, "recycled is tearing down", &created)
+                .await
+                .as_deref(),
+            Some("Deleting"),
+            "round {round}: expected the deleted cluster to report its teardown"
+        );
+        complete_teardown(&emulator.engine, "recycled");
         assert_eq!(
             cluster_status(&emulator, "recycled is gone", &created).await,
             None,
@@ -290,9 +319,9 @@ async fn a_cluster_the_service_is_already_moving_is_refused_as_a_conflict() {
     // Row 1: a cluster still provisioning. Seeded with its `InService` far from due, so
     // "still Creating" is a fact rather than a race on a loaded host.
     let provisioning = seed_not_due(&emulator, "provisioning");
-    // Row 2: a cluster whose deletion has already been asked for, seeded the same way —
-    // the teardown a `DeleteCluster` owes is due from the instant it answers, so a
-    // cluster a later request still finds `Deleting` is one whose removal is not yet due.
+    // Row 2: a cluster whose deletion has already been asked for, seeded the same way — the
+    // teardown a `DeleteCluster` owes takes a span of its own, and this case must hold for
+    // every request it makes, so the removal is put far from due rather than raced for.
     let deleting_arn = seed_deleting(&emulator, "deleting");
 
     let cases = [
@@ -360,14 +389,15 @@ async fn an_unknown_identifier_is_refused_as_resource_not_found() {
         .expect("a cluster ARN carries an id")
         .to_string();
 
-    // A cluster that was deleted is one of the rows: the teardown is owed from that call,
-    // so from the next request on it is an identifier nothing answers to.
+    // A cluster that was deleted is one of the rows: once the teardown the clock owed it
+    // has fallen due, it is an identifier nothing answers to.
     let gone = create_cluster(
         &emulator,
         &create_body("gone", &[("workers", 1, "ml.m5.large")]),
     )
     .await;
     delete_cluster(&emulator, "gone").await;
+    complete_teardown(&emulator.engine, "gone");
 
     // Every row satisfies `ClusterNameOrArn`'s pattern, so the refusal comes from the
     // handler rather than from boundary validation.
@@ -459,8 +489,8 @@ async fn a_delete_emits_one_audit_record_and_a_refusal_emits_none() {
 
     // A refused delete records nothing: a second delete of a cluster whose teardown is
     // not yet due is refused for the `Deleting` status — and the one record the first
-    // delete left is still the only one. The cluster is seeded in that state, since the
-    // teardown a real delete owes is due from the instant it answers.
+    // delete left is still the only one. The cluster is seeded in that state so the window
+    // cannot close between this case's calls.
     let repeat_name = "audited-delete-repeat";
     let repeated = seed_deleting(&emulator, repeat_name);
     let own = vec![repeated.clone()];
@@ -496,8 +526,9 @@ async fn a_delete_touches_only_the_cluster_it_names() {
         arns.push(create_cluster(&emulator, &create_body(name, &[("workers", 1, "ml.m5.large")])).await);
     }
 
-    // Delete them one at a time, in a different order than they were created: after each
-    // delete exactly the remaining clusters are listed, each still `InService`.
+    // Delete them one at a time, in a different order than they were created: each delete
+    // leaves its own cluster `Deleting` and, once that teardown falls due, exactly the
+    // remaining clusters are listed, each still `InService`.
     let order = [2usize, 0, 3, 1];
     let mut remaining: Vec<usize> = (0..names.len()).collect();
     for index in order {
@@ -507,6 +538,15 @@ async fn a_delete_touches_only_the_cluster_it_names() {
             "case {:?}: the delete must answer that cluster's ARN",
             names[index]
         );
+        assert_eq!(
+            cluster_status(&emulator, names[index], &arns[index])
+                .await
+                .as_deref(),
+            Some("Deleting"),
+            "case {:?}: the deleted cluster reports its own teardown",
+            names[index]
+        );
+        complete_teardown(&emulator.engine, names[index]);
         remaining.retain(|held| *held != index);
 
         let mut expected: Vec<String> = remaining.iter().map(|held| names[*held].to_string()).collect();

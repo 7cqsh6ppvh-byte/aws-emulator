@@ -922,8 +922,9 @@ pub const STATUS_DELETING: &str = "Deleting";
 /// `ShuttingDown` for the instance a replacement is terminating, and the per-node
 /// [`NODE_OPERATION_IN_FLIGHT_MESSAGE`] codes refuse a second operation on a node one is
 /// already in progress on — neither of which exists if the operation is over by the next
-/// request. The cluster LIFECYCLE transitions a client polls to drive instead carry no
-/// span of the emulator's own ([`transition_owed_at`]).
+/// request. The cluster lifecycle transitions a client polls to DRIVE carry no span of the
+/// emulator's own ([`transition_owed_at`]); its teardown, which the delete only starts,
+/// carries [`CLUSTER_RELEASED_AFTER`] for the same reason this span exists.
 ///
 /// The span itself is stated ONCE for this service, by [`ENDPOINT_IN_SERVICE_AFTER`];
 /// this is that one value under the name the states above are settled by, so the two

@@ -2,13 +2,15 @@
 
 //! When a HyperPod cluster's clock-owed lifecycle transitions become observable.
 //!
-//! `CreateCluster`, `BatchAddClusterNodes` and `DeleteCluster` each DECIDE their outcome
+//! `CreateCluster` and `BatchAddClusterNodes` each DECIDE their outcome
 //! when they accept the call, so the emulator owes the transition from the instant that
 //! call answers (`state::transition_owed_at`): the FIRST request after it reports the
 //! settled resource. A client driving a cluster with the documented poll-until-settled
 //! loop therefore observes every transition on its next probe instead of paying one whole
 //! polling interval per transition, and a multi-step workflow converges rather than
-//! outliving its own deadline.
+//! outliving its own deadline. A cluster's TEARDOWN is the work `DeleteCluster` only
+//! starts, so it keeps a span of its own (`state::CLUSTER_RELEASED_AFTER`): the cluster is
+//! readable in `Deleting` until the removal falls due.
 //!
 //! Every case goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>`,
 //! `awsJson1_1`) through the same `MultiServiceRouter` the production router uses, so what
@@ -22,8 +24,9 @@
 //!   orchestrator;
 //! * the first read after an addition reports each added node `Running` with its instance
 //!   id, for every batch size;
-//! * the first read after a delete reports the cluster gone, by either identifier form,
-//!   and every operation that addresses it answers the modelled `ResourceNotFound`;
+//! * the first read after a delete reports the cluster `Deleting` with the instances it
+//!   still holds, by either identifier form, and every operation that addresses it once
+//!   the teardown has fallen due answers the modelled `ResourceNotFound`;
 //! * NOTHING a reader does moves a transition whose instant has not passed, however often
 //!   it reads;
 //! * the whole create -> scale -> delete walk completes with no wait, so the refusals at
@@ -93,6 +96,16 @@ pub(crate) fn owe_removal_at(engine: &engine::InMemoryEngine, cluster: &str, due
         .get_mut(cluster)
         .unwrap_or_else(|| panic!("expected a stored cluster {cluster:?}"));
     held.removal_due_at = Some(due_at);
+}
+
+/// Make `cluster`'s teardown DUE, as the clock does once `state::CLUSTER_RELEASED_AFTER`
+/// has passed since the `DeleteCluster` that asked for it.
+///
+/// The stored instant is moved into the past, so the next request materialises the removal
+/// the clock already owed — a case about a cluster that is GONE states that fact instead of
+/// sleeping the teardown span out.
+pub(crate) fn complete_teardown(engine: &engine::InMemoryEngine, cluster: &str) {
+    owe_removal_at(engine, cluster, SystemTime::now() - Duration::from_secs(1));
 }
 
 /// Move the instant the clock owes each of `logical_ids` its `Pending` -> `Running`
@@ -388,12 +401,13 @@ async fn the_first_read_after_an_addition_reports_the_nodes_running() {
     }
 }
 
-/// RULE: a delete owes the cluster's removal from the instant it answers, so from the
-/// FIRST request after it every operation that addresses the cluster answers the modelled
-/// `ResourceNotFound` — the reader, the node operations and the delete itself — and the
-/// name is free for another cluster.
+/// RULE: a delete only ADMITS the teardown, so the cluster stays readable in
+/// `ClusterStatus`'s `Deleting` — with the instances it still holds, and refusing the node
+/// changes that state refuses — until the removal the clock owes it falls due; only past
+/// that instant does every operation that addresses the cluster answer the modelled
+/// `ResourceNotFound` and the name become free for another cluster.
 #[tokio::test]
-async fn the_first_request_after_a_delete_reports_the_cluster_gone() {
+async fn a_delete_leaves_the_cluster_deleting_until_its_teardown_falls_due() {
     // Rows differ along the identifier form the request names the cluster by, which is
     // what `ClusterNameOrArn` generalises over, and along the cluster's shape.
     for by_arn in [false, true] {
@@ -418,8 +432,90 @@ async fn the_first_request_after_a_delete_reports_the_cluster_gone() {
                 .ok("DeleteCluster", &json!({ "ClusterName": identifier }))
                 .await;
 
-            // The very next request: the cluster is gone for every operation that
-            // addresses it, whichever identifier form names it.
+            // The read that FOLLOWS the delete still answers for the cluster: the teardown
+            // it is in, and the instances the cluster was provisioned with, which SageMaker
+            // has not finished terminating.
+            let described = emulator
+                .ok("DescribeCluster", &json!({ "ClusterName": identifier }))
+                .await;
+            assert_eq!(
+                str_field(&described, "ClusterStatus"),
+                "Deleting",
+                "case {case:?} by_arn={by_arn}: the read after a delete must report the \
+                 teardown, got {described}"
+            );
+            assert_eq!(
+                group_counts(&described),
+                vec![(
+                    "pool".to_string(),
+                    declared,
+                    declared,
+                    "Deleting".to_string()
+                )],
+                "case {case:?} by_arn={by_arn}: a cluster tearing down still holds the \
+                 instances it realised, got {described}"
+            );
+            assert_eq!(
+                node_summaries(&emulator, &cluster).await.len(),
+                usize::try_from(declared).unwrap_or_default(),
+                "case {case:?} by_arn={by_arn}: the cluster's nodes are still its own \
+                 while it tears down"
+            );
+
+            // The refusal only a cluster still readable in that state can produce: a node
+            // change is refused for the termination the cluster is in.
+            let (status, refused) = emulator
+                .call(
+                    "BatchAddClusterNodes",
+                    &json!({
+                        "ClusterName": identifier,
+                        "NodesToAdd": [{
+                            "InstanceGroupName": "pool",
+                            "IncrementTargetCountBy": 1,
+                        }],
+                    }),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} by_arn={by_arn}: a node change against a terminating cluster \
+                 must be refused, got {status} with {refused}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ValidationException",
+                "case {case:?} by_arn={by_arn}: expected ValidationException, got {refused}"
+            );
+            assert_eq!(
+                message(&refused),
+                sm::cluster_rejects_node_change(&arn),
+                "case {case:?} by_arn={by_arn}: termination refusal message, got {refused}"
+            );
+
+            // The name is still this cluster's until the teardown completes.
+            let (status, in_use) = emulator
+                .call(
+                    "CreateCluster",
+                    &json!({
+                        "ClusterName": cluster,
+                        "InstanceGroups": [instance_group("pool", 1, "ml.m5.large", json!({}))],
+                    }),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} by_arn={by_arn}: the name of a terminating cluster is still \
+                 held, got {status} with {in_use}"
+            );
+            assert_eq!(
+                error_code(&in_use),
+                "ResourceInUse",
+                "case {case:?} by_arn={by_arn}: expected ResourceInUse, got {in_use}"
+            );
+
+            // Once the removal the clock owed has fallen due, the cluster is gone for every
+            // operation that addresses it, whichever identifier form names it.
+            complete_teardown(&emulator.engine, &cluster);
             for target in [
                 "DescribeCluster",
                 "DeleteCluster",
@@ -552,8 +648,8 @@ async fn a_transition_whose_instant_has_not_passed_survives_every_read() {
 /// RULE: because no transition of the walk costs a caller a probe, the whole lifecycle —
 /// create, scale a group, refuse what may not be removed, remove what may, tear the
 /// cluster down — is driveable end to end without waiting, so the refusals at its end are
-/// reachable: a Slurm controller node is not removable, and a cluster addressed after its
-/// deletion is `ResourceNotFound`.
+/// reachable: a Slurm controller node is not removable, a cluster whose teardown has begun
+/// takes no node change, and a cluster whose teardown has completed is `ResourceNotFound`.
 #[tokio::test]
 async fn the_whole_cluster_lifecycle_is_driveable_without_waiting() {
     let emulator = Emulator::new();
@@ -685,23 +781,44 @@ async fn the_whole_cluster_lifecycle_is_driveable_without_waiting() {
         "the removed worker must be gone from the inventory, got {held:?}"
     );
 
-    // Tear the cluster down: gone on the first probe, and every operation addressing it
-    // answers the modelled refusal with the sentence this service words it in.
-    emulator
+    // Tear the cluster down: the probe that follows reads the teardown it is in, and the
+    // node change that state refuses is refused for it.
+    let deleted = emulator
         .ok("DeleteCluster", &json!({ "ClusterName": cluster }))
         .await;
+    let arn = str_field(&deleted, "ClusterArn");
+    let described = emulator
+        .ok("DescribeCluster", &json!({ "ClusterName": cluster }))
+        .await;
+    assert_eq!(
+        str_field(&described, "ClusterStatus"),
+        "Deleting",
+        "the probe after the delete must read the teardown, got {described}"
+    );
+    let scaling = json!({
+        "ClusterName": cluster,
+        "NodesToAdd": [{
+            "InstanceGroupName": "compute",
+            "IncrementTargetCountBy": 1,
+        }],
+    });
+    let (status, refused) = emulator.call("BatchAddClusterNodes", &scaling).await;
+    assert_eq!(
+        status, 400,
+        "a terminating cluster takes no node change, got {status} with {refused}"
+    );
+    assert_eq!(
+        message(&refused),
+        sm::cluster_rejects_node_change(&arn),
+        "termination refusal message, got {refused}"
+    );
+
+    // And once the removal the clock owed has fallen due, every operation addressing the
+    // cluster answers the modelled refusal with the sentence this service words it in.
+    complete_teardown(&emulator.engine, cluster);
     for (target, body) in [
         ("DescribeCluster", json!({ "ClusterName": cluster })),
-        (
-            "BatchAddClusterNodes",
-            json!({
-                "ClusterName": cluster,
-                "NodesToAdd": [{
-                    "InstanceGroupName": "compute",
-                    "IncrementTargetCountBy": 1,
-                }],
-            }),
-        ),
+        ("BatchAddClusterNodes", scaling.clone()),
     ] {
         let (status, refused) = emulator.call(target, &body).await;
         assert_eq!(

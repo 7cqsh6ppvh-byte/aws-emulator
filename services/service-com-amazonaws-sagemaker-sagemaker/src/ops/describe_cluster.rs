@@ -3,7 +3,10 @@
 //! @op DescribeCluster
 //! IMPLEMENTED: replays the cluster `CreateCluster` stored, looked up by `ClusterName`
 //! or `ClusterArn`, materialising the `Creating` -> `InService` transition the clock
-//! already owes. This is the ONLY file to touch for this operation.
+//! already owes. A cluster whose `DeleteCluster` has been admitted is replayed in
+//! `Deleting` with the instances it still holds until the teardown the clock owes it
+//! completes ([`crate::state::CLUSTER_RELEASED_AFTER`]), and is the modelled
+//! `ResourceNotFound` from then on. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!

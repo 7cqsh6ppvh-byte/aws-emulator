@@ -3,7 +3,8 @@
 //! The HyperPod cluster slice of this service's state.
 //!
 //! One file for the whole slice: the [`Cluster`] record `CreateCluster` writes with its
-//! quota, the instant its clock-owed transitions are due from ([`transition_owed_at`])
+//! quota, the instant its clock-owed transitions are due from ([`transition_owed_at`],
+//! and [`CLUSTER_RELEASED_AFTER`] for the teardown a delete only starts)
 //! and its id minting, and what a reader needs on top of it:
 //!
 //! * `ComAmazonawsSagemakerSagemakerState::cluster_key`, the one lookup that resolves
@@ -32,15 +33,16 @@ use crate::ops::types::{
     ClusterSharedEnvironmentConfigDetails, ClusterSlurmConfigDetails, EnvironmentConfigDetails,
 };
 
-/// `value`, but only once the cluster has reached `InService`.
+/// `value`, but only once the cluster's instances are REALISED.
 ///
 /// Every `Current*` member of a `*Details` shape reports what is REALISED, against the
 /// `Desired*` member that reports what the request declared ("you describe what you want
 /// ... and the cluster works to reconcile the actual state with the declared state", per
 /// `ClusterInstanceGroupSpecification$KubernetesConfig`). Nothing is realised while the
-/// cluster is still provisioning, so every such member is absent until then.
-fn realised<T>(in_service: bool, value: Option<T>) -> Option<T> {
-    if in_service { value } else { None }
+/// cluster is still provisioning, so every such member is absent until then
+/// ([`Cluster::has_realised_instances`]).
+fn realised<T>(realised_instances: bool, value: Option<T>) -> Option<T> {
+    if realised_instances { value } else { None }
 }
 
 impl ComAmazonawsSagemakerSagemakerState {
@@ -73,15 +75,28 @@ impl ComAmazonawsSagemakerSagemakerState {
 }
 
 impl Cluster {
-    /// Whether the cluster has finished provisioning, i.e. its instances are realised.
+    /// Whether the cluster has finished provisioning, i.e. it is in service.
     pub fn is_in_service(&self) -> bool {
         self.status == STATUS_IN_SERVICE
+    }
+
+    /// Whether this cluster's instances are REALISED, which is what every `Current*` member
+    /// of a `*Details` shape reports (see [`realised`]).
+    ///
+    /// They are realised from the instant the cluster reaches `InService`
+    /// ([`Cluster::provision_group_instances`]) until the teardown the clock owes it
+    /// completes: a cluster whose `DeleteCluster` has been admitted still HOLDS the
+    /// instances it was provisioned with while SageMaker terminates them, and its nodes are
+    /// still the ones [`Cluster::nodes`] reports, so a read taken in that window reports
+    /// what the cluster has rather than what a cluster that never provisioned would.
+    fn has_realised_instances(&self) -> bool {
+        self.is_in_service() || self.is_deleting()
     }
 
     /// The stored instance-group specifications as the `ClusterInstanceGroupDetails`
     /// every reader returns, in the order the request listed them.
     pub fn instance_group_details(&self) -> Vec<ClusterInstanceGroupDetails> {
-        let in_service = self.is_in_service();
+        let realised_instances = self.has_realised_instances();
         self.instance_groups
             .iter()
             .map(|spec| ClusterInstanceGroupDetails {
@@ -91,7 +106,11 @@ impl Cluster {
                 // number of instances that are currently in the instance group", and a
                 // provisioning group genuinely has none, where an absent member would
                 // read as "unknown".
-                current_count: Some(if in_service { spec.instance_count } else { 0 }),
+                current_count: Some(if realised_instances {
+                    spec.instance_count
+                } else {
+                    0
+                }),
                 target_count: Some(spec.instance_count),
                 min_count: spec.min_instance_count,
                 instance_group_name: Some(spec.instance_group_name.clone()),
@@ -99,7 +118,7 @@ impl Cluster {
                 instance_requirements: spec.instance_requirements.as_ref().map(|requirements| {
                     ClusterInstanceRequirementDetails {
                         current_instance_types: realised(
-                            in_service,
+                            realised_instances,
                             Some(requirements.instance_types.clone()),
                         ),
                         desired_instance_types: Some(requirements.instance_types.clone()),
@@ -133,15 +152,15 @@ impl Cluster {
                             });
                     ClusterAutoPatchConfigDetails {
                         patching_strategy: Some(config.patching_strategy.clone()),
-                        current_patch_schedule: realised(in_service, schedule.clone()),
+                        current_patch_schedule: realised(realised_instances, schedule.clone()),
                         desired_patch_schedule: schedule,
                         deployment_config: config.deployment_config.clone(),
                     }
                 }),
-                current_image_id: realised(in_service, spec.image_id.clone()),
+                current_image_id: realised(realised_instances, spec.image_id.clone()),
                 desired_image_id: spec.image_id.clone(),
                 current_image_release_version: realised(
-                    in_service,
+                    realised_instances,
                     spec.image_release_version.clone(),
                 ),
                 desired_image_release_version: spec.image_release_version.clone(),
@@ -153,9 +172,9 @@ impl Cluster {
                 active_operations: None,
                 kubernetes_config: spec.kubernetes_config.as_ref().map(|config| {
                     ClusterKubernetesConfigDetails {
-                        current_labels: realised(in_service, config.labels.clone()),
+                        current_labels: realised(realised_instances, config.labels.clone()),
                         desired_labels: config.labels.clone(),
-                        current_taints: realised(in_service, config.taints.clone()),
+                        current_taints: realised(realised_instances, config.taints.clone()),
                         desired_taints: config.taints.clone(),
                     }
                 }),
@@ -183,13 +202,17 @@ impl Cluster {
 
     /// The stored restricted instance groups as the details shape readers return.
     pub fn restricted_instance_group_details(&self) -> Vec<ClusterRestrictedInstanceGroupDetails> {
-        let in_service = self.is_in_service();
+        let realised_instances = self.has_realised_instances();
         self.restricted_instance_groups
             .iter()
             .map(|spec| ClusterRestrictedInstanceGroupDetails {
                 // Counts realise as 0 while provisioning, for the reason given on
                 // `Cluster::instance_group_details`.
-                current_count: Some(if in_service { spec.instance_count } else { 0 }),
+                current_count: Some(if realised_instances {
+                    spec.instance_count
+                } else {
+                    0
+                }),
                 target_count: Some(spec.instance_count),
                 instance_group_name: Some(spec.instance_group_name.clone()),
                 instance_type: Some(spec.instance_type.clone()),
@@ -220,20 +243,20 @@ impl Cluster {
     pub fn restricted_instance_groups_config_output(
         &self,
     ) -> Option<ClusterRestrictedInstanceGroupsConfigOutput> {
-        let in_service = self.is_in_service();
+        let realised_instances = self.has_realised_instances();
         self.restricted_instance_groups_config
             .as_ref()
             .map(|config| ClusterRestrictedInstanceGroupsConfigOutput {
                 shared_environment_config: ClusterSharedEnvironmentConfigDetails {
                     current_f_sx_lustre_config: realised(
-                        in_service,
+                        realised_instances,
                         Some(config.shared_environment_config.f_sx_lustre_config.clone()),
                     ),
                     desired_f_sx_lustre_config: Some(
                         config.shared_environment_config.f_sx_lustre_config.clone(),
                     ),
                     current_f_sx_lustre_deletion_policy: realised(
-                        in_service,
+                        realised_instances,
                         Some(
                             config
                                 .shared_environment_config
@@ -273,12 +296,14 @@ impl Cluster {
 /// The instant a transition this service's clock owes is due from, where the call that STARTS
 /// it has already decided its outcome: the instant that call answers.
 ///
-/// The HyperPod cluster lifecycle a client drives is three such transitions, and each is
+/// The HyperPod cluster lifecycle a client drives is two such transitions, and each is
 /// DECIDED by the call that starts it: `CreateCluster` admits the cluster, so its
 /// `Creating` -> `InService` (with the instances its groups declare) is settled;
 /// `BatchAddClusterNodes` admits the nodes, so each added node's `Pending` -> `Running`
-/// (with the instance id that comes with it) is settled; `DeleteCluster` admits the
-/// teardown, so the cluster's removal is settled. An Inference Recommender job's single move
+/// (with the instance id that comes with it) is settled. A cluster's TEARDOWN is not one of
+/// them — SageMaker tears the cluster's instances down after `DeleteCluster` has answered,
+/// so the cluster is readable in `Deleting` for a span of its own
+/// ([`CLUSTER_RELEASED_AFTER`]). An Inference Recommender job's single move
 /// out of `PENDING` is one too, for the same reason:
 /// `CreateInferenceRecommendationsJob` performs the job's own benchmark and records what it
 /// measured before it answers ([`crate::state::recommendation_job_settles_at`]). Nothing is
@@ -293,8 +318,8 @@ impl Cluster {
 /// own deadline.
 ///
 /// The transient state stays the answer of the call that starts it: `CreateCluster`
-/// stores `Creating`, `BatchAddClusterNodes` reports every node it added `Pending`, and
-/// `DeleteCluster` leaves the cluster `Deleting`. The move out of it is materialised by
+/// stores `Creating` and `BatchAddClusterNodes` reports every node it added `Pending`.
+/// The move out of it is materialised by
 /// the settle pass of the next request ([`Cluster::settle_status`],
 /// [`crate::state::ClusterNode::settle_status`]), which writes only what a stored instant
 /// already in the past had made due — so nothing sleeps, no reader decides anything, and
@@ -302,7 +327,7 @@ impl Cluster {
 /// because every handler settles what it touches BEFORE it owes anything of its own.
 ///
 /// What that costs, stated plainly: since the owed instant is this instant and not a later
-/// one, a cluster's `Creating` and `Deleting`, an added node's `Pending` and a recommendation
+/// one, a cluster's `Creating`, an added node's `Pending` and a recommendation
 /// job's `PENDING` are reported
 /// only by the call that stores them, so no SEQUENCE of requests observes them — a reader
 /// always answers the settled resource. That is the only way to spend none of a client's
@@ -315,6 +340,7 @@ impl Cluster {
 /// needs one of those statuses sets the stored instant itself.
 ///
 /// A resource whose work is NOT over when the accepting call answers keeps a span of its own:
+/// a cluster's teardown has [`CLUSTER_RELEASED_AFTER`],
 /// a node OPERATION — a reboot, a replacement, a volume attachment — has
 /// [`crate::state::TRANSIENT_STATE_SETTLES_AFTER`], and a training job's run is reported stage
 /// by stage ([`crate::state::TRAINING_JOB_PHASE_SPAN`]), each of which says why.
@@ -322,6 +348,23 @@ impl Cluster {
 pub fn transition_owed_at(now: SystemTime) -> SystemTime {
     now
 }
+
+/// How long after `DeleteCluster` the clock owes a HyperPod cluster's `Deleting` -> gone
+/// transition.
+///
+/// Compressed and never zero, like the span every other resource of this service whose
+/// teardown outlives its delete takes ([`crate::state::USER_PROFILE_RELEASED_AFTER`]):
+/// `DeleteCluster` only ADMITS the teardown — SageMaker then terminates the cluster's
+/// instances, which takes minutes on the real service — so `ClusterStatus`'s `Deleting`
+/// member is what a reader answers for the cluster until that work is done, and only past it
+/// does every lookup answer as if the cluster were gone. That window is the one a client
+/// doing the documented thing reads in: it deletes the cluster and then polls
+/// `DescribeCluster` until the cluster is not found, so its first probe has to be able to
+/// tell "teardown in progress" from "never existed", and it is the only state the
+/// node operations' termination refusal exists in
+/// ([`cluster_rejects_node_change`]). The due instant is STORED and never slept on
+/// ([`Cluster::is_released`]), so nothing waits for it.
+pub const CLUSTER_RELEASED_AFTER: Duration = Duration::from_secs(3);
 
 /// `ClusterStatus`'s terminal failure member. Nothing in this emulator fails a cluster,
 /// so no record carries it — it is named because a delete is admitted for a cluster in
@@ -450,7 +493,8 @@ pub struct Cluster {
     pub creation_time: SystemTime,
     pub in_service_at: SystemTime,
     /// The instant the clock owes this cluster's deletion, set by
-    /// [`Cluster::begin_deletion`]; `None` while no `DeleteCluster` has asked for one.
+    /// [`Cluster::begin_deletion`] [`CLUSTER_RELEASED_AFTER`] past the delete that asked
+    /// for one; `None` while no `DeleteCluster` has asked for one.
     /// Past it the cluster is gone for every caller ([`Cluster::is_released`]), whether
     /// or not a sweep has released the record yet.
     pub removal_due_at: Option<SystemTime>,
@@ -487,15 +531,16 @@ impl Cluster {
     }
 
     /// Start the deletion `DeleteCluster` asked for: the cluster reports `Deleting`, and
-    /// the clock owes its release from the instant that call answers
-    /// ([`transition_owed_at`]).
+    /// the clock owes its release [`CLUSTER_RELEASED_AFTER`] later.
     ///
-    /// The record is NOT dropped here: SageMaker answers a cluster in `ClusterStatus`'s
-    /// `Deleting` until the teardown finishes, so that status is what this call leaves
-    /// behind, and the removal is the clock's — stored as an instant and never slept on.
+    /// The record is NOT dropped here, and the removal is not due at the instant the delete
+    /// answers either: SageMaker answers a cluster in `ClusterStatus`'s `Deleting` until the
+    /// teardown it has only just started finishes, so that status is what this call leaves
+    /// behind for the readers that follow it, and the removal is the clock's — stored as an
+    /// instant and never slept on.
     pub fn begin_deletion(&mut self, now: SystemTime) {
         self.status = STATUS_DELETING.to_string();
-        self.removal_due_at = Some(transition_owed_at(now));
+        self.removal_due_at = Some(now + CLUSTER_RELEASED_AFTER);
     }
 
     /// Whether a `DeleteCluster` has asked for this cluster's deletion, i.e. it is
