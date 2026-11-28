@@ -20,14 +20,27 @@
 //! * A required member with no empty wire form is still absent when the request omits it: a
 //!   `TagResource` carrying no `tags` object is the modelled `ValidationException`, naming
 //!   that member.
+//! * A member value a modelled `@pattern` does not admit is refused with the same
+//!   `ValidationException` envelope, and the expression it quotes is the one AWS renders:
+//!   the model's pattern WITHOUT the `^`…`$` pair that demands a whole-value match. Those
+//!   anchors are how the model states "the whole value", not text the service answers, so a
+//!   sentence carrying them is a different sentence from AWS's. The rule holds for every
+//!   request member of this service whose value the boundary judges against a `@pattern`,
+//!   whichever operation takes it and wherever the member travels (a body member, a query
+//!   parameter).
 //!
 //! The rows differ along what the rules generalise over: the FORM the absent parameter takes
 //! on the wire (no query string, a bare `?`, a query string holding only another operation's
 //! parameter), the kind of resource addressed (a component version and a deployment), the way
 //! a `resourceArn` can be refused (outside the modelled pattern, another vendor's ARN, an ARN
-//! naming nothing), and the way a `tagKeys` that IS present can fall outside its modelled
+//! naming nothing), the way a `tagKeys` that IS present can fall outside its modelled
 //! shape (an entry below `TagKey`'s minimum length, one above its maximum, a list past
-//! `TagKeyList`'s maximum, and the maximum itself).
+//! `TagKeyList`'s maximum, and the maximum itself), and — for the pattern rule — the member
+//! judged, the operation that takes it, where the member travels, which of the three
+//! expressions this service declares it is judged against, and the way a value can fall
+//! outside one (text that is no ARN, another vendor's ARN, another resource type of the same
+//! vendor, a resource field with nothing after the separator, a field outside its character
+//! class, and the empty string).
 //!
 //! Every assertion drives the real `restJson1` front door through the harness
 //! `tests/all/deployment_history_and_tag_removal.rs` owns, and is judged on the HTTP status,
@@ -38,7 +51,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::deployment_history_and_tag_removal::{
     create_component, deploy_to, deployment_arn, emulator, encoded_label, error_code, list_tags,
-    send, tag, tag_object, text, thing_target,
+    send, tag, tag_object, text, thing_group_target, thing_target,
 };
 
 /// The code the modelled 400 carries
@@ -363,4 +376,238 @@ async fn tag_keys_outside_the_modelled_shape_are_refused_and_remove_nothing() {
              got {after}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// A value outside a modelled `@pattern`
+// ---------------------------------------------------------------------------
+
+/// The three expressions this service's boundary judges a request member against, each
+/// written as AWS QUOTES it — the model's `@pattern` less the `^`…`$` pair that demands a
+/// whole-value match.
+///
+/// The declared text is in the citation beside each one
+/// (`smithy_query(query="operation",operation="CreateDeployment,ListDeployments,CreateComponentVersion")`),
+/// so a row below is checked against the model rather than against the implementation.
+///
+/// `TargetARN`: `^arn:[^:]*:iot:[^:]*:[0-9]+:(thing|thinggroup)/.+$`.
+const TARGET_ARN_PATTERN: &str = "arn:[^:]*:iot:[^:]*:[0-9]+:(thing|thinggroup)/.+";
+/// `ThingGroupARN`: `^arn:[^:]*:iot:[^:]*:[0-9]+:thinggroup/.+$`.
+const THING_GROUP_ARN_PATTERN: &str = "arn:[^:]*:iot:[^:]*:[0-9]+:thinggroup/.+";
+/// `ClientTokenString`: `^[a-zA-Z0-9-]+$`.
+const CLIENT_TOKEN_PATTERN: &str = "[a-zA-Z0-9-]+";
+
+/// The sentence AWS answers for one member whose value a `@pattern` does not admit: fixed
+/// text around the value the request carried, the member it was read at, and the expression
+/// as AWS quotes it.
+fn pattern_sentence(value: &str, member: &str, pattern: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: Member must satisfy regular expression pattern: {pattern}"
+    )
+}
+
+/// The smallest recipe `CreateComponentVersion` accepts, so a row about that operation's
+/// `clientToken` carries a request that is otherwise well formed.
+fn inline_recipe(name: &str, version: &str) -> String {
+    aws_smithy_types::base64::encode(
+        format!(
+            r#"{{"RecipeFormatVersion":"2020-01-25","ComponentName":"{name}","ComponentVersion":"{version}"}}"#
+        )
+        .as_bytes(),
+    )
+}
+
+/// One row: the request to send, and the member, value and expression the refusal must name.
+struct PatternRow {
+    case: &'static str,
+    method: &'static str,
+    path: String,
+    body: Value,
+    member: &'static str,
+    value: String,
+    pattern: &'static str,
+}
+
+/// A `CreateDeployment` row: `body` is the request, and `member`/`value` the one member it
+/// carries outside its modelled pattern.
+fn create_deployment_row(
+    case: &'static str,
+    body: Value,
+    member: &'static str,
+    value: &str,
+    pattern: &'static str,
+) -> PatternRow {
+    PatternRow {
+        case,
+        method: "POST",
+        path: "/greengrass/v2/deployments".to_string(),
+        body,
+        member,
+        value: value.to_string(),
+        pattern,
+    }
+}
+
+/// Every row the pattern rule is pinned over: each of the three expressions, on a body
+/// member and on a query parameter, across the operations that take them.
+fn pattern_rows() -> Vec<PatternRow> {
+    // A target the model DOES admit, so a row about another member carries exactly one
+    // value outside its pattern.
+    let good_target = thing_target("PatternCore");
+    let good_group = thing_group_target("PatternFleet");
+
+    // The ways a value can fall outside `TargetARN`.
+    let bad_targets: [(&'static str, String); 6] = [
+        ("text that is no ARN at all", "not-an-arn".to_string()),
+        (
+            "an ARN of another vendor",
+            "arn:aws:greengrass:us-west-2:000000000000:components:com.example.Probe".to_string(),
+        ),
+        (
+            "another resource type of the same vendor",
+            "arn:aws:iot:us-west-2:000000000000:certificate/abcdef".to_string(),
+        ),
+        (
+            "a thing ARN with nothing after the separator",
+            "arn:aws:iot:us-west-2:000000000000:thing/".to_string(),
+        ),
+        (
+            "an account field outside the pattern's character class",
+            "arn:aws:iot:us-west-2:aws:thing/PatternCore".to_string(),
+        ),
+        ("the empty string", String::new()),
+    ];
+
+    let mut rows: Vec<PatternRow> = Vec::new();
+    for (case, value) in bad_targets {
+        rows.push(create_deployment_row(
+            case,
+            json!({ "targetArn": value }),
+            "targetArn",
+            &value,
+            TARGET_ARN_PATTERN,
+        ));
+        // The same value in the query parameter `ListDeployments` binds that member to:
+        // one rule, two carriers.
+        rows.push(PatternRow {
+            case,
+            method: "GET",
+            path: format!(
+                "/greengrass/v2/deployments?targetArn={}",
+                encoded_label(&value)
+            ),
+            body: Value::Null,
+            member: "targetArn",
+            value: value.clone(),
+            pattern: TARGET_ARN_PATTERN,
+        });
+    }
+
+    // `parentTargetArn` is the narrower `ThingGroupARN`, so a value the WIDER `TargetARN`
+    // admits is still refused here — and against its own expression.
+    for (case, value) in [
+        ("a thing ARN where a thing-group ARN is modelled", good_target.clone()),
+        ("text that is no ARN at all", "not-an-arn".to_string()),
+    ] {
+        rows.push(create_deployment_row(
+            case,
+            json!({ "targetArn": good_group, "parentTargetArn": value }),
+            "parentTargetArn",
+            &value,
+            THING_GROUP_ARN_PATTERN,
+        ));
+        rows.push(PatternRow {
+            case,
+            method: "GET",
+            path: format!(
+                "/greengrass/v2/deployments?parentTargetArn={}",
+                encoded_label(&value)
+            ),
+            body: Value::Null,
+            member: "parentTargetArn",
+            value: value.clone(),
+            pattern: THING_GROUP_ARN_PATTERN,
+        });
+    }
+
+    // `clientToken` is the same shape on both operations that take one, so the expression
+    // quoted is the same whichever of them a client calls.
+    for (case, value) in [
+        ("a token carrying an underscore", "pattern_token"),
+        ("a token carrying a space", "pattern token"),
+        ("a token carrying punctuation", "pattern-token!"),
+    ] {
+        rows.push(create_deployment_row(
+            case,
+            json!({ "targetArn": good_target, "clientToken": value }),
+            "clientToken",
+            value,
+            CLIENT_TOKEN_PATTERN,
+        ));
+        rows.push(PatternRow {
+            case,
+            method: "POST",
+            path: "/greengrass/v2/createComponentVersion".to_string(),
+            body: json!({
+                "inlineRecipe": inline_recipe("com.example.PatternProbe", "1.0.0"),
+                "clientToken": value,
+            }),
+            member: "clientToken",
+            value: value.to_string(),
+            pattern: CLIENT_TOKEN_PATTERN,
+        });
+    }
+    rows
+}
+
+/// RULE: a request member whose value a modelled `@pattern` does not admit is refused `400`
+/// `ValidationException` with the AWS envelope, and the expression that envelope quotes is
+/// the model's pattern WITHOUT the `^`…`$` pair that demands a whole-value match — the pair
+/// states that the whole value must match, and is not text AWS answers.
+#[tokio::test]
+async fn a_value_outside_a_modelled_pattern_quotes_the_expression_unanchored() {
+    let router = emulator();
+
+    for row in pattern_rows() {
+        let payload = if row.body.is_null() {
+            Vec::new()
+        } else {
+            serde_json::to_vec(&row.body).expect("a serializable request body")
+        };
+        let (status, answered) = send(&router, row.method, &row.path, payload).await;
+        let case = format!("{} at '{}' via {} {}", row.case, row.member, row.method, row.path);
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            VALIDATION_CODE,
+            "case {case:?}: expected {VALIDATION_CODE}, got {answered}"
+        );
+        let expected = pattern_sentence(&row.value, row.member, row.pattern);
+        let actual = text(&answered, "message");
+        // The whole sentence, byte for byte: the expression it quotes is the model's
+        // pattern WITHOUT the `^`…`$` pair, so a sentence carrying either anchor fails
+        // here naming exactly that difference.
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    // And a request whose every pattern-carrying member the model DOES admit is served, so
+    // none of the rows above was refused by a route that stopped serving.
+    let served = json!({
+        "targetArn": thing_target("PatternCore"),
+        "parentTargetArn": thing_group_target("PatternFleet"),
+        "clientToken": "pattern-token-1",
+    });
+    let payload = serde_json::to_vec(&served).expect("a serializable request body");
+    let (status, body) = send(&router, "POST", "/greengrass/v2/deployments", payload).await;
+    assert_eq!(
+        status, 201,
+        "case \"every member inside its modelled pattern\": expected 201, got {status} {body}"
+    );
 }
