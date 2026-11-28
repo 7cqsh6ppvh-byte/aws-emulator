@@ -52,8 +52,9 @@ pub const MAX_PATCH_GROUP_REGISTRATIONS: usize = 1_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegistrationRefusal {
     /// The group already has a DIFFERENT baseline of that operating system, which is what
-    /// `AlreadyExistsException` is documented for. Carries the baseline it is registered
-    /// with, so the refusal can name it.
+    /// `AlreadyExistsException` is documented for. Carries the OPERATING SYSTEM of the
+    /// baseline it is registered with, because that is the registration slot the register
+    /// found occupied and what the refusal names ([`already_registered_message`]).
     AlreadyRegistered(String),
     /// This store can hold no further registration ([`MAX_PATCH_GROUP_REGISTRATIONS`]),
     /// which is what `ResourceLimitExceededException` reports.
@@ -64,11 +65,17 @@ pub enum RegistrationRefusal {
 ///
 /// `AlreadyExistsException`'s own documentation is "Error returned if an attempt is made to
 /// register a patch group with a patch baseline that is already registered with a different
-/// patch baseline", and the refusal NAMES both values the caller needs to act on: the group
-/// it asked about and the baseline that group is registered with.
-pub fn already_registered_message(patch_group: &str, baseline_id: &str) -> String {
+/// patch baseline", and the refusal names the two values the caller needs to act on: the
+/// group it asked about, and the OPERATING SYSTEM that group already has a baseline
+/// registered for. The pairing is per operating system
+/// ([`ComAmazonawsSsmAmazonssmState::patch_group_registration`]), so which operating-system
+/// slot is occupied is what tells a caller whether to deregister the baseline that slot
+/// holds or to register a baseline of another operating system; the baseline occupying it is
+/// no part of the sentence.
+pub fn already_registered_message(patch_group: &str, operating_system: &str) -> String {
     format!(
-        "Patch group {patch_group} is already registered with patch baseline {baseline_id}"
+        "Patch Group {patch_group} already has a baseline registered for OperatingSystem \
+         {operating_system}."
     )
 }
 
@@ -167,12 +174,15 @@ impl ComAmazonawsSsmAmazonssmState {
             patch_group.to_string(),
             resolved.operating_system.clone(),
         );
-        if let Some(held) = self.patch_group_baselines.get(&key) {
-            let held = self
-                .resolve_patch_baseline(region, held)
-                .map(|resolved| resolved.baseline_id);
-            if let Some(held) = held.filter(|held| held != &resolved.baseline_id) {
-                return Err(RegistrationRefusal::AlreadyRegistered(held));
+        if let Some(reference) = self.patch_group_baselines.get(&key).cloned() {
+            // The baseline that slot holds, resolved against the baseline store: a
+            // registration that no longer names a baseline this endpoint holds is no baseline
+            // the group has, so it is replaced rather than defended.
+            if let Some(held) = self
+                .resolve_patch_baseline(region, &reference)
+                .filter(|held| held.baseline_id != resolved.baseline_id)
+            {
+                return Err(RegistrationRefusal::AlreadyRegistered(held.operating_system));
             }
         } else if self.patch_group_baselines.len() >= MAX_PATCH_GROUP_REGISTRATIONS {
             return Err(RegistrationRefusal::StoreFull);

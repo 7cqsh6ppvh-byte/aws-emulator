@@ -471,7 +471,8 @@ async fn a_group_holds_one_baseline_per_operating_system() {
     );
 
     // A DIFFERENT baseline of that operating system is what `AlreadyExistsException` is for,
-    // and the refusal names the group and the baseline that group holds.
+    // and the refusal names the group and the operating system that group already has a
+    // baseline registered for.
     let (status, refused) = register_in(&router, REGION, &rival, patch_group).await;
     assert_eq!(
         (status, error_code(&refused).as_str()),
@@ -483,10 +484,14 @@ async fn a_group_holds_one_baseline_per_operating_system() {
         .as_str()
         .or_else(|| refused["Message"].as_str())
         .unwrap_or_default();
-    assert!(
-        message.contains(patch_group) && message.contains(&held),
-        "case {case:?}: expected the refusal to name the group and the baseline it holds, \
-         got {message:?}"
+    assert_eq!(
+        message,
+        format!(
+            "Patch Group {patch_group} already has a baseline registered for OperatingSystem \
+             {linux}."
+        ),
+        "case {case:?}: expected the refusal to name the group and the occupied operating \
+         system, got {message:?}"
     );
 
     // The refusal persisted nothing: the group still holds the baseline it held.

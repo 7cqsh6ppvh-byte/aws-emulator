@@ -433,12 +433,17 @@ async fn the_baseline_for_a_patch_group_is_the_one_registered_for_it() {
         (400, "AlreadyExistsException"),
         "case {case:?}: expected the register to be refused, got {status} with {refused}"
     );
-    assert!(
-        refused["Message"]
+    assert_eq!(
+        refused["Message"].as_str(),
+        Some(
+            format!(
+                "Patch Group {REGISTERED_GROUP} already has a baseline registered for \
+                 OperatingSystem {LINUX_OPERATING_SYSTEM}."
+            )
             .as_str()
-            .is_some_and(|message| message.contains(REGISTERED_GROUP) && message.contains(&linux)),
-        "case {case:?}: expected the refusal to name the group and the baseline it holds, got \
-         {refused}"
+        ),
+        "case {case:?}: expected the refusal to name the group and the operating system it \
+         already holds a baseline for, got {refused}"
     );
 
     // Registering the baseline the group ALREADY holds is the state the call asks for.

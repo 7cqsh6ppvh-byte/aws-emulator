@@ -222,11 +222,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(|refusal| match refusal {
                 // "Error returned if an attempt is made to register a patch group with a
                 // patch baseline that is already registered with a different patch
-                // baseline" — the refusal names the group and the baseline it holds.
-                RegistrationRefusal::AlreadyRegistered(held) => {
+                // baseline" — the registration is per operating system, so the refusal names
+                // the group the request asked about and the operating system that group
+                // already has a baseline registered for.
+                RegistrationRefusal::AlreadyRegistered(operating_system) => {
                     RegisterPatchBaselineForPatchGroupErrorModeled::AlreadyExistsException(
                         AlreadyExistsException {
-                            message: Some(already_registered_message(&input.patch_group, &held)),
+                            message: Some(already_registered_message(
+                                &input.patch_group,
+                                &operating_system,
+                            )),
                         },
                     )
                 }
