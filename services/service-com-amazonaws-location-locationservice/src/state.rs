@@ -323,6 +323,12 @@ impl StoredPosition {
 /// work one request can ask for is never chosen by the caller.
 pub const MAX_BATCH_UPDATES: usize = 10;
 
+/// Largest `DeviceIds` batch `BatchDeleteDevicePositionHistory` accepts, which is
+/// the API's own maximum: the `DeviceIdsList` shape is `len 1..100`. The handler
+/// enforces it itself as well as relying on the request boundary, for the same
+/// reason as [`MAX_BATCH_UPDATES`].
+pub const MAX_BATCH_DELETE_DEVICE_IDS: usize = 100;
+
 /// How long a device's position history is kept, as a span of SAMPLE time.
 ///
 /// Amazon Location Service retains device position history for 30 days
@@ -513,6 +519,19 @@ impl Tracker {
         // asking for it keeps the helper total (an empty window, never a panic) for
         // one that does not.
         history.get(from..to.max(from)).unwrap_or_default()
+    }
+
+    /// Forget every sample `device_id` holds under this tracker, reporting whether
+    /// the tracker held any.
+    ///
+    /// A device is not a named resource of this API — it exists only as the key of
+    /// the samples stored for it — so forgetting its samples forgets the device: a
+    /// history read of it afterwards is the empty window a device with no samples
+    /// reports, and a latest-position read of it is the refusal a device with no
+    /// samples earns. Dropping an entry the tracker does not hold is the same
+    /// state afterwards as dropping one it does, which is why this is total.
+    pub fn delete_position_history(&mut self, device_id: &str) -> bool {
+        self.devices.remove(device_id).is_some()
     }
 
     /// Associate `consumer_arn` with this tracker, reporting whether the tracker
