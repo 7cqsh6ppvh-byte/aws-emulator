@@ -41,13 +41,18 @@
 //! through the two calls that service publishes for one ([`retag_auto_scaling_group`]), since
 //! `UpdateAutoScalingGroup` has no member for it.
 //!
-//! Two of the group's properties are no member of either of its own calls, and reach that
-//! service through the pair IT publishes for that child of a group that exists: its lifecycle
-//! HOOKS ([`lifecycle_hook_changes`]) and the Amazon SNS NOTIFICATIONS it sends about its own
-//! events ([`notification_configuration_changes`]). Both walks build their calls before
-//! anything is sent and hand them to the one sender ([`make_group_calls`]).
+//! Three of the group's properties are no member of either of its own calls, and reach that
+//! service through the pair IT publishes for that part of a group that exists: its lifecycle
+//! HOOKS ([`lifecycle_hook_changes`]), the Amazon SNS NOTIFICATIONS it sends about its own
+//! events ([`notification_configuration_changes`]) and the group METRICS it aggregates to
+//! CloudWatch ([`metrics_collection_changes`]). Every one of those walks builds its calls
+//! before anything is sent and hands them to the one sender ([`make_group_calls`]).
 
 use super::*;
+
+/// The metrics one declaration asks a group to collect, as the SET it is
+/// ([`CollectedMetrics`]).
+use std::collections::BTreeSet;
 
 /// Amazon EC2 Auto Scaling's signing name and the API version a request names beside the
 /// action, from its model (`sigv4Name: autoscaling`, service shape `AutoScaling_2011_01_01`,
@@ -434,6 +439,11 @@ const AUTO_SCALING_GROUP_PROPERTIES_NOT_SENT: &[&str] = &[
     // publishes for the notifications of a group that exists
     // ([`notification_configuration_changes`]).
     NOTIFICATION_CONFIGURATIONS,
+    // The group metrics the group aggregates to CloudWatch, which are no member of that
+    // create either: each declared collection reaches that service through the one call it
+    // publishes for the metrics of a group that exists
+    // ([`metrics_collection_changes`]).
+    METRICS_COLLECTION,
     // The tag list carries the declared tags AND the ones CloudFormation propagates, with
     // the `PropagateAtLaunch` an Auto Scaling group's tag carries, so the arm builds it out
     // of both ([`auto_scaling_group_tags`]).
@@ -482,6 +492,11 @@ pub(super) async fn create_auto_scaling_group(
     // configuration to remove, so these are writes alone.
     let notifications =
         notification_configuration_changes(&name, &Value::Null, &resource.properties)?;
+    // The metrics calls it owes, built before anything is sent for the same reason: a
+    // collection carrying a member neither of that service's metrics calls takes refuses the
+    // resource with nothing created at all ([`metrics_collection_changes`]). A group that was
+    // never deployed collects nothing, so these too are writes alone.
+    let metrics = metrics_collection_changes(&name, &Value::Null, &resource.properties)?;
     call_query(
         ctx,
         AUTOSCALING_SIGNING_NAME,
@@ -492,6 +507,7 @@ pub(super) async fn create_auto_scaling_group(
     )
     .await?;
     make_group_calls(ctx, region, notifications).await?;
+    make_group_calls(ctx, region, metrics).await?;
     let reported = describe_auto_scaling_group(ctx, region, &name)
         .await?
         .ok_or_else(|| Refusal {
@@ -687,6 +703,7 @@ const AUTO_SCALING_GROUP_PROPERTIES_NOT_UPDATED: &[&str] = &[
     "InstanceId",
     "LifecycleHookSpecificationList",
     "LoadBalancerNames",
+    METRICS_COLLECTION,
     NOTIFICATION_CONFIGURATIONS,
     "Tags",
     "TargetGroupARNs",
@@ -708,7 +725,9 @@ const AUTO_SCALING_GROUP_PROPERTIES_NOT_UPDATED: &[&str] = &[
 /// A changed `Tags` property is applied too, but not from here: a tag set is carried by no
 /// member of this call ([`UPDATE_AUTO_SCALING_GROUP_MEMBERS`]), so it travels through the
 /// owning service's own tagging calls after the configuration change, exactly as every other
-/// type's tag set does ([`retag_auto_scaling_group`]).
+/// type's tag set does ([`retag_auto_scaling_group`]). So is a changed `MetricsCollection`,
+/// through the two calls that enable and disable the group METRICS of a group that exists
+/// ([`metrics_collection_changes`]).
 ///
 /// A declaration that changes a property no call here applies is REFUSED
 /// ([`AUTO_SCALING_GROUP_CHANGES_NO_ARM_APPLIES`]): the group would be left as it is, and a
@@ -748,6 +767,9 @@ pub(super) async fn update_auto_scaling_group(
     // The notification calls, built before anything is sent for the same reason the hook
     // calls are ([`notification_configuration_changes`]).
     let notifications = notification_configuration_changes(&name, &resource.properties, declared)?;
+    // The metrics calls, built before anything is sent for the same reason
+    // ([`metrics_collection_changes`]).
+    let metrics = metrics_collection_changes(&name, &resource.properties, declared)?;
     parameters.push(("AutoScalingGroupName".to_string(), name.clone()));
     if let Some(subnets) = comma_separated_subnets(declared) {
         parameters.push(("VPCZoneIdentifier".to_string(), subnets));
@@ -763,6 +785,7 @@ pub(super) async fn update_auto_scaling_group(
     .await?;
     make_group_calls(ctx, region, hooks).await?;
     make_group_calls(ctx, region, notifications).await?;
+    make_group_calls(ctx, region, metrics).await?;
     Ok(Some(Created::attributes(BTreeMap::new())))
 }
 
@@ -837,8 +860,9 @@ fn lifecycle_hook_name(specification: &Value) -> Option<String> {
 /// action it is made under, in the order they are to be made.
 ///
 /// Built by the walk of that property — the group's lifecycle hooks
-/// ([`lifecycle_hook_changes`]) or its notification configurations
-/// ([`notification_configuration_changes`]) — and made by the one sender
+/// ([`lifecycle_hook_changes`]), its notification configurations
+/// ([`notification_configuration_changes`]) or its group metrics
+/// ([`metrics_collection_changes`]) — and made by the one sender
 /// ([`make_group_calls`]). Each walk puts its REMOVALS first, so a revision that renames or
 /// moves a child cannot run into that service's per-group ceiling on the way through.
 type GroupCalls = Vec<(&'static str, Vec<(String, String)>)>;
@@ -947,10 +971,11 @@ fn drops_a_member(held: &Value, wanted: &Value) -> bool {
 }
 
 /// Make the calls a walk of one property of the group built, in the order it built them:
-/// each of the per-child calls Amazon EC2 Auto Scaling publishes for a group that EXISTS —
-/// the two that write and remove one lifecycle hook ([`lifecycle_hook_changes`]), and the two
+/// each of the per-part calls Amazon EC2 Auto Scaling publishes for a group that EXISTS —
+/// the two that write and remove one lifecycle hook ([`lifecycle_hook_changes`]), the two
 /// that configure and un-configure one notification topic
-/// ([`notification_configuration_changes`]).
+/// ([`notification_configuration_changes`]), and the two that start and stop collecting the
+/// group's own metrics ([`metrics_collection_changes`]).
 ///
 /// THE ONE copy of "make this sequence of calls to the owning service", so a property that
 /// travels beside the group's own create or update cannot be sent over a second path of its
@@ -1103,6 +1128,265 @@ fn notification_configuration_changes(
         calls.push(("PutNotificationConfiguration", parameters));
     }
     Ok(calls)
+}
+
+/// The property an `AWS::AutoScaling::AutoScalingGroup` declares the group METRICS it
+/// aggregates to CloudWatch in, and the two members of ONE entry of it: the granularity the
+/// metrics are aggregated at and the metrics themselves.
+///
+/// Source: AWS's CloudFormation resource reference for the type read against
+/// `smithy_query(query="operation",operation="EnableMetricsCollection",
+/// model_path="services/service-com-amazonaws-autoscaling-autoscaling-2011-01-01/\
+/// smithy-model/com-amazonaws-autoscaling-autoscaling-2011-01-01.json")` — the type publishes
+/// `MetricsCollection`, a list whose entry carries a `Granularity` and the `Metrics` collected
+/// at it, and that call takes each of them under its own name beside the group's.
+const METRICS_COLLECTION: &str = "MetricsCollection";
+const METRICS_COLLECTION_GRANULARITY: &str = "Granularity";
+const METRICS_COLLECTION_METRICS: &str = "Metrics";
+
+/// The metrics ONE declared collection asks the group to aggregate: the names it lists, or
+/// EVERY metric the owning service collects where it lists none — "if you specify Granularity
+/// and don't specify any metrics, all metrics are enabled"
+/// (`EnableMetricsCollectionQuery$Metrics`), which is the reading
+/// `DisableMetricsCollectionQuery$Metrics` makes of a disable naming none as well ("if you
+/// omit this property, all metrics are disabled").
+///
+/// WHICH metrics "every" is, is that service's own catalog and is never enumerated here: a
+/// call naming no metric is what asks for all of them, so neither direction has to spell the
+/// set — and a set spelled here could not go stale against the catalog that service publishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CollectedMetrics {
+    /// Every metric that service collects, which a call naming none asks for.
+    Every,
+    /// The metrics a declaration names. A SET, because a metric is either collected or it is
+    /// not: a declaration naming one twice asks for one, and the call that names them collects
+    /// the set it names however they were ordered.
+    Named(BTreeSet<String>),
+}
+
+impl CollectedMetrics {
+    /// The metrics another entry of the SAME granularity asks for, taken in beside these.
+    ///
+    /// `EnableMetricsCollection` "enables group metrics collection" for the metrics it names
+    /// and leaves every metric already collected collected, so two entries of one granularity
+    /// ask for the union of their metrics — and an entry naming none asks for every metric,
+    /// which no other entry can narrow.
+    fn take_in(&mut self, other: Self) {
+        match (&mut *self, other) {
+            (Self::Every, _) => {}
+            (_, Self::Every) => *self = Self::Every,
+            (Self::Named(held), Self::Named(stated)) => held.extend(stated),
+        }
+    }
+
+    /// The metrics this collection names, which is nothing at all where it asks for every
+    /// metric: a call that names none is how "every metric" is asked for.
+    fn named(&self) -> impl Iterator<Item = &String> + '_ {
+        match self {
+            Self::Every => None,
+            Self::Named(named) => Some(named),
+        }
+        .into_iter()
+        .flatten()
+    }
+
+    /// Whether this collection asks for every metric that service collects.
+    fn is_every(&self) -> bool {
+        matches!(self, Self::Every)
+    }
+}
+
+/// The most granularities one group's metrics are collected at, and so the most calls one
+/// deployment fans out into: the granularities that service aggregates at — "the granularity.
+/// The only valid value is 1Minute" (`MetricGranularityType$Granularity`, the one entry
+/// `DescribeMetricCollectionTypes` publishes as `Granularities`) — plus one.
+///
+/// A declaration stating collections at more granularities than that asks for a group no
+/// account can have, and the owning service refuses the first granularity it does not aggregate
+/// at — so the walk stops one granularity past the bound rather than fanning out the rest,
+/// exactly as the hook and notification walks stop past their own per-group ceilings
+/// ([`MAX_DECLARED_LIFECYCLE_HOOKS`], [`MAX_DECLARED_NOTIFICATION_CONFIGURATIONS`]): the
+/// resource fails either way, with that service's own message. Entries naming the SAME
+/// granularity are one collection however many of them a declaration states
+/// ([`CollectedMetrics::take_in`]), so nothing a deployable declaration asks for is dropped by
+/// this bound.
+const MAX_DECLARED_METRIC_GRANULARITIES: usize = 2;
+
+/// The collections a declaration states, as one entry per GRANULARITY it names, in declaration
+/// order and no more of them than [`MAX_DECLARED_METRIC_GRANULARITIES`].
+///
+/// The granularity is what keys them because it is what that call collects the metrics AT, and
+/// entries naming one granularity reach that service as ONE call ([`CollectedMetrics::take_in`])
+/// — so a declaration however long fans out into no more calls than it names granularities, and
+/// no metric it states is dropped on the way. An entry naming no granularity is kept as the
+/// collection of none and sent exactly as declared, so that service's own validation of that
+/// required member is what answers for it ([`declared_child_member`]).
+///
+/// A member neither metrics call takes is REFUSED rather than dropped, exactly as a property
+/// outside the create's catalogue is ([`query_members`]): a group collecting other metrics than
+/// its declaration asked for is configured differently from what the template declared.
+fn declared_metrics_collections(
+    properties: &Value,
+) -> Result<Vec<(Option<String>, CollectedMetrics)>, Refusal> {
+    let mut collections: Vec<(Option<String>, CollectedMetrics)> = Vec::new();
+    for entry in declared_group_children(properties, METRICS_COLLECTION) {
+        for member in entry
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(member, _)| member)
+        {
+            if member != METRICS_COLLECTION_GRANULARITY && member != METRICS_COLLECTION_METRICS {
+                return Err(property_not_sent(AUTOSCALING_GROUP, member));
+            }
+        }
+        let granularity = declared_child_member(&entry, METRICS_COLLECTION_GRANULARITY);
+        let stated = declared_metric_names(&entry);
+        let stated_at = collections
+            .iter()
+            .position(|(granularity_of, _)| *granularity_of == granularity);
+        match stated_at {
+            Some(index) => {
+                if let Some((_, held)) = collections.get_mut(index) {
+                    held.take_in(stated);
+                }
+            }
+            None if collections.len() < MAX_DECLARED_METRIC_GRANULARITIES => {
+                collections.push((granularity, stated));
+            }
+            None => break,
+        }
+    }
+    Ok(collections)
+}
+
+/// The metrics ONE entry names, read as every other list a declaration states is
+/// ([`push_list`]): a value spelled without the sequence syntax is the one-entry list of
+/// itself.
+///
+/// An entry naming NO metric — the member absent, stated as null, or stated as the empty list,
+/// all of which name nothing — asks for every metric that service collects, which is what a
+/// call carrying no `Metrics` member asks for.
+fn declared_metric_names(entry: &Value) -> CollectedMetrics {
+    let stated: Vec<String> = match entry.get(METRICS_COLLECTION_METRICS) {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(values)) => values.iter().map(attribute_text).collect(),
+        Some(single) => vec![attribute_text(single)],
+    };
+    let collected: BTreeSet<String> = stated
+        .into_iter()
+        .filter(|metric| !metric.is_empty())
+        .collect();
+    if collected.is_empty() {
+        CollectedMetrics::Every
+    } else {
+        CollectedMetrics::Named(collected)
+    }
+}
+
+/// The calls that take the group's metrics collection from what the PREVIOUS revision declared
+/// to what THIS one does, or the refusal a collection this arm cannot carry earns.
+///
+/// This property is no member of either of the group's own calls: Amazon EC2 Auto Scaling
+/// collects the metrics of a group that EXISTS, through `EnableMetricsCollection` — "enables
+/// group metrics collection for the specified Auto Scaling group" — and
+/// `DisableMetricsCollection`, which "disables group metrics collection for the specified Auto
+/// Scaling group". So a CREATE starts each declared collection by a call of its own once the
+/// group is there, and an UPDATE reconciles the two revisions through the same pair.
+///
+/// Built before anything is sent, as every other refusal of a declaration here is
+/// ([`query_members`]): a collection carrying a member neither call takes refuses the
+/// deployment with nothing sent. What the owning service itself refuses mid-sequence — a metric
+/// outside the catalog it publishes, a granularity it does not aggregate at — fails the
+/// resource with that service's own message, the group left as the call that created it made it.
+///
+/// A metric the previous revision collected that this one no longer declares is DISABLED
+/// first, so a revision that moves a metric from one granularity to another cannot disable what
+/// it has just enabled; a revision that no longer asks for every metric, where the previous one
+/// did, disables them all by naming none, and the enables that follow put back exactly what it
+/// does declare. A metric no revision of this declaration states is left alone: it is not this
+/// resource's to take away.
+fn metrics_collection_changes(
+    name: &str,
+    deployed: &Value,
+    declared: &Value,
+) -> Result<GroupCalls, Refusal> {
+    let group = || ("AutoScalingGroupName".to_string(), name.to_string());
+    let held = declared_metrics_collections(deployed)?;
+    let wanted = declared_metrics_collections(declared)?;
+    let mut calls: GroupCalls = Vec::new();
+    if let Some(dropped) = metrics_no_longer_collected(&held, &wanted) {
+        let mut parameters = vec![group()];
+        push_metric_names(&mut parameters, dropped.named());
+        calls.push(("DisableMetricsCollection", parameters));
+    }
+    for (granularity, metrics) in &wanted {
+        let mut parameters = vec![group()];
+        if let Some(granularity) = granularity {
+            parameters.push((
+                METRICS_COLLECTION_GRANULARITY.to_string(),
+                granularity.clone(),
+            ));
+        }
+        push_metric_names(&mut parameters, metrics.named());
+        calls.push(("EnableMetricsCollection", parameters));
+    }
+    Ok(calls)
+}
+
+/// What the group has to STOP collecting for its metrics to be the ones this revision
+/// declares, or `None` where it has to stop collecting nothing.
+///
+/// A revision that asks for EVERY metric leaves nothing to disable, whatever the previous one
+/// declared. Where the previous revision asked for every metric and this one does not, every
+/// metric goes — which the disable asks for by naming none — and the enables that follow put
+/// back the ones this revision declares. Otherwise it is the metrics the previous revision named
+/// that this one names nowhere, which one call takes out of the one collection those entries
+/// left.
+fn metrics_no_longer_collected(
+    held: &[(Option<String>, CollectedMetrics)],
+    wanted: &[(Option<String>, CollectedMetrics)],
+) -> Option<CollectedMetrics> {
+    let collects_every = |collections: &[(Option<String>, CollectedMetrics)]| {
+        collections
+            .iter()
+            .any(|(_, metrics)| metrics.is_every())
+    };
+    if collects_every(wanted) {
+        return None;
+    }
+    if collects_every(held) {
+        return Some(CollectedMetrics::Every);
+    }
+    let kept: BTreeSet<&String> = wanted
+        .iter()
+        .flat_map(|(_, metrics)| metrics.named())
+        .collect();
+    let dropped: BTreeSet<String> = held
+        .iter()
+        .flat_map(|(_, metrics)| metrics.named())
+        .filter(|metric| !kept.contains(*metric))
+        .cloned()
+        .collect();
+    (!dropped.is_empty()).then_some(CollectedMetrics::Named(dropped))
+}
+
+/// Write the metrics one call names into its awsQuery parameters: indexed from 1 under the
+/// element name the `Metrics` list carries, which is the Smithy default (`member`) — the same
+/// way every other awsQuery list member of this crate is written ([`push_list`]).
+///
+/// A collection asking for EVERY metric names none ([`CollectedMetrics::named`]), so this
+/// writes no parameter for it at all, which is how both calls are asked for all of them.
+fn push_metric_names<'a>(
+    parameters: &mut Vec<(String, String)>,
+    metrics: impl Iterator<Item = &'a String>,
+) {
+    for (index, metric) in metrics.enumerate() {
+        parameters.push((
+            format!("{METRICS_COLLECTION_METRICS}.member.{}", index + 1),
+            metric.clone(),
+        ));
+    }
 }
 
 /// The `ResourceType` one tag of a tagging call names the group by: "the only supported value
