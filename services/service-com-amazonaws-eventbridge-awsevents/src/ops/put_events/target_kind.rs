@@ -333,6 +333,26 @@ impl TargetKind {
                     .await,
             ),
             Self::Stream => {
+                // One client for both calls this delivery makes on the stream,
+                // for the reason the queue branch above gives.
+                let client = clients.kinesis(callback, region).clone();
+                // The STREAM's own encryption decides this delivery before any
+                // record is written: a stream encrypted with a customer managed
+                // key has every record encrypted under it, and that encryption is
+                // a `kms:GenerateDataKey` made for the TARGET'S ROLE
+                // ([`stream_encryption`]). The encryption is read ONCE per request
+                // per stream ([`Clients::stream_encryption`]), for the reason the
+                // queue branch above gives.
+                let encryption = clients.stream_encryption(&client, arn).await;
+                if let Some(refusal) = stream_encryption::stream_key_refusal(
+                    stores,
+                    encryption.as_ref(),
+                    region,
+                    arn,
+                    handover,
+                ) {
+                    return Some(refusal);
+                }
                 // Resolving the key reads the delivered text back as a document
                 // and names a place in it, which is CPU work on this worker:
                 // yielding first gives a cancellation or shutdown signal
@@ -344,8 +364,7 @@ impl TargetKind {
                     body,
                 );
                 outcome(
-                    clients
-                        .kinesis(callback, region)
+                    client
                         .put_record()
                         .stream_arn(arn)
                         // The record's data is the whole event envelope, and its

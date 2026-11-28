@@ -240,6 +240,17 @@ mod log_group;
 // glob above gives.
 use log_group::*;
 
+/// The Kinesis half of the delivery pass: the encryption a data stream target
+/// carries, and whether the key it encrypts its records under lets the target's
+/// role have the record written at all.
+///
+/// The `#[path]` is what points the child at `ops/put_events/`, for the reason
+/// the api-destination module above gives. Its items are reached through the
+/// module name rather than through a glob, for the reason the API Gateway module
+/// above gives.
+#[path = "put_events/stream_encryption.rs"]
+mod stream_encryption;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -3687,15 +3698,36 @@ fn target_key_refusal(service: &str, status: u16, code: &str) -> (String, String
 /// Each request id is MINTED here, for the reason [`answered_refusal`] gives: it
 /// identifies ONE refused call — there are two nested calls, so there are two ids.
 fn target_key_refusal_message(service: &str, status: u16, code: &str) -> String {
+    nested_key_refusal_message(
+        &::service_com_amazonaws_kms_trentservice::state::unauthorized_resource_message(
+            crate::state::SERVICE_PRINCIPAL,
+            KMS_GENERATE_DATA_KEY_OPERATION,
+        ),
+        service,
+        status,
+        code,
+    )
+}
+
+/// `refused` — the sentence KMS itself worded for the refusal of the
+/// `kms:GenerateDataKey` — inside the metadata block of that KMS answer, inside
+/// the block of the target service that relayed it.
+///
+/// The nesting is what the delivery SAW, and it is assembled in this ONE place for
+/// every target kind whose service encrypts what it is handed, so the only things
+/// that vary are KMS's own sentence (which names the identity the data key was
+/// asked for) and the relaying service's block: its name, the status and the error
+/// code it answers the condition with.
+///
+/// Each request id is MINTED here, for the reason [`answered_refusal`] gives: it
+/// identifies ONE refused call — there are two nested calls, so there are two ids.
+fn nested_key_refusal_message(refused: &str, service: &str, status: u16, code: &str) -> String {
     let kms_request_id = ::service_common::query_error_envelope::new_request_id();
     let relaying_request_id = ::service_common::query_error_envelope::new_request_id();
     let refused_data_key = ::service_common::relayed_refusal::caught_exception_message(
         "",
         "",
-        &::service_com_amazonaws_kms_trentservice::state::unauthorized_resource_message(
-            crate::state::SERVICE_PRINCIPAL,
-            KMS_GENERATE_DATA_KEY_OPERATION,
-        ),
+        refused,
         ::service_common::relayed_refusal::CaughtCall {
             service: KMS_SERVICE_NAME,
             status: KMS_ACCESS_DENIED_STATUS,
@@ -4411,6 +4443,12 @@ pub(crate) struct Clients {
     /// The same, for each TOPIC this request has published to: its access policy
     /// and the key its messages are encrypted under ([`topic_attributes`]).
     topic_attributes: ::std::collections::BTreeMap<String, Option<TopicAttributes>>,
+    /// The same, for each Kinesis DATA STREAM this request has written a record
+    /// to: the customer managed key that stream encrypts its records under, which
+    /// decides the write beside the role's own permission for it
+    /// ([`stream_encryption::read_stream_encryption`]).
+    stream_encryption:
+        ::std::collections::BTreeMap<String, Option<stream_encryption::StreamEncryption>>,
     /// The same, for each FUNCTION this request has invoked: the resource-based
     /// policy that decides the invocation ([`function_policy`]).
     function_policies: ::std::collections::BTreeMap<String, Option<Option<String>>>,
@@ -4536,6 +4574,22 @@ impl Clients {
         let read = function_policy(client, function_arn).await;
         self.function_policies
             .insert(function_arn.to_string(), read.clone());
+        read
+    }
+
+    /// The encryption the data stream `stream_arn` names carries, read once per
+    /// stream per request for the reason [`Self::queue_attributes`] gives.
+    async fn stream_encryption(
+        &mut self,
+        client: &::aws_sdk_kinesis::Client,
+        stream_arn: &str,
+    ) -> Option<stream_encryption::StreamEncryption> {
+        if let Some(held) = self.stream_encryption.get(stream_arn) {
+            return held.clone();
+        }
+        let read = stream_encryption::read_stream_encryption(client, stream_arn).await;
+        self.stream_encryption
+            .insert(stream_arn.to_string(), read.clone());
         read
     }
 

@@ -3419,6 +3419,21 @@ fn publication_principal(role_arn: Option<&str>, attempt: &DeliveryAttempt<'_>) 
     let Some(role_arn) = role_arn else {
         return SERVICE_PRINCIPAL.to_string();
     };
+    delivery_session_principal(role_arn, attempt)
+}
+
+/// The identity EventBridge makes a role-governed delivery AS, as a refusal of
+/// that delivery names it: the session of the target's role this invocation opened
+/// ([`assumed_role_principal`]).
+///
+/// A role is never acted as directly but through a session of it, so this is the
+/// spelling every refusal ABOUT such a call names — the one a delivery the role's
+/// own documents withhold carries ([`delivery_refusal`]), the one a bus's policy
+/// states ([`publication_principal`]) and the one a key the target's service
+/// encrypts with carries
+/// ([`target_encryption::role_generate_data_key_refusal`]) — so no two of them
+/// name the same identity differently.
+pub fn delivery_session_principal(role_arn: &str, attempt: &DeliveryAttempt<'_>) -> String {
     // The role's NAME comes from its ARN through the shared reading of one
     // (`::service_common::iam_role`), so the session principal is spelled the
     // same way whether or not this account holds a record of the role.

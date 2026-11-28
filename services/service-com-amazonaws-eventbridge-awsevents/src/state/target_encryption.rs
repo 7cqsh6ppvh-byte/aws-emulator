@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The customer managed key a TARGET is encrypted with — an Amazon SQS queue or
-//! an Amazon SNS topic — and whether this service may have a data key generated
-//! under it, which is what handing one event to such a target needs.
+//! The customer managed key a TARGET is encrypted with — an Amazon SQS queue, an
+//! Amazon SNS topic or a Kinesis data stream — and whether the identity the
+//! delivery is made as may have a data key generated under it, which is what
+//! handing one event to such a target needs.
 //!
-//! The rule the services follow: a queue or topic carrying `KmsMasterKeyId` has
-//! every message written to it encrypted under that key, and the target's own
-//! service performs that encryption by calling `kms:GenerateDataKey` for the
-//! writer — so the KEY's own policy is a second document in force over a
-//! delivery to such a target, beside the target's own access policy, and a key
-//! policy that does not admit this service's principal is a write that does not
-//! happen however freely the target's policy grants the delivery's action.
+//! The rule the services follow: a target carrying a customer managed key has
+//! every payload written to it encrypted under that key, and the target's own
+//! service performs that encryption by calling `kms:GenerateDataKey` FOR THE
+//! WRITER — so the key is a second authority in force over a delivery to such a
+//! target, beside the document that admits the target's own action, and a key that
+//! withholds the data key from the writer is a write that does not happen however
+//! freely that action is granted.
+//!
+//! WHICH identity the data key is asked for follows from the identity the delivery
+//! itself is made as, which the target kind decides: the kinds EventBridge writes
+//! to as its own service principal, admitted by the target's resource-based policy,
+//! ask for it as that principal ([`generate_data_key_denied`]), and the kinds it
+//! invokes AS the role the target names ask for it as that role
+//! ([`role_generate_data_key_refusal`]) — whose identity-based policies are then in
+//! force over the use beside the key's own policy.
 //!
 //! The decision is KMS's OWN ([`kms_authorization::authorize_use`]) over the
 //! key record the KMS service's own handlers wrote, so `PutKeyPolicy` moves it
@@ -110,11 +119,91 @@ pub fn generate_data_key_denied(
     .is_err()
 }
 
+/// Why the ROLE `role_arn` names may not have a data key generated under the key
+/// `identifier` names, as KMS words that refusal — or `None` when the authorities
+/// in force admit the use.
+///
+/// The decision KMS takes for a delivery EventBridge makes AS the target's role
+/// ("for EC2 instances, Kinesis data streams, Step Functions state machines and
+/// API Gateway APIs, EventBridge relies on IAM roles that you specify in the
+/// `RoleARN` argument in `PutTargets`"), which is the identity the target's own
+/// service encrypts the payload for. Both authorities over such a use are weighed,
+/// as [`kms_authorization::role_caller_in`] carries them: the key's own policy —
+/// which grants the role outright where a statement names it and delegates to the
+/// role's own documents where it names the account — and the role's
+/// identity-based policies, with an explicit deny in either refusing the use. The
+/// use is one the target's service makes on the writer's behalf rather than one
+/// this account asked KMS for directly, so it is judged as arriving THROUGH that
+/// service, whose regional endpoint `via_service` is ([`via_service`]).
+///
+/// `reported_as` is the identity the refusal NAMES: a role is never acted as
+/// directly but through a session of it
+/// ([`super::delivery_session_principal`]), so the sentence names that session
+/// while the decision stays the role's — the spelling a key policy's statements
+/// and `aws:PrincipalArn` are written against.
+///
+/// `None` wherever nothing of the kind can be shown, so a delivery is never
+/// withheld on a guess: an engine carrying no KMS or IAM store, a role whose
+/// permissions this emulator cannot read at all ([`super::role_documents`]), an
+/// identifier naming no key this Region holds, an Amazon Web Services managed key
+/// (whose policy AWS manages for the service that owns it), and a key that cannot
+/// be used in a cryptographic operation right now at all — that is a different
+/// failure from a permission the authorities withhold, and this reports only the
+/// permission.
+///
+/// Call it with no store of this service locked: the IAM guard is taken for the
+/// read of the role's documents alone and released before the KMS one, so no two
+/// stores are held at once.
+pub fn role_generate_data_key_refusal(
+    kms: Option<&::engine::ServiceState<KmsState>>,
+    iam: Option<&::engine::ServiceState<super::IamState>>,
+    region: &str,
+    identifier: &str,
+    role_arn: &str,
+    reported_as: &str,
+    via_service: &str,
+) -> Option<String> {
+    let (kms, iam) = (kms?, iam?);
+    let caller = {
+        let store = iam.lock();
+        // A role the account does not hold, one carrying an attachment whose
+        // document this account cannot read, and one carrying more documents than
+        // the delivery gate reads are each evidence of nothing: an unread document
+        // might be the one that grants the data key.
+        super::role_documents(role_arn, &store)?;
+        let mut caller = kms_authorization::role_caller_in(&store, role_arn);
+        // Only the SENTENCE is re-spelled as the session; every spelling the
+        // decision reads stays the role's.
+        caller.arn = reported_as.to_string();
+        caller
+    };
+    let store = kms.lock();
+    let kms_store::KeyRef::Found(key) = store.resolve(region, identifier) else {
+        return None;
+    };
+    if key.key_manager != kms_store::KEY_MANAGER_CUSTOMER || !key.is_usable() {
+        return None;
+    }
+    kms_authorization::authorize_use(
+        &caller,
+        &store,
+        region,
+        key,
+        kms_authorization::RequestedUse::through_service(GENERATE_DATA_KEY_OPERATION, via_service),
+        // No encryption context is presented, for the reason
+        // [`generate_data_key_denied`] gives.
+        None,
+        None,
+    )
+    .err()
+}
+
 /// The endpoint of the service `vendor` names in `region`, as a key policy's
 /// `kms:ViaService` key spells it: `<vendor>.<region>.amazonaws.com`.
 ///
-/// One spelling for every target kind, so the two deliveries this module decides
-/// — a queue's and a topic's — present the via-service the same way.
+/// One spelling for every target kind, so the deliveries this module decides —
+/// a queue's, a topic's and a data stream's — present the via-service the same
+/// way.
 pub fn via_service(vendor: &str, region: &str) -> String {
     format!("{vendor}.{region}.amazonaws.com")
 }

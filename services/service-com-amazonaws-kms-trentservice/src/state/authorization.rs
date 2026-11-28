@@ -895,7 +895,33 @@ pub fn caller<Eng: Send + Sync + 'static>(
 /// Call it BEFORE this service's store is locked: it takes IAM's own.
 #[must_use]
 pub fn role_caller<Eng: Send + Sync + 'static>(engine: &Eng, role_arn: &str) -> Caller {
-    let mut caller = Caller {
+    let Some(iam_state) = iam_store::service_state(engine) else {
+        return undocumented_role_caller(role_arn);
+    };
+    let store = iam_state.lock();
+    role_caller_in(&store, role_arn)
+}
+
+/// [`role_caller`] over an IAM store the asking service has ALREADY locked, for a service
+/// that reaches IAM through a store handle rather than through the engine.
+///
+/// The same caller either way — the role's ARN as the spelling a statement names it by and
+/// the role's own identity-based documents read through IAM's own accessor — so the two
+/// ways in cannot read one role differently.
+#[must_use]
+pub fn role_caller_in(
+    store: &iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State,
+    role_arn: &str,
+) -> Caller {
+    let mut caller = undocumented_role_caller(role_arn);
+    caller.read_policies_of(store, role_arn);
+    caller
+}
+
+/// The role caller with NO document read for it yet: what a role whose documents cannot be
+/// reached at all carries, which leaves the key's own policy as the only authority over it.
+fn undocumented_role_caller(role_arn: &str) -> Caller {
+    Caller {
         arn: role_arn.to_string(),
         principals: vec![role_arn.to_string()],
         account: iam::account_principals(role_arn),
@@ -906,13 +932,7 @@ pub fn role_caller<Eng: Send + Sync + 'static>(engine: &Eng, role_arn: &str) -> 
         // A role another service uses a key AS is the identity of a request that service
         // makes, not one arriving through a service on somebody else's behalf.
         via_service: None,
-    };
-    let Some(iam_state) = iam_store::service_state(engine) else {
-        return caller;
-    };
-    let store = iam_state.lock();
-    caller.read_policies_of(&store, role_arn);
-    caller
+    }
 }
 
 /// The role name an STS assumed-role session ARN names.
