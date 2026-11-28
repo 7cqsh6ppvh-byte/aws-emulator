@@ -799,8 +799,8 @@ async fn the_groups_page_and_every_page_carries_the_whole_series() {
 /// carries tokens in, a well-formed encoding of a body it never writes, a token
 /// it issues for a list of another kind, a token another paginated read of the
 /// same service issued, the empty value, this read's own token with a byte
-/// appended, and a token naming a group this list never handed one out for (the
-/// first group, and one past the last).
+/// appended, and a token naming a group this list never handed one out for (one
+/// past the last).
 #[tokio::test]
 async fn a_token_this_read_did_not_issue_is_refused() {
     let router = enrolled_router().await;
@@ -860,10 +860,6 @@ async fn a_token_this_read_did_not_issue_is_refused() {
         (
             "this read's own token with a byte appended".to_string(),
             format!("{own}00"),
-        ),
-        (
-            "a token naming the first group".to_string(),
-            token_at(&own, 0),
         ),
         (
             "a token naming the group one past the last".to_string(),

@@ -19,9 +19,9 @@
 //! `fields` entry, which differ between operations only in the operation named)
 //! and, for an accepted token, the rows the page resumes at.
 //!
-//! A token's ROW is part of what the list issued: a list hands a token out only
-//! for a page that has rows before it and rows after it, so the rows it ever
-//! resumes at are the ones inside the collection being read and never its first.
+//! A token's ROW is part of what the list issued: a list hands a token out for
+//! every page that leaves rows after it, so the rows it ever resumes at are the
+//! ones inside the collection being read.
 //! The suite therefore spans, for every paginated read, the rows a token can
 //! name — the first row, one past the last, further past it, and a row inside
 //! the collection — including a token this service really issued for a WIDER
@@ -298,11 +298,11 @@ fn token_at_row(issued: &str, row: usize) -> String {
 }
 
 /// A row of a paginated read is a row a token can name only when the list could
-/// have issued a token for it: a list issues one only for a page with rows
-/// before it and rows after it, so the first row and every row from the end of
-/// the collection onwards were never issued, whatever else the token looks like.
-/// Each is refused with the one refusal body, not answered with the empty final
-/// page a completed listing answers.
+/// have issued a token for it: a list issues one for every page that leaves rows
+/// after it, so the rows a token resumes at are the rows of the collection, and
+/// every row from its end onwards was never issued, whatever else the token
+/// looks like. Each is refused with the one refusal body, not answered with the
+/// empty final page a completed listing answers.
 #[tokio::test]
 async fn a_token_naming_a_row_this_list_never_issued_is_refused_by_every_paginated_read() {
     let router = paged_router();
@@ -323,7 +323,6 @@ async fn a_token_naming_a_row_this_list_never_issued_is_refused_by_every_paginat
         });
 
         let never_issued: Vec<(String, usize)> = vec![
-            ("the first row of the collection".to_string(), 0),
             ("the row one past the last".to_string(), rows),
             ("two rows past the last".to_string(), rows + 1),
             ("a row far past the last".to_string(), rows + 4_000),
@@ -340,29 +339,33 @@ async fn a_token_naming_a_row_this_list_never_issued_is_refused_by_every_paginat
             );
         }
 
-        // The complement, from the same table: the last row a token of this list
-        // can name is served, and it resumes exactly there — so the boundary is
-        // the end of the collection and not the shape of any one request.
-        let last = rows - 1;
-        let case = format!("{operation} given a token naming its last resumable row");
-        let (items, next) = page(
-            &router,
-            operation,
-            &base,
-            None,
-            Some(&token_at_row(&issued, last)),
-        )
-        .await;
-        assert_eq!(
-            items,
-            whole[last..].to_vec(),
-            "case {case:?}: expected the rows from {last} on ({:?}), got {items:?}",
-            &whole[last..]
-        );
-        assert!(
-            next.is_none(),
-            "case {case:?}: a page ending at the last row carries no token, got {next:?}"
-        );
+        // The complement, from the same table: every row of the collection is a
+        // row a token of this list can name — its first, which the page a caller
+        // asking for no rows is served stops before, and its last — and each
+        // resumes exactly there, so the boundary is the end of the collection
+        // and not the shape of any one request.
+        for row in [0, rows - 1] {
+            let case = format!("{operation} given a token naming resumable row {row}");
+            let (items, next) = page(
+                &router,
+                operation,
+                &base,
+                None,
+                Some(&token_at_row(&issued, row)),
+            )
+            .await;
+            assert_eq!(
+                items,
+                whole[row..].to_vec(),
+                "case {case:?}: expected the rows from {row} on ({:?}), got {items:?}",
+                &whole[row..]
+            );
+            assert!(
+                next.is_none(),
+                "case {case:?}: a page carrying the rest of the collection carries no \
+                 token, got {next:?}"
+            );
+        }
     }
 }
 

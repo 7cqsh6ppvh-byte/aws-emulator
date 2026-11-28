@@ -704,25 +704,29 @@ async fn list_enrollment_statuses_filters_and_pages() {
     )
     .await;
 
-    // (request, expected number of rows)
-    let cases: [(Value, usize); 5] = [
-        (json!({"includeOrganizationInfo": false}), 1),
-        (json!({}), 1),
-        (json!({"includeOrganizationInfo": false, "accountId": account}), 1),
-        (json!({"includeOrganizationInfo": false, "maxResults": 1}), 1),
-        // `maxResults` 0 is inside the modelled 0..100 range: an empty page.
-        (json!({"includeOrganizationInfo": false, "maxResults": 0}), 0),
+    // (request, expected number of rows, whether the page leaves rows to come
+    // and so carries a resume token)
+    let cases: [(Value, usize, bool); 5] = [
+        (json!({"includeOrganizationInfo": false}), 1, false),
+        (json!({}), 1, false),
+        (json!({"includeOrganizationInfo": false, "accountId": account}), 1, false),
+        (json!({"includeOrganizationInfo": false, "maxResults": 1}), 1, false),
+        // `maxResults` 0 is inside the modelled 0..100 range: an empty page,
+        // and the record it stops before is still to come, so the page carries
+        // the token that resumes at it (`max_results_bounds` owns that rule).
+        (json!({"includeOrganizationInfo": false, "maxResults": 0}), 0, true),
     ];
-    for (request, expected) in &cases {
+    for (request, expected, resumable) in &cases {
         let listed = ok(&router, "ListEnrollmentStatuses", request).await;
         assert_eq!(
             listed["items"].as_array().map(Vec::len),
             Some(*expected),
             "case {request}: expected {expected} rows, got {listed}"
         );
-        assert!(
-            listed["nextToken"].is_null(),
-            "case {request}: the only page must carry no nextToken, got {listed}"
+        assert_eq!(
+            listed["nextToken"].is_string(),
+            *resumable,
+            "case {request}: expected carries-a-token {resumable}, got {listed}"
         );
     }
 
@@ -1103,8 +1107,9 @@ async fn recommendation_pagination_resumes_where_the_previous_page_ended() {
         );
     }
 
-    // A zero-size page cannot advance, so it ends the walk rather than handing
-    // out a token that would repeat forever.
+    // A zero-size page carries no rows and leaves every row of the catalog
+    // still to come, so it hands out the token that resumes at the first of
+    // them (`max_results_bounds` owns that rule).
     let empty = ok(
         &router,
         "ListRecommendations",
@@ -1116,9 +1121,23 @@ async fn recommendation_pagination_resumes_where_the_previous_page_ended() {
         Vec::<String>::new(),
         "case maxResults 0: expected an empty page, got {empty}"
     );
-    assert!(
-        empty["nextToken"].is_null(),
-        "case maxResults 0: expected no nextToken, got {empty}"
+    let resume = empty["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case maxResults 0: expected a token resuming at the rows left, got {empty}")
+        })
+        .to_string();
+    let resumed = ok(
+        &router,
+        "ListRecommendations",
+        &json!({"includeAllRecommendations": true, "nextToken": resume}),
+    )
+    .await;
+    assert_eq!(
+        ids(&resumed),
+        expected,
+        "case maxResults 0: expected the token to resume at the whole catalog {expected:?}, \
+         got {resumed}"
     );
 
     // A token this operation did not issue is refused, including one issued for

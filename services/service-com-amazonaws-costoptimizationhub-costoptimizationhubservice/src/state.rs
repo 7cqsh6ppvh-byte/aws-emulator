@@ -1038,14 +1038,18 @@ pub struct TokenNotIssued;
 /// The row a `nextToken` for a list of `len` rows resumes at, or
 /// [`TokenNotIssued`] when the list never handed that token out.
 ///
-/// [`paginate`] issues a token only when rows remain after the page it closes,
-/// and it closes a page carrying at least one row, so every offset this service
-/// hands out for a list of `len` rows points at a row of that list and never at
-/// its first: the issued offsets are `1..len`. An offset outside them resumes at
-/// no row the list could have resumed at, so it was not issued for it.
+/// [`paginate`] issues a token exactly when rows remain after the page it
+/// closes, so every offset this service hands out for a list of `len` rows
+/// points at a row of that list: the issued offsets are `0..len`. The first row
+/// is among them because a page that carries no rows at all — the page a caller
+/// asking for a page size of zero is served — closes before it while every row
+/// of the list still remains. An offset from `len` on resumes at no row the
+/// list could have resumed at, so it was not issued for it; for a list with no
+/// rows at all no offset was, because such a list has no row left over to issue
+/// a token for.
 fn issued_offset(kind: &str, len: usize, token: &str) -> Result<usize, TokenNotIssued> {
     let offset = decode_page_token(kind, token).ok_or(TokenNotIssued)?;
-    if offset == 0 || offset >= len {
+    if offset >= len {
         return Err(TokenNotIssued);
     }
     Ok(offset)
@@ -1053,8 +1057,8 @@ fn issued_offset(kind: &str, len: usize, token: &str) -> Result<usize, TokenNotI
 
 /// Cut the page `next_token` asks for out of `all`, or refuse the token.
 ///
-/// No token asks for the first row; a token this list issued resumes at the row
-/// the page that issued it stopped at; any other value is [`TokenNotIssued`],
+/// No token at all asks for the first row; a token this list issued resumes at
+/// the row the page that issued it stopped at; any other value is [`TokenNotIssued`],
 /// because it names no row of this list to resume at and serving a page in its
 /// place would answer an invalid request as a listing.
 ///
@@ -1065,8 +1069,11 @@ fn issued_offset(kind: &str, len: usize, token: &str) -> Result<usize, TokenNotI
 /// it and not merely for the operation that issued it.
 ///
 /// `max_results` caps the page; absent, the whole remainder is returned. The
-/// token is issued only when rows remain after this page, so the last page
-/// carries none.
+/// token is issued whenever rows remain after this page, so only a page that
+/// ends at the end of the list carries none. A `max_results` of zero asks for a
+/// page of no rows, which leaves every remaining row still to come and so is
+/// issued a token like any other page that does not reach the end: the rows a
+/// caller asked none of stay reachable through it.
 pub fn paginate<'a, T>(
     kind: &str,
     scope: &ListScope,
@@ -1083,7 +1090,7 @@ pub fn paginate<'a, T>(
     let limit = max_results.map_or(remaining.len(), |m| usize::try_from(m).unwrap_or(0));
     let items = &remaining[..limit.min(remaining.len())];
     let end = start + items.len();
-    let next_token = if items.is_empty() || end >= all.len() {
+    let next_token = if end >= all.len() {
         None
     } else {
         Some(encode_page_token(kind, end))

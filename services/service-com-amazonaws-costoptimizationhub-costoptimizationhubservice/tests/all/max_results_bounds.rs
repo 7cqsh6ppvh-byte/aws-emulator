@@ -17,12 +17,18 @@
 //! service, each published bound (accepted) and one value past each (refused
 //! with HTTP 400 `ValidationException`, whose `fields` entry states the bound
 //! that operation declares).
+//!
+//! The page the smallest published bound asks for is part of the same table: a
+//! `maxResults` of zero is a page of no rows, and a read answers a continuation
+//! token for every page that leaves rows after it, so that page hands out the
+//! token resuming at the rows it stopped before and only a page reaching the end
+//! of the list carries none.
 
 use serde_json::{json, Value};
 
 use crate::cost_optimization_hub::{
-    call, compute_optimizer_opted_in_router, error_code, fields, monthly_period, router,
-    FIELD_VALIDATION_FAILED, FIELD_VALIDATION_SUMMARY,
+    call, compute_optimizer_opted_in_router, enrolled_router, error_code, fields, monthly_period,
+    ok, router, FIELD_VALIDATION_FAILED, FIELD_VALIDATION_SUMMARY,
 };
 
 /// One paginated operation: its name, the rest of a well-formed request for it,
@@ -34,6 +40,10 @@ struct Paginated {
     min: i64,
     max: i64,
     served: u16,
+    /// The output member the read carries its rows in, as the model paginates
+    /// it (`smithy_query(query="operation", operation="…")`:
+    /// `paginated.items`).
+    items: &'static str,
 }
 
 fn paginated_operations() -> Vec<Paginated> {
@@ -47,6 +57,7 @@ fn paginated_operations() -> Vec<Paginated> {
             min: 0,
             max: 1000,
             served: 200,
+            items: "items",
         },
         Paginated {
             operation: "ListEnrollmentStatuses",
@@ -54,6 +65,7 @@ fn paginated_operations() -> Vec<Paginated> {
             min: 0,
             max: 100,
             served: 200,
+            items: "items",
         },
         Paginated {
             operation: "ListRecommendationSummaries",
@@ -61,6 +73,7 @@ fn paginated_operations() -> Vec<Paginated> {
             min: 0,
             max: 1000,
             served: 200,
+            items: "items",
         },
         Paginated {
             operation: "ListEfficiencyMetrics",
@@ -71,6 +84,7 @@ fn paginated_operations() -> Vec<Paginated> {
             min: 0,
             max: 1000,
             served: 200,
+            items: "efficiencyMetricsByGroup",
         },
     ]
 }
@@ -191,6 +205,166 @@ async fn two_operations_sharing_one_shape_keep_their_own_bounds() {
             refused.0, 400,
             "case ListEnrollmentStatuses maxResults {max_results}: expected HTTP 400, got {} with {}",
             refused.0, refused.1
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The page the smallest published bound asks for
+// ---------------------------------------------------------------------------
+
+/// The rows one answer carries in the member the model paginates the operation
+/// over, in the order it carries them.
+fn rows(payload: &Value, member: &str) -> Vec<Value> {
+    payload[member]
+        .as_array()
+        .unwrap_or_else(|| panic!("case rows: expected a list in {member:?} of {payload}"))
+        .clone()
+}
+
+/// The request one case sends: the operation's base request with the page size
+/// and the resume token, if any, the case is about.
+fn request(base: &Value, max_results: Option<i64>, token: Option<&str>) -> Value {
+    let mut request = base.clone();
+    if let Some(max_results) = max_results {
+        request["maxResults"] = json!(max_results);
+    }
+    if let Some(token) = token {
+        request["nextToken"] = json!(token);
+    }
+    request
+}
+
+/// A page size of zero — the smallest value every one of these members publishes
+/// — is a page of no rows, and a read hands out a continuation token for every
+/// page that leaves rows after it, so that page carries the token resuming at
+/// the rows it stopped before: the rows a caller asked none of stay reachable.
+/// Only a list with no rows left answers without one.
+///
+/// Spanned over every paginated read of this service (the rows of each being a
+/// different kind of thing: records, accounts, groups of records and groups of a
+/// series) and over both sides of the rule — a caller whose lists have rows, and
+/// one whose lists are empty, which is the account that has not enrolled.
+#[tokio::test]
+async fn a_page_of_no_rows_carries_the_token_that_resumes_at_the_rows_left() {
+    for (account, router) in [
+        ("an enrolled account", enrolled_router().await),
+        (
+            "an account that has not enrolled",
+            compute_optimizer_opted_in_router().await,
+        ),
+    ] {
+        for op in paginated_operations() {
+            let case = format!("{} for {account} with maxResults 0", op.operation);
+            let whole = rows(&ok(&router, op.operation, &op.request).await, op.items);
+
+            let page = ok(&router, op.operation, &request(&op.request, Some(0), None)).await;
+            assert_eq!(
+                rows(&page, op.items),
+                Vec::<Value>::new(),
+                "case {case:?}: expected a page of no rows, got {page}"
+            );
+            let token = page["nextToken"].as_str().map(str::to_string);
+            assert_eq!(
+                token.is_some(),
+                !whole.is_empty(),
+                "case {case:?}: a page carries a token exactly when rows remain after it, \
+                 and {} rows remain, got {page}",
+                whole.len()
+            );
+
+            let Some(token) = token else { continue };
+
+            // The token resumes at the rows the zero-size page stopped before:
+            // every row of the list, none of them having been served yet.
+            let resumed = ok(
+                &router,
+                op.operation,
+                &request(&op.request, None, Some(&token)),
+            )
+            .await;
+            assert_eq!(
+                rows(&resumed, op.items),
+                whole,
+                "case {case:?}: expected the token to resume at every row {whole:?}, \
+                 got {resumed}"
+            );
+
+            // And it is a token like any other: presented with a page size of
+            // zero again it is served, not refused, and still resumable.
+            let again = ok(
+                &router,
+                op.operation,
+                &request(&op.request, Some(0), Some(&token)),
+            )
+            .await;
+            assert_eq!(
+                rows(&again, op.items),
+                Vec::<Value>::new(),
+                "case {case:?}: expected a page of no rows, got {again}"
+            );
+            assert!(
+                again["nextToken"].is_string(),
+                "case {case:?}: expected the rows left to stay reachable, got {again}"
+            );
+        }
+    }
+}
+
+/// The same rule at every other offset of a walk: a page of no rows taken after
+/// an earlier page carries the token that resumes at the rows that earlier page
+/// left, so a page size of zero never strands the rest of a list wherever in the
+/// list it is asked for.
+#[tokio::test]
+async fn a_page_of_no_rows_partway_through_a_walk_keeps_the_rows_after_it_reachable() {
+    let router = enrolled_router().await;
+
+    for op in paginated_operations() {
+        let case = format!("{} resumed with maxResults 0", op.operation);
+        let whole = rows(&ok(&router, op.operation, &op.request).await, op.items);
+
+        // The first page of one row, whose token names the second: the offset a
+        // zero-size page is taken at here.
+        let first = ok(&router, op.operation, &request(&op.request, Some(1), None)).await;
+        let Some(token) = first["nextToken"].as_str().map(str::to_string) else {
+            // A list of one row is wholly served by that page, so it has no
+            // later offset to take a zero-size page at.
+            assert_eq!(
+                whole.len(),
+                1,
+                "case {case:?}: a page of one row carries no token only when it served the \
+                 whole list, got {whole:?}"
+            );
+            continue;
+        };
+
+        let empty = ok(
+            &router,
+            op.operation,
+            &request(&op.request, Some(0), Some(&token)),
+        )
+        .await;
+        assert_eq!(
+            rows(&empty, op.items),
+            Vec::<Value>::new(),
+            "case {case:?}: expected a page of no rows, got {empty}"
+        );
+        let resume = empty["nextToken"].as_str().map(str::to_string);
+        let resume = resume.unwrap_or_else(|| {
+            panic!("case {case:?}: expected the rows after the first to stay reachable, got {empty}")
+        });
+
+        let resumed = ok(
+            &router,
+            op.operation,
+            &request(&op.request, None, Some(&resume)),
+        )
+        .await;
+        assert_eq!(
+            rows(&resumed, op.items),
+            whole[1..].to_vec(),
+            "case {case:?}: expected the rows from the second on ({:?}), got {resumed}",
+            &whole[1..]
         );
     }
 }

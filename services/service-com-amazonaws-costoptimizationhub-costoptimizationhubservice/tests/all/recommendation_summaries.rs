@@ -491,8 +491,9 @@ async fn summary_pagination_resumes_where_the_previous_page_ended() {
         }
     }
 
-    // A zero-size page cannot advance, so it ends the walk rather than handing
-    // out a token that would repeat forever.
+    // A zero-size page carries no groups and leaves every group still to come,
+    // so it hands out the token that resumes at the first of them
+    // (`max_results_bounds` owns that rule).
     let empty = ok(
         &router,
         "ListRecommendationSummaries",
@@ -504,9 +505,28 @@ async fn summary_pagination_resumes_where_the_previous_page_ended() {
         Vec::new(),
         "case maxResults 0: expected an empty page, got {empty}"
     );
-    assert!(
-        empty["nextToken"].is_null(),
-        "case maxResults 0: expected no nextToken, got {empty}"
+    let resume = empty["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case maxResults 0: expected a token resuming at the groups left, got {empty}")
+        })
+        .to_string();
+    let resumed = ok(
+        &router,
+        "ListRecommendationSummaries",
+        &json!({"groupBy": "ActionType", "nextToken": resume}),
+    )
+    .await;
+    let whole = ok(
+        &router,
+        "ListRecommendationSummaries",
+        &json!({"groupBy": "ActionType"}),
+    )
+    .await;
+    assert_eq!(
+        groups(&resumed),
+        groups(&whole),
+        "case maxResults 0: expected the token to resume at every group, got {resumed}"
     );
 
     // A token this operation did not issue is refused, including one issued for
