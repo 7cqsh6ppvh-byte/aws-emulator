@@ -108,6 +108,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, BotLocaleModel, LocaleUnavailable};
 use crate::state::{AttributesRefused, SessionKey, SessionStoreFull, TurnRefused};
 use std::time::SystemTime;
@@ -157,10 +158,22 @@ fn store_full(error: SessionStoreFull) -> RecognizeTextError {
     .into()
 }
 
+/// A dialog state the caller supplied that names something the addressed bot
+/// locale does not define, so it describes a dialog that bot could never be in:
+/// the same refusal the sibling `PutSession` gives the same state, since the
+/// reason is a property of the state and not of the door it came through.
+fn seed_refused(error: SeedRefused) -> RecognizeTextError {
+    RecognizeTextErrorModeled::ValidationException(ValidationException {
+        message: error.message(),
+    })
+    .into()
+}
+
 /// A turn this service would not take, in this operation's own error channel.
 fn turn_refused(error: TurnRefused) -> RecognizeTextError {
     match error {
         TurnRefused::Attributes(attributes) => refused(attributes),
+        TurnRefused::Seed(seed) => seed_refused(seed),
         TurnRefused::StoreFull(full) => store_full(full),
     }
 }

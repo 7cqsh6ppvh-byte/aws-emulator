@@ -477,6 +477,11 @@ async fn recognize_text_starts_a_session_and_interprets_the_intent_in_it() {
     for (index, (name, supplied, expected)) in rows.iter().enumerate() {
         let emulator = Emulator::new();
         emulator.built_locale("ABCDEFGHIJ", "TSTALIASID", "en_US");
+        // A dialog state a caller supplies has to name an intent the bot
+        // declares, so the intent this row names is one of the locale's.
+        if let Some(intent) = supplied {
+            emulator.declare_intent("ABCDEFGHIJ", "en_US", intent).await;
+        }
         let path = format!(
             "/bots/ABCDEFGHIJ/botAliases/TSTALIASID/botLocales/en_US/sessions/implicit-{index}"
         );

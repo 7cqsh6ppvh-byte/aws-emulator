@@ -165,10 +165,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, BotLocaleModel, LocaleUnavailable};
 use crate::state::headers::{
     decode_string_map, decode_struct, encode_list_member, encode_map_member, encode_struct_member,
-    encode_text, HeaderRejected,
+    encode_text, member_schema, HeaderRejected,
 };
 use crate::state::{
     asks_for_speech, AttributesRefused, SessionKey, SessionStoreFull, TurnRefused, AUDIO_PREFIX,
@@ -282,10 +283,19 @@ fn locale_unavailable(
     }
 }
 
+/// A dialog state the caller supplied that names something the addressed bot
+/// locale does not define, so it describes a dialog that bot could never be in:
+/// the same refusal the siblings give the same state, since the reason is a
+/// property of the state and not of the door it came through.
+fn seed_refused(error: SeedRefused) -> RecognizeUtteranceError {
+    invalid(error.message())
+}
+
 /// A turn this service would not take, in this operation's own error channel.
 fn turn_refused(error: TurnRefused) -> RecognizeUtteranceError {
     match error {
         TurnRefused::Attributes(attributes) => refused(attributes),
+        TurnRefused::Seed(seed) => seed_refused(seed),
         TurnRefused::StoreFull(full) => store_full(full),
     }
 }
@@ -450,10 +460,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The two members carried as gzipped, base64-encoded headers rather than
         // in a body. Both are optional, and both are decoded BEFORE the session
         // is touched, so a request that misstates one changes nothing.
+        //
+        // The structure the `sessionState` header carries is the SAME modelled
+        // member the sibling `RecognizeText` takes in its body, so the model's
+        // schema for it is read off that operation's input rather than from this
+        // one — whose own member is the string the structure travels as, which
+        // is why the framework's constraint walk cannot see inside it. Decoding
+        // against that schema is what applies the constraints the model states
+        // inside the shape to this encoding too.
+        let state_schema = member_schema(super::types::RECOGNIZE_TEXT_INPUT_SCHEMA, "sessionState")
+            .ok_or_else(|| internal("the model declares no sessionState member"))?;
         let session_state = input
             .session_state
             .as_deref()
-            .map(|value| decode_struct::<SessionState>("sessionState", value))
+            .map(|value| decode_struct::<SessionState>("sessionState", state_schema, value))
             .transpose()
             .map_err(rejected)?;
         let request_attributes = input

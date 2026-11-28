@@ -149,16 +149,22 @@ impl Emulator {
     }
 
     /// Give the bot, alias and locale those labels address a BUILT locale that
-    /// declares no intent of its own, as a fixture for the suites whose subject
-    /// is the session rather than the bot.
+    /// declares no intent of its own beyond the fallback one Amazon Lex adds to
+    /// every locale it creates, as a fixture for the suites whose subject is the
+    /// session rather than the bot.
     ///
     /// The record is written into the control plane's own store, because that is
     /// where a bot lives: a locale `CreateBot` / `CreateBotLocale` /
     /// `BuildBotLocale` produced carries a MINTED bot id, and these suites
     /// address bots by the fixed labels their tables fix. A locale with no
-    /// intents is also what keeps them independent of any bot's content:
-    /// nothing can be matched in it, so every turn is the fallback intent,
-    /// which is the case the real service answers the same way.
+    /// intents of its own is also what keeps them independent of any bot's
+    /// content: the fallback intent declares no sample utterance, so nothing in
+    /// the locale can be matched and every turn is the fallback intent, which is
+    /// the case the real service answers the same way.
+    ///
+    /// An intent a suite names in a `sessionState` it seeds is declared with
+    /// [`Self::declare_intent`]: this runtime refuses a caller-supplied state
+    /// that names an intent the bot does not declare.
     pub(crate) fn built_locale(&self, bot_id: &str, bot_alias_id: &str, locale_id: &str) {
         let now = SystemTime::now();
         let control_plane = lexmodels::state::service_state(&*self.engine)
@@ -215,6 +221,68 @@ impl Emulator {
                 pending_failure_reasons: Vec::new(),
                 pending_status: None,
             },
+        );
+        // The intent Amazon Lex adds to a locale as it creates it: every locale
+        // a client builds declares its fallback intent, so the fixture declares
+        // it too — it is the one intent a seeded dialog state can name without
+        // the suite declaring anything.
+        if !control_plane.intent_name_taken(
+            bot_id,
+            lexmodels::state::DRAFT_BOT_VERSION,
+            locale_id,
+            lexmodels::state::FALLBACK_INTENT_NAME,
+        ) {
+            control_plane.add_fallback_intent(
+                bot_id,
+                lexmodels::state::DRAFT_BOT_VERSION,
+                locale_id,
+                now,
+            );
+        }
+    }
+
+    /// Declare `intent_name` in the locale [`Self::built_locale`] seeded, as a
+    /// client declares one: `CreateIntent` over the control plane, with no
+    /// sample utterances and no slots.
+    ///
+    /// What a suite seeding a `sessionState` needs is that the bot DECLARES the
+    /// intent that state names, since this runtime refuses a caller-supplied
+    /// state naming one it does not. An intent with no sample utterance is never
+    /// scored against an utterance ("an intent that declares no sample utterance
+    /// is left out"), so declaring one leaves what every turn of the fixture is
+    /// interpreted as exactly as it was, and an intent with no slots elicits
+    /// nothing.
+    ///
+    /// Already-declared names — the locale's own fallback intent among them —
+    /// are left alone, so a table row may name one without knowing which.
+    pub(crate) async fn declare_intent(&self, bot_id: &str, locale_id: &str, intent_name: &str) {
+        let declared = {
+            let control_plane = lexmodels::state::service_state(&*self.engine)
+                .expect("the control plane's store is reachable through the shared engine");
+            let taken = control_plane.lock().intent_name_taken(
+                bot_id,
+                lexmodels::state::DRAFT_BOT_VERSION,
+                locale_id,
+                intent_name,
+            );
+            taken
+        };
+        if declared {
+            return;
+        }
+        let reply = self
+            .send_control_plane(
+                "PUT",
+                &format!("/bots/{bot_id}/botversions/{DRAFT}/botlocales/{locale_id}/intents"),
+                Some(json!({"intentName": intent_name})),
+            )
+            .await;
+        assert_eq!(
+            reply.status,
+            200,
+            "CreateIntent {intent_name:?}: expected HTTP 200, got {} {:?}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
         );
     }
 

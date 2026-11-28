@@ -473,6 +473,10 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
 /// the slots it fills and the next dialog step all come out of
 /// [`nlu::interpret`].
 ///
+/// `supplied_state` is the dialog state the caller carried with the utterance;
+/// it has to be one that bot could be in, so it is checked against `model`
+/// before anything is read or written.
+///
 /// The store is locked TWICE, once to open the turn and once to record it, so
 /// the interpretation — the only caller-driven work of a turn — runs outside the
 /// critical section every session of this service shares, and no request can
@@ -486,6 +490,21 @@ pub fn take_turn(
     supplied_state: Option<SessionState>,
     supplied_attributes: Option<HashMap<String, String>>,
 ) -> Result<Turn, TurnRefused> {
+    // A dialog state a CALLER supplied is checked against the bot locale the
+    // call is served against, whichever door delivered it: the reason such a
+    // state is refused is a property of the STATE — it names an intent or an
+    // elicited slot the bot does not declare, so it describes a dialog that bot
+    // could never be in
+    // ([`bot_definition::BotLocaleModel::check_session_state`]) — and not of the
+    // operation that carried it. Checked here, on the turn both recognition
+    // encodings share, and BEFORE the store is touched, so a refused turn starts
+    // no session and stores nothing.
+    if let Some(supplied) = supplied_state.as_ref() {
+        model
+            .check_session_state(supplied)
+            .map_err(TurnRefused::Seed)?;
+    }
+
     let opened = store
         .lock()
         .open_turn(key.clone(), now, supplied_state, supplied_attributes)?;
@@ -770,6 +789,9 @@ pub struct Turn {
 pub enum TurnRefused {
     /// An attribute map this turn may not store: the caller's to fix.
     Attributes(AttributesRefused),
+    /// A dialog state this turn carried that the addressed bot locale does not
+    /// define: the caller's to fix.
+    Seed(bot_definition::SeedRefused),
     /// The session store is at capacity, so this turn cannot start a session.
     StoreFull(SessionStoreFull),
 }

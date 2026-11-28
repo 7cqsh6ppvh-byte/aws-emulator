@@ -239,8 +239,11 @@ async fn an_unconfigured_step_reports_no_elicitation_settings() {
     let rows: Vec<(&str, Value, &str, Value)> = vec![
         (
             "settings configured for a slot the turn does not elicit",
+            // `Delegate` leaves the next step to the bot, so this state elicits
+            // nothing and the slot it names is not one the locale has to
+            // declare — which an `ElicitSlot` naming it would have to be.
             json!({
-                "type": ELICIT_SLOT,
+                "type": DELEGATE,
                 "slotToElicit": "Crust",
                 "slotElicitationStyle": "SpellByWord",
                 "subSlotToElicit": {"name": "Thickness"},

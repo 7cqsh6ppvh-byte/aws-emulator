@@ -710,6 +710,11 @@ impl Conversation<'_> {
             Err(TurnRefused::Attributes(attributes)) => {
                 return Err(refused_attributes(attributes))
             }
+            // A turn of this conversation supplies no dialog state of its own,
+            // so there is none for the bot locale to contradict; the
+            // configuration event that did supply one was checked when it
+            // arrived, and is refused in the same words.
+            Err(TurnRefused::Seed(seed)) => return Err(refused_seed(seed)),
         };
         self.frame_intent_result(input_mode, &turn)?;
         // "The event sent from Amazon Lex V2 to your application WITH TEXT to present

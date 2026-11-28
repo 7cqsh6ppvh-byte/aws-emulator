@@ -104,7 +104,12 @@ fn agreement_cases() -> Vec<Case> {
             text: "I would like to order flowers".to_string(),
             session_state: Some(json!({
                 "intent": {"name": "OrderFlowers", "state": "InProgress"},
-                "dialogAction": {"type": "ElicitSlot", "slotToElicit": "FlowerType"},
+                // `Delegate` leaves the next step to the bot. A state that
+                // elicits a slot has to name a slot of the intent it names,
+                // which this fixture locale's intents declare none of, and
+                // which slot a turn elicits is `bot_locale_dialog`'s subject
+                // rather than this suite's.
+                "dialogAction": {"type": "Delegate"},
                 "sessionAttributes": {"cart": "2"},
             })),
             request_attributes: Some(json!({"channel": "web"})),
@@ -228,8 +233,20 @@ async fn an_utterance_advances_the_session_exactly_as_the_same_text_does() {
         let by_text = Emulator::new();
         for emulator in [&by_utterance, &by_text] {
             // A turn is interpreted against a built locale, so the labels this
-            // row addresses have to name one.
+            // row addresses have to name one — declaring the intent the row's
+            // dialog state names, since a caller-supplied state has to name an
+            // intent the bot declares.
             emulator.built_locale(case.bot_id, case.bot_alias_id, case.locale_id);
+            if let Some(intent) = case
+                .session_state
+                .as_ref()
+                .and_then(|state| state.pointer("/intent/name"))
+                .and_then(Value::as_str)
+            {
+                emulator
+                    .declare_intent(case.bot_id, case.locale_id, intent)
+                    .await;
+            }
             if let Some(seed) = &case.seed {
                 let put = emulator
                     .send("POST", &case.session_path(), Some(seed.clone()))
@@ -483,6 +500,9 @@ async fn the_structured_request_headers_are_read_out_of_the_documented_encoding(
     for (case, state, expected) in rows {
         let emulator = Emulator::new();
         emulator.built_locale("ABCDEFGHIJ", "TSTALIASID", "en_US");
+        // The intent the header names is one the bot declares: a caller-supplied
+        // dialog state naming an intent the locale does not have is refused.
+        emulator.declare_intent("ABCDEFGHIJ", "en_US", expected).await;
         let path = "/bots/ABCDEFGHIJ/botAliases/TSTALIASID/botLocales/en_US/sessions/hdr";
         let reply = emulator
             .send_raw(

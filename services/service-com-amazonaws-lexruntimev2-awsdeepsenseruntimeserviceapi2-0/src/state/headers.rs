@@ -30,6 +30,12 @@
 //! `NonEmptyString`. Both operations that answer with these headers write them
 //! through the same three functions, so they cannot report the same stored
 //! session differently.
+//!
+//! A payload READ out of a header is the same modelled value a body carries, so
+//! what the model constrains inside that value is enforced on it here: the
+//! framework's constraint walk sees only the header STRING, and a value outside
+//! a modelled constraint cannot be admitted by one encoding and refused by the
+//! other.
 
 use aws_smithy_schema::codec::FinishSerializer;
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
@@ -53,31 +59,50 @@ use std::io::{Read, Write};
 pub const MAX_HEADER_PAYLOAD_BYTES: usize = 256 * 1024;
 
 /// A header payload the caller has to fix: it is not the encoding the model
-/// documents, or what it decodes to is not the member's modelled shape.
+/// documents, what it decodes to is not the member's modelled shape, or a value
+/// inside that shape is outside a constraint the model states for it.
 ///
-/// Carries the member and the rule it broke rather than a rendered sentence, so
-/// the operation that refuses it words its own `ValidationException`.
+/// The first two carry the member and the step that failed rather than a
+/// rendered sentence, so the operation that refuses one words its own
+/// `ValidationException`; the third IS the sentence a constraint violation is
+/// worded in, which is the one the same value carried in a body is refused with.
 #[derive(Debug, Clone)]
-pub struct HeaderRejected {
-    /// The member the caller has to fix, by its Smithy member name.
-    pub member: &'static str,
-    /// What is wrong with it, in terms of the step that failed.
-    pub reason: String,
+pub enum HeaderRejected {
+    /// The payload is not the documented encoding, or does not decode to the
+    /// member's modelled shape.
+    Encoding {
+        /// The member the caller has to fix, by its Smithy member name.
+        member: &'static str,
+        /// What is wrong with it, in terms of the step that failed.
+        reason: String,
+    },
+    /// The payload decoded to the member's shape, but a value inside it breaks a
+    /// constraint the model states for that shape.
+    Constrained {
+        /// The violations, rendered as this protocol words a refused value.
+        envelope: String,
+    },
 }
 
 impl HeaderRejected {
-    /// A refusal naming the member and the step of the documented encoding that
-    /// failed, so the request can be fixed from the message alone.
+    /// The sentence this refusal is answered with: for an encoding failure, the
+    /// member and the step of the documented encoding that failed, so the
+    /// request can be fixed from the message alone; for a constraint violation,
+    /// the wording a refused value carries whichever encoding delivered it.
     pub fn message(&self) -> String {
-        format!(
-            "{} must be the gzip-compressed, base64-encoded JSON of its modelled shape: {}",
-            self.member, self.reason
-        )
+        match self {
+            Self::Encoding { member, reason } => format!(
+                "{member} must be the gzip-compressed, base64-encoded JSON of its modelled \
+                 shape: {reason}"
+            ),
+            Self::Constrained { envelope } => envelope.clone(),
+        }
     }
 
-    /// Build a refusal of `member` with `reason`.
-    fn new(member: &'static str, reason: impl Into<String>) -> Self {
-        Self {
+    /// Build a refusal of `member` naming the step of the documented encoding
+    /// that failed.
+    fn encoding(member: &'static str, reason: impl Into<String>) -> Self {
+        Self::Encoding {
             member,
             reason: reason.into(),
         }
@@ -133,7 +158,7 @@ pub fn encode_text(text: &str) -> Result<String, String> {
 /// the inflate stopped at [`MAX_HEADER_PAYLOAD_BYTES`].
 fn decode_bytes(member: &'static str, value: &str) -> Result<Vec<u8>, HeaderRejected> {
     let compressed = aws_smithy_types::base64::decode(value)
-        .map_err(|e| HeaderRejected::new(member, format!("it is not base64 ({e})")))?;
+        .map_err(|e| HeaderRejected::encoding(member, format!("it is not base64 ({e})")))?;
     let mut payload = Vec::new();
     // The read is capped at one byte PAST the cap, so a payload that reaches
     // the cap is told apart from one that merely fills it exactly.
@@ -141,9 +166,9 @@ fn decode_bytes(member: &'static str, value: &str) -> Result<Vec<u8>, HeaderReje
     GzDecoder::new(compressed.as_slice())
         .take(capped.saturating_add(1))
         .read_to_end(&mut payload)
-        .map_err(|e| HeaderRejected::new(member, format!("it is not a gzip stream ({e})")))?;
+        .map_err(|e| HeaderRejected::encoding(member, format!("it is not a gzip stream ({e})")))?;
     if payload.len() > MAX_HEADER_PAYLOAD_BYTES {
-        return Err(HeaderRejected::new(
+        return Err(HeaderRejected::encoding(
             member,
             format!("it inflates to more than {MAX_HEADER_PAYLOAD_BYTES} bytes"),
         ));
@@ -157,16 +182,29 @@ fn decode_bytes(member: &'static str, value: &str) -> Result<Vec<u8>, HeaderReje
 /// schema, so a payload that is JSON but not this shape — a required member
 /// missing, a member of the wrong type — is refused here rather than silently
 /// dropped.
-pub fn decode_struct<T: DeserializableStruct>(
+///
+/// `schema` is the model's schema for the member this payload is the value of,
+/// read off the operation that takes it in a BODY ([`member_schema`]), and every
+/// constraint the model states inside that shape is applied to the decoded value
+/// against it: the framework's own constraint walk sees only the header string,
+/// so a value this encoding carries would otherwise be stored where the same
+/// value in a body is refused.
+pub fn decode_struct<T: DeserializableStruct + SerializableStruct>(
     member: &'static str,
+    schema: &Schema,
     value: &str,
 ) -> Result<T, HeaderRejected> {
     let payload = decode_bytes(member, value)?;
     // `true`: restJson1 honours `@jsonName`, so the keys read are the wire
     // names, exactly as they are written.
     let mut deserializer = JsonShapeDeserializer::new_with_config(&payload, true);
-    T::deserialize(&mut deserializer)
-        .map_err(|e| HeaderRejected::new(member, format!("it does not decode to the shape ({e})")))
+    let decoded: T = T::deserialize(&mut deserializer).map_err(|e| {
+        HeaderRejected::encoding(member, format!("it does not decode to the shape ({e})"))
+    })?;
+    match aws_smithy_schema_server::constraints::validate_to_message(&decoded, schema) {
+        Some(envelope) => Err(HeaderRejected::Constrained { envelope }),
+        None => Ok(decoded),
+    }
 }
 
 /// Decode one header value into the modelled `map<string, string>` it carries.
@@ -183,13 +221,13 @@ pub fn decode_string_map(
 ) -> Result<HashMap<String, String>, HeaderRejected> {
     let payload = decode_bytes(member, value)?;
     let decoded: HashMap<String, String> = serde_json::from_slice(&payload).map_err(|e| {
-        HeaderRejected::new(
+        HeaderRejected::encoding(
             member,
             format!("it does not decode to a map of strings ({e})"),
         )
     })?;
     if decoded.keys().any(String::is_empty) {
-        return Err(HeaderRejected::new(
+        return Err(HeaderRejected::encoding(
             member,
             "its keys must each be at least 1 character long",
         ));
@@ -358,8 +396,8 @@ mod tests {
         let encoded = encode_json(|serializer| serializer.write_struct(schema, &state))
             .expect("the session state encodes");
 
-        let decoded: SessionState =
-            decode_struct("sessionState", &encoded).expect("the session state decodes");
+        let decoded: SessionState = decode_struct("sessionState", schema, &encoded)
+            .expect("the session state decodes");
         let actual = decoded
             .dialog_action
             .as_ref()
