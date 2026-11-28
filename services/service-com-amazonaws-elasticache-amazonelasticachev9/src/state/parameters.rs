@@ -1384,12 +1384,15 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
 /// ordering a caller picks a node type for, and they are fixed, so every read
 /// reports the same ones.
 ///
-/// Every node type [`OFFERING_NODE_TYPES`] publishes carries a row here; the
-/// assertion in [`family_default_parameters`] is what holds the two lists
-/// together. The table also covers node types the offering catalog does not
-/// stock, because a cluster may RUN one and its data plane is held to the same
-/// published capacity.
-pub(super) const NODE_TYPE_CAPACITIES: [(&str, i64, i64); 27] = [
+/// This table is the list of cache node types a NODE-TYPE-SPECIFIC parameter
+/// reports a value for: a parameter whose value the node type fixes publishes
+/// one value per node type the service publishes a capacity for (see
+/// [`family_default_parameters`]). The reserved-cache-node offering catalog
+/// prices a SUBSET of these names ([`OFFERING_NODE_TYPES`]) and does not gate
+/// them: what a node type costs to reserve and what its parameters are are two
+/// different questions, and a node type a cluster may RUN reports its
+/// parameters whether or not that catalog stocks a reservation for it.
+pub const NODE_TYPE_CAPACITIES: [(&str, i64, i64); 27] = [
     ("cache.m3.medium", 2_988_441_600, 1),
     ("cache.m4.large", 6_892_290_048, 2),
     ("cache.m4.xlarge", 14_281_408_512, 4),
@@ -1823,30 +1826,32 @@ pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, Parame
             continue;
         }
         // The node types a node-type-specific parameter carries a value for are
-        // [`OFFERING_NODE_TYPES`]' — the one list of cache node types this crate
-        // publishes, so a parameter and an offering cannot disagree about which
-        // node types exist.
+        // every node type this service publishes a capacity for
+        // ([`NODE_TYPE_CAPACITIES`]), because the value IS that capacity or a
+        // published share of it. The parameter's own `AllowedValues` bounds what
+        // a customer may SET, not what a node type fixes, so a node type whose
+        // capacity sits above that range still reports it; and the
+        // reserved-cache-node offering catalog, which prices a subset of these
+        // node types, does not decide which of them have parameters either.
         let node_type_values: Vec<(String, String)> = if node_type_specific {
-            let values: Vec<(String, String)> = OFFERING_NODE_TYPES
+            let values: Vec<(String, String)> = NODE_TYPE_CAPACITIES
                 .iter()
-                .filter_map(|(cache_node_type, _)| {
-                    let (memory_bytes, vcpus) = node_type_capacity(cache_node_type)?;
-                    let value = node_type_specific_value(name, memory_bytes, vcpus)?;
+                .filter_map(|(cache_node_type, memory_bytes, vcpus)| {
+                    let value = node_type_specific_value(name, *memory_bytes, *vcpus)?;
                     Some(((*cache_node_type).to_string(), value))
                 })
                 .collect();
             // A row flagged node-type-specific that no node type has a value
             // for would be reported as a plain parameter with NO value at all,
             // so it is refused here instead: it means a catalog row and
-            // [`node_type_specific_value`] (or [`NODE_TYPE_CAPACITIES`] and a
-            // node type added to [`OFFERING_NODE_TYPES`]) disagree, which is a
-            // bug in this
-            // module rather than anything a request can ask for — the same
-            // reading as [`offering_rate_share`]'s `expect`s.
+            // [`node_type_specific_value`] disagree about which parameters the
+            // node type fixes, which is a bug in this module rather than
+            // anything a request can ask for — the same reading as
+            // [`offering_rate_share`]'s `expect`s.
             assert!(
-                values.len() == OFFERING_NODE_TYPES.len(),
+                values.len() == NODE_TYPE_CAPACITIES.len(),
                 "the node-type-specific parameter {name} must carry a value for every node \
-                 type of OFFERING_NODE_TYPES, got {}",
+                 type of NODE_TYPE_CAPACITIES, got {}",
                 values.len()
             );
             values

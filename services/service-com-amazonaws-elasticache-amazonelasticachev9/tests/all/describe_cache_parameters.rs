@@ -64,6 +64,30 @@ impl Reported {
             .find(|(name, _)| name == field)
             .map(|(_, text)| text.as_str())
     }
+
+    /// The `CacheNodeType`/`Value` pairs this parameter reports, in document
+    /// order — empty for a parameter whose value the node type does not fix.
+    ///
+    /// The two members interleave on the wire, so a pair is a `CacheNodeType`
+    /// followed by the `Value` that comes after it; reading them off the
+    /// already-scanned fields is what lets a suite ask what a node type fixes
+    /// without walking the reply's nodes again.
+    pub(crate) fn node_type_values(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut node_type: Option<&str> = None;
+        for (field, text) in &self.fields {
+            match field.as_str() {
+                "CacheNodeType" => node_type = Some(text),
+                "Value" => {
+                    if let Some(seen) = node_type.take() {
+                        out.push((seen.to_string(), text.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 /// Every parameter a reply reports, in document order, each flagged with which

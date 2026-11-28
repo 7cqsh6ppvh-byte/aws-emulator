@@ -532,9 +532,9 @@ async fn a_node_type_specific_parameter_carries_one_value_per_published_node_typ
         ("redis2.6", &["maxmemory"]),
         ("memcached1.6", &["max_cache_memory", "num_threads"]),
     ];
-    let published: BTreeSet<&str> = state::OFFERING_NODE_TYPES
+    let published: BTreeSet<&str> = state::NODE_TYPE_CAPACITIES
         .iter()
-        .map(|(node_type, _)| *node_type)
+        .map(|(node_type, _, _)| *node_type)
         .collect();
     for (family, expected) in cases {
         let reply = describe_defaults(&emulator, family, &[]).await;

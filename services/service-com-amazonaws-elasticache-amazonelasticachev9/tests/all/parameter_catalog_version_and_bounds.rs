@@ -171,9 +171,13 @@ async fn no_family_reports_a_parameter_from_below_its_own_line_floor() {
 async fn every_family_reports_its_node_type_scoped_parameters_as_a_populated_list() {
     let emulator = Emulator::new();
 
-    let published: BTreeSet<&str> = state::OFFERING_NODE_TYPES
+    // The node types a node-type-scoped parameter reports are every one this
+    // service publishes a capacity for, which is what that value IS a share of;
+    // the reserved-offering price list stocks a subset of them and does not
+    // decide which node types have parameters.
+    let published: BTreeSet<&str> = state::NODE_TYPE_CAPACITIES
         .iter()
-        .map(|(node_type, _)| *node_type)
+        .map(|(node_type, _, _)| *node_type)
         .collect();
     for family in state::PARAMETER_GROUP_FAMILIES {
         let group = default_group(family);
@@ -214,7 +218,9 @@ async fn every_family_reports_its_node_type_scoped_parameters_as_a_populated_lis
         }
 
         // One `CacheNodeType`/`Value` pair per published node type for each of
-        // them, and every value inside the range the member publishes.
+        // them, and every value the one the persisted catalog computed.
+        let persisted = state::family_default_parameters(family)
+            .unwrap_or_else(|| panic!("case {family}: a published family has a catalog"));
         let node_types: Vec<&str> = reply.all("CacheNodeTypeSpecificValue/CacheNodeType");
         let values: Vec<&str> = reply.all("CacheNodeTypeSpecificValue/Value");
         assert_eq!(
@@ -237,18 +243,44 @@ async fn every_family_reports_its_node_type_scoped_parameters_as_a_populated_lis
         );
         for (index, value) in values.iter().enumerate() {
             let row = &scoped[index / published.len()];
-            let case = format!("{family}/{}", row.name);
+            let node_type = node_types[index];
+            let case = format!("{family}/{}/{node_type}", row.name);
+            // The RANGE a node-type-scoped parameter publishes bounds what a
+            // customer may set it to, not the value the node type fixes: the
+            // published catalog reports the capacity of the largest node types
+            // above that range (a node type whose Memcached cache size is more
+            // than the hundred thousand megabytes `max_cache_memory` bounds a
+            // setting to still reports it). So the range is asserted to be
+            // published and numeric, while the VALUE is held to the one the
+            // persisted catalog computed for that node type — the capacity, or
+            // the published share of it, rather than any positive number.
             let allowed = row.field("AllowedValues").unwrap_or_default();
-            let terms = numeric_terms(allowed).unwrap_or_else(|| {
-                panic!("case {case}: expected a published numeric range, got {allowed:?}")
-            });
+            assert!(
+                numeric_terms(allowed).is_some(),
+                "case {case}: expected a published numeric range, got {allowed:?}"
+            );
             let number: f64 = value
                 .parse()
                 .unwrap_or_else(|_| panic!("case {case}: expected a number, got {value}"));
             assert!(
-                terms.iter().any(|term| term.covers(number)),
-                "case {case}: a node-type value is inside the published range {allowed}, got \
-                 {value}"
+                number > 0.0,
+                "case {case}: a node type fixes a positive value, got {value}"
+            );
+            let persisted_value = persisted
+                .values()
+                .find(|parameter| parameter.name == row.name)
+                .and_then(|parameter| {
+                    parameter
+                        .node_type_values
+                        .iter()
+                        .find(|(reported_type, _)| reported_type == node_type)
+                        .map(|(_, value)| value.as_str())
+                });
+            assert_eq!(
+                persisted_value,
+                Some(*value),
+                "case {case}: expected the value the catalog computed from this node type's \
+                 published capacity {persisted_value:?}, got {value}"
             );
         }
     }

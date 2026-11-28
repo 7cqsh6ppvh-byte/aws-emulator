@@ -613,9 +613,9 @@ fn assert_node_type_specific_is_whole(case: &str, family: &str, reply: &Reply) {
         "case {case}: the cache-node-type-specific list is not paged, so it comes whole, got {}",
         reply.body
     );
-    let published: BTreeSet<&str> = state::OFFERING_NODE_TYPES
+    let published: BTreeSet<&str> = state::NODE_TYPE_CAPACITIES
         .iter()
-        .map(|(node_type, _)| *node_type)
+        .map(|(node_type, _, _)| *node_type)
         .collect();
     assert_eq!(
         node_types(reply),
