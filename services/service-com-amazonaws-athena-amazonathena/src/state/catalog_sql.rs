@@ -10,10 +10,13 @@
 //!
 //! * a catalog statement — `CREATE DATABASE`, `DROP DATABASE`, `SHOW DATABASES`,
 //!   `CREATE EXTERNAL TABLE`, `DROP TABLE`, `CREATE VIEW`, `DROP VIEW`,
-//!   `SHOW CREATE VIEW`, `SHOW TABLES`, `SHOW VIEWS` — is performed against the AWS Glue
-//!   Data Catalog ([`ddl`]), which is the one catalog `AwsDataCatalog` names, so what this
-//!   DDL writes is what Glue's own reads report and what Glue writes is what these
-//!   statements see;
+//!   `SHOW CREATE VIEW`, `SHOW TABLES`, `SHOW VIEWS`, the `ALTER TABLE` forms that change a
+//!   table's columns, its properties or its registered partitions, and the statements that
+//!   REPORT what the catalog holds for one table (`DESCRIBE`, `SHOW COLUMNS`,
+//!   `SHOW TBLPROPERTIES`, `SHOW CREATE TABLE`, `SHOW PARTITIONS`) — is performed against the
+//!   AWS Glue Data Catalog ([`ddl`] writes it, [`table_metadata`] reports it), which is the
+//!   one catalog `AwsDataCatalog` names, so what this DDL writes is what Glue's own reads
+//!   report and what Glue writes is what these statements see;
 //! * a statement that reads relations has each one resolved through that same catalog and
 //!   the OBJECTS at its location decoded into rows ([`data`]), which the SQL engine then
 //!   computes over ([`super::query_engine`]);
@@ -42,6 +45,9 @@ pub mod grammar;
 pub mod hive_alter_table;
 /// The `CREATE DATABASE` clauses Hive's DDL grammar takes beyond the general parser.
 pub mod hive_database;
+/// The statements that REPORT what the catalog holds for one table, as Hive's DDL grammar
+/// writes them.
+pub mod hive_metadata;
 /// The column types Hive's DDL grammar takes beyond the general parser.
 pub mod hive_column_types;
 /// Whether a catalog column's declared type names a type, and the name a query reports.
@@ -54,6 +60,8 @@ pub mod partition_projection;
 pub mod query_output;
 /// What one submitted statement is, and the plan for running it.
 pub mod statement;
+/// What the catalog REPORTS about one table: its columns, its properties and its DDL.
+pub mod table_metadata;
 
 use ::std::collections::{HashMap, HashSet};
 use ::std::time::{Duration, Instant, SystemTime};
@@ -483,6 +491,37 @@ impl Failure {
             duplicate_column_sentence(column),
             duplicate_column_sentence(column),
         )
+    }
+
+    /// An `ALTER TABLE … ADD PARTITION` without `IF NOT EXISTS` names a partition the table
+    /// already holds.
+    ///
+    /// The statement is one the HIVE DDL engine performs, and the task it performs is the
+    /// metastore's own add-partition task, so what it reports is that engine's task failure
+    /// (see [`Self::ddl_task`]): the service's sentence for the condition as the error
+    /// message, and the metastore exception the task wrapped as the state change reason —
+    /// exactly as an already-held TABLE is reported ([`Self::table_already_exists`]). The
+    /// partition's own spec and the table it belongs to are the only variable parts.
+    pub fn partition_already_exists(target: &Relation, spec: &str) -> Self {
+        Self::ddl_task(
+            format!("Partition already exists: {spec}."),
+            format!(
+                "AlreadyExistsException(message:Partition already exists: {}.{} {spec})",
+                target.database, target.table
+            ),
+        )
+    }
+
+    /// A `PARTITION` clause states values for columns that are not the table's partition
+    /// keys, or leaves one of those keys without a value: either way the spec addresses no
+    /// partition of the table.
+    ///
+    /// The metastore's own sentence for such a spec, with the spec as the statement wrote it
+    /// as its only variable part.
+    pub fn partition_spec_not_a_partition(spec: &str) -> Self {
+        Self::user(format!(
+            "Partition spec {spec} contains non-partition columns"
+        ))
     }
 
     /// A statement the HIVE DDL engine performs names a database the catalog does not
@@ -1805,7 +1844,16 @@ fn perform<Eng: Send + Sync + 'static>(
         | CatalogStatement::ShowCreateView { target } => (target.catalog.clone(), target.at),
         CatalogStatement::ShowRelations { schema, .. } => (schema.catalog.clone(), schema.at),
         CatalogStatement::ShowPartitions { target }
-        | CatalogStatement::RepairTable { target } => (target.catalog.clone(), target.at),
+        | CatalogStatement::RepairTable { target }
+        | CatalogStatement::DescribeTable { target }
+        | CatalogStatement::ShowColumns { target }
+        | CatalogStatement::ShowTableProperties { target, .. }
+        | CatalogStatement::ShowCreateTable { target } => {
+            (target.catalog.clone(), target.at)
+        }
+        CatalogStatement::AddPartitions(change) => {
+            (change.target.catalog.clone(), change.target.at)
+        }
         CatalogStatement::ChangeTableColumns(change) => {
             (change.target.catalog.clone(), change.target.at)
         }
@@ -1880,6 +1928,26 @@ fn perform<Eng: Send + Sync + 'static>(
         } => ddl::show_relations(&store, &catalog_id, schema, *views_only, filter.as_ref()),
         CatalogStatement::ShowPartitions { target } => {
             ddl::show_partitions(&store, &catalog_id, target)
+        }
+        CatalogStatement::AddPartitions(change) => {
+            ddl::add_partitions(&mut store, &catalog_id, change, now)
+        }
+        CatalogStatement::DescribeTable { target } => {
+            table_metadata::describe_table(&store, &catalog_id, target)
+        }
+        CatalogStatement::ShowColumns { target } => {
+            table_metadata::show_columns(&store, &catalog_id, target)
+        }
+        CatalogStatement::ShowTableProperties { target, property } => {
+            table_metadata::show_table_properties(
+                &store,
+                &catalog_id,
+                target,
+                property.as_deref(),
+            )
+        }
+        CatalogStatement::ShowCreateTable { target } => {
+            table_metadata::show_create_table(&store, &catalog_id, target)
         }
         CatalogStatement::ChangeTableColumns(change) => {
             ddl::change_table_columns(&mut store, &catalog_id, change, now)

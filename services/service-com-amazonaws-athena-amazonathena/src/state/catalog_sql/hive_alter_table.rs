@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `ALTER TABLE … ADD COLUMNS` and `ALTER TABLE … REPLACE COLUMNS` statements Hive's
-//! DDL grammar takes, which the general SQL parser does not read.
+//! The `ALTER TABLE` statements Hive's DDL grammar takes, which the general SQL parser does
+//! not read: the ones that change a table's COLUMN LIST, and the one that registers a
+//! PARTITION of it.
 //!
 //! Athena serves the Hive DDL forms that change a table's COLUMN LIST —
 //! `ALTER TABLE <name> ADD COLUMNS (<column> <type> [COMMENT '<text>'], …)`, which appends
@@ -12,10 +13,16 @@
 //! parse at all and the statement was refused as text that is no statement of the language,
 //! while AWS performs it.
 //!
-//! This module reads THAT clause sequence off the same maintained TOKENIZER the parser lexes
+//! It serves the form that REGISTERS a partition the same way —
+//! `ALTER TABLE <name> ADD [IF NOT EXISTS] PARTITION (<key> = <value>, …) [LOCATION '<uri>']`,
+//! one `PARTITION` clause per partition — which is the documented way to make data that is
+//! already at a directory readable through a partitioned table, and which that parser reads
+//! no production for either.
+//!
+//! This module reads THOSE clause sequences off the same maintained TOKENIZER the parser lexes
 //! with, exactly as the sibling that reads Hive's own database clauses does
 //! ([`super::hive_database`]): nothing here parses SQL in general, and anything that is not
-//! one of those two statements is answered `None`.
+//! one of those statements is answered `None`.
 
 use ::service_com_amazonaws_glue_awsglue::state as glue_state;
 use ::sqlparser::keywords::Keyword;
@@ -83,12 +90,167 @@ pub fn read_column_change(sql: &str) -> Option<ColumnChange> {
     })
 }
 
+/// The columns a statement writes a partition's values in, and where that partition's data
+/// lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartitionClause {
+    /// The `<key> = <value>` pairs the clause states, in the order it wrote them: the key
+    /// folded the way the catalog folds a column name, and the value as the text it denotes.
+    pub values: Vec<(String, String)>,
+    /// `LOCATION '<uri>'`, as the clause wrote it; `None` where it stated none, in which case
+    /// the partition's data is where Hive's own layout puts it.
+    pub location: Option<String>,
+}
+
+impl PartitionClause {
+    /// This clause's own SPEC, as a refusal about it names one: the `<key>=<value>` pairs it
+    /// states, in the order it wrote them, inside the brackets a spec is written in.
+    #[must_use]
+    pub fn spec(&self) -> String {
+        format!(
+            "{{{}}}",
+            self.values
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<String>>()
+                .join(", ")
+        )
+    }
+}
+
+/// One `ALTER TABLE … ADD PARTITION` statement, as its clauses state it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartitionChange {
+    /// The parts of the table's name, in the order the statement wrote them.
+    pub name: Vec<String>,
+    /// The name as the statement WROTE it, quoting included.
+    pub written: String,
+    /// Where the name starts in the submitted text.
+    pub at: Position,
+    /// Whether a partition the table already holds leaves the statement successful, which is
+    /// what `IF NOT EXISTS` asks for.
+    pub if_not_exists: bool,
+    /// The partitions it registers, in the order the statement listed them.
+    pub partitions: Vec<PartitionClause>,
+}
+
+/// The partition registration `sql` states, or `None` for text that is not one.
+#[must_use]
+pub fn read_partition_change(sql: &str) -> Option<PartitionChange> {
+    let tokens = significant_tokens(sql);
+    let mut rest = tokens.as_slice();
+    rest = keyword(rest, Keyword::ALTER)?;
+    rest = keyword(rest, Keyword::TABLE)?;
+    let (name, written, at, after) = table_name(rest)?;
+    rest = after;
+    rest = keyword(rest, Keyword::ADD)?;
+    let mut if_not_exists = false;
+    if let Some(after) = keyword(rest, Keyword::IF)
+        .and_then(|rest| keyword(rest, Keyword::NOT))
+        .and_then(|rest| keyword(rest, Keyword::EXISTS))
+    {
+        if_not_exists = true;
+        rest = after;
+    }
+    let mut partitions: Vec<PartitionClause> = Vec::new();
+    // A statement may register SEVERAL partitions, each with its own location, so the clauses
+    // are read until the statement runs out of them.
+    while let Some(after) = keyword(rest, Keyword::PARTITION) {
+        let (values, after) = partition_values(after)?;
+        rest = after;
+        let mut location = None;
+        if let Some(after) = keyword(rest, Keyword::LOCATION) {
+            let (stated, after) = quoted_text(after)?;
+            location = Some(stated);
+            rest = after;
+        }
+        partitions.push(PartitionClause { values, location });
+        if partitions.len() > MAX_PARTITION_CLAUSES {
+            return None;
+        }
+    }
+    if partitions.is_empty() {
+        return None;
+    }
+    // A statement is read to its END, exactly as the column change above is.
+    let read = match rest {
+        [] => true,
+        [last] if matches!(last.token, Token::SemiColon) => true,
+        _ => false,
+    };
+    read.then_some(PartitionChange {
+        name,
+        written,
+        at,
+        if_not_exists,
+        partitions,
+    })
+}
+
+/// How many `PARTITION` clauses one statement may state.
+///
+/// The EMULATOR's own bound: each clause is a catalog record to write, and the catalog holds a
+/// bounded number of partitions per table anyway, so a statement cannot ask for more work
+/// than the catalog could take.
+const MAX_PARTITION_CLAUSES: usize = glue_state::MAX_PARTITIONS_PER_TABLE;
+
+/// The `<key> = <value>` pairs one `PARTITION` clause states, and the tokens left after the
+/// clause.
+type StatedValues<'t> = (Vec<(String, String)>, &'t [TokenWithSpan]);
+
+/// The `(<key> = <value>, …)` pairs one `PARTITION` clause states, and what is left after it.
+///
+/// The list is split at the commas of its outermost level by the reader every parenthesised
+/// declaration list of this grammar is read with ([`declaration_list`]), so one malformed term
+/// makes the text no partition spec at all rather than a shorter one.
+fn partition_values(tokens: &[TokenWithSpan]) -> Option<StatedValues<'_>> {
+    let (terms, rest) = declaration_list::column_terms(tokens)?;
+    let values = terms
+        .iter()
+        .map(|term| partition_value(term))
+        .collect::<Option<Vec<(String, String)>>>()?;
+    (!values.is_empty()).then_some((values, rest))
+}
+
+/// One `<key> = <value>` pair, as the catalog records it: the key folded the way the catalog
+/// folds a column name, and the value as the text the literal denotes.
+fn partition_value(term: &[&TokenWithSpan]) -> Option<(String, String)> {
+    let [key, separator, value] = term else {
+        return None;
+    };
+    if !matches!(separator.token, Token::Eq) {
+        return None;
+    }
+    let key = name_of(key)?;
+    // A partition VALUE is table data, which the catalog records as written: the text a string
+    // literal denotes, and the digits a number was written as.
+    let value = match &value.token {
+        Token::SingleQuotedString(text) | Token::DoubleQuotedString(text) => text.clone(),
+        Token::Number(digits, _) => digits.clone(),
+        _ => return None,
+    };
+    Some((glue_state::fold_name(&key), value))
+}
+
+/// The text one quoted literal states, and what is left after it.
+fn quoted_text(tokens: &[TokenWithSpan]) -> Option<(String, &[TokenWithSpan])> {
+    let (first, rest) = tokens.split_first()?;
+    match &first.token {
+        Token::SingleQuotedString(text) | Token::DoubleQuotedString(text) => {
+            Some((text.clone(), rest))
+        }
+        _ => None,
+    }
+}
+
 /// The table name the statement addresses: its parts as written, the whole name as the
 /// statement wrote it, where it starts, and what is left after it.
 ///
 /// A name of one, two or three parts, exactly as a relation is written anywhere else — the
 /// table on its own, qualified by its database, or by its data catalog as well.
-fn table_name(tokens: &[TokenWithSpan]) -> Option<(Vec<String>, String, Position, &[TokenWithSpan])> {
+pub(super) fn table_name(
+    tokens: &[TokenWithSpan],
+) -> Option<(Vec<String>, String, Position, &[TokenWithSpan])> {
     let (first, mut rest) = tokens.split_first()?;
     let at = position_of(first);
     let mut parts = vec![name_of(first)?];
@@ -115,7 +277,7 @@ fn table_name(tokens: &[TokenWithSpan]) -> Option<(Vec<String>, String, Position
 /// identifier in and nothing else, so a name that happens to be spelled like a word the
 /// grammar keys elsewhere (`items`, `id`, `date`) is the name it is written as — which is how
 /// the sibling readers of a submitted statement read one ([`super::grammar`]).
-fn name_of(token: &TokenWithSpan) -> Option<String> {
+pub(super) fn name_of(token: &TokenWithSpan) -> Option<String> {
     match &token.token {
         Token::Word(word) => Some(word.value.clone()),
         _ => None,
@@ -124,7 +286,7 @@ fn name_of(token: &TokenWithSpan) -> Option<String> {
 
 /// What is left after `keyword`, or `None` when the next token is not that keyword written
 /// without quotes.
-fn keyword(tokens: &[TokenWithSpan], keyword: Keyword) -> Option<&[TokenWithSpan]> {
+pub(super) fn keyword(tokens: &[TokenWithSpan], keyword: Keyword) -> Option<&[TokenWithSpan]> {
     let (first, rest) = tokens.split_first()?;
     is_keyword(first, keyword).then_some(rest)
 }
@@ -134,7 +296,7 @@ fn keyword(tokens: &[TokenWithSpan], keyword: Keyword) -> Option<&[TokenWithSpan
 /// A KEYWORD is matched as the keyword the tokenizer recognised, so a name written in quotes
 /// is never read as one — which is what tells this reading from the one the sibling
 /// diagnostics make of a WORD (`super::grammar::word_is`).
-fn is_keyword(token: &TokenWithSpan, keyword: Keyword) -> bool {
+pub(super) fn is_keyword(token: &TokenWithSpan, keyword: Keyword) -> bool {
     matches!(
         &token.token,
         Token::Word(Word {

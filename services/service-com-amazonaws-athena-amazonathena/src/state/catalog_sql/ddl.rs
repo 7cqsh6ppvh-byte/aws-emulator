@@ -553,6 +553,116 @@ fn hive_storage(storage: Option<&StorageFormat>) -> Option<HiveStorage> {
     }
 }
 
+/// Register the PARTITIONS an `ALTER TABLE … ADD PARTITION` states, each at the location its
+/// own clause named or, where it named none, at the directory Hive's layout puts that
+/// partition under.
+///
+/// The statement is the documented way to make data that is already at a directory readable
+/// through a partitioned table: each clause states a value for every partition key the table
+/// declares, and the record the catalog takes for it is the one `AWSGlue.CreatePartition`
+/// writes and the one every read of the table resolves its data directories from — so the
+/// partition a client registers this way is one a later read scans and one `SHOW PARTITIONS`
+/// reports.
+///
+/// A clause that states no value for one of the table's partition keys, or that names a column
+/// that is not one of them, describes no partition of this table and is the metastore's own
+/// refusal for such a spec. A partition the table already holds is left exactly as it is where
+/// the statement tolerated it (`IF NOT EXISTS`), and is that refusal otherwise.
+pub fn add_partitions(
+    store: &mut glue_state::ComAmazonawsGlueAwsglueState,
+    catalog_id: &str,
+    change: &statement::PartitionRegistration,
+    now: SystemTime,
+) -> Result<StoredResultSet, Failure> {
+    let target = &change.target;
+    let store_has_room = store.can_store_partition();
+    let Some(database) = store.database_mut(catalog_id, &target.database) else {
+        // The statement is one the Hive DDL engine performs, so a database it cannot resolve
+        // is that engine's own semantic error.
+        return Err(Failure::hive_database_not_found(&target.database));
+    };
+    let Some(table) = database.tables.get_mut(&target.table) else {
+        return Err(Failure::table_not_found(target));
+    };
+    let keys: Vec<String> = partition_key_columns(table)
+        .iter()
+        .map(|column| column.name.clone())
+        .collect();
+    let location = table
+        .storage_descriptor
+        .as_ref()
+        .and_then(|storage| storage.location.clone())
+        .unwrap_or_default();
+    let storage = table.storage_descriptor.clone();
+    for clause in &change.partitions {
+        let values = partition_values(&keys, clause)?;
+        if table.partition(&values).is_some() {
+            if change.if_not_exists {
+                continue;
+            }
+            return Err(Failure::partition_already_exists(
+                target,
+                &partition_spec(&keys, &values),
+            ));
+        }
+        // A clause that named no location names the directory Hive's own layout puts this
+        // partition under, which is where a read of the table looks for its objects
+        // ([`super::data::hive_partition_location`]).
+        let at = clause.location.clone().unwrap_or_else(|| {
+            super::data::hive_partition_location(&location, &keys, &values)
+        });
+        let input = ::service_com_amazonaws_glue_awsglue::ops::types::PartitionInput {
+            values: Some(values.clone()),
+            storage_descriptor: storage.clone().map(|mut descriptor| {
+                descriptor.location = Some(trimmed_location(&at));
+                descriptor
+            }),
+            ..Default::default()
+        };
+        if table
+            .create_partition(&input, now, store_has_room, None)
+            .is_err()
+        {
+            return Err(Failure::emulator(format!(
+                "the Data Catalog did not take the partition {} of {}.{}",
+                partition_spec(&keys, &values),
+                target.database,
+                target.table
+            )));
+        }
+    }
+    Ok(StoredResultSet::default())
+}
+
+/// The values one `PARTITION` clause states, ordered the way the partition keys of the table
+/// address a partition ("ordered in the same order as the partition keys").
+///
+/// A clause states a value for EVERY key: a spec that leaves one out, and one that names a
+/// column the table does not partition by, addresses no partition of this table.
+fn partition_values(
+    keys: &[String],
+    clause: &statement::PartitionClause,
+) -> Result<Vec<String>, Failure> {
+    if keys.is_empty() {
+        return Err(Failure::partition_spec_not_a_partition(&clause.spec()));
+    }
+    for (named, _) in &clause.values {
+        if !keys.iter().any(|key| glue_state::fold_name(key) == *named) {
+            return Err(Failure::partition_spec_not_a_partition(&clause.spec()));
+        }
+    }
+    keys.iter()
+        .map(|key| {
+            clause
+                .values
+                .iter()
+                .find(|(named, _)| *named == glue_state::fold_name(key))
+                .map(|(_, value)| value.clone())
+                .ok_or_else(|| Failure::partition_spec_not_a_partition(&clause.spec()))
+        })
+        .collect()
+}
+
 /// A declared column as the catalog's own column.
 fn glue_column(column: &DeclaredColumn) -> GlueColumn {
     GlueColumn {

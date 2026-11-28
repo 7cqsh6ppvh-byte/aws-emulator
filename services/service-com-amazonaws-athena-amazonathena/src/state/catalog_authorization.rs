@@ -290,6 +290,20 @@ fn catalog_statement_action(
         CatalogStatement::RepairTable { target } => {
             (BATCH_CREATE_PARTITION, table_arns(account, region, target))
         }
+        // A statement that REGISTERS the partitions it states writes the same records
+        // `MSCK REPAIR TABLE` does, which is the batch create of partitions.
+        CatalogStatement::AddPartitions(change) => (
+            BATCH_CREATE_PARTITION,
+            table_arns(account, region, &change.target),
+        ),
+        // A statement that REPORTS one table's metadata is the singular read of that
+        // table's entry, exactly as the report of a view's definition is.
+        CatalogStatement::DescribeTable { target }
+        | CatalogStatement::ShowColumns { target }
+        | CatalogStatement::ShowTableProperties { target, .. }
+        | CatalogStatement::ShowCreateTable { target } => {
+            (GET_TABLE, table_arns(account, region, target))
+        }
     }
 }
 

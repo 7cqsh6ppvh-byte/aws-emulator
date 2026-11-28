@@ -28,6 +28,10 @@ mod exact_decimal;
 /// rather than by the values it produced.
 mod projection;
 
+/// The PLAN a statement that asks for one answers with, in the one column Athena answers a
+/// plan in.
+pub mod query_plan;
+
 /// The COLUMNS a relation alias names, which this engine's dialect names nowhere.
 mod relation_columns;
 
@@ -37,6 +41,12 @@ mod strict_casts;
 /// The table functions Athena's own language reads rows from that this engine's dialect
 /// has no production for.
 mod table_functions;
+
+/// The AGGREGATES of Athena's own SQL library this engine has no implementation of.
+mod trino_aggregates;
+
+/// The DATE/TIME readings of that same library this engine has no implementation of.
+mod trino_datetime;
 
 /// The typed date/time literal Athena's own language writes a value of those types as, which
 /// this engine's dialect has no production for.
@@ -360,6 +370,14 @@ impl Database {
         // carrying one is refused as text that is not SQL unless the reading is there to
         // answer the value it names (see [`typed_literals`]).
         typed_literals::register_typed_literals(&connection)?;
+
+        // The AGGREGATES and the DATE/TIME readings of Athena's own SQL library this engine
+        // carries no implementation of, registered for the same reason: a statement calling
+        // one is refused as naming a function that does not exist unless the fold or the
+        // reading is there to answer over the values it is given (see
+        // [`trino_aggregates`], [`trino_datetime`]).
+        trino_aggregates::register_trino_aggregates(&connection)?;
+        trino_datetime::register_trino_datetime(&connection)?;
 
         // Default-deny: every action a query legitimately needs is named, and anything
         // else — including an action a future engine version introduces — is refused.
@@ -748,6 +766,12 @@ pub fn run_over(
     // value that is not a value of that type fails the query as Athena fails it.
     let checked = strict_casts::checked(sql);
     let sql = checked.as_deref().unwrap_or(sql);
+    // A statement that asks for the PLAN of another one asks this engine for the plan rather
+    // than for the instructions its own `EXPLAIN` answers with, and what comes back is
+    // rendered as the one column Athena answers a plan in (see [`query_plan`]).
+    let planned = query_plan::as_plan_query(sql);
+    let explains_a_statement = planned.is_some();
+    let sql = planned.as_deref().unwrap_or(sql);
     let mut database = handle.lock().unwrap_or_else(PoisonError::into_inner);
     let guard = Arc::new(RunGuard::default());
     let handler = Arc::clone(&guard);
@@ -788,7 +812,11 @@ pub fn run_over(
             result,
             data_scanned_bytes,
         }) => Outcome::Succeeded {
-            result,
+            result: if explains_a_statement {
+                query_plan::as_query_plan(&result)
+            } else {
+                result
+            },
             // Rows were returned rather than written, so there is no row count to
             // report: `UpdateCount` is "the number of rows inserted".
             update_count: None,

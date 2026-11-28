@@ -47,11 +47,30 @@ use crate::state::catalog_sql::statement::{parse_statements, unnamed_column};
 const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     ("count", ColumnType::BigInt),
     ("count_if", ColumnType::BigInt),
+    // `approx_distinct(x)` is "the approximate number of distinct input values", which the
+    // same chapter gives the 64-bit integer type whatever x is.
+    ("approx_distinct", ColumnType::BigInt),
+    // The truth-valued folds of that chapter — `bool_and(x)`, `bool_or(x)` and the `every(x)`
+    // alias — answer a boolean whatever they fold.
+    ("bool_and", ColumnType::Boolean),
+    ("bool_or", ColumnType::Boolean),
+    ("every", ColumnType::Boolean),
     ("row_number", ColumnType::BigInt),
     ("rank", ColumnType::BigInt),
     ("dense_rank", ColumnType::BigInt),
     ("ntile", ColumnType::BigInt),
     ("avg", ColumnType::Double),
+    // The date/time readings of Athena's own library whose result type their signature fixes:
+    // `from_iso8601_timestamp(string) → timestamp`, `from_iso8601_date(string) → date` and
+    // `date_format(timestamp, format) → varchar`.
+    ("from_iso8601_timestamp", ColumnType::Timestamp),
+    ("from_iso8601_date", ColumnType::Date),
+    ("date_format", ColumnType::VarChar),
+    // `date_parse(string, format) → timestamp` reads the other way, and
+    // `from_unixtime(unixtime) → timestamp` names the instant a count of seconds since the
+    // epoch addresses.
+    ("date_parse", ColumnType::Timestamp),
+    ("from_unixtime", ColumnType::Timestamp),
 ];
 
 /// The aggregate and window functions whose result type is their ARGUMENT's, so a call of
@@ -68,6 +87,13 @@ const ARGUMENT_TYPED_FUNCTIONS: &[&str] = &[
     "min",
     "max",
     "arbitrary",
+    // `approx_percentile(x, percentage)` answers "the approximate percentile for all input
+    // values of x", which is a value of x's own type; `max_by(x, y)` and `min_by(x, y)`
+    // answer "the value of x associated with the maximum/minimum value of y", which is one
+    // of the values of x.
+    "approx_percentile",
+    "max_by",
+    "min_by",
     "first_value",
     "last_value",
     "nth_value",

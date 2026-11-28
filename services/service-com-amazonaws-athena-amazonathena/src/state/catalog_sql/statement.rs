@@ -31,6 +31,11 @@ use ::sqlparser::parser::Parser;
 
 use super::query_engine::{STATEMENT_TYPE_DDL, STATEMENT_TYPE_DML, STATEMENT_TYPE_UTILITY};
 
+/// The `PARTITION` clause of a statement that registers one, as the reader of that
+/// statement's own grammar states it ([`super::hive_alter_table`]): the clause is a term of
+/// Hive's DDL, and the statement it belongs to carries it here unchanged.
+pub use super::hive_alter_table::PartitionClause;
+
 /// How deep a submitted statement may nest before the parser gives up.
 ///
 /// The EMULATOR's own bound: the parse and every walk over the tree it builds are
@@ -443,6 +448,42 @@ pub enum CatalogStatement {
         /// The table whose partitions are registered.
         target: Relation,
     },
+    /// `ALTER TABLE … ADD PARTITION`: registers the partitions the statement states, each at
+    /// the location its own clause names.
+    AddPartitions(PartitionRegistration),
+    /// `DESCRIBE`: reports the columns of one table and the type each is declared with.
+    DescribeTable {
+        /// The table reported.
+        target: Relation,
+    },
+    /// `SHOW COLUMNS`: lists the columns of one table.
+    ShowColumns {
+        /// The table listed.
+        target: Relation,
+    },
+    /// `SHOW TBLPROPERTIES`: lists the properties the catalog holds for one table.
+    ShowTableProperties {
+        /// The table listed.
+        target: Relation,
+        /// The ONE property the statement narrowed its answer to, where it named one.
+        property: Option<String>,
+    },
+    /// `SHOW CREATE TABLE`: reports the statement one table would be defined by.
+    ShowCreateTable {
+        /// The table reported.
+        target: Relation,
+    },
+}
+
+/// An `ALTER TABLE … ADD PARTITION` statement, as the partitions it registers.
+#[derive(Debug, Clone)]
+pub struct PartitionRegistration {
+    /// The table whose partitions are registered.
+    pub target: Relation,
+    /// Whether a partition the table already holds leaves the statement successful.
+    pub if_not_exists: bool,
+    /// The partitions it registers, in the order the statement listed them.
+    pub partitions: Vec<PartitionClause>,
 }
 
 /// An `ALTER TABLE … ADD COLUMNS` or `REPLACE COLUMNS` statement, as the columns it states.
@@ -596,6 +637,20 @@ pub fn read_parsed(
     parsed: Option<Vec<SqlStatement>>,
     context: &QueryContext,
 ) -> Reading {
+    // The statements that REPORT what the catalog holds for one table — Hive's `DESCRIBE`
+    // and the `SHOW` forms that list a table's columns, its properties and its DDL — are
+    // read off the submitted tokens before the parse is looked at: the general parser reads
+    // some of those forms as other statements of its own and others not at all, and in
+    // neither case does the reading say which table's metadata is asked for (see
+    // [`super::hive_metadata`]).
+    if let Some(reading) = metadata_statement(sql, parsed.as_deref(), context) {
+        return reading;
+    }
+    // A statement that REGISTERS a partition is one of that grammar's own too, and the
+    // general parser reads no production for it at all (see [`super::hive_alter_table`]).
+    if let Some(reading) = partition_change(sql, context) {
+        return reading;
+    }
     let Some(mut statements) = parsed else {
         // A database definition carrying the clauses Hive's DDL grammar takes and the
         // general parser does not read is still that statement, so it is read as one
@@ -723,6 +778,67 @@ fn column_change(sql: &str, context: &QueryContext) -> Option<Reading> {
                 replaces: change.replaces,
             },
         ))),
+    })
+}
+
+/// The reading of a statement that REGISTERS a partition, or `None` for text that is no such
+/// statement.
+///
+/// The statement is Hive's DDL's own, so it is a DDL statement performed against the Data
+/// Catalog: what it registers is read off the submitted tokens
+/// ([`super::hive_alter_table`]), and the table it names is resolved against the query's
+/// context exactly as every other relation is.
+fn partition_change(sql: &str, context: &QueryContext) -> Option<Reading> {
+    let change = super::hive_alter_table::read_partition_change(sql)?;
+    let target = relation_from(&change.name, &change.written, change.at, context)?;
+    Some(Reading {
+        statements: Some(1),
+        statement_type: Some(STATEMENT_TYPE_DDL),
+        substatement_type: Some(SUBSTATEMENT_ALTER_TABLE),
+        counts_rows: false,
+        plan: Plan::Catalog(Box::new(CatalogStatement::AddPartitions(
+            PartitionRegistration {
+                target,
+                if_not_exists: change.if_not_exists,
+                partitions: change.partitions,
+            },
+        ))),
+    })
+}
+
+/// The reading of a statement that REPORTS one table's metadata, or `None` for text that is
+/// no such statement.
+///
+/// Each of these statements asks the engine about a catalog OBJECT rather than querying or
+/// defining data, which is the class Athena names UTILITY; the kind reported beside that
+/// class is the one the general parser's own reading of the statement names, where it reads
+/// the statement at all, so this reading renames nothing.
+fn metadata_statement(
+    sql: &str,
+    parsed: Option<&[SqlStatement]>,
+    context: &QueryContext,
+) -> Option<Reading> {
+    use super::hive_metadata::Reported;
+    let statement = super::hive_metadata::read_metadata_statement(sql)?;
+    let target = relation_from(&statement.name, &statement.written, statement.at, context)?;
+    let reported = match statement.reported {
+        Reported::Columns => CatalogStatement::DescribeTable { target },
+        Reported::ColumnNames => CatalogStatement::ShowColumns { target },
+        Reported::Properties => CatalogStatement::ShowTableProperties {
+            target,
+            property: statement.property,
+        },
+        Reported::Definition => CatalogStatement::ShowCreateTable { target },
+    };
+    Some(Reading {
+        statements: Some(1),
+        statement_type: Some(STATEMENT_TYPE_UTILITY),
+        substatement_type: match parsed {
+            Some([one]) => substatement_type_of(one),
+            _ => None,
+        },
+        counts_rows: false,
+        plan: Plan::Catalog(Box::new(reported)),
     })
 }
 
@@ -2447,6 +2563,46 @@ mod tests {
                 "ALTER TABLE sales.events SET TBLPROPERTIES ('classification' = 'parquet')",
                 "set properties of sales.events: classification=parquet",
             ),
+            // The statements that register a partition of a table and that report what the
+            // catalog holds for one: each is performed against the catalog, over the table
+            // its own name addresses.
+            (
+                "a partition registered at a location of its own",
+                "ALTER TABLE sales.events ADD PARTITION (dt = '2024-01-03') \
+                 LOCATION 's3://b/sales/dt=2024-01-03/'",
+                "add partitions of sales.events: {dt=2024-01-03} at s3://b/sales/dt=2024-01-03/",
+            ),
+            (
+                "two partitions, one of them with no location of its own",
+                "ALTER TABLE sales.events ADD IF NOT EXISTS PARTITION (dt = '2024-01-03') \
+                 PARTITION (dt = '2024-01-04')",
+                "add partitions of sales.events: {dt=2024-01-03} at -,{dt=2024-01-04} at -",
+            ),
+            (
+                "a table described",
+                "DESCRIBE sales.events",
+                "describe sales.events",
+            ),
+            (
+                "a table's columns listed",
+                "SHOW COLUMNS IN sales.events",
+                "show columns sales.events",
+            ),
+            (
+                "a table's properties listed",
+                "SHOW TBLPROPERTIES sales.events",
+                "show properties sales.events",
+            ),
+            (
+                "one of a table's properties listed",
+                "SHOW TBLPROPERTIES sales.events ('classification')",
+                "show properties sales.events of classification",
+            ),
+            (
+                "a table's definition reported",
+                "SHOW CREATE TABLE sales.events",
+                "show create table sales.events",
+            ),
             // `INSERT INTO` writes its rows into a table the catalog already holds, so it is
             // planned as the query it writes plus that table as its destination.
             (
@@ -2559,6 +2715,39 @@ mod tests {
                             .collect::<Vec<String>>()
                             .join(",")
                     ),
+                    CatalogStatement::AddPartitions(change) => format!(
+                        "add partitions of {}.{}: {}",
+                        change.target.database,
+                        change.target.table,
+                        change
+                            .partitions
+                            .iter()
+                            .map(|partition| format!(
+                                "{} at {}",
+                                partition.spec(),
+                                partition.location.as_deref().unwrap_or("-")
+                            ))
+                            .collect::<Vec<String>>()
+                            .join(",")
+                    ),
+                    CatalogStatement::DescribeTable { target } => {
+                        format!("describe {}.{}", target.database, target.table)
+                    }
+                    CatalogStatement::ShowColumns { target } => {
+                        format!("show columns {}.{}", target.database, target.table)
+                    }
+                    CatalogStatement::ShowTableProperties { target, property } => format!(
+                        "show properties {}.{}{}",
+                        target.database,
+                        target.table,
+                        property
+                            .as_deref()
+                            .map(|property| format!(" of {property}"))
+                            .unwrap_or_default()
+                    ),
+                    CatalogStatement::ShowCreateTable { target } => {
+                        format!("show create table {}.{}", target.database, target.table)
+                    }
                 },
                 Plan::Relations(relational) => format!(
                     "relations {}",

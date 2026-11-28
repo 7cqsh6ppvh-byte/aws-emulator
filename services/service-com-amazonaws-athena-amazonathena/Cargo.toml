@@ -52,9 +52,11 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # those controls need; `load_extension` is deliberately absent. `functions` registers the
 # functions of this crate's own on each connection — the exact-decimal reading of a value
 # (`state::query_engine::exact_decimal`), the checked reading of a cast
-# (`state::query_engine::strict_casts`) and the reading of a typed date/time literal
-# (`state::query_engine::typed_literals`) — each of which computes in this process over the
-# value it is handed and reaches nothing outside the database.
+# (`state::query_engine::strict_casts`), the reading of a typed date/time literal
+# (`state::query_engine::typed_literals`), the aggregates of Athena's own SQL library
+# (`state::query_engine::trino_aggregates`) and that library's date/time readings
+# (`state::query_engine::trino_datetime`) — each of which computes in this process over the
+# values it is handed and reaches nothing outside the database.
 #
 # PINNED at 0.41, the release reviewed and built here: it is the first one whose
 # `libsqlite3-sys` (0.39) carries a SQLite C library without RUSTSEC-2026-0459 (a
