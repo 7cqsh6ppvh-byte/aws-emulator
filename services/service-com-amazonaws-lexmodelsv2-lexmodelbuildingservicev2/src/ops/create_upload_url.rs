@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateUploadUrl
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateUploadUrl`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateUploadUrl::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Issues the `importId` an import is started under, and the write URL the archive for
+//! that import is uploaded to.
+//!
+//! "Gets a pre-signed S3 write URL that you use to upload the zip archive when importing a
+//! bot or a bot locale": the id is minted here and REGISTERED in [`crate::state`] as an id
+//! this service issued ([`crate::state::ImportUpload`]), which is what `StartImport`
+//! resolves it against — an `importId` no call of this operation handed out resolves to
+//! nothing there and is refused as the resource it is not. The URL is the address this
+//! emulator itself accepts that archive on
+//! ([`crate::state::import_upload_url`]), pre-signed for the `PUT` it admits and for the
+//! window it admits one in, so a caller can actually upload the archive the import then
+//! reads.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +152,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateUploadUrl` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateUploadUrlErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateUploadUrl"))
+        // The operation takes no input (`smithy_query(query="operation",
+        // operation="CreateUploadUrl")`: an empty request shape).
+        let _ = &input;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateUploadUrlErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        let mut store = state.lock();
+        // The id is minted against the ids this store already holds — the issued uploads and
+        // the recorded imports alike — so an id handed out here names this upload and
+        // nothing else.
+        let import_id = store.mint_import_id();
+
+        // The address the archive is uploaded to is signed BEFORE the id is registered, so
+        // an id is only ever registered with an address a caller can actually write to: a
+        // URL that cannot be signed leaves no issued id behind for a later `StartImport` to
+        // resolve.
+        let Some(upload_url) = crate::state::import_upload_url(ctx, &import_id) else {
+            return Err(CreateUploadUrlErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the upload URL could not be signed".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // The response is read back off the record that was just stored, so an `importId`
+        // this operation hands out always has a backing issued upload.
+        let issued = store.issue_import_upload(import_id, ::std::time::SystemTime::now());
+        Ok(CreateUploadUrlOutput {
+            import_id: Some(issued.import_id),
+            upload_url: Some(upload_url),
+        })
     }
 }

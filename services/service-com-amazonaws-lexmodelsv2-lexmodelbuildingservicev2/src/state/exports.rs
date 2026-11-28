@@ -108,22 +108,9 @@ pub const EXPORT_FILTER_OPERATORS: [&str; 2] = ["CO", "EQ"];
 /// instant an export was last updated.
 pub const EXPORT_SORT_ATTRIBUTES: [&str; 1] = ["LastUpdatedDateTime"];
 
-/// A transition an export still owes: the status it moves to, the instant it falls due,
-/// and the wall clock reading of that same instant.
-///
-/// The wall clock reading is stored with the transition so that `lastUpdatedDateTime`
-/// reports WHEN the export was updated rather than when somebody happened to read it:
-/// the status moved at the instant it fell due, whether or not anybody called, so two
-/// exports settle in the order they were submitted however they are read.
-#[derive(Debug, Clone)]
-pub struct PendingExportStatus {
-    pub status: String,
-    pub due: Instant,
-    pub due_at: SystemTime,
-    /// The reasons the job will report once that status is its own — empty for a status
-    /// that reports none.
-    pub failure_reasons: Vec<String>,
-}
+/// A transition an export still owes — the exports' name for [`PendingJobStatus`], which
+/// both job slices of this store share.
+pub type PendingExportStatus = PendingJobStatus;
 
 /// An export job, as `CreateExport` stored it and `DescribeExport` / `ListExports` read
 /// it back.

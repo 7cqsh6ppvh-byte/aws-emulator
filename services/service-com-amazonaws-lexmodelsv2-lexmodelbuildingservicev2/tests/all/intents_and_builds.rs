@@ -22,7 +22,9 @@
 //!   its own triple, so deleting the bot takes its intents with it;
 //! * a submitted build is recorded on the locale: it is `Building` from the submission,
 //!   which is what `lastBuildSubmittedDateTime` reports, and the `Built` the clock owes
-//!   is materialised once the span has elapsed.
+//!   is materialised once the span has elapsed;
+//! * a listing is built from the stored intents of the one locale the URI names: filtered,
+//!   ordered by the attribute the request asks for, and paged through an opaque token.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -680,6 +682,206 @@ async fn a_submitted_build_is_recorded_and_settles_from_building_to_built() {
             error_code(&refused),
             "PreconditionFailedException",
             "case {case:?}: expected PreconditionFailedException, got {refused:?}"
+        );
+    }
+}
+
+/// The intent names `ListIntents` reports for one locale, in the order it reports them,
+/// together with the `nextToken` it handed back.
+async fn listed_intents(
+    router: &MultiServiceRouter,
+    bot_id: &str,
+    locale_id: &str,
+    request: Value,
+) -> (Vec<String>, Option<String>) {
+    let (status, listed) = call(
+        router,
+        "POST",
+        &intents_uri(bot_id, "DRAFT", locale_id),
+        Some(request.clone()),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "ListIntents {request:?}: expected 200, got {status} {listed:?}"
+    );
+    assert_eq!(
+        (text(&listed, "botId"), text(&listed, "localeId")),
+        (bot_id.to_string(), locale_id.to_string()),
+        "ListIntents {request:?}: the response must name the locale it listed, got {listed:?}"
+    );
+    let names = member(&listed, "intentSummaries")
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .map(|summary| text(summary, "intentName"))
+        .collect();
+    let next = member(&listed, "nextToken").as_str().map(str::to_string);
+    (names, next)
+}
+
+/// A listing is built from the stored intents of the one locale the URI names: filtered,
+/// ordered by the attribute the request asks for and paged, with the remainder reachable
+/// through the opaque token it hands back.
+///
+/// The table spans what the rule generalises over — no filter and each modelled filter
+/// operator, each modelled sort attribute in each order, and a page size smaller than what
+/// the locale holds — and the rows that name another locale cover the scoping.
+#[tokio::test]
+async fn a_listing_reports_the_stored_intents_filtered_ordered_and_paged() {
+    let router = emulator();
+    let bot_id = host_bot(&router, "ListIntentsBot").await;
+    for locale_id in ["en_US", "de_DE"] {
+        let (status, created) = call(
+            &router,
+            "PUT",
+            &locales_uri(&bot_id, "DRAFT"),
+            Some(locale_body(locale_id, 0.4, json!({}))),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "expected locale {locale_id} to be created, got {status} {created:?}"
+        );
+    }
+    // The locale is created with the fallback intent Amazon Lex adds to it, so these three
+    // are what a listing reports beside it.
+    for intent_name in ["Alpha", "Beta", "Gamma"] {
+        create_intent(&router, &bot_id, "en_US", &intent_body(intent_name, json!({}))).await;
+    }
+    create_intent(&router, &bot_id, "de_DE", &intent_body("Delta", json!({}))).await;
+
+    let fallback = state::FALLBACK_INTENT_NAME.to_string();
+    // (case, the locale listed, the request, the names it must report in that order)
+    let cases: [(&str, &str, Value, Vec<String>); 6] = [
+        (
+            "every intent of the locale, in the default order",
+            "en_US",
+            json!({}),
+            vec![
+                "Alpha".to_string(),
+                "Beta".to_string(),
+                fallback.clone(),
+                "Gamma".to_string(),
+            ],
+        ),
+        (
+            "by name, descending",
+            "en_US",
+            json!({ "sortBy": { "attribute": "IntentName", "order": "Descending" } }),
+            vec![
+                "Gamma".to_string(),
+                fallback.clone(),
+                "Beta".to_string(),
+                "Alpha".to_string(),
+            ],
+        ),
+        (
+            "by the instant each was last updated, which is the order they were created in",
+            "en_US",
+            json!({ "sortBy": { "attribute": "LastUpdatedDateTime", "order": "Ascending" } }),
+            vec![
+                fallback.clone(),
+                "Alpha".to_string(),
+                "Beta".to_string(),
+                "Gamma".to_string(),
+            ],
+        ),
+        (
+            "the one intent whose name equals the filter",
+            "en_US",
+            json!({
+                "filters": [{ "name": "IntentName", "values": ["Beta"], "operator": "EQ" }],
+            }),
+            vec!["Beta".to_string()],
+        ),
+        (
+            "the intents whose name contains the filter",
+            "en_US",
+            json!({
+                "filters": [{ "name": "IntentName", "values": ["mm"], "operator": "CO" }],
+            }),
+            vec!["Gamma".to_string()],
+        ),
+        (
+            "another locale of the same bot, which holds its own intents alone",
+            "de_DE",
+            json!({}),
+            vec!["Delta".to_string(), fallback.clone()],
+        ),
+    ];
+
+    for (case, locale_id, request, expected) in cases {
+        let (names, next) = listed_intents(&router, &bot_id, locale_id, request).await;
+        assert_eq!(
+            (names, next),
+            (expected, None),
+            "case {case:?}: the listing must report the stored intents in that order"
+        );
+    }
+
+    // A page smaller than what the locale holds is handed back with a token, and the token
+    // resumes the listing at the entry after the page.
+    let (first, token) = listed_intents(&router, &bot_id, "en_US", json!({ "maxResults": 2 })).await;
+    assert_eq!(
+        first,
+        vec!["Alpha".to_string(), "Beta".to_string()],
+        "a page must hold no more than the size asked for"
+    );
+    let token = token.unwrap_or_else(|| panic!("a page that left a remainder must hand back a token"));
+    let (rest, next) = listed_intents(
+        &router,
+        &bot_id,
+        "en_US",
+        json!({ "maxResults": 2, "nextToken": token }),
+    )
+    .await;
+    assert_eq!(
+        (rest, next),
+        (vec![fallback, "Gamma".to_string()], None),
+        "the token must resume the listing at the entry after the page"
+    );
+
+    // A value outside a modelled enumeration, or outside the modelled `maxResults` range,
+    // is refused rather than ignored.
+    let refusals: [(&str, Value); 5] = [
+        (
+            "a sort attribute outside the modelled enum",
+            json!({ "sortBy": { "attribute": "IntentId", "order": "Ascending" } }),
+        ),
+        (
+            "a sort order outside the modelled enum",
+            json!({ "sortBy": { "attribute": "IntentName", "order": "Rising" } }),
+        ),
+        (
+            "a filter name outside the modelled enum",
+            json!({
+                "filters": [{ "name": "IntentId", "values": ["Beta"], "operator": "EQ" }],
+            }),
+        ),
+        (
+            "a filter operator outside the modelled enum",
+            json!({
+                "filters": [{ "name": "IntentName", "values": ["Beta"], "operator": "NE" }],
+            }),
+        ),
+        (
+            "a next token this operation did not issue",
+            json!({ "nextToken": "not-a-token" }),
+        ),
+    ];
+    for (case, request) in refusals {
+        let (status, refused) = call(
+            &router,
+            "POST",
+            &intents_uri(&bot_id, "DRAFT", "en_US"),
+            Some(request),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused)),
+            (400, "ValidationException"),
+            "case {case:?}: expected the listing to be refused, got {status} {refused:?}"
         );
     }
 }

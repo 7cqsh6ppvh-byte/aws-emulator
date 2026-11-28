@@ -146,7 +146,7 @@ async fn every_response_announces_the_media_type_this_service_answers_under() {
         Answered {
             case: "an operation nobody has written yet",
             method: "POST",
-            uri: format!("{}/intents", locale_uri(&bot_id, "DRAFT", "en_US")),
+            uri: "/imports".to_string(),
             body: Some(json!({})),
             status: 501,
         },

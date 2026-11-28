@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteSlotType
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteSlotType`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteSlotType::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes one custom slot type from the locale of the bot version the request path
+//! names, out of [`crate::state`], once the identifiers that locate it resolve and
+//! nothing in that locale still references it.
+//!
+//! "If a slot is using the slot type, Amazon Lex throws a ResourceInUseException
+//! exception. To avoid the exception, set the skipResourceInUseCheck parameter to true."
+//! A slot that elicits values for a slot type is such a user of it, so the locale's slots
+//! are scanned for a reference BEFORE anything is removed: the refusal is terminal and
+//! leaves both records exactly as they were, so the slot type keeps the values it was
+//! created with and the slot keeps pointing at it. A request that skips the check, and one
+//! made once nothing references the slot type any more, removes the record, which is why a
+//! later `DescribeSlotType` of it finds nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -184,18 +188,94 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteSlotType` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteSlotTypeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteSlotType"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteSlotTypeErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        let mut store = state.lock();
+
+        // The identifiers are resolved OUTSIDE IN, the way every operation of this service
+        // naming a resource inside another resolves them: the bot and the version of it
+        // first, then the locale inside that version, then the slot type defined in that
+        // locale, so the message names the first identifier that failed to resolve rather
+        // than the innermost one the request happened to carry.
+        if !store.bot_version_exists(&input.bot_id, &input.bot_version) {
+            return Err(missing(crate::state::request_path_resource_missing(
+                crate::state::EXPORTED_BOT_LABEL,
+                &[("id", &input.bot_id), ("version", &input.bot_version)],
+            )));
+        }
+        if !store.bot_locale_exists(&input.bot_id, &input.bot_version, &input.locale_id) {
+            return Err(missing(crate::state::request_path_resource_missing(
+                crate::state::EXPORTED_BOT_LOCALE_LABEL,
+                &[("id", &input.locale_id)],
+            )));
+        }
+        if store
+            .slot_type(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+                &input.slot_type_id,
+            )
+            .is_none()
+        {
+            return Err(missing(crate::state::request_path_resource_missing(
+                crate::state::SLOT_TYPE_PATH_LABEL,
+                &[("id", &input.slot_type_id)],
+            )));
+        }
+
+        // "By default, the DeleteSlotType operations throws a ResourceInUseException
+        // exception if you try to delete a slot type used by a slot. Set the
+        // skipResourceInUseCheck parameter to true to skip this check": the users of a
+        // slot type this control plane holds are the slots of the same locale that elicit
+        // values for it. The check runs before the record is touched, so the refusal
+        // changes nothing.
+        if !input.skip_resource_in_use_check
+            && store.slot_type_in_use(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+                &input.slot_type_id,
+            )
+        {
+            return Err(
+                DeleteSlotTypeErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::resource_in_use_in_locale(
+                        crate::state::IN_USE_SLOT_TYPE_LABEL,
+                        &input.slot_type_id,
+                        crate::state::IN_USE_SLOTS_LABEL,
+                    )),
+                })
+                .into(),
+            );
+        }
+
+        // The record is gone, so a later `DescribeSlotType` cannot find it and
+        // `ListSlotTypes` cannot list it. The operation reports an empty body (HTTP 204),
+        // so there is nothing to read back off the removed record.
+        store.remove_slot_type(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+            &input.slot_type_id,
+        );
+        Ok(DeleteSlotTypeOutput)
     }
+}
+
+/// Refuse the request with the modelled `PreconditionFailedException` (HTTP 412): the
+/// resource the request path names is not one this control plane holds, and this
+/// operation models no `ResourceNotFoundException` to report it with — the same channel
+/// `DeleteBotLocale` reports a path that does not resolve through.
+fn missing(message: String) -> DeleteSlotTypeError {
+    DeleteSlotTypeErrorModeled::PreconditionFailedException(PreconditionFailedException {
+        message: Some(message),
+    })
+    .into()
 }

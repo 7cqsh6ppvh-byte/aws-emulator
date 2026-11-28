@@ -23,7 +23,11 @@
 //!   deleting the bot takes its slot types with it;
 //! * a slot type can only be added to a bot and a locale that exist, a locale holds no
 //!   more slot types than its quota, and a value outside a modelled constraint or
-//!   outside what the model documents is refused and stores nothing.
+//!   outside what the model documents is refused and stores nothing;
+//! * a slot type a slot of its locale still elicits values for is not deleted: the delete
+//!   is refused as the resource in use and changes nothing, while a delete that skips that
+//!   check, or one of a slot type nothing references, removes the record so a later read
+//!   cannot find it.
 
 use std::collections::BTreeSet;
 
@@ -33,6 +37,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::bot_lifecycle::{call, emulator, error_code, member, seconds, text};
 use crate::bot_locale::{host_bot, locale_body, locale_uri, locales_uri};
+use crate::intents_and_builds::{create_intent, intent_body, intent_uri};
+use crate::slots::{slot_body, slot_uri, slots_uri};
 
 /// The members `CreateSlotType` accepts that both it and `DescribeSlotType` report back
 /// unchanged. `valueSelectionSetting` is compared through [`expected_selection`]
@@ -821,5 +827,491 @@ async fn requests_outside_the_accepted_values_are_refused_and_store_nothing() {
         slot_types_count(&router, &bot_id, "en_US").await,
         0,
         "a refused create must store nothing"
+    );
+}
+
+/// `DeleteSlotType`'s URI, which is [`slot_type_uri`] under `DELETE`; `skip` adds the
+/// modelled `skipResourceInUseCheck` query parameter when a case states one.
+fn delete_slot_type_uri(
+    bot_id: &str,
+    bot_version: &str,
+    locale_id: &str,
+    slot_type_id: &str,
+    skip: Option<bool>,
+) -> String {
+    let uri = slot_type_uri(bot_id, bot_version, locale_id, slot_type_id);
+    match skip {
+        Some(skip) => format!("{uri}?skipResourceInUseCheck={skip}"),
+        None => uri,
+    }
+}
+
+/// One locale carrying two custom slot types and a slot of one intent that elicits values
+/// for the FIRST of them: the fixture every in-use case is judged on.
+struct SlotTypeUser {
+    bot_id: String,
+    /// The slot type the slot references.
+    used_slot_type_id: String,
+    /// A second slot type of the same locale that nothing references.
+    free_slot_type_id: String,
+    intent_id: String,
+    slot_id: String,
+}
+
+/// Build [`SlotTypeUser`] in a fresh locale of a fresh bot: a case's delete must not be
+/// reached by what another case deleted.
+async fn slot_type_user(router: &MultiServiceRouter, bot_name: &str, slot_type: &Value) -> SlotTypeUser {
+    let bot_id = host_locale(router, bot_name, "en_US").await;
+    let used_slot_type_id = create_slot_type(router, &bot_id, "en_US", slot_type).await;
+    let free_slot_type_id = create_slot_type(
+        router,
+        &bot_id,
+        "en_US",
+        &slot_type_body("UnusedByAnySlot", json!({})),
+    )
+    .await;
+    let intent_id = create_intent(
+        router,
+        &bot_id,
+        "en_US",
+        &intent_body(
+            "OrderPizza",
+            json!({ "sampleUtterances": [{ "utterance": "I want a pizza" }] }),
+        ),
+    )
+    .await;
+    let (status, slot) = call(
+        router,
+        "PUT",
+        &slots_uri(&bot_id, "DRAFT", "en_US", &intent_id),
+        Some(slot_body(
+            "PizzaSize",
+            json!({ "slotTypeId": used_slot_type_id }),
+        )),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected CreateSlot to answer 200, got {status} {slot:?}"
+    );
+    SlotTypeUser {
+        bot_id,
+        used_slot_type_id,
+        free_slot_type_id,
+        intent_id,
+        slot_id: text(&slot, "slotId"),
+    }
+}
+
+/// A slot that elicits values for a slot type is a USER of it: "if a slot is using the slot
+/// type, Amazon Lex throws a ResourceInUseException exception. To avoid the exception, set
+/// the skipResourceInUseCheck parameter to true."
+///
+/// The table spans what the rule generalises over — whether a slot of the locale references
+/// the slot type at all, whether the reference is to this slot type or to another custom one
+/// or to a built-in, and whether the request skips the check — and each row asserts both
+/// halves: the refusal changes NOTHING (the slot type keeps its values and the slot keeps
+/// its reference), and the delete that is allowed removes the record, so a later read cannot
+/// find it while the slot that referenced nothing is untouched.
+#[tokio::test]
+async fn a_slot_type_a_slot_uses_is_not_deleted_unless_the_check_is_skipped() {
+    let router = emulator();
+    let values = json!({
+        "slotTypeValues": [
+            slot_type_value("amber", &[]),
+            slot_type_value("teal", &[]),
+        ],
+    });
+
+    // (case, the slot type deleted, the `skipResourceInUseCheck` the request carries,
+    //  whether the delete is expected to be refused as in use)
+    enum Deleted {
+        /// The slot type the fixture's slot references.
+        Used,
+        /// The slot type of the same locale nothing references.
+        Free,
+    }
+    let cases: [(&str, Deleted, Option<bool>, bool); 5] = [
+        (
+            "the slot type a slot uses, with the check left to its default",
+            Deleted::Used,
+            None,
+            true,
+        ),
+        (
+            "the slot type a slot uses, with the check asked for",
+            Deleted::Used,
+            Some(false),
+            true,
+        ),
+        (
+            "the slot type a slot uses, with the check skipped",
+            Deleted::Used,
+            Some(true),
+            false,
+        ),
+        (
+            "a slot type of the same locale no slot uses",
+            Deleted::Free,
+            None,
+            false,
+        ),
+        (
+            "a slot type of the same locale no slot uses, with the check skipped",
+            Deleted::Free,
+            Some(true),
+            false,
+        ),
+    ];
+
+    for (index, (case, deleted, skip, in_use)) in cases.iter().enumerate() {
+        let fixture = slot_type_user(
+            &router,
+            &format!("InUseBot{index}"),
+            &slot_type_body(&format!("FlowerTypes{index}"), values.clone()),
+        )
+        .await;
+        let slot_type_id = match deleted {
+            Deleted::Used => &fixture.used_slot_type_id,
+            Deleted::Free => &fixture.free_slot_type_id,
+        };
+        let (status, answered) = call(
+            &router,
+            "DELETE",
+            &delete_slot_type_uri(&fixture.bot_id, "DRAFT", "en_US", slot_type_id, *skip),
+            None,
+        )
+        .await;
+
+        if *in_use {
+            assert_eq!(
+                (status, error_code(&answered)),
+                (409, "ConflictException"),
+                "case {case:?}: expected the in-use refusal, got {status} {answered:?}"
+            );
+            let stated = text(&answered, "message");
+            assert_eq!(
+                stated,
+                state::resource_in_use_in_locale(
+                    state::IN_USE_SLOT_TYPE_LABEL,
+                    slot_type_id,
+                    state::IN_USE_SLOTS_LABEL
+                ),
+                "case {case:?}: the in-use refusal must name the slot type the request \
+                 carried, got {stated:?}"
+            );
+            // A refused delete changes nothing: the slot type keeps the values it was
+            // created with, and the slot keeps eliciting values for it.
+            let (read, described) = call(
+                &router,
+                "GET",
+                &slot_type_uri(&fixture.bot_id, "DRAFT", "en_US", slot_type_id),
+                None,
+            )
+            .await;
+            assert_eq!(
+                (read, member(&described, "slotTypeValues")),
+                (200, member(&values, "slotTypeValues")),
+                "case {case:?}: a refused delete must leave the slot type as it was, got \
+                 {read} {described:?}"
+            );
+            let (read, slot) = call(
+                &router,
+                "GET",
+                &slot_uri(
+                    &fixture.bot_id,
+                    "DRAFT",
+                    "en_US",
+                    &fixture.intent_id,
+                    &fixture.slot_id,
+                ),
+                None,
+            )
+            .await;
+            assert_eq!(
+                (read, text(&slot, "slotTypeId")),
+                (200, slot_type_id.to_string()),
+                "case {case:?}: a refused delete must leave the slot referencing the slot \
+                 type, got {read} {slot:?}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            (status, answered.clone()),
+            (204, Value::Null),
+            "case {case:?}: expected the delete to answer 204 with an empty body, got \
+             {status} {answered:?}"
+        );
+        // The record is gone, so a later read cannot find it.
+        let (read, described) = call(
+            &router,
+            "GET",
+            &slot_type_uri(&fixture.bot_id, "DRAFT", "en_US", slot_type_id),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (read, error_code(&described)),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected the deleted slot type to be gone, got {read} \
+             {described:?}"
+        );
+        assert_eq!(
+            text(&described, "message"),
+            state::RESOURCE_NOT_FOUND_MESSAGE,
+            "case {case:?}: the read of a deleted slot type must state the service's \
+             sentence for a resource it does not hold, got {described:?}"
+        );
+        // Only the slot type went: the slot that referenced it is still there, and so is
+        // the other slot type of the locale.
+        let (read, slot) = call(
+            &router,
+            "GET",
+            &slot_uri(
+                &fixture.bot_id,
+                "DRAFT",
+                "en_US",
+                &fixture.intent_id,
+                &fixture.slot_id,
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(
+            read, 200,
+            "case {case:?}: deleting a slot type must not delete the slot, got {read} \
+             {slot:?}"
+        );
+        let kept = match deleted {
+            Deleted::Used => &fixture.free_slot_type_id,
+            Deleted::Free => &fixture.used_slot_type_id,
+        };
+        let (read, kept) = call(
+            &router,
+            "GET",
+            &slot_type_uri(&fixture.bot_id, "DRAFT", "en_US", kept),
+            None,
+        )
+        .await;
+        assert_eq!(
+            read, 200,
+            "case {case:?}: deleting one slot type must leave the other, got {read} \
+             {kept:?}"
+        );
+    }
+
+    // And the other half of the same rule: once the slot that used the slot type is gone,
+    // nothing of the locale uses it, so the delete that was refused succeeds.
+    let fixture = slot_type_user(
+        &router,
+        "FreedBot",
+        &slot_type_body("FreedTypes", values.clone()),
+    )
+    .await;
+    let in_use_uri = delete_slot_type_uri(
+        &fixture.bot_id,
+        "DRAFT",
+        "en_US",
+        &fixture.used_slot_type_id,
+        None,
+    );
+    let (status, refused) = call(&router, "DELETE", &in_use_uri, None).await;
+    assert_eq!(
+        (status, error_code(&refused)),
+        (409, "ConflictException"),
+        "while the slot uses the slot type the delete must be refused, got {status} \
+         {refused:?}"
+    );
+    let (status, deleted) = call(
+        &router,
+        "DELETE",
+        &slot_uri(
+            &fixture.bot_id,
+            "DRAFT",
+            "en_US",
+            &fixture.intent_id,
+            &fixture.slot_id,
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, deleted.clone()),
+        (204, Value::Null),
+        "expected the slot to be deleted, got {status} {deleted:?}"
+    );
+    let (status, deleted) = call(&router, "DELETE", &in_use_uri, None).await;
+    assert_eq!(
+        (status, deleted.clone()),
+        (204, Value::Null),
+        "once no slot uses the slot type the delete must succeed, got {status} {deleted:?}"
+    );
+    let (read, described) = call(
+        &router,
+        "GET",
+        &slot_type_uri(&fixture.bot_id, "DRAFT", "en_US", &fixture.used_slot_type_id),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (read, error_code(&described), text(&described, "message")),
+        (
+            404,
+            "ResourceNotFoundException",
+            state::RESOURCE_NOT_FOUND_MESSAGE.to_string()
+        ),
+        "the deleted slot type must be gone, got {read} {described:?}"
+    );
+}
+
+/// Deleting an intent takes the slots defined inside it, and so releases the slot type
+/// those slots were using: a slot cannot outlive the intent it belongs to, and nothing uses
+/// a slot type once the slots that referenced it are gone — which is what lets a locale be
+/// torn down in dependency order.
+#[tokio::test]
+async fn deleting_an_intent_takes_its_slots_and_releases_the_slot_type_they_used() {
+    let router = emulator();
+    let fixture = slot_type_user(
+        &router,
+        "TeardownBot",
+        &slot_type_body(
+            "TeardownTypes",
+            json!({ "slotTypeValues": [slot_type_value("amber", &[])] }),
+        ),
+    )
+    .await;
+    let in_use_uri = delete_slot_type_uri(
+        &fixture.bot_id,
+        "DRAFT",
+        "en_US",
+        &fixture.used_slot_type_id,
+        None,
+    );
+    let (status, refused) = call(&router, "DELETE", &in_use_uri, None).await;
+    assert_eq!(
+        (status, error_code(&refused)),
+        (409, "ConflictException"),
+        "while the intent's slot uses the slot type the delete must be refused, got \
+         {status} {refused:?}"
+    );
+
+    let (status, deleted) = call(
+        &router,
+        "DELETE",
+        &intent_uri(&fixture.bot_id, "DRAFT", "en_US", &fixture.intent_id),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, deleted.clone()),
+        (204, Value::Null),
+        "expected the intent to be deleted, got {status} {deleted:?}"
+    );
+    // The intent is gone, and so is the slot that was defined inside it.
+    for (what, uri) in [
+        (
+            "the deleted intent",
+            intent_uri(&fixture.bot_id, "DRAFT", "en_US", &fixture.intent_id),
+        ),
+        (
+            "the slot of the deleted intent",
+            slot_uri(
+                &fixture.bot_id,
+                "DRAFT",
+                "en_US",
+                &fixture.intent_id,
+                &fixture.slot_id,
+            ),
+        ),
+    ] {
+        let (read, described) = call(&router, "GET", &uri, None).await;
+        assert_eq!(
+            (read, error_code(&described)),
+            (404, "ResourceNotFoundException"),
+            "{what} must be gone, got {read} {described:?}"
+        );
+    }
+    // And nothing uses the slot type any more, so the delete that was refused succeeds.
+    let (status, deleted) = call(&router, "DELETE", &in_use_uri, None).await;
+    assert_eq!(
+        (status, deleted.clone()),
+        (204, Value::Null),
+        "once the intent's slots are gone the slot type must delete, got {status} \
+         {deleted:?}"
+    );
+}
+
+/// A delete names its slot type by the bot, the bot version, the locale and the slot type
+/// id, and every one of them has to resolve: a path naming a resource this control plane
+/// does not hold is refused with the modelled `PreconditionFailedException`, and the slot
+/// type that IS there is untouched.
+///
+/// The rows differ in WHICH identifier of the path does not resolve, and the last one in
+/// whether the identifier belongs to another locale of the same bot — the same id read
+/// through a locale that does not hold it.
+#[tokio::test]
+async fn a_delete_whose_path_does_not_resolve_is_refused_and_deletes_nothing() {
+    let router = emulator();
+    let bot_id = host_locale(&router, "PathBot", "en_US").await;
+    let (status, created) = call(
+        &router,
+        "PUT",
+        &locales_uri(&bot_id, "DRAFT"),
+        Some(locale_body("de_DE", 0.4, json!({}))),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "expected the second locale to be created, got {status} {created:?}"
+    );
+    let slot_type_id = create_slot_type(
+        &router,
+        &bot_id,
+        "en_US",
+        &slot_type_body("Flowers", json!({ "slotTypeValues": [slot_type_value("rose", &[])] })),
+    )
+    .await;
+
+    // (case, botId, localeId, slotTypeId)
+    let absent_id = "0123456789";
+    let cases: [(&str, &str, &str, &str); 4] = [
+        ("a bot id no bot carries", absent_id, "en_US", &slot_type_id),
+        ("a locale the bot has no record of", &bot_id, "ja_JP", &slot_type_id),
+        ("a slot type id the locale has no record of", &bot_id, "en_US", absent_id),
+        (
+            "the slot type of another locale of the same bot",
+            &bot_id,
+            "de_DE",
+            &slot_type_id,
+        ),
+    ];
+
+    for (case, bot, locale, slot_type) in cases {
+        let (status, answered) = call(
+            &router,
+            "DELETE",
+            &delete_slot_type_uri(bot, "DRAFT", locale, slot_type, None),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&answered)),
+            (412, "PreconditionFailedException"),
+            "case {case:?}: expected the path refusal, got {status} {answered:?}"
+        );
+    }
+
+    // None of the refusals deleted the slot type that is there.
+    let (read, described) = call(
+        &router,
+        "GET",
+        &slot_type_uri(&bot_id, "DRAFT", "en_US", &slot_type_id),
+        None,
+    )
+    .await;
+    assert_eq!(
+        read, 200,
+        "a refused delete must leave the slot type it did not name, got {read} {described:?}"
     );
 }

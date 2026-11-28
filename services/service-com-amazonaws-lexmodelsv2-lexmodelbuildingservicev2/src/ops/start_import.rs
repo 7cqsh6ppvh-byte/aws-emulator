@@ -1,15 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartImport
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartImport`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartImport::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts the import an issued `importId` names: reads the archive uploaded to the URL
+//! that id was issued with, creates the resource the archive defines, and records the job
+//! in [`crate::state`] — which is what `DescribeImport` reads back.
+//!
+//! The `importId` is resolved FIRST, against the ids `CreateUploadUrl` issued
+//! ([`crate::state::ImportUpload`]): an id this service never issued, or one it no longer
+//! holds, is refused with the modelled `ResourceNotFoundException` and this service's one
+//! sentence for a resource it does not hold
+//! ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]) before any state is written, so a client
+//! probing a stale or forged id gets the 404 that says the id is gone and no bot is left
+//! behind under the name the import asked for.
+//!
+//! An id that resolves is CONSUMED by the import: the archive is read by this call, the
+//! resource it defines is created under identifiers this control plane mints (see
+//! [`crate::state::imported_resources`]), and the job is recorded
+//! [`crate::state::IMPORT_STATUS_IN_PROGRESS`] with the terminal status the clock owes due
+//! [`crate::state::IMPORT_SETTLES_AFTER`] later — `Completed` for an import that was
+//! applied, `Failed`, carrying the reasons, for one that left the store untouched.
+//!
+//! Two of the four specifications the modelled `ImportResourceSpecification` carries name a
+//! resource this control plane holds no record of at all — a custom vocabulary of a locale
+//! and a test set — because the operations over both are still scaffolds. An import of one
+//! of those is still answered 501, naming the specification it carries: nobody has written
+//! that import yet, and reporting it as started would report a resource no read of this
+//! service can find. The SCAFFOLDED marker is gone from this file because the operation
+//! itself is implemented; the two specifications above are what the 501 is left for.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +190,276 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartImport` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartImportErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartImport"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartImportErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // "Parameters for creating the bot, bot locale or custom vocabulary": the modelled
+        // shape carries one optional member per kind, and an import is of exactly one of
+        // them, which the boundary validator cannot express.
+        let imported = imported(&input.resource_specification)?;
+
+        // `mergeStrategy` is a modelled enum; the wire accepts any string, so a value
+        // outside the enum is refused here rather than recorded.
+        if !crate::state::MERGE_STRATEGIES.contains(&input.merge_strategy.as_str()) {
+            return Err(invalid(format!(
+                "mergeStrategy must be one of [{}]; received {}",
+                crate::state::MERGE_STRATEGIES.join(", "),
+                input.merge_strategy
+            )));
+        }
+        // The strategy that ADDS the archive's content to what the resource already holds
+        // applies to a resource whose content is a list of items, which is the custom
+        // vocabulary of a locale; a bot and a bot locale are DEFINED by the archive rather
+        // than accumulated, so appending one to another has no meaning and is refused
+        // rather than treated as one of the other two strategies.
+        if input.merge_strategy == crate::state::MERGE_STRATEGY_APPEND
+            && !matches!(imported, Imported::CustomVocabulary)
+        {
+            return Err(invalid(crate::state::merge_strategy_not_valid(
+                crate::state::MERGE_STRATEGY_APPEND,
+            )));
+        }
+
+        // Neither of the two resources this control plane holds no record of can be
+        // imported into it, so neither is reported as started. See the module header.
+        let imported = match imported {
+            Imported::Bot(specification) => ImportedDefinition::Bot(specification),
+            Imported::BotLocale(specification) => ImportedDefinition::BotLocale(specification),
+            Imported::CustomVocabulary | Imported::TestSet => {
+                return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+                    "StartImport with a {}",
+                    imported.specification_member()
+                )))
+            }
+        };
+
+        // The archive is READ off the issued upload under the first critical section and
+        // the issued id is consumed under the second, with the record it ends up in: an id
+        // whose read never finished is still an id a caller can start an import under, so a
+        // cancelled or interrupted read loses neither the archive nor the id.
+        let archive_bytes = {
+            let mut store = state.lock();
+            // The id the import is started under has to be one this service issued, which
+            // is resolved before anything is written: a refusal here leaves no import, and
+            // no resource named after the import's target, behind.
+            let Some(upload) = store.issued_import_upload(&input.import_id) else {
+                return Err(not_found());
+            };
+            // The bytes are refcounted, so what is taken out of the critical section is a
+            // handle on the uploaded archive rather than a copy of it.
+            let archive_bytes = upload.archive.clone();
+            // The parents the specification names have to be there to be imported into,
+            // resolved the way every operation of this service naming a resource inside
+            // another resolves them. Refused before the issued id is consumed, so the same
+            // archive can be imported again once the parent exists.
+            if let ImportedDefinition::BotLocale(locale) = imported {
+                if !store.bot_version_exists(&locale.bot_id, &locale.bot_version) {
+                    return Err(not_found());
+                }
+            }
+            archive_bytes
+        };
+
+        // Reading the archive is synchronous CPU work over bytes a caller uploaded, bounded
+        // by the two caps one archive has, so it runs on the BLOCKING pool: the worker
+        // serving this request is left free, so a timeout, a cancellation or a graceful
+        // shutdown still lands while an archive is being read.
+        let read = match archive_bytes {
+            Some(bytes) => {
+                ::tokio::task::spawn_blocking(move || crate::state::ImportArchive::read(&bytes))
+                    .await
+            }
+            // The id was issued but nothing was ever uploaded to the URL it was issued
+            // with, so there is no archive to import.
+            None => Ok(Err(crate::state::ImportArchiveRefused::Absent)),
+        };
+        let read = match read {
+            Ok(read) => read,
+            // The read did not finish at all (the task was cancelled or panicked), so
+            // nothing is known about the archive and no job is recorded for it.
+            Err(_) => {
+                return Err(StartImportErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the uploaded archive could not be read".to_string()),
+                    },
+                )
+                .into())
+            }
+        };
+
+        let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
+        // The issued id is CONSUMED here, by the call that records the job: an import reads
+        // one archive, and from now on that id names this job rather than an upload waiting
+        // for one. A second start that resolved the same id concurrently finds it gone and
+        // is refused as the upload it no longer is, so one archive is imported once.
+        if store.take_import_upload(&input.import_id).is_none() {
+            return Err(not_found());
+        }
+        // The archive is applied by the call that records the job, so the job carries the
+        // outcome of that read from the instant it is recorded: either the resource it
+        // created, or the reasons the store was left untouched.
+        let applied = match read {
+            Ok(archive) => match imported {
+                ImportedDefinition::Bot(specification) => {
+                    store.import_bot(&archive, specification, &input.merge_strategy, now)
+                }
+                ImportedDefinition::BotLocale(specification) => {
+                    store.import_bot_locale(&archive, specification, &input.merge_strategy, now)
+                }
+            },
+            Err(refused) => Err(vec![refused.reason()]),
+        };
+        let (imported_resource, failure_reasons) = match applied {
+            Ok(resource) => (
+                Some((resource.resource_id, resource.resource_name)),
+                Vec::new(),
+            ),
+            Err(reasons) => (None, reasons),
+        };
+
+        // The imports the service no longer keeps go first, so the stored jobs are the ones
+        // still inside their retention window whatever else happens in this call.
+        store.drop_expired_imports();
+        let import = crate::state::Import::started(
+            input.import_id.clone(),
+            input.resource_specification,
+            input.merge_strategy,
+            imported_resource,
+            failure_reasons,
+            now,
+        );
+        // The response is read off the record this call stores, so what it reports is what a
+        // later read reports, and the record stored is always the job this call performed.
+        // `filePassword` is a secret the caller supplied and nothing reports it back, so it
+        // is neither stored nor logged.
+        let answer = StartImportOutput {
+            import_id: Some(import.import_id.clone()),
+            resource_specification: Some(import.resource_specification.clone()),
+            merge_strategy: Some(import.merge_strategy.clone()),
+            import_status: Some(import.import_status.clone()),
+            creation_date_time: Some(crate::state::to_date_time(import.creation_date_time)),
+        };
+        store.imports.insert(input.import_id, import);
+        Ok(answer)
     }
+}
+
+/// The one resource an import creates, as the request specified it.
+///
+/// The modelled `ImportResourceSpecification` carries one optional member per kind of
+/// resource (`smithy_query(query="shape",shape="ImportResourceSpecification")`), and an
+/// import is of exactly one of them.
+#[derive(Debug, Clone, Copy)]
+enum Imported<'a> {
+    /// A whole bot, created under the name the specification gives it.
+    Bot(&'a BotImportSpecification),
+    /// One locale of the draft version of a bot that already exists.
+    BotLocale(&'a BotLocaleImportSpecification),
+    /// The custom vocabulary of such a locale. The specification it carries is not read:
+    /// no import of one is written yet, so such a request is answered 501 (see the module
+    /// header).
+    CustomVocabulary,
+    /// A test set, built from records held outside this service — not read either, for the
+    /// same reason as [`Imported::CustomVocabulary`].
+    TestSet,
+}
+
+/// The one resource an import this control plane CAN import creates: the two of
+/// [`Imported`] whose records this store holds, narrowed once the other two have been
+/// answered, so the import itself has no case for a resource it cannot write.
+#[derive(Debug, Clone, Copy)]
+enum ImportedDefinition<'a> {
+    Bot(&'a BotImportSpecification),
+    BotLocale(&'a BotLocaleImportSpecification),
+}
+
+impl Imported<'_> {
+    /// The member of the modelled `ImportResourceSpecification` that names this resource,
+    /// which is what a refusal tells the caller about.
+    fn specification_member(&self) -> &'static str {
+        match self {
+            Self::Bot(_) => IMPORT_SPECIFICATION_MEMBERS[0],
+            Self::BotLocale(_) => IMPORT_SPECIFICATION_MEMBERS[1],
+            Self::CustomVocabulary => IMPORT_SPECIFICATION_MEMBERS[2],
+            Self::TestSet => IMPORT_SPECIFICATION_MEMBERS[3],
+        }
+    }
+}
+
+/// Which resource `specification` names, or the refusal for one that names no single
+/// resource.
+///
+/// One specification names one resource, so a specification carrying none of them and one
+/// carrying several are both refused, and neither records an import.
+fn imported(specification: &ImportResourceSpecification) -> Result<Imported<'_>, StartImportError> {
+    let named: Vec<Imported<'_>> = [
+        specification
+            .bot_import_specification
+            .as_ref()
+            .map(Imported::Bot),
+        specification
+            .bot_locale_import_specification
+            .as_ref()
+            .map(Imported::BotLocale),
+        specification
+            .custom_vocabulary_import_specification
+            .as_ref()
+            .map(|_| Imported::CustomVocabulary),
+        specification
+            .test_set_import_resource_specification
+            .as_ref()
+            .map(|_| Imported::TestSet),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    let mut named = named.into_iter();
+    match (named.next(), named.next()) {
+        (Some(only), None) => Ok(only),
+        (None, _) => Err(invalid(format!(
+            "resourceSpecification must specify one resource to import, one of [{}]",
+            IMPORT_SPECIFICATION_MEMBERS.join(", ")
+        ))),
+        (Some(_), Some(_)) => Err(invalid(format!(
+            "resourceSpecification must specify only one resource to import; one of [{}]",
+            IMPORT_SPECIFICATION_MEMBERS.join(", ")
+        ))),
+    }
+}
+
+/// Every member of the modelled `ImportResourceSpecification`
+/// (`smithy_query(query="shape",shape="ImportResourceSpecification")`), in the order the
+/// shape declares them, which is what a refusal tells a caller it may name one of.
+const IMPORT_SPECIFICATION_MEMBERS: [&str; 4] = [
+    "botImportSpecification",
+    "botLocaleImportSpecification",
+    "customVocabularyImportSpecification",
+    "testSetImportResourceSpecification",
+];
+
+/// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404): the
+/// `importId` names no upload this service issued, or the specification names a parent this
+/// control plane does not hold.
+fn not_found() -> StartImportError {
+    StartImportErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        // The sentence this service states for a resource it does not hold, whatever the
+        // resource and whatever identified it.
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> StartImportError {
+    StartImportErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

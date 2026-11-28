@@ -52,13 +52,25 @@
 //! zip archive such a job hands out is assembled from those same records as the job is
 //! recorded, and is served at the address `DescribeExport` announces for it — see
 //! [`export_archive`].
+//!
+//! The import slice is the inverse, and is served out of `import_uploads` and `imports`:
+//! `CreateUploadUrl` issues an `importId` with the write URL an archive is uploaded to,
+//! `StartImport` reads that archive and creates the bot or locale it defines, and the job it
+//! records is what `DescribeImport` reads back — see [`imports`], [`import_archive`] and
+//! [`imported_resources`].
 
 mod export_archive;
 mod exports;
+mod import_archive;
+mod imported_resources;
+mod imports;
 mod prompt_defaults;
 
 pub use export_archive::*;
 pub use exports::*;
+pub use import_archive::*;
+pub use imported_resources::*;
+pub use imports::*;
 pub use prompt_defaults::{
     normalize_intent_confirmation_setting, normalize_slot_value_elicitation_setting,
     normalize_sub_slot_setting,
@@ -73,7 +85,8 @@ use crate::ops::types::{
     BotVersionSummary, CompositeSlotTypeSetting, DataPrivacy,
     DialogCodeHookSettings, ErrorLogSettings, ExternalSourceSetting, FulfillmentCodeHookSettings,
     GenerativeAISettings, InitialResponseSetting, InputContext, IntentClosingSetting,
-    IntentConfirmationSetting, KendraConfiguration, MultipleValuesSetting, ObfuscationSetting,
+    IntentConfirmationSetting, IntentSummary, KendraConfiguration, MultipleValuesSetting,
+    ObfuscationSetting,
     OutputContext, QInConnectIntentConfiguration, QnAIntentConfiguration, SampleUtterance,
     SlotPriority, SlotSummary, SlotTypeSummary, SlotTypeValue, SlotValueElicitationSetting,
     SlotValueSelectionSetting, SpeakerDiarizationSettings, SpeechRecognitionSettings,
@@ -92,6 +105,11 @@ pub const BOT_STATUS_DELETING: &str = "Deleting";
 /// creating it: `CreateBotVersion` reports it, and the version is `Available` once it is
 /// "ready for use".
 pub const BOT_STATUS_VERSIONING: &str = "Versioning";
+
+/// See [`BOT_STATUS_CREATING`]. The status a bot carries while Amazon Lex is importing it
+/// from an uploaded archive: `StartImport` answers while the import runs, and the bot is
+/// `Available` once the import has completed.
+pub const BOT_STATUS_IMPORTING: &str = "Importing";
 
 /// `BotLocaleStatus` members this crate names. The full modelled set is
 /// `smithy_query(query="shape",shape="BotLocaleStatus")`:
@@ -117,6 +135,11 @@ pub const BOT_LOCALE_STATUS_FAILED: &str = "Failed";
 /// reports: "The locale first enters the Deleting status. Once the locale is deleted it no
 /// longer appears in the list of locales for the bot."
 pub const BOT_LOCALE_STATUS_DELETING: &str = "Deleting";
+
+/// See [`BOT_LOCALE_STATUS_CREATING`]. The status a locale carries while Amazon Lex is
+/// importing it from an uploaded archive; the locale is `NotBuilt` once the import has
+/// completed, because an imported locale has been saved but not built.
+pub const BOT_LOCALE_STATUS_IMPORTING: &str = "Importing";
 
 /// Every language and locale Amazon Lex V2 accepts, each with the locale name the API
 /// reports for it.
@@ -309,6 +332,20 @@ pub const MULTIPLE_VALUES_LOCALE_ID: &str = "en_US";
 /// the stored slots: at most the intents the store may hold times this many records, so a
 /// caller cannot grow that map past it.
 pub const SLOTS_PER_INTENT_QUOTA: usize = 100;
+
+/// Every member of the modelled `IntentSortAttribute` enum
+/// (`smithy_query(query="shape",shape="IntentSortAttribute")`).
+pub const INTENT_SORT_ATTRIBUTES: [&str; 2] = ["IntentName", "LastUpdatedDateTime"];
+
+/// Every member of the modelled `IntentFilterName` enum
+/// (`smithy_query(query="shape",shape="IntentFilterName")`), which names only the intent's
+/// own name.
+pub const INTENT_FILTER_NAMES: [&str; 1] = ["IntentName"];
+
+/// Every member of the modelled `IntentFilterOperator` enum
+/// (`smithy_query(query="shape",shape="IntentFilterOperator")`), which — like
+/// [`SLOT_TYPE_FILTER_OPERATORS`] — carries no `NE`.
+pub const INTENT_FILTER_OPERATORS: [&str; 2] = ["CO", "EQ"];
 
 /// Every member of the modelled `SlotSortAttribute` enum
 /// (`smithy_query(query="shape",shape="SlotSortAttribute")`).
@@ -680,6 +717,27 @@ impl BotVersion {
     }
 }
 
+/// A transition a recorded JOB still owes: the status it moves to, the instant it falls
+/// due, the wall clock reading of that same instant, and the reasons the new status
+/// reports.
+///
+/// The wall clock reading is stored with the transition so that `lastUpdatedDateTime`
+/// reports WHEN the job was updated rather than when somebody happened to read it: the
+/// status moved at the instant it fell due, whether or not anybody called, so two jobs
+/// settle in the order they were submitted however they are read.
+///
+/// One record for both job slices — the exports ([`PendingExportStatus`]) and the imports
+/// ([`Import::pending_status`]) — because both owe the same kind of transition.
+#[derive(Debug, Clone)]
+pub struct PendingJobStatus {
+    pub status: String,
+    pub due: Instant,
+    pub due_at: SystemTime,
+    /// The reasons the job will report once that status is its own — empty for a status
+    /// that reports none.
+    pub failure_reasons: Vec<String>,
+}
+
 /// Move `status` on to the transition the clock has already made due, if any, and answer
 /// whether it moved.
 ///
@@ -753,6 +811,46 @@ pub const EXPORTED_TEST_SET_LABEL: &str = "Test set";
 /// How it names an export job itself there — the resource `DeleteExport` names by id. See
 /// [`request_path_resource_missing`].
 pub const EXPORT_LABEL: &str = "Export";
+
+/// How it names a custom slot type there — the resource `DeleteSlotType` names by id in
+/// its request path. See [`request_path_resource_missing`].
+pub const SLOT_TYPE_PATH_LABEL: &str = "Slot type";
+
+/// How it names an intent there — the resource a request path names by id on its way to a
+/// slot. See [`request_path_resource_missing`].
+pub const INTENT_PATH_LABEL: &str = "Intent";
+
+/// How it names a slot there — the resource `DeleteSlot` names by id in its request path.
+/// See [`request_path_resource_missing`].
+pub const SLOT_PATH_LABEL: &str = "Slot";
+
+/// How Amazon Lex V2 names a slot type in a message about a resource another resource of
+/// the same locale still uses. See [`resource_in_use_in_locale`].
+pub const IN_USE_SLOT_TYPE_LABEL: &str = "SlotType";
+
+/// How it names the slots that use one there: a slot carries the slot type it elicits
+/// values for, so the slots of a locale are what still use a slot type of it. See
+/// [`resource_in_use_in_locale`].
+pub const IN_USE_SLOTS_LABEL: &str = "slots";
+
+/// What this control plane says when a delete is refused because another resource DEFINED
+/// IN THE SAME LOCALE still references the one the request names.
+///
+/// `DeleteSlotType` documents the condition — "If a slot is using the slot type, Amazon
+/// Lex throws a ResourceInUseException exception" — and on the wire this service reports it
+/// through the modelled `ConflictException` (HTTP 409) with this sentence. The fixed text
+/// is `Resource in use: `, ` (id: `, `) is being used by existing ` and ` in the locale`;
+/// `resource` is how the service names the kind of resource that is in use
+/// ([`IN_USE_SLOT_TYPE_LABEL`]), `resource_id` is the identifier the request carried for
+/// it, and `used_by` names the kind of resource of that locale still referencing it
+/// ([`IN_USE_SLOTS_LABEL`]). No other identifier is part of the message, so a client
+/// matching on this refusal reads the same text whichever locale the resource lives in.
+pub fn resource_in_use_in_locale(resource: &str, resource_id: &str, used_by: &str) -> String {
+    format!(
+        "Resource in use: {resource} (id: {resource_id}) is being used by existing \
+         {used_by} in the locale"
+    )
+}
 
 /// What this control plane says when the resource a request names does not exist: the
 /// kind of resource, the identifiers the request carried for it, and the fixed tail the
@@ -942,6 +1040,20 @@ pub struct Intent {
 }
 
 impl Intent {
+    /// This intent as a `ListIntents` summary entry.
+    pub fn summary(&self) -> IntentSummary {
+        IntentSummary {
+            intent_id: Some(self.intent_id.clone()),
+            intent_name: Some(self.intent_name.clone()),
+            intent_display_name: self.intent_display_name.clone(),
+            description: self.description.clone(),
+            parent_intent_signature: self.parent_intent_signature.clone(),
+            input_contexts: self.input_contexts.clone(),
+            output_contexts: self.output_contexts.clone(),
+            last_updated_date_time: Some(to_date_time(self.last_updated_date_time)),
+        }
+    }
+
     /// Is this intent the one that triple names? An intent is defined inside one locale
     /// of one bot version, so every read is scoped by the same triple the operation's URI
     /// carries.
@@ -1171,6 +1283,19 @@ pub struct ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// capped besides ([`EXPORT_ARCHIVES_HELD_BYTES`]). What a job holds and how it settles
     /// is in [`Export`].
     pub exports: HashMap<String, Export>,
+    /// Every `importId` this emulator has issued a write URL for and still holds, keyed by
+    /// that id: `CreateUploadUrl` records one, the upload plane holds the archive written to
+    /// its URL against it, and `StartImport` consumes it. An issued id is held for the
+    /// window its URL verifies in ([`IMPORT_UPLOAD_RETENTION`]) and the archives they hold
+    /// together are capped ([`IMPORT_UPLOAD_ARCHIVES_HELD_BYTES`]), so a caller cannot grow
+    /// this map or the bytes it holds past either.
+    pub import_uploads: HashMap<String, ImportUpload>,
+    /// Every import job this emulator holds, keyed by the `importId` the start consumed. A
+    /// job is recorded by `StartImport`, kept for the window AWS documents
+    /// ([`IMPORT_RETENTION`]) and removed once it is past it, so this map holds the jobs a
+    /// caller submitted inside one window and no more. What a job holds and how it settles
+    /// is in [`Import`].
+    pub imports: HashMap<String, Import>,
     /// The monotonic source the minted ids are derived from.
     id_seq: u64,
 }
@@ -1667,6 +1792,27 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         intent_id
     }
 
+    /// Drop the one intent the id names together with the slots defined inside it, and
+    /// answer the record that went — `None` when the locale the delete scopes it to holds no
+    /// such intent, which is what a delete reports as a resource that is not there.
+    ///
+    /// A slot is defined inside one intent, so the intent's slots go with it, the way the
+    /// resources of a locale go with the locale.
+    pub fn remove_intent(
+        &mut self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        intent_id: &str,
+    ) -> Option<Intent> {
+        self.intent(bot_id, bot_version, locale_id, intent_id)?;
+        let removed = self.intents.remove(&versioned_key(bot_version, intent_id));
+        self.slots.retain(|_, slot| {
+            !(slot.is_in_locale(bot_id, bot_version, locale_id) && slot.intent_id == intent_id)
+        });
+        removed
+    }
+
     /// Drop every intent of `bot_id`, whatever version or locale holds it, and answer how
     /// many went: an intent cannot outlive the bot it is defined in.
     pub fn remove_intents_of_bot(&mut self, bot_id: &str) -> usize {
@@ -1749,6 +1895,44 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .filter(|slot_type| slot_type.is_in_locale(bot_id, bot_version, locale_id))
     }
 
+    /// Drop the one slot type the id names, and answer the record that went — `None` when
+    /// the locale the delete scopes it to holds no such slot type, which is what a delete
+    /// reports as a resource that is not there.
+    ///
+    /// Only the slot type of the named locale of the named bot version goes: the same id
+    /// names the copy each version that snapshotted the locale holds, and those are
+    /// records of their own versions.
+    pub fn remove_slot_type(
+        &mut self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        slot_type_id: &str,
+    ) -> Option<SlotType> {
+        self.slot_type(bot_id, bot_version, locale_id, slot_type_id)?;
+        self.slot_types
+            .remove(&versioned_key(bot_version, slot_type_id))
+    }
+
+    /// Is a slot of that locale still eliciting values for the slot type the id names?
+    ///
+    /// A slot carries the slot type it elicits values for, so the users of a slot type
+    /// this control plane holds are the slots of the very locale the slot type is defined
+    /// in — whichever intent of it holds them. This is what `DeleteSlotType`'s in-use
+    /// check reads.
+    pub fn slot_type_in_use(
+        &self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        slot_type_id: &str,
+    ) -> bool {
+        self.slots.values().any(|slot| {
+            slot.is_in_locale(bot_id, bot_version, locale_id)
+                && slot.slot_type_id.as_deref() == Some(slot_type_id)
+        })
+    }
+
     /// Drop every slot type of `bot_id`, whatever version or locale holds it, and answer
     /// how many went: a slot type cannot outlive the bot it is defined in.
     pub fn remove_slot_types_of_bot(&mut self, bot_id: &str) -> usize {
@@ -1800,6 +1984,31 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         self.slots
             .get(&versioned_key(bot_version, slot_id))
             .filter(|slot| slot.is_in_intent(bot_id, bot_version, locale_id, intent_id))
+    }
+
+    /// Drop the one slot the id names, and answer the record that went — `None` when the
+    /// intent the delete scopes it to holds no such slot, which is what a delete reports as
+    /// a resource that is not there.
+    ///
+    /// The elicitation order of the intent that held it loses the entry that named it: an
+    /// order cannot name a slot the intent no longer has, so the reference goes with the
+    /// record rather than outliving it.
+    pub fn remove_slot(
+        &mut self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        intent_id: &str,
+        slot_id: &str,
+    ) -> Option<Slot> {
+        self.slot(bot_id, bot_version, locale_id, intent_id, slot_id)?;
+        let removed = self.slots.remove(&versioned_key(bot_version, slot_id));
+        if let Some(intent) = self.intent_mut(bot_id, bot_version, locale_id, intent_id) {
+            if let Some(priorities) = intent.slot_priorities.as_mut() {
+                priorities.retain(|priority| priority.slot_id != slot_id);
+            }
+        }
+        removed
     }
 
     /// Drop every slot of `bot_id`, whatever version, locale or intent holds it, and

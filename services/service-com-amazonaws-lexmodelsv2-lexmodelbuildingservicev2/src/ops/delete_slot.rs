@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteSlot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteSlot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteSlot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes one slot from the intent the request path names, out of [`crate::state`], once
+//! the identifiers that locate it resolve.
+//!
+//! A slot is defined inside one intent of one locale of one bot version, so the whole path
+//! is resolved outside in before anything is removed, and a path that names a resource this
+//! control plane does not hold removes nothing. The elicitation order of the intent that
+//! held the slot loses the entry that named it with the record: an order cannot name a slot
+//! the intent no longer has.
+//!
+//! Removing a slot also releases what the slot kept in use: a slot type the deleted slot was
+//! the last user of can then be deleted without `skipResourceInUseCheck`, which is the other
+//! half of `DeleteSlotType`'s in-use rule.
 //!
 //! ## Shape of an operation
 //!
@@ -180,18 +184,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteSlot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteSlotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteSlot"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteSlotErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        let mut store = state.lock();
+
+        // The identifiers are resolved OUTSIDE IN, the way every operation of this service
+        // naming a resource inside another resolves them: the bot and the version of it
+        // first, then the locale inside that version, then the intent of that locale, then
+        // the slot of that intent, so the message names the first identifier that failed to
+        // resolve rather than the innermost one the request happened to carry.
+        if !store.bot_version_exists(&input.bot_id, &input.bot_version) {
+            return Err(missing(crate::state::request_path_resource_missing(
+                crate::state::EXPORTED_BOT_LABEL,
+                &[("id", &input.bot_id), ("version", &input.bot_version)],
+            )));
+        }
+        if !store.bot_locale_exists(&input.bot_id, &input.bot_version, &input.locale_id) {
+            return Err(missing(crate::state::request_path_resource_missing(
+                crate::state::EXPORTED_BOT_LOCALE_LABEL,
+                &[("id", &input.locale_id)],
+            )));
+        }
+        if store
+            .intent(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+                &input.intent_id,
+            )
+            .is_none()
+        {
+            return Err(missing(crate::state::request_path_resource_missing(
+                crate::state::INTENT_PATH_LABEL,
+                &[("id", &input.intent_id)],
+            )));
+        }
+
+        // The record is gone, so a later `DescribeSlot` cannot find it and `ListSlots`
+        // cannot list it; the elicitation order of the intent that held it loses the entry
+        // that named it, because an order cannot name a slot the intent no longer has. The
+        // operation reports an empty body (HTTP 204), so there is nothing to read back off
+        // the removed record.
+        if store
+            .remove_slot(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+                &input.intent_id,
+                &input.slot_id,
+            )
+            .is_none()
+        {
+            return Err(missing(crate::state::request_path_resource_missing(
+                crate::state::SLOT_PATH_LABEL,
+                &[("id", &input.slot_id)],
+            )));
+        }
+        Ok(DeleteSlotOutput)
     }
+}
+
+/// Refuse the request with the modelled `PreconditionFailedException` (HTTP 412): the
+/// resource the request path names is not one this control plane holds, and this operation
+/// models no `ResourceNotFoundException` to report it with — the same channel
+/// `DeleteBotLocale` and `DeleteSlotType` report a path that does not resolve through.
+fn missing(message: String) -> DeleteSlotError {
+    DeleteSlotErrorModeled::PreconditionFailedException(PreconditionFailedException {
+        message: Some(message),
+    })
+    .into()
 }
