@@ -1054,6 +1054,30 @@ pub(super) enum Provisioner {
     /// there for real.
     ElastiCacheSubnetGroup,
     RdsDbSubnetGroup,
+    /// `AWS::DocDB::DBCluster`: a cluster of Amazon DocumentDB, which `CreateDBCluster`
+    /// creates under the identifier the stack decided — the identifier this type's `Ref`
+    /// returns — and `DeleteDBCluster` deletes by it. Both calls are the relational front
+    /// door's, which serves that control plane too ([`docdb_resources`]). The create answers
+    /// the cluster `creating`, in which it serves no connection, so the resource's creation
+    /// is held open until that service reports it `available`; a member
+    /// `AWS::DocDB::DBInstance` of the same stack resolves its `DBClusterIdentifier` against
+    /// that service's own clusters, and a client reading the cluster's endpoint out of a
+    /// stack output CONNECTS to it, which is why this type has to be created there for real.
+    DocdbDbCluster,
+    /// `AWS::DocDB::DBInstance`: a member instance of such a cluster, created by
+    /// `CreateDBInstance` in the cluster its declaration names and deleted by
+    /// `DeleteDBInstance`. Its create answers the instance `creating`, in which it serves no
+    /// connection and publishes no endpoint, so the resource's creation is held open until
+    /// that service reports it `available`.
+    DocdbDbInstance,
+    /// `AWS::DocDB::DBSubnetGroup`: the subnet group such a cluster is launched into, whose
+    /// declaration is the same document `AWS::RDS::DBSubnetGroup`'s is against the same call,
+    /// so it is registered against that type's arm ([`docdb_resources`]).
+    DocdbDbSubnetGroup,
+    /// `AWS::DocDB::DBClusterParameterGroup`: the cluster parameter group a cluster's
+    /// `DBClusterParameterGroupName` names, created and deleted by the same front door's
+    /// parameter-group calls ([`docdb_resources::DOCDB_DB_CLUSTER_PARAMETER_GROUP_CALLS`]).
+    DocdbDbClusterParameterGroup,
     /// `AWS::RDS::OptionGroup`: an option group of Amazon RDS, which `CreateOptionGroup`
     /// creates under the name the stack decided — the name this type's `Ref` returns — and
     /// `DeleteOptionGroup` deletes by it. Amazon RDS resolves a DB instance's
@@ -2007,6 +2031,12 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         }
         neptune_relational::NEPTUNE_DB_SUBNET_GROUP => Some(Provisioner::NeptuneDbSubnetGroup),
         neptune_relational::NEPTUNE_GLOBAL_CLUSTER => Some(Provisioner::NeptuneGlobalCluster),
+        docdb_resources::DOCDB_DB_CLUSTER => Some(Provisioner::DocdbDbCluster),
+        docdb_resources::DOCDB_DB_INSTANCE => Some(Provisioner::DocdbDbInstance),
+        docdb_resources::DOCDB_DB_SUBNET_GROUP => Some(Provisioner::DocdbDbSubnetGroup),
+        docdb_resources::DOCDB_DB_CLUSTER_PARAMETER_GROUP => {
+            Some(Provisioner::DocdbDbClusterParameterGroup)
+        }
         RDS_DB_PROXY => Some(Provisioner::RdsDbProxy),
         RDS_DB_PROXY_TARGET_GROUP => Some(Provisioner::RdsDbProxyTargetGroup),
         REDSHIFT_CLUSTER => Some(Provisioner::RedshiftCluster),
@@ -2712,6 +2742,42 @@ impl Provisioner {
                     region,
                     physical_resource_id,
                     neptune_relational::NEPTUNE_SDK_SERVICE,
+                )
+                .await
+            }
+            // Each Amazon DocumentDB resource is addressed by the identifier or name it was
+            // created under, which is this resource's physical id, through the same front
+            // door its create rode ([`docdb_resources`]). The cluster's and the instance's
+            // deletes are the Amazon RDS arms, which carry what becomes of the data: the
+            // final snapshot a `Snapshot` deletion policy asks for, or the skip that policy's
+            // absence means.
+            Self::DocdbDbCluster => {
+                Box::pin(delete_db_cluster(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    final_snapshot,
+                ))
+                .await
+            }
+            Self::DocdbDbInstance => {
+                delete_db_instance(ctx, region, resource, final_snapshot).await
+            }
+            Self::DocdbDbSubnetGroup => {
+                delete_db_subnet_group(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    docdb_resources::DOCDB_SDK_SERVICE,
+                )
+                .await
+            }
+            Self::DocdbDbClusterParameterGroup => {
+                delete_parameter_group(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    docdb_resources::DOCDB_DB_CLUSTER_PARAMETER_GROUP_CALLS,
                 )
                 .await
             }
@@ -3681,6 +3747,13 @@ pub(in crate::state) mod rds_event_subscriptions;
 /// Visible to the rest of this service's state because the types' own NAMES live here, beside
 /// the registrations, and the naming rules and the type catalogue key their entries by them.
 pub(in crate::state) mod neptune_relational;
+/// The Amazon DocumentDB arms: the cluster, the member instance, the subnet group and the
+/// cluster parameter group an `AWS::DocDB::*` type declares, each created through the
+/// relational front door that serves that control plane. Visible to the rest of this
+/// service's state because the types' own NAMES and the attributes they publish live here,
+/// beside the arms, and the naming rules and the return-value catalogue key their entries by
+/// them.
+pub(in crate::state) mod docdb_resources;
 pub(super) mod redshift_parameter_groups;
 /// The Amazon Redshift SNAPSHOT COPY GRANT arm: the grant an
 /// `AWS::Redshift::SnapshotCopyGrant` declares, created in the service that owns it so a

@@ -405,6 +405,34 @@ impl Provisioner {
                 )
                 .await
             }
+            // ...and of the Amazon DocumentDB ones, each by the identifier or name it was
+            // created under ([`super::docdb_resources`]): the cluster and the instance are
+            // read back by the same calls their Amazon RDS siblings are, since one front door
+            // serves both control planes.
+            Self::DocdbDbCluster => {
+                Box::pin(read_db_cluster(ctx, region, physical_resource_id)).await
+            }
+            Self::DocdbDbInstance => {
+                describe_db_instance(ctx, region, physical_resource_id).await
+            }
+            Self::DocdbDbSubnetGroup => {
+                describe_db_subnet_group(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    docdb_resources::DOCDB_SDK_SERVICE,
+                )
+                .await
+            }
+            Self::DocdbDbClusterParameterGroup => {
+                describe_parameter_group(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    docdb_resources::DOCDB_DB_CLUSTER_PARAMETER_GROUP_CALLS,
+                )
+                .await
+            }
             Self::NeptuneGlobalCluster => {
                 Box::pin(rds_global_clusters::read_global_cluster(
                     ctx,

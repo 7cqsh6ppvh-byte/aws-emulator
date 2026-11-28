@@ -151,6 +151,29 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The Amazon DocumentDB cluster and instance are in exactly that position: their
+            // creates are the same front door's, and each answers the resource `creating`, in
+            // which it serves no connection and publishes no endpoint a client can reach —
+            // so the resource's creation is finished once that service reports it
+            // `available` ([`super::docdb_resources`]).
+            Self::DocdbDbCluster => {
+                Box::pin(db_cluster_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    declared,
+                ))
+                .await
+            }
+            Self::DocdbDbInstance => {
+                Box::pin(db_instance_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    declared,
+                ))
+                .await
+            }
             // Either snapshot create answers the snapshot `creating`, in which "percent
             // progress" is 0 and nothing can be restored from it, so the resource's creation
             // is finished once Amazon RDS reports it `available`.
@@ -618,6 +641,27 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The Amazon DocumentDB cluster and instance publish their endpoints the same
+            // way, under the FLAT names their own types' return values carry
+            // ([`super::docdb_resources`]): a client that reads one out of a stack output
+            // connects to the address the service that owns the resource answers its
+            // document wire at, which only that service can report.
+            Self::DocdbDbCluster => {
+                Box::pin(docdb_resources::db_cluster_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::DocdbDbInstance => {
+                Box::pin(docdb_resources::db_instance_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(BTreeMap::new()),
         }
     }
@@ -744,6 +788,13 @@ impl Provisioner {
             // Amazon RDS no longer holds it — which is what keeps a stack from deleting the
             // DB subnet group the cluster still sits in.
             Self::RdsDbCluster => {
+                Box::pin(db_cluster_removal(ctx, region, physical_resource_id)).await
+            }
+            // The Amazon DocumentDB cluster's delete is that same call, so it is in exactly
+            // that position: the deletion is finished once the owning service no longer holds
+            // the cluster, which is what keeps a stack from deleting the subnet group the
+            // cluster still sits in.
+            Self::DocdbDbCluster => {
                 Box::pin(db_cluster_removal(ctx, region, physical_resource_id)).await
             }
             // "Before you can delete a notebook instance, you must call the

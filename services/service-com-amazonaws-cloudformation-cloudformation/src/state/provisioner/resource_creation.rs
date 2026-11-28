@@ -606,6 +606,51 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Every one of the Amazon DocumentDB types publishes `Tags` as the `{Key, Value}`
+            // list its own create's `Tags` member takes, so a cluster, an instance, a subnet
+            // group and a cluster parameter group a stack creates each carry the tags
+            // CloudFormation gives them beside the declared ones — the position the Amazon
+            // RDS types of the same documents above are in, whose front door these arms
+            // ride ([`docdb_resources`]).
+            Self::DocdbDbCluster => {
+                Box::pin(docdb_resources::create_docdb_cluster(
+                    ctx,
+                    region,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
+            Self::DocdbDbInstance => {
+                Box::pin(docdb_resources::create_docdb_instance(
+                    ctx,
+                    region,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
+            Self::DocdbDbSubnetGroup => {
+                create_db_subnet_group(
+                    ctx,
+                    region,
+                    resource,
+                    propagated,
+                    docdb_resources::DOCDB_DB_SUBNET_GROUP,
+                    docdb_resources::DOCDB_SDK_SERVICE,
+                )
+                .await
+            }
+            Self::DocdbDbClusterParameterGroup => {
+                create_parameter_group(
+                    ctx,
+                    region,
+                    resource,
+                    propagated,
+                    docdb_resources::DOCDB_DB_CLUSTER_PARAMETER_GROUP_CALLS,
+                )
+                .await
+            }
             Self::RdsDbProxy => create_db_proxy(ctx, region, resource, propagated).await,
             // `AWS::RDS::DBProxyTargetGroup` publishes no `Tags` property — Amazon RDS
             // holds tags on the PROXY, not on the registrations in its target group — so

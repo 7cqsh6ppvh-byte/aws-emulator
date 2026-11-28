@@ -9,6 +9,10 @@ use super::*;
 // beside the arms that provision that type, so this catalogue and those arms cannot name the
 // same member differently.
 use crate::state::provisioner::bedrock_agentcore_gateways as agentcore_targets;
+// The Amazon DocumentDB types' own names and the port their engine listens on, which live
+// beside the arms that provision those types, so this catalogue and those arms cannot name
+// the same thing differently.
+use crate::state::provisioner::docdb_resources;
 
 /// What `Ref` returns for a resource of this type, and what `Fn::GetAtt` reads off it.
 ///
@@ -1632,6 +1636,55 @@ pub(crate) fn return_values(
                 MASTER_USER_SECRET_ARN_ATTRIBUTE.to_string(),
                 service_assigned_document(name, MASTER_USER_SECRET_ARN_ATTRIBUTE),
             );
+            (name.to_string(), attributes)
+        }
+        // "Ref returns the DBClusterIdentifier"; Fn::GetAtt: ClusterResourceId, Endpoint,
+        // Port, ReadEndpoint — the names this type publishes its two connection endpoints
+        // and its port under are FLAT, where the Amazon RDS cluster above publishes members
+        // of its read-only `Endpoint`/`ReadEndpoint` structures. The endpoints computed here
+        // are the published Amazon DocumentDB forms, `<identifier>.cluster-<label>` and
+        // `<identifier>.cluster-ro-<label>` under the regional DocumentDB suffix, and they
+        // STAND IN only until the service that owns the cluster has answered for it: that
+        // service serves such a cluster's document wire on a listener of its own, so the
+        // address a client connects to is the one it publishes
+        // ([`crate::state::provisioner::docdb_resources::db_cluster_ready_attributes`]
+        // re-points all three at it).
+        docdb_resources::DOCDB_DB_CLUSTER => {
+            let label = service_assigned_label(
+                RDS_ENDPOINT_LABEL_SALT,
+                name,
+                RDS_ENDPOINT_LABEL_HEX_DIGITS,
+            );
+            attributes.insert(
+                "ClusterResourceId".to_string(),
+                generated_upper_resource_id("cluster", name, RDS_RESOURCE_ID_DIGITS),
+            );
+            attributes.insert(
+                "Endpoint".to_string(),
+                format!("{name}.cluster-{label}.{region}.docdb.{URL_SUFFIX}"),
+            );
+            attributes.insert("Port".to_string(), docdb_port(properties, scope, budget));
+            attributes.insert(
+                "ReadEndpoint".to_string(),
+                format!("{name}.cluster-ro-{label}.{region}.docdb.{URL_SUFFIX}"),
+            );
+            (name.to_string(), attributes)
+        }
+        // "Ref returns the DBInstanceIdentifier"; Fn::GetAtt: Endpoint, Port — a member
+        // instance's own connection endpoint, published flat for the reason the cluster's
+        // are, and standing in the same way until that service has answered for the
+        // instance.
+        docdb_resources::DOCDB_DB_INSTANCE => {
+            let label = service_assigned_label(
+                RDS_ENDPOINT_LABEL_SALT,
+                name,
+                RDS_ENDPOINT_LABEL_HEX_DIGITS,
+            );
+            attributes.insert(
+                "Endpoint".to_string(),
+                format!("{name}.{label}.{region}.docdb.{URL_SUFFIX}"),
+            );
+            attributes.insert("Port".to_string(), docdb_port(properties, scope, budget));
             (name.to_string(), attributes)
         }
         // "Ref returns the ARN of the secret"; Fn::GetAtt: Id, which is that same ARN. A

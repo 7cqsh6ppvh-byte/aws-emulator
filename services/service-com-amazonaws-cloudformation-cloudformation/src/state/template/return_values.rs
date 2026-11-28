@@ -315,6 +315,18 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
             "Endpoint.Port",
             MASTER_USER_SECRET_ARN_ATTRIBUTE,
         ],
+        // Source: `AWS::DocDB::DBCluster`'s and `AWS::DocDB::DBInstance`'s own "Return
+        // values" sections — the cluster publishes the resource id that service minted, its
+        // two connection endpoints and the port its engine listens on, and a member instance
+        // its own endpoint and port. The names are FLAT, where the two Amazon RDS types above
+        // publish members of their read-only endpoint structures. Stated beside the arms that
+        // fill them ([`crate::state::provisioner::docdb_resources`]).
+        crate::state::provisioner::docdb_resources::DOCDB_DB_CLUSTER => {
+            crate::state::provisioner::docdb_resources::DOCDB_DB_CLUSTER_ATTRIBUTES
+        }
+        crate::state::provisioner::docdb_resources::DOCDB_DB_INSTANCE => {
+            crate::state::provisioner::docdb_resources::DOCDB_DB_INSTANCE_ATTRIBUTES
+        }
         SECRETSMANAGER_SECRET => &["Id"],
         EC2_VPC => &["VpcId"],
         EC2_SUBNET => &["SubnetId"],

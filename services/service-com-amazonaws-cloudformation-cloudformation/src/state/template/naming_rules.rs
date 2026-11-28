@@ -312,7 +312,16 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // from 1 to 63 letters, numbers, or hyphens", "can't end with a hyphen or contain
         // two consecutive hyphens", and is "stored as all lowercase" (Amazon RDS API
         // reference) — RDS's model carries no `@length` for either.
-        "AWS::RDS::DBInstance" | "AWS::RDS::DBCluster" => {
+        "AWS::RDS::DBInstance" | "AWS::RDS::DBCluster"
+        // Amazon DocumentDB's cluster and instance identifiers are the same members of the
+        // same front door, created by the same calls
+        // ([`crate::state::provisioner::docdb_resources`]), so a name CloudFormation
+        // generates for one is held to the same rules — and
+        // `com.amazonaws.docdb#CreateDBClusterMessage$DBClusterIdentifier` states them in
+        // the same words ("Must contain from 1 to 63 letters, numbers, or hyphens", "This
+        // parameter is stored as a lowercase string").
+        | crate::state::provisioner::docdb_resources::DOCDB_DB_CLUSTER
+        | crate::state::provisioner::docdb_resources::DOCDB_DB_INSTANCE => {
             rules(63, Characters::LowercaseAlphanumeric)
         }
         // The Amazon RDS GROUP names, each created under a member whose own doc says "This
@@ -339,7 +348,11 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // ([`crate::state::provisioner::neptune_relational`]).
         | crate::state::provisioner::neptune_relational::NEPTUNE_DB_PARAMETER_GROUP
         | crate::state::provisioner::neptune_relational::NEPTUNE_DB_CLUSTER_PARAMETER_GROUP
-        | crate::state::provisioner::neptune_relational::NEPTUNE_DB_SUBNET_GROUP => {
+        | crate::state::provisioner::neptune_relational::NEPTUNE_DB_SUBNET_GROUP
+        // Amazon DocumentDB's groups are the same members of the same front door, for the
+        // reason its cluster identifier above is.
+        | crate::state::provisioner::docdb_resources::DOCDB_DB_SUBNET_GROUP
+        | crate::state::provisioner::docdb_resources::DOCDB_DB_CLUSTER_PARAMETER_GROUP => {
             rules(255, Characters::LowercaseAlphanumeric)
         }
         // The Amazon ElastiCache identifiers a stack GENERATES a name for, each created under
@@ -977,6 +990,23 @@ pub(super) fn database_port(
         }
         .to_string(),
     )
+}
+
+/// The port an Amazon DocumentDB cluster or instance declares its engine listens on: the
+/// port a template DECLARES fixes it, and otherwise it is the engine's documented default
+/// ([`crate::state::provisioner::docdb_resources::DOCDB_DEFAULT_PORT`]).
+///
+/// The `AWS::DocDB::*` types publish no `Engine` property — their engine is the type's — so,
+/// unlike [`database_port`], there is no declaration to read one out of and no case in which
+/// the port is unknown. The declared value is evaluated through the template's intrinsics
+/// exactly as that function evaluates one, so `Port: !Ref DBPort` is the port.
+pub(super) fn docdb_port(properties: &Value, scope: &Scope<'_>, budget: &mut Budget) -> String {
+    properties
+        .get("Port")
+        .and_then(|value| text(value, scope, 0, budget))
+        .unwrap_or_else(|| {
+            crate::state::provisioner::docdb_resources::DOCDB_DEFAULT_PORT.to_string()
+        })
 }
 
 /// The property a resource type takes its NAME from when that property is neither the
