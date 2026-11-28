@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteConnectionType
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteConnectionType`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: deletes the CUSTOM connection type this account registered under the name
+//! the request addresses, the record a `RegisterConnectionType` wrote
+//! ([`crate::state::RegisteredConnectionTypeEntry`]), so every later read of that name misses
+//! and the name is free to register again. The name is the whole address of such a type (this
+//! operation has no `CatalogId` member), and the lookup is the one every operation over a
+//! registered type goes through
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::registered_connection_type`]), so a read
+//! and this delete address the same record.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteConnectionType::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "The connection type must exist and be registered before it can be deleted": a name this
+//! account registered no connection type under, including the name of a connector the SERVICE
+//! ships, which is no registration of this account and so cannot be deleted, removes nothing
+//! and earns the operation's modelled `EntityNotFoundException` rather than being answered as
+//! though a delete had happened.
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +149,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteConnectionType` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteConnectionTypeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteConnectionType"))
+        // A registered connection type is named per account and addressed by name alone, so
+        // nothing here depends on the request's Region or on a catalog id.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                DeleteConnectionTypeErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the Glue connection type store is unavailable".into()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let mut store = state.lock();
+        // "Deletes a custom connection type in Glue": the delete removes the ONE registration
+        // stored under that name, with the tags it was registered with, so every later read
+        // of the type misses and the name is free again. "The connection type must exist and
+        // be registered before it can be deleted", so a name this account registered nothing
+        // under removes nothing and is refused.
+        if store
+            .registered_connection_types
+            .remove(&input.connection_type)
+            .is_none()
+        {
+            return Err(DeleteConnectionTypeErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::connection_type_not_found(
+                        &input.connection_type,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+        ::tracing::info!(
+            operation = "DeleteConnectionType",
+            connection_type = %input.connection_type,
+            "deleted a custom Glue connection type"
+        );
+
+        // The response carries no member: what the call reports is that the registration the
+        // request addressed is gone.
+        Ok(DeleteConnectionTypeOutput {})
     }
 }

@@ -1631,6 +1631,20 @@ pub fn connection_type_prefix_required(prefix: &str) -> String {
 /// duplicate of a connection ([`CONNECTION_ALREADY_EXISTS`]) does for its own resource.
 pub const CONNECTION_TYPE_ALREADY_EXISTS: &str = "Connection type already exists.";
 
+/// The DELETE of a connection TYPE (`DeleteConnectionType`) for a name this account
+/// registered no custom connection type under — the name of a connector the service itself
+/// ships included, since such a connector is no registration of this account and so is not
+/// deletable.
+///
+/// RECORDED template: the one variable part is the connection type the request addressed,
+/// read off the request exactly as sent, and the sentence carries no trailing period. It is a
+/// DIFFERENT sentence from the READ's ([`CONNECTION_TYPE_NOT_AVAILABLE`]), which is the
+/// recorded wording of a different error class on that other operation, which is why the two
+/// are not one string.
+pub fn connection_type_not_found(connection_type: &str) -> String {
+    format!("Connection type {connection_type} does not exist")
+}
+
 /// `GetTable` for an address it cannot resolve — a table the database does not hold, or
 /// a `DatabaseName` the catalog holds no database under. Recorded constant: this read
 /// answers ONE wording whichever step of the address missed, and it names neither the
