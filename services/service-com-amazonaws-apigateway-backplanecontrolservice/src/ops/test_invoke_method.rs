@@ -402,7 +402,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `latency` is "the execution latency, in ms, of the test invoke request", so it is
         // MEASURED over the simulation rather than stated: the clock is started before the
-        // records are read and read once the response has been computed.
+        // records are read and read once the response has been computed, and the span it
+        // measures is reported in the whole milliseconds it ran in
+        // ([`crate::state::measured_millis_long`]), so a simulation that finished inside one
+        // millisecond is not reported as having taken no time.
         let started = ::std::time::Instant::now();
         // WHAT is simulated, read under ONE read of the store and taken off it as OWNED
         // records: the api (what a refusal is rendered from), the resource path the
@@ -824,7 +827,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .collect::<HashMap<String, Vec<String>>>(),
             ),
             log: Some(log.rendered()),
-            latency: i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
+            latency: crate::state::measured_millis_long(started.elapsed()),
         })
     }
 }

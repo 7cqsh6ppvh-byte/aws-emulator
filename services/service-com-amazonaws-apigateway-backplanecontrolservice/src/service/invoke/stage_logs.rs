@@ -555,9 +555,13 @@ fn answered_context(
     let body = response.body().bytes().unwrap_or_default();
     context.insert("status".to_string(), status.to_string());
     context.insert("responseLength".to_string(), body.len().to_string());
+    // `$context.responseLatency` is "the response latency in ms": the measured span of
+    // answering this one call, reported in the whole milliseconds it ran in
+    // ([`crate::state::measured_millis`]), so an answer served inside a millisecond is not
+    // recorded as having taken no time.
     context.insert(
         "responseLatency".to_string(),
-        latency.as_millis().to_string(),
+        crate::state::measured_millis(latency).to_string(),
     );
     if status < FIRST_ERROR_STATUS {
         return;

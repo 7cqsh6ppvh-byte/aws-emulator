@@ -4970,3 +4970,9 @@ pub mod jwt_authorizer;
 /// re-exported whole, so a handler still reaches each name as `crate::state::…`.
 mod endpoint_access_mode;
 pub use endpoint_access_mode::*;
+
+/// How long work this service PERFORMED took, in the whole milliseconds the members that
+/// report a measured duration are modelled in; re-exported whole, so a handler still reaches
+/// each name as `crate::state::…`.
+mod measured_duration;
+pub use measured_duration::*;

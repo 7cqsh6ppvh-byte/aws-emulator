@@ -261,7 +261,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `latency` is "the execution latency, in ms, of the test authorizer request", so it
         // is MEASURED over the simulation rather than stated: the clock is started before the
-        // records are read and read once the decision is in hand.
+        // records are read and read once the decision is in hand, and the span it measures is
+        // reported in the whole milliseconds it ran in
+        // ([`crate::state::measured_millis_long`]), so a simulation that finished inside one
+        // millisecond is not reported as having taken no time.
         let started = ::std::time::Instant::now();
         // WHAT is simulated, read under ONE read of the store and taken off it as OWNED
         // records: the api (what a refusal's status is rendered from) and the authorizer the
@@ -464,7 +467,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(TestInvokeAuthorizerOutput {
             client_status,
             log: Some(log.rendered()),
-            latency: i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
+            latency: crate::state::measured_millis_long(started.elapsed()),
             principal_id: simulation.principal_id,
             policy: simulation.policy,
             // "The authorization response": the values the authorizer PUBLISHED beside its
