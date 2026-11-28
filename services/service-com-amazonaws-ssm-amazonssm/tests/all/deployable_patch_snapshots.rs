@@ -133,6 +133,28 @@ const UNHELD_NODE_FORMS: &[(&str, &str)] = &[
     ("a hybrid machine id", "mi-0f1e2d3c4b5a69788"),
 ];
 
+/// Another Region's endpoint, for the rows about WHICH Region's nodes a call is about: a node
+/// is held at the endpoint it registered at, so the same node id is no node of any other.
+const OTHER_REGION: &str = "eu-central-1";
+
+/// Node ids spanning the CHARACTERS the modelled `InstanceId` admits —
+/// `smithy_query(query="shape", shape="com.amazonaws.ssm#InstanceId")` gives the pattern
+/// `^(^i-(\w{8}|\w{17})$)|(^mi-\w{17}$)$`, whose `\w` admits upper case, digits and
+/// underscores as well as lower case — so the id the refusal carries is shown to be the one
+/// the REQUEST carried, verbatim, rather than anything normalised or re-derived. The account
+/// holds no node of any of them.
+const ECHOED_NODE_ID_FORMS: &[(&str, &str)] = &[
+    ("an upper-case seventeen-character id", "i-9F8E7D6C5B4A32100"),
+    ("an id carrying underscores", "i-0_1_2_3_4_5_6_7_8"),
+    ("an eight-character id carrying underscores", "i-ab_12_cd"),
+    ("an upper-case hybrid machine id", "mi-ABCDEF0123456789A"),
+];
+
+/// The clause IAM's authorization-denied sentence is recognisable by, which this refusal must
+/// never carry: it says the call was blocked by policy, which widening a policy resolves and
+/// which credentials that are not the node's never are.
+const IAM_AUTHORIZATION_CLAUSE: &str = "is not authorized to perform";
+
 /// What a principal a case signs as is: the access key id it presents, and the ARN a refusal
 /// must blame it by — what `sts:GetCallerIdentity` reports for that key.
 struct Principal {
@@ -246,10 +268,32 @@ async fn registered_node(emulator: &Emulator, case: &str, name: &str, pattern: &
     instance
 }
 
-/// One `GetDeployablePatchSnapshotForInstance`, signed with `principal`'s key.
+/// One `GetDeployablePatchSnapshotForInstance`, signed with `principal`'s key for the Region
+/// the nodes of this suite are held in.
 async fn snapshot_as(
     emulator: &Emulator,
     principal: &Principal,
+    instance_id: &str,
+    snapshot_id: &str,
+    baseline_override: Option<Value>,
+) -> (u16, Value) {
+    snapshot_at(
+        emulator,
+        principal,
+        REGION,
+        instance_id,
+        snapshot_id,
+        baseline_override,
+    )
+    .await
+}
+
+/// The same read, signed for `region`'s endpoint: which endpoint a call is signed for is which
+/// Region's nodes it is about, so a node held in one Region is no node of another's.
+async fn snapshot_at(
+    emulator: &Emulator,
+    principal: &Principal,
+    region: &str,
     instance_id: &str,
     snapshot_id: &str,
     baseline_override: Option<Value>,
@@ -261,7 +305,7 @@ async fn snapshot_as(
     emulator
         .ssm_as(
             &principal.access_key_id,
-            REGION,
+            region,
             "GetDeployablePatchSnapshotForInstance",
             &body,
         )
@@ -912,4 +956,99 @@ async fn a_snapshot_names_the_product_of_the_node_it_was_taken_for() {
         reported.len(),
         "case {case:?}: the seeded nodes are the ones this Region holds"
     );
+}
+
+/// RULE: a read the caller's credentials do not resolve the named node for is refused in
+/// Systems Manager's OWN words — the fixed text "Instance Id " … " doesn't match the
+/// credentials" with the request's own `InstanceId` interpolated verbatim — and never in IAM's
+/// authorization-denied words, so the refusal blames neither a principal nor a policy: whether
+/// the credentials are the node's is not a decision any grant takes part in.
+///
+/// The rows differ along everything the rule generalises over: which endpoint the call is
+/// signed for (the Region the node is held in, and another Region, where the same id is no
+/// node at all), which characters the modelled id carries, which principal signs, and which
+/// snapshot id it asks with.
+#[tokio::test]
+async fn the_credential_mismatch_refusal_never_carries_iams_authorization_sentence() {
+    let case = "the refusal wording table";
+    let emulator = Emulator::new();
+    let node = registered_node(&emulator, case, "snapshot-wording", AL2023_NAME_PATTERN).await;
+    let agent = session_of(&emulator, case, "snapshot-wording", &node).await;
+    let client = Principal::account(&emulator, case).await;
+
+    // The node's own read, at the endpoint it registered at, IS served — so what the rows
+    // below show is this read refused to a caller the credentials are not the node's for, not
+    // a read this emulator refuses to everyone.
+    let (status, served) = snapshot_as(&emulator, &agent, &node, SNAPSHOT, None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the node's own read must be served, got {status}: {served}"
+    );
+
+    // (what the case is, the principal that signs, the endpoint it signs for, the node the
+    //  request names, the snapshot id it asks with)
+    let mut rows: Vec<(String, &Principal, &str, String, &str)> = vec![
+        (
+            "the node's OWN credentials, at another Region's endpoint".to_string(),
+            &agent,
+            OTHER_REGION,
+            node.clone(),
+            SNAPSHOT,
+        ),
+        (
+            "a client's own credentials, at another Region's endpoint".to_string(),
+            &client,
+            OTHER_REGION,
+            node.clone(),
+            LATER_SNAPSHOT,
+        ),
+    ];
+    for (form, unheld) in ECHOED_NODE_ID_FORMS {
+        rows.push((
+            format!("a client's own credentials, naming {form}"),
+            &client,
+            REGION,
+            (*unheld).to_string(),
+            SNAPSHOT,
+        ));
+        rows.push((
+            format!("the node's own session, naming {form}"),
+            &agent,
+            REGION,
+            (*unheld).to_string(),
+            LATER_SNAPSHOT,
+        ));
+    }
+
+    for (why, principal, region, instance_id, snapshot_id) in rows {
+        let before = snapshots_held(&emulator);
+        let (status, answered) =
+            snapshot_at(&emulator, principal, region, &instance_id, snapshot_id, None).await;
+        assert_eq!(
+            (status, error_code(&answered).as_str()),
+            (400, "AccessDeniedException"),
+            "case {why:?}: expected the read to be refused, got {status}: {answered}"
+        );
+        let message = answered["Message"].as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            message,
+            credentials_mismatch(&instance_id),
+            "case {why:?}: expected Systems Manager's credential-mismatch sentence for \
+             {instance_id:?}, got {message:?}"
+        );
+        // The same thing said of what the sentence must NOT carry, which is what a client
+        // branching on it reads: no IAM clause, no principal, no resource ARN.
+        assert!(
+            !message.contains(IAM_AUTHORIZATION_CLAUSE)
+                && !message.contains(&principal.arn)
+                && !message.contains("arn:"),
+            "case {why:?}: the refusal must blame neither a principal nor a policy, got \
+             {message:?}"
+        );
+        assert_eq!(
+            snapshots_held(&emulator),
+            before,
+            "case {why:?}: a refused read takes no snapshot"
+        );
+    }
 }
