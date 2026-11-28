@@ -4332,16 +4332,6 @@ enum IdentifierWording {
     /// it at all; a token of that shape which still breaks one of the two HYPHEN rules is
     /// refused with the sentence pair instead.
     SubjectForAValueThatIsNoToken(&'static str),
-    /// This member is refused by its subject only where the value is drawn from the
-    /// identifier ALPHABET ([`is_drawn_from_the_identifier_alphabet`]) — so a leading digit,
-    /// a trailing hyphen, two consecutive hyphens and a value past the member's bound all
-    /// answer the subject — while a value carrying a character that alphabet excludes is
-    /// refused with the sentence pair instead.
-    ///
-    /// The split applies to a value a request OFFERS as an identifier to be stored
-    /// ([`check_identifier`]), not to a REFERENCE being resolved
-    /// ([`check_identifier_reference`]), which keeps the subject for every clause.
-    SubjectForAValueFromTheAlphabet(&'static str),
     /// This member is refused with the sentence pair whichever clause the value broke.
     TheRule,
 }
@@ -4357,12 +4347,11 @@ fn identifier_wording(member: &str) -> IdentifierWording {
             IdentifierWording::SubjectForAValueThatIsNoToken("database identifier")
         }
         // The identifier of a DB cluster, which RDS words by its own subject rather than
-        // by the DB instance's — the two refusals differ in that one word — for every clause
-        // a value drawn from the identifier alphabet can break, including the ones the
-        // instance path states the rule for. A value carrying a character the alphabet
-        // excludes is the one clause it answers with the rule instead.
+        // by the DB instance's — the two refusals differ in that one word — for EVERY clause
+        // of the identifier rule: the ones the instance path states the rule for, and a value
+        // carrying a character the identifier alphabet excludes alike.
         "DBClusterIdentifier" | "NewDBClusterIdentifier" => {
-            IdentifierWording::SubjectForAValueFromTheAlphabet("database cluster identifier")
+            IdentifierWording::Subject("database cluster identifier")
         }
         // The identifier of a CUSTOM ENDPOINT of a DB cluster, which this front door words
         // by the subject it calls that member by — "cluster endpoint identifier" — for every
@@ -4438,9 +4427,9 @@ pub const MAX_GLOBAL_CLUSTER_IDENTIFIER_LEN: usize = 63;
 /// an EXISTING resource by — goes through [`check_identifier_reference`], which words every
 /// clause by the member's subject.
 ///
-/// The wording is the MEMBER's and the CLAUSE's, not the engine's: the same member is
-/// refused the same way whichever control plane's engine the request named, which is what
-/// the recorded answers of this one front door carry.
+/// The wording is the MEMBER's and the CLAUSE's, for a request of THIS control plane. A
+/// request naming a SIBLING control plane's engine is a request to THAT service, and that
+/// service's own wording is [`check_identifier_of_engine`].
 ///
 /// The CALLER answers this with `InvalidParameterValue`: a value outside the constraints
 /// its own member publishes is exactly what that Query API common error reports, and the
@@ -4449,44 +4438,62 @@ pub fn check_identifier(member: &str, value: &str, max_len: usize) -> Result<(),
     if identifier_is_well_formed(value, max_len) {
         return Ok(());
     }
-    Err(offered_identifier_refusal_message(member, value, max_len))
+    Err(identifier_refusal_message(member, value, max_len))
+}
+
+/// Refuse an identifier a request OFFERS for a resource of `engine`, in the wording of the
+/// control plane that engine belongs to.
+///
+/// The rule is the one walk ([`identifier_is_well_formed`]); what the engine settles is the
+/// WORDING. A resource of one of the sibling engines this front door also serves
+/// ([`is_sibling_control_plane_engine`]) is a resource of THAT service, so its refusal is the
+/// sentence that service words an identifier refusal with: the Amazon DocumentDB control
+/// plane answers the one sentence pair for every member and every clause
+/// ([`identifier_states_the_rule_for_engine`]), where this front door's own API and the
+/// Amazon Neptune one word it by the member's subject ([`identifier_wording`]).
+///
+/// Reach for this where the REQUEST names the engine of the resource being created; a path
+/// that learns the engine from state keeps this front door's own wording
+/// ([`check_identifier`]).
+pub fn check_identifier_of_engine(
+    member: &str,
+    value: &str,
+    max_len: usize,
+    engine: &str,
+) -> Result<(), String> {
+    if !identifier_states_the_rule_for_engine(engine) {
+        return check_identifier(member, value, max_len);
+    }
+    if identifier_is_well_formed(value, max_len) {
+        return Ok(());
+    }
+    Err(not_a_valid_identifier_message(member))
+}
+
+/// Whether the control plane `engine` belongs to words an identifier refusal by STATING the
+/// rule and naming the member, rather than by the member's own subject.
+///
+/// The Amazon DocumentDB control plane does: its API answers that one sentence pair for every
+/// identifier member it publishes and every clause of the rule, where the identifier members
+/// of this front door's own API and of the Amazon Neptune one carry their subject.
+fn identifier_states_the_rule_for_engine(engine: &str) -> bool {
+    engine.eq_ignore_ascii_case(DOCDB_ENGINE)
 }
 
 /// Refuse a REFERENCE that is no identifier of its member at all: the value a request names
 /// an EXISTING resource by, as opposed to one it offers to be stored ([`check_identifier`]).
 ///
-/// The grammar is the same walk ([`identifier_is_well_formed`]); what differs is the
-/// WORDING, because a reference gate's recorded answers carry the member's subject for every
-/// clause — a character the identifier alphabet excludes included — where the value a create
-/// offers is held to the alphabet by the front door's own statement of the rule
-/// ([`IdentifierWording::SubjectForAValueFromTheAlphabet`]).
+/// Named apart from [`check_identifier`] because the two gates are different questions about
+/// a value, not because they answer differently: a reference carries the member's own wording
+/// for every clause, which is also what an OFFERED value carries unless the control plane the
+/// request named words it otherwise ([`check_identifier_of_engine`]) — a request resolving a
+/// reference names no engine of its own.
 pub fn check_identifier_reference(
     member: &str,
     value: &str,
     max_len: usize,
 ) -> Result<(), String> {
-    if identifier_is_well_formed(value, max_len) {
-        return Ok(());
-    }
-    Err(identifier_refusal_message(member, value, max_len))
-}
-
-/// The message a value a request OFFERS as an identifier is refused with: the member's own
-/// wording ([`identifier_refusal_message`]), except where that member answers the sentence
-/// pair for a value carrying a character the identifier alphabet excludes.
-///
-/// A member whose wording splits on the alphabet states the whole rule there — the sentence
-/// that names the member and echoes nothing — because the alphabet is the one clause the
-/// front door states rather than names a subject for.
-fn offered_identifier_refusal_message(member: &str, value: &str, max_len: usize) -> String {
-    match identifier_wording(member) {
-        IdentifierWording::SubjectForAValueFromTheAlphabet(_)
-            if !is_drawn_from_the_identifier_alphabet(value) =>
-        {
-            not_a_valid_identifier_message(member)
-        }
-        _ => identifier_refusal_message(member, value, max_len),
-    }
+    check_identifier(member, value, max_len)
 }
 
 /// The message a value outside its identifier member's rule is refused with: the wording
@@ -4499,8 +4506,7 @@ fn offered_identifier_refusal_message(member: &str, value: &str, max_len: usize)
 /// this one place, so no two of them can disagree about what a member is called.
 fn identifier_refusal_message(member: &str, value: &str, max_len: usize) -> String {
     match identifier_wording(member) {
-        IdentifierWording::Subject(subject)
-        | IdentifierWording::SubjectForAValueFromTheAlphabet(subject) => {
+        IdentifierWording::Subject(subject) => {
             format!("Invalid {subject}:  {value}")
         }
         IdentifierWording::SubjectForAValueThatIsNoToken(subject)

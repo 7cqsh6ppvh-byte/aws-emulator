@@ -12,11 +12,11 @@
 //!   answer — "DB subnet group '<name>' does not exist." — whichever engine's cluster the
 //!   create was placing in it;
 //! * an identifier outside the identifier rule is refused in the wording its MEMBER carries
-//!   — the subject wording this front door answers for a DB cluster's identifier drawn from
-//!   the identifier alphabet, whichever clause it broke, and for a DB instance's where the
-//!   value is no identifier TOKEN of that member at all, against the sentence that states
-//!   the whole rule for the clause each member states it for — whichever control plane's
-//!   engine the request's `Engine` names, because one front door answers them all;
+//!   on the CONTROL PLANE whose engine the request names — the subject wording this front
+//!   door answers for a DB cluster's identifier whichever clause it broke, and for a DB
+//!   instance's where the value is no identifier TOKEN of that member at all, against the
+//!   sentence that states the whole rule, which is what a request for the Amazon DocumentDB
+//!   control plane carries for every clause of either member;
 //! * a Multi-AZ DB cluster whose named DB subnet group covers fewer than three Availability
 //!   Zones is the modelled 400 `InvalidVPCNetworkStateFault`, and its message names the
 //!   zones of the Region that group does not cover yet — read off the group's stored
@@ -169,13 +169,17 @@ async fn a_cluster_create_naming_a_subnet_group_that_does_not_exist_says_so() {
     }
 }
 
-/// One identifier refusal: the engine the create names, and the subject its identifier
-/// member is worded by — which is the MEMBER's, so every engine shares it.
+/// One identifier refusal: the engine the create names, the subject this front door words a
+/// cluster identifier by, and whether the control plane that engine belongs to STATES the
+/// rule instead of naming that subject.
 struct EngineWording {
     case: &'static str,
     engine: &'static str,
     /// The subject Amazon RDS names a cluster identifier by.
     subject: &'static str,
+    /// Whether this engine's control plane words every identifier refusal by stating the
+    /// rule and naming the member, rather than by the subject.
+    states_the_rule: bool,
 }
 
 /// Both control-plane groups this one front door serves, over every engine each publishes a
@@ -185,33 +189,38 @@ const ENGINE_WORDINGS: &[EngineWording] = &[
         case: "the Amazon DocumentDB control plane's engine",
         engine: "docdb",
         subject: "database cluster identifier",
+        states_the_rule: true,
     },
     EngineWording {
         case: "the Amazon Neptune control plane's engine",
         engine: "neptune",
         subject: "database cluster identifier",
+        states_the_rule: false,
     },
     EngineWording {
         case: "an Aurora MySQL cluster",
         engine: "aurora-mysql",
         subject: "database cluster identifier",
+        states_the_rule: false,
     },
     EngineWording {
         case: "an Aurora PostgreSQL cluster",
         engine: "aurora-postgresql",
         subject: "database cluster identifier",
+        states_the_rule: false,
     },
     EngineWording {
         case: "a Multi-AZ DB cluster",
         engine: "mysql",
         subject: "database cluster identifier",
+        states_the_rule: false,
     },
 ];
 
-/// The identifier-rule refusal a member states where the value broke the clause that member
-/// states the rule for — the ALPHABET for a DB cluster's identifier, one of the two hyphen
-/// rules for a DB instance's: it names the request member at fault and states the whole
-/// rule, echoing nothing the request carried.
+/// The identifier-rule refusal: it names the request member at fault and states the whole
+/// rule, echoing nothing the request carried. The wording the Amazon DocumentDB control plane
+/// answers every identifier refusal with, and the one a DB instance's identifier carries for a
+/// value that is an identifier token breaking a hyphen rule.
 fn states_the_rule(member: &str) -> String {
     format!(
         "The parameter {member} is not a valid identifier. Identifiers must begin with a \
@@ -225,23 +234,22 @@ async fn an_identifier_refusal_is_worded_by_the_member_it_names() {
     let router = emulator();
 
     // Values spanning the clauses of the identifier rule: a leading digit, a character
-    // outside the alphabet, a trailing hyphen, two consecutive hyphens and one past the
-    // length its own member bounds. The DB CLUSTER identifier answers its subject for every
-    // value DRAWN FROM the identifier alphabet, whichever clause it broke; a value carrying a
-    // character the alphabet excludes is the one case it states the rule for instead, since
-    // the alphabet is the clause the front door states rather than names a subject for.
+    // outside the alphabet, a multi-byte character, a trailing hyphen, two consecutive
+    // hyphens and one past the length its own member bounds. A DB CLUSTER identifier answers
+    // its subject for every one of them, whichever clause it broke — except on the control
+    // plane that states the rule instead for every clause.
     let too_long = format!("e{}", "a".repeat(64));
-    let values: [(&str, &str, bool); 6] = [
-        ("a leading digit", "1emu-wording-cl", true),
-        ("a character outside the alphabet", "emu_wording_cl", false),
-        ("a multi-byte character", "emu-wording-clé", false),
-        ("a trailing hyphen", "emu-wording-cl-", true),
-        ("two consecutive hyphens", "emu--wording-cl", true),
-        ("one character past the length bound", too_long.as_str(), true),
+    let values: [(&str, &str); 6] = [
+        ("a leading digit", "1emu-wording-cl"),
+        ("a character outside the alphabet", "emu_wording_cl"),
+        ("a multi-byte character", "emu-wording-clé"),
+        ("a trailing hyphen", "emu-wording-cl-"),
+        ("two consecutive hyphens", "emu--wording-cl"),
+        ("one character past the length bound", too_long.as_str()),
     ];
 
     for row in ENGINE_WORDINGS {
-        for (value_case, value, from_the_alphabet) in values {
+        for (value_case, value) in values {
             let case = format!("{}, {value_case}", row.case);
             let body = expect_error(
                 &case,
@@ -255,11 +263,11 @@ async fn an_identifier_refusal_is_worded_by_the_member_it_names() {
                 "InvalidParameterValue",
             );
             let message = text(&body, "Message");
-            let expected = if from_the_alphabet {
+            let expected = if row.states_the_rule {
+                states_the_rule("DBClusterIdentifier")
+            } else {
                 // The two spaces after the colon are part of that wording.
                 format!("Invalid {}:  {value}", row.subject)
-            } else {
-                states_the_rule("DBClusterIdentifier")
             };
             assert_eq!(
                 message, expected,
@@ -269,26 +277,26 @@ async fn an_identifier_refusal_is_worded_by_the_member_it_names() {
     }
 
     // The DB instance identifier, whose subject is the other one this front door words a
-    // refusal by — again the member's, whichever engine the create names, and there only
-    // where the value is no identifier token of that member at all: a token breaking a
-    // hyphen rule states the rule instead, which is how the instance path differs from the
-    // cluster path above.
-    for (case, engine) in [
-        ("a DocumentDB instance", "docdb"),
-        ("an Amazon RDS instance", "postgres"),
+    // refusal by — again the member's, and there only where the value is no identifier token
+    // of that member at all: a token breaking a hyphen rule states the rule instead, which is
+    // how the instance path differs from the cluster path above. A request for the control
+    // plane that states the rule carries that sentence for either clause.
+    for (case, engine, states_the_rule_for_every_clause) in [
+        ("a DocumentDB instance", "docdb", true),
+        ("an Amazon RDS instance", "postgres", false),
     ] {
-        for (value_case, value, expected) in [
+        for (value_case, value, subject_wording) in [
             (
                 "a leading digit",
                 "1emu-wording-db",
-                "Invalid database identifier:  1emu-wording-db".to_string(),
+                Some("Invalid database identifier:  1emu-wording-db"),
             ),
-            (
-                "a trailing hyphen",
-                "emu-wording-db-",
-                states_the_rule("DBInstanceIdentifier"),
-            ),
+            ("a trailing hyphen", "emu-wording-db-", None),
         ] {
+            let expected = match subject_wording {
+                Some(subject) if !states_the_rule_for_every_clause => subject.to_string(),
+                _ => states_the_rule("DBInstanceIdentifier"),
+            };
             let case = format!("{case}, {value_case}");
             let body = expect_error(
                 &case,

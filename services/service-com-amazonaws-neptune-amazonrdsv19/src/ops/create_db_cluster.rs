@@ -273,9 +273,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Documented input rules the model cannot express, refused before anything is
         // persisted. Each message names the member and its constraint.
-        let identifier =
-            st::normalize_identifier("DBClusterIdentifier", &input.db_cluster_identifier)
-                .map_err(Scaffolded::validation)?;
+        // An identifier outside the documented grammar is refused with the one sentence
+        // this front door words that class with, echoing the rejected value
+        // ([`st::invalid_cluster_identifier_message`]).
+        let identifier = st::normalize_cluster_identifier(&input.db_cluster_identifier)
+            .map_err(Scaffolded::validation)?;
         let engine = st::validate_engine(&input.engine).map_err(Scaffolded::validation)?;
         let backup_retention_period =
             st::resolve_backup_retention_period(input.backup_retention_period)

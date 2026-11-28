@@ -1269,40 +1269,10 @@ async fn documented_input_constraints_are_refused_with_a_message_naming_the_memb
         .await;
     assert_eq!(seeded.status, 200, "seeding: body {}", seeded.body);
 
+    // The DB CLUSTER identifier's own grammar refusals are not rows here: that class is
+    // worded with one fixed sentence that names no member, and
+    // `cluster_identifier_refusal_sentence` asserts it over the whole class.
     let cases: &[RefusalRow] = &[
-        (
-            "an identifier that does not start with a letter",
-            "CreateDBCluster",
-            &[("DBClusterIdentifier", "9graph"), ("Engine", "neptune")],
-            "first character must be a letter",
-        ),
-        (
-            "an identifier ending with a hyphen",
-            "CreateDBCluster",
-            &[("DBClusterIdentifier", "graph-"), ("Engine", "neptune")],
-            "cannot end with a hyphen",
-        ),
-        (
-            "an identifier with two consecutive hyphens",
-            "CreateDBCluster",
-            &[("DBClusterIdentifier", "gr--aph"), ("Engine", "neptune")],
-            "two consecutive hyphens",
-        ),
-        (
-            "an identifier with a character outside the grammar",
-            "CreateDBCluster",
-            &[("DBClusterIdentifier", "graph_one"), ("Engine", "neptune")],
-            "letters, numbers, or hyphens",
-        ),
-        (
-            "an identifier one character past the published maximum",
-            "CreateDBCluster",
-            &[
-                ("DBClusterIdentifier", LONG_IDENTIFIER_64),
-                ("Engine", "neptune"),
-            ],
-            "1 to 63",
-        ),
         (
             "an engine the model does not list",
             "CreateDBCluster",
@@ -1401,10 +1371,6 @@ async fn documented_input_constraints_are_refused_with_a_message_naming_the_memb
         );
     }
 }
-
-/// 64 characters: one past "Must contain from 1 to 63 letters, numbers, or hyphens".
-const LONG_IDENTIFIER_64: &str =
-    "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggg";
 
 // ---------------------------------------------------------------------------
 // Paging and filtering.

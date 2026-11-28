@@ -440,46 +440,107 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
-/// Lowercase `value` after checking the identifier grammar the API documents, or describe
-/// the violation so the caller can fix the request.
+/// Which half of the documented identifier grammar a value falls outside of, or `None` when
+/// it satisfies all of it.
 ///
 /// Source (identical for `DBClusterIdentifier` and `DBInstanceIdentifier`): "This
 /// parameter is stored as a lowercase string. Constraints: Must contain from 1 to 63
 /// letters, numbers, or hyphens. First character must be a letter. Cannot end with a
 /// hyphen or contain two consecutive hyphens."
-pub fn normalize_identifier(member: &str, value: &str) -> Result<String, String> {
+///
+/// The ONE grammar every identifier refusal on this front door is decided by; how a given
+/// refusal is WORDED is the caller's, because the service words the cluster-identifier class
+/// and the instance-identifier class differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentifierViolation {
+    /// Empty, or past "from 1 to 63 letters, numbers, or hyphens".
+    Length,
+    /// Carries a character outside letters, numbers and hyphens.
+    Characters,
+    /// "First character must be a letter."
+    FirstCharacter,
+    /// "Cannot end with a hyphen."
+    TrailingHyphen,
+    /// "Cannot ... contain two consecutive hyphens."
+    ConsecutiveHyphens,
+}
+
+/// Check `value` against the identifier grammar the API documents.
+pub fn identifier_violation(value: &str) -> Option<IdentifierViolation> {
     if value.is_empty() {
-        return Err(format!(
-            "Invalid value for {member}: must contain from 1 to {IDENTIFIER_MAX_LEN} letters, numbers, or hyphens"
-        ));
+        return Some(IdentifierViolation::Length);
     }
     // The character grammar is checked BEFORE the length, so an input that violates both
     // is refused for the grammar — and the length is counted in characters, not bytes, so
     // a multi-byte input is never mis-reported as too long.
     if !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err(format!(
-            "Invalid value for {member}: must contain only letters, numbers, or hyphens"
-        ));
+        return Some(IdentifierViolation::Characters);
     }
     if value.chars().count() > IDENTIFIER_MAX_LEN {
-        return Err(format!(
-            "Invalid value for {member}: must contain from 1 to {IDENTIFIER_MAX_LEN} letters, numbers, or hyphens"
-        ));
+        return Some(IdentifierViolation::Length);
     }
     if !value.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        return Err(format!(
-            "Invalid value for {member}: first character must be a letter"
-        ));
+        return Some(IdentifierViolation::FirstCharacter);
     }
     if value.ends_with('-') {
-        return Err(format!("Invalid value for {member}: cannot end with a hyphen"));
+        return Some(IdentifierViolation::TrailingHyphen);
     }
     if value.contains("--") {
-        return Err(format!(
-            "Invalid value for {member}: cannot contain two consecutive hyphens"
-        ));
+        return Some(IdentifierViolation::ConsecutiveHyphens);
     }
-    Ok(value.to_ascii_lowercase())
+    None
+}
+
+/// Lowercase `value` after checking the identifier grammar the API documents, or describe
+/// the violation so the caller can fix the request.
+///
+/// Used for the DB INSTANCE identifier, whose refusal names the member and the constraint it
+/// broke. The DB CLUSTER identifier is [`normalize_cluster_identifier`], which words its own
+/// refusal class differently.
+pub fn normalize_identifier(member: &str, value: &str) -> Result<String, String> {
+    match identifier_violation(value) {
+        None => Ok(value.to_ascii_lowercase()),
+        Some(IdentifierViolation::Length) => Err(format!(
+            "Invalid value for {member}: must contain from 1 to {IDENTIFIER_MAX_LEN} letters, numbers, or hyphens"
+        )),
+        Some(IdentifierViolation::Characters) => Err(format!(
+            "Invalid value for {member}: must contain only letters, numbers, or hyphens"
+        )),
+        Some(IdentifierViolation::FirstCharacter) => Err(format!(
+            "Invalid value for {member}: first character must be a letter"
+        )),
+        Some(IdentifierViolation::TrailingHyphen) => {
+            Err(format!("Invalid value for {member}: cannot end with a hyphen"))
+        }
+        Some(IdentifierViolation::ConsecutiveHyphens) => Err(format!(
+            "Invalid value for {member}: cannot contain two consecutive hyphens"
+        )),
+    }
+}
+
+/// Lowercase a DB CLUSTER identifier after checking the documented identifier grammar
+/// ([`identifier_violation`]), or refuse it with [`invalid_cluster_identifier_message`].
+///
+/// "This parameter is stored as a lowercase string", so the stored key is the lowercased
+/// value; the refusal echoes the spelling the request carried.
+pub fn normalize_cluster_identifier(value: &str) -> Result<String, String> {
+    match identifier_violation(value) {
+        None => Ok(value.to_ascii_lowercase()),
+        // One sentence answers every violation: which half of the grammar was broken does
+        // not change how this front door words the refusal.
+        Some(_) => Err(invalid_cluster_identifier_message(value)),
+    }
+}
+
+/// How this front door refuses a DB cluster identifier outside the documented grammar: the
+/// short verdict, then the rejected identifier.
+///
+/// Everything up to and including the colon and the two spaces after it is FIXED text; the
+/// identifier is the only variable part and travels exactly as the request spelled it —
+/// neither lowercased nor quoted — so a caller can read the offending value back out of the
+/// message. The sentence names neither the member nor the grammar.
+pub fn invalid_cluster_identifier_message(identifier: &str) -> String {
+    format!("Invalid database cluster identifier:  {identifier}")
 }
 
 /// Refuse an engine the model does not list.

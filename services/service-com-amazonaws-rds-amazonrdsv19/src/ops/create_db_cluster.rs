@@ -376,12 +376,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal quotes what the caller sent; "this parameter is stored as a lowercase
         // string", so the folded form is what is stored and echoed and every later lookup
         // folds the same way. The length bound is the one its own constraints give this
-        // cluster type; the refusal's wording follows what the value broke, not the engine
-        // it was sent for ([`crate::state::check_identifier`]).
-        crate::state::check_identifier(
+        // cluster type, and the refusal is worded by the control plane whose engine the
+        // request names ([`crate::state::check_identifier_of_engine`]).
+        crate::state::check_identifier_of_engine(
             "DBClusterIdentifier",
             &input.db_cluster_identifier,
             crate::state::db_cluster_identifier_max_len(&input.engine),
+            &input.engine,
         )
         .map_err(CreateDBClusterError::invalid_parameter_value)?;
         let identifier = input.db_cluster_identifier.to_ascii_lowercase();
