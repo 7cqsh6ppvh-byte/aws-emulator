@@ -16,6 +16,14 @@
 //! An identifier that resolves to no key record attributes no condition to a key, so it
 //! refuses nothing: the publish is refused only on what a key record says.
 //!
+//! The key's KIND is the other half of that condition: a data key is generated only under a
+//! symmetric encryption key, so a topic on a key of any other kind takes no message however
+//! healthy that key's state is, and the publish is refused `ParameterValueInvalid` carrying the
+//! sentence KMS refuses the data key with. The broad table of kinds is
+//! `core/router/tests/all/sns_publish_refuses_a_topic_key_that_seals_no_data_key.rs`; the row
+//! here pins that the two halves of the condition are judged by the same resolution of the
+//! topic's own key.
+//!
 //! The rows differ along what the rule generalises over: the FORM the topic names its key in (a
 //! key id, a key ARN, an alias, an alias ARN), the key's condition (enabled, disabled, awaiting
 //! deletion, awaiting imported key material, Amazon Web Services managed, named by an
@@ -517,6 +525,117 @@ async fn setting_and_clearing_the_topic_key_moves_the_publish_with_it() {
             "case {case:?}: expected {status_expected} / {expected:?}, got {status} / {code} / \
              {sentence:?}"
         );
+    }
+}
+
+/// A key of the kind `key_spec` / `key_usage` names: its key id and its key ARN.
+async fn given_key_of_kind(
+    emulator: &Emulator,
+    key_spec: &str,
+    key_usage: &str,
+) -> (String, String) {
+    let created = kms(
+        emulator,
+        "CreateKey",
+        &json!({"KeySpec": key_spec, "KeyUsage": key_usage}),
+    )
+    .await;
+    let metadata = &created["KeyMetadata"];
+    assert_eq!(
+        (
+            metadata["KeySpec"].as_str(),
+            metadata["KeyUsage"].as_str(),
+            // The KIND is what varies below, so the key is enabled: nothing else may decide the
+            // publish.
+            metadata["KeyState"].as_str(),
+        ),
+        (Some(key_spec), Some(key_usage), Some("Enabled")),
+        "CreateKey {key_spec} / {key_usage}: expected KMS to report the key it was asked for, \
+         got {created}"
+    );
+    (
+        metadata["KeyId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("CreateKey: no KeyMetadata.KeyId in {created}"))
+            .to_string(),
+        metadata["Arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("CreateKey: no KeyMetadata.Arn in {created}"))
+            .to_string(),
+    )
+}
+
+/// A data key is generated only under a SYMMETRIC ENCRYPTION key, so a topic on a key of any
+/// other kind takes no message at all — however healthy that key's state is — and the refusal
+/// relays the sentence KMS answers the data key with.
+#[tokio::test]
+async fn a_publish_is_refused_when_the_topics_key_generates_no_data_key() {
+    let emulator = emulator();
+
+    // (case, KeySpec, KeyUsage, the awsQuery code the publish must answer — `None` for a kind a
+    //  data key IS generated under). The specs and usages are the ones `CreateKey` admits
+    //  (`smithy_query(query="doc",shape="CreateKeyRequest",member="KeySpec")`).
+    let kinds: &[(&str, &str, &str, Option<&str>)] = &[
+        (
+            "a symmetric encryption key",
+            "SYMMETRIC_DEFAULT",
+            "ENCRYPT_DECRYPT",
+            None,
+        ),
+        (
+            "an asymmetric encryption key",
+            "RSA_2048",
+            "ENCRYPT_DECRYPT",
+            Some("ParameterValueInvalid"),
+        ),
+        (
+            "an elliptic-curve signing key",
+            "ECC_NIST_P256",
+            "SIGN_VERIFY",
+            Some("ParameterValueInvalid"),
+        ),
+        (
+            "an HMAC key",
+            "HMAC_256",
+            "GENERATE_VERIFY_MAC",
+            Some("ParameterValueInvalid"),
+        ),
+    ];
+
+    for (index, (case, key_spec, key_usage, refused_with)) in kinds.iter().enumerate() {
+        let (_, key_arn) = given_key_of_kind(&emulator, key_spec, key_usage).await;
+        let topic = given_topic(&emulator, &format!("key-kind-{index}"), Some(&key_arn)).await;
+        let (status, code, sentence) = publish(&emulator, &topic, "sealed").await;
+        match refused_with {
+            None => {
+                assert_eq!(
+                    (status, code.as_str()),
+                    (200, ""),
+                    "case {case:?}: the publish must be accepted, got {status} / {code} / \
+                     {sentence:?}"
+                );
+                assert!(
+                    !sentence.is_empty(),
+                    "case {case:?}: an accepted publish must answer with a MessageId, got \
+                     {sentence:?}"
+                );
+            }
+            Some(expected) => {
+                assert_eq!(
+                    (status, code.as_str()),
+                    (400, *expected),
+                    "case {case:?}: expected the publish refused {expected}, got {status} / \
+                     {code} / {sentence:?}"
+                );
+                // The refusal is KMS's own call relayed, so it carries KMS's error code for a
+                // key that cannot perform the operation asked of it.
+                assert!(
+                    sentence.contains("Error Code: InvalidKeyUsageException")
+                        && sentence.ends_with(RELAY_TAIL),
+                    "case {case:?}: expected the refused KMS call relayed, got {sentence:?}"
+                );
+            }
+        }
     }
 }
 

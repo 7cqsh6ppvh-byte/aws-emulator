@@ -215,6 +215,10 @@ fn invalid_parameter(message: String) -> PublishBatchError {
 /// family too. The whole request is refused, since the key the refusal is about is the
 /// topic's and every entry of the batch is published to that one topic.
 ///
+/// A key no data key can be generated under at all is the one class the `KMS*` family does not
+/// model, so it is answered where a value this request carried is at fault, for the reason the
+/// single publish gives.
+///
 /// The sentence is the one KMS answered ([`state::topic_encryption`]) — this service relays
 /// its KMS call rather than wording the refusal itself.
 fn kms_refusal(refusal: state::topic_encryption::KeyRefusal) -> PublishBatchError {
@@ -234,6 +238,13 @@ fn kms_refusal(refusal: state::topic_encryption::KeyRefusal) -> PublishBatchErro
             PublishBatchErrorModeled::KMSAccessDeniedException(KMSAccessDeniedException {
                 message: Some(message),
             })
+        }
+        KeyRefusal::InvalidKeyUsage(message) => {
+            PublishBatchErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
         }
     }
     .into()

@@ -4794,6 +4794,20 @@ pub fn wrong_key_usage_message(key: &Cmk, operation: &str) -> String {
     )
 }
 
+/// How KMS refuses generating a data key under a key whose material is not an AES
+/// symmetric encryption key: "You must use a symmetric encryption KMS key to encrypt
+/// data keys. You cannot use an asymmetric KMS key or a key in a custom key store"
+/// (`smithy_query(query="doc",shape="GenerateDataKey")`).
+///
+/// Fixed text that names no key: the caller named the key in its own request, and what is
+/// wrong is the KIND of key it named rather than anything about the one record this
+/// endpoint holds. One constant for the whole service, beside
+/// [`wrong_key_usage_message`], so every operation that seals a data key refuses this in
+/// the same words, and so does every service whose own call to one of them is relayed to
+/// its caller.
+pub const NOT_SYMMETRIC_ENCRYPTION_MESSAGE: &str =
+    "You cannot generate a data key with an asymmetric CMK";
+
 /// How KMS refuses an algorithm the key's own key spec does not support: the
 /// algorithm "specified for the operation is incompatible with the type of key
 /// material in the KMS key (KeySpec)"

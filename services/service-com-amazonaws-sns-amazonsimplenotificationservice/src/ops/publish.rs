@@ -224,6 +224,12 @@ fn invalid_parameter(message: String) -> PublishError {
 /// operation models the `KMS*` family precisely because the data key a published message is
 /// sealed under is asked of KMS, so each class KMS refuses the data key in has a shape here.
 ///
+/// A key no data key can be generated under at all is the one class the `KMS*` family does not
+/// model, so it is answered where a value this request carried is at fault: the topic's
+/// `KmsMasterKeyId` names a key that cannot do the one thing publishing to that topic needs,
+/// which is a parameter VALUE that "doesn't abide by the specification"
+/// (`smithy_query(query="doc",shape="InvalidParameterValueException")`).
+///
 /// The sentence is the one KMS answered ([`state::topic_encryption`]) — this service relays
 /// its KMS call rather than wording the refusal itself.
 fn kms_refusal(refusal: state::topic_encryption::KeyRefusal) -> PublishError {
@@ -241,6 +247,11 @@ fn kms_refusal(refusal: state::topic_encryption::KeyRefusal) -> PublishError {
         }
         KeyRefusal::AccessDenied(message) => {
             PublishErrorModeled::KMSAccessDeniedException(KMSAccessDeniedException {
+                message: Some(message),
+            })
+        }
+        KeyRefusal::InvalidKeyUsage(message) => {
+            PublishErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
                 message: Some(message),
             })
         }

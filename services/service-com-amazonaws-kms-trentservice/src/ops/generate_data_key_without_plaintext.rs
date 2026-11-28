@@ -379,11 +379,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an asymmetric ENCRYPT_DECRYPT key is refused by the modelled error rather
         // than sealing a data key under material it does not have.
         if !key.is_symmetric_encryption() {
-            return Err(invalid_key_usage(format!(
-                "{} has KeySpec {}, which is not a symmetric encryption key spec and so \
-                 cannot generate a data key.",
-                key.arn, key.key_spec
-            )));
+            return Err(invalid_key_usage(
+                crate::state::NOT_SYMMETRIC_ENCRYPTION_MESSAGE,
+            ));
         }
 
         // "You must also specify the length of the data key. Use either the KeySpec or

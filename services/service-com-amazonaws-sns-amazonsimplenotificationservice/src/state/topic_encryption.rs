@@ -25,9 +25,16 @@
 //! publishing operation's own mapping, since each models the `KMS*` family itself.
 //!
 //! Only what the KEY ITSELF says about a cryptographic use is decided here, and only where a
-//! key record says it: the state the key is in, and whether the authorities in force let this
-//! publish have a data key generated under it. An identifier that resolves to no key record
-//! attributes no condition to a key and so refuses nothing.
+//! key record says it: the state the key is in, whether a data key can be generated under it at
+//! all, and whether the authorities in force let this publish have a data key generated under
+//! it. An identifier that resolves to no key record attributes no condition to a key and so
+//! refuses nothing.
+//!
+//! A data key is generated under a SYMMETRIC ENCRYPTION key and under no other kind — "For
+//! encrypting, decrypting, re-encrypting, and generating data keys, the KeyUsage must be
+//! ENCRYPT_DECRYPT" and the material it seals the data key with is an AES key — so a topic whose
+//! key is asymmetric, or whose usage is signing or message authentication, has no data key to
+//! seal its messages under and the publish is refused, however healthy that key's state is.
 //!
 //! The PERMISSION is the second half: Amazon SNS generates the data key on the publishing
 //! caller's behalf, so the use is one that reaches KMS THROUGH this service, judged for the
@@ -72,6 +79,10 @@ pub enum KeyRefusal {
     /// The authorities in force do not let this publish have a data key generated under the
     /// key — KMS's `AccessDeniedException`.
     AccessDenied(String),
+    /// No data key can be generated under the key at all: its `KeyUsage` is not encryption
+    /// and decryption, or its key material is not a symmetric encryption key — KMS's
+    /// `InvalidKeyUsageException`.
+    InvalidKeyUsage(String),
 }
 
 /// The service name KMS's own error metadata carries.
@@ -89,6 +100,15 @@ const KMS_INVALID_STATE_CODE: &str = "KMSInvalidStateException";
 /// KMS's own error code for a use no document in force permits.
 const KMS_ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 
+/// KMS's own error code for a key that cannot perform the operation asked of it, which is
+/// what a key no data key can be generated under answers.
+const KMS_INVALID_KEY_USAGE_CODE: &str = "InvalidKeyUsageException";
+
+/// The KMS operation that generates the data key one published message is sealed under — the
+/// call whose refusal this service relays, and the operation KMS names in a refusal of a key
+/// that cannot perform it.
+pub const GENERATE_DATA_KEY: &str = "GenerateDataKey";
+
 /// The KMS operations sealing ONE message under a customer managed key performs: the data key
 /// the message is encrypted under is generated, and a data key already in use is decrypted to
 /// seal another message under it — which is why the permissions AWS documents for a publisher
@@ -97,7 +117,7 @@ const KMS_ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 ///
 /// Spelled without KMS's `kms:` namespace, which is the form
 /// [`kms_authorization::RequestedUse`] takes the operation in.
-pub const SEALING_OPERATIONS: &[&str] = &["GenerateDataKey", "Decrypt"];
+pub const SEALING_OPERATIONS: &[&str] = &[GENERATE_DATA_KEY, "Decrypt"];
 
 /// The regional endpoint name of this service, which is the value of KMS's `kms:ViaService`
 /// condition key for a use of a key that reaches KMS through Amazon SNS — what a key policy
@@ -223,7 +243,37 @@ pub fn authorize_topic_key<Eng: Send + Sync + 'static>(
             KMS_ACCESS_DENIED_CODE,
         )));
     }
+    // Last, in the order KMS itself decides them: a key whose kind generates no data key at
+    // all is refused only once its state admits a cryptographic operation and the documents in
+    // force permit the use, so a caller is told the FIRST thing wrong with the call.
+    if let Some(message) = key.no_data_key {
+        return Err(KeyRefusal::InvalidKeyUsage(relayed(
+            &message,
+            KMS_INVALID_KEY_USAGE_CODE,
+        )));
+    }
     Ok(())
+}
+
+/// KMS's own sentence for why no data key can be generated under `key`, or `None` for a key one
+/// can be generated under.
+///
+/// "For encrypting, decrypting, re-encrypting, and generating data keys, the KeyUsage must be
+/// ENCRYPT_DECRYPT" (`smithy_query(query="doc",shape="InvalidKeyUsageException")`), and the data
+/// key is sealed under the key's own material, which only a SYMMETRIC ENCRYPTION key has — so a
+/// key whose usage is another and a key whose material is a key pair or a MAC key each generate
+/// none.
+///
+/// The sentences are KMS's own for each class, taken from the KMS operation this service's
+/// publish calls ([`kms_store::wrong_key_usage_message`],
+/// [`kms_store::NOT_SYMMETRIC_ENCRYPTION_MESSAGE`]) and in the order that operation decides
+/// them, so the two services cannot word one refusal two ways.
+fn no_data_key_message(key: &kms_store::Cmk) -> Option<String> {
+    if key.key_usage != kms_store::KEY_USAGE_ENCRYPT_DECRYPT {
+        return Some(kms_store::wrong_key_usage_message(key, GENERATE_DATA_KEY));
+    }
+    (!key.is_symmetric_encryption())
+        .then(|| kms_store::NOT_SYMMETRIC_ENCRYPTION_MESSAGE.to_string())
 }
 
 /// KMS's own sentence for why the authorities in force withhold the data key a message needs
@@ -283,6 +333,9 @@ struct KeyCondition {
     state_message: String,
     /// Whether the key can be used in a cryptographic operation at all right now.
     usable: bool,
+    /// KMS's own sentence for why no data key can be generated under the key at all, or `None`
+    /// for a key one can be generated under ([`no_data_key_message`]).
+    no_data_key: Option<String>,
 }
 
 impl KeyCondition {
@@ -291,6 +344,7 @@ impl KeyCondition {
             state: key.reported_key_state().to_string(),
             state_message: kms_store::invalid_state_message(key),
             usable: key.is_usable(),
+            no_data_key: no_data_key_message(key),
         }
     }
 }
