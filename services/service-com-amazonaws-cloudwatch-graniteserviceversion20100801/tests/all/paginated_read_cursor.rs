@@ -3,16 +3,15 @@
 //! What a continuation token means to a paginated read of this service, including a token this
 //! service did not mint.
 //!
-//! The rule under test: **a `NextToken` names a POSITION a walk reached, and a listing that
-//! serves such a token rather than refusing it resumes AT that position — never at the
+//! The rule under test: **a `NextToken` names a POSITION a walk already reached, and a listing
+//! that serves such a token rather than refusing it resumes AT that position — never at the
 //! beginning** — so a continuation delivers only the items after the ones already delivered,
-//! while a value this service can read NO cursor out of names no position at all and is
-//! IGNORED: the page served for it is the FIRST one, the same page the identical request
-//! without the member is served (`DescribeAlarmsInput$NextToken` "The token returned by a
-//! previous call to indicate that there is more data available.",
-//! `ListAlarmMuteRulesOutput$NextToken` "If this field is absent, there are no more results to
-//! retrieve."). An EMPTY `NextToken` is no token at all: the only page it can name is the
-//! first.
+//! while a value this service can read NO cursor out of names a position it cannot locate and is
+//! answered at the END of the listing: the page it serves holds no item and owes no token
+//! (`DescribeAlarmsInput$NextToken` "The token returned by a previous call to indicate that there
+//! is more data available.", `ListAlarmMuteRulesOutput$NextToken` "If this field is absent, there
+//! are no more results to retrieve."). An EMPTY `NextToken` is no token at all: the only page it
+//! can name is the first.
 //!
 //! The rows differ along what the rule generalises over: which listing is walked (the alarm
 //! listing narrowed by a name prefix, the same listing asked for a composite alarm's children,
@@ -39,8 +38,8 @@ const PREFIX: &str = "cursor-alarm-";
 ///
 /// The first is no cursor at all; the second reads as a hexadecimal cursor whose bytes are not
 /// text; the third is the padded base64 blob AWS carries its own tokens in. No position of this
-/// enumeration can be read out of any of them, so a listing that serves such a value ignores it
-/// and answers the first page.
+/// enumeration can be read out of any of them, so a listing that serves such a value answers it
+/// at the end of the listing.
 const FOREIGN_TOKENS: [(&str, &str); 3] = [
     ("a value that is no cursor at all", "not-a-cursor"),
     ("a cursor whose bytes are not text", "fffe"),
@@ -129,7 +128,7 @@ async fn a_continued_alarm_listing_delivers_only_the_alarms_after_the_ones_alrea
 }
 
 #[tokio::test]
-async fn a_token_the_alarm_listing_cannot_read_is_ignored_and_the_first_page_served() {
+async fn a_token_the_alarm_listing_cannot_read_is_answered_the_end_of_the_listing() {
     let router = build_router();
     let names = given_alarms(&router, 2).await;
     let first = ok(
@@ -151,25 +150,25 @@ async fn a_token_the_alarm_listing_cannot_read_is_ignored_and_the_first_page_ser
             &json!({"AlarmNamePrefix": PREFIX, "MaxRecords": 2, "NextToken": token}),
         )
         .await;
-        // No position of this enumeration can be read out of that value, so it names none and
-        // is ignored: the page served is the one this request is served without it.
+        // No position of this enumeration can be read out of that value, so this listing cannot
+        // locate it and answers at its end: nothing left to deliver, and nothing owed after it.
         assert_eq!(
             listed_alarms(&listed),
-            names,
-            "case {case:?}: expected the first page {names:?}, got {listed}"
+            Vec::<String>::new(),
+            "case {case:?}: expected the end of the listing to deliver no alarm, got {listed}"
         );
         assert_eq!(
             next_token(&listed),
-            next_token(&first),
-            "case {case:?}: expected the first page's own token {:?}, got {listed}",
-            next_token(&first)
+            None,
+            "case {case:?}: a page at the end of the listing owes no token, got {listed}"
         );
-        // The three alarm lists the read reports are PRESENT, which is what makes the page
-        // readable at all.
+        // The three alarm lists the read reports are PRESENT and empty, which is what makes the
+        // page readable at all.
         for member in ["CompositeAlarms", "MetricAlarms", "LogAlarms"] {
-            assert!(
-                listed.get(member).and_then(Value::as_array).is_some(),
-                "case {case:?}: expected {member} present, got {listed}"
+            assert_eq!(
+                listed.get(member).and_then(Value::as_array),
+                Some(&Vec::new()),
+                "case {case:?}: expected {member} present and empty, got {listed}"
             );
         }
     }
@@ -196,7 +195,7 @@ async fn a_token_the_alarm_listing_cannot_read_is_ignored_and_the_first_page_ser
 }
 
 #[tokio::test]
-async fn a_token_a_relationship_walk_cannot_read_is_ignored_and_the_first_page_served() {
+async fn a_token_a_relationship_walk_cannot_read_is_answered_the_end_of_the_listing() {
     let router = build_router();
     let children = given_alarms(&router, 2).await;
     let parent = "cursor-parent";
@@ -231,15 +230,14 @@ async fn a_token_a_relationship_walk_cannot_read_is_ignored_and_the_first_page_s
         .await;
         assert_eq!(
             listed_alarms(&listed),
-            children,
-            "case {case:?}: expected the first page of the children walk {children:?}, got \
+            Vec::<String>::new(),
+            "case {case:?}: expected the end of the children walk to deliver no alarm, got \
              {listed}"
         );
         assert_eq!(
             next_token(&listed),
-            next_token(&first),
-            "case {case:?}: expected the first page's own token {:?}, got {listed}",
-            next_token(&first)
+            None,
+            "case {case:?}: a page at the end of the listing owes no token, got {listed}"
         );
     }
 
@@ -259,7 +257,7 @@ async fn a_token_a_relationship_walk_cannot_read_is_ignored_and_the_first_page_s
 }
 
 #[tokio::test]
-async fn a_token_the_mute_rule_listing_cannot_read_is_ignored_and_the_first_page_served() {
+async fn a_token_the_mute_rule_listing_cannot_read_is_answered_the_end_of_the_listing() {
     let router = build_router();
     // The same rule, read through the OTHER listing of this service that serves a token it
     // cannot read: one rule decides what such a token names for both.
@@ -291,14 +289,13 @@ async fn a_token_the_mute_rule_listing_cannot_read_is_ignored_and_the_first_page
         .await;
         assert_eq!(
             listed_arns(&listed),
-            both,
-            "case {case:?}: expected the first page {both:?}, got {listed}"
+            Vec::<String>::new(),
+            "case {case:?}: expected the end of the listing to deliver no rule, got {listed}"
         );
         assert_eq!(
             next_token(&listed),
-            next_token(&first),
-            "case {case:?}: expected the first page's own token {:?}, got {listed}",
-            next_token(&first)
+            None,
+            "case {case:?}: a page at the end of the listing owes no token, got {listed}"
         );
     }
 

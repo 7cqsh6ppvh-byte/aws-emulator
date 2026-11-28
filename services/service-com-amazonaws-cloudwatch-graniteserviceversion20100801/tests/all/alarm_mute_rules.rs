@@ -993,10 +993,9 @@ async fn a_listing_the_store_cannot_serve_is_refused() {
         );
     }
 
-    // A token this service cannot read a cursor out of names no position of this enumeration, so
-    // it is ignored and the first page is served rather than the request refused. Rows differ
-    // along how the token misses: text that is no token at all, a truncated one, and one with
-    // text appended.
+    // A token this service cannot read a cursor out of names a position it cannot locate, so the
+    // END of the listing is served rather than the request refused. Rows differ along how the
+    // token misses: text that is no token at all, a truncated one, and one with text appended.
     let minted = text(
         &ok(&router, "ListAlarmMuteRules", &json!({"MaxRecords": 1})).await,
         "NextToken",
@@ -1023,8 +1022,8 @@ async fn a_listing_the_store_cannot_serve_is_refused() {
         .await;
         assert_eq!(
             (status, listed_arns(&body), body.get("NextToken")),
-            (200, every_rule.clone(), None),
-            "case {case:?}: expected HTTP 200 with the first page of that listing, got {status} \
+            (200, Vec::new(), None),
+            "case {case:?}: expected HTTP 200 with the end of that listing, got {status} \
              with {body}"
         );
     }
@@ -1301,12 +1300,14 @@ async fn deleting_a_mute_rule_is_idempotent_and_reaches_only_its_own_region() {
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_read_a_position_out_of_is_ignored() {
-    // The rule: a `NextToken` names a POSITION the enumeration reached — "The token returned from
-    // a previous call to indicate where to continue retrieving results."
-    // (`ListAlarmMuteRulesInput$NextToken`) — and a value this listing can read no cursor out of
-    // names no position at all: it is IGNORED, so the page served is the first one, exactly what
-    // the same request without the member is served, rather than a refusal that aborts the walk.
+async fn a_next_token_this_listing_cannot_read_a_position_out_of_ends_the_listing() {
+    // The rule: a `NextToken` names a POSITION the enumeration already reached — "The token
+    // returned from a previous call to indicate where to continue retrieving results."
+    // (`ListAlarmMuteRulesInput$NextToken`) — so a continuation is served the remainder from that
+    // position on, and only an absent or empty member asks for the beginning. A value this listing
+    // can read no cursor out of names a position it cannot locate, and the one remainder that
+    // re-delivers nothing is the empty one: the END of the listing, rather than a refusal that
+    // aborts the walk or a first page it has already handed out.
     //
     // Rows differ along the FORM of the value offered: no token at all, the empty string, a token
     // this listing minted, and four shapes of value it cannot read a cursor out of (text that is
@@ -1346,19 +1347,19 @@ async fn a_next_token_this_listing_cannot_read_a_position_out_of_is_ignored() {
         (
             "text that is no cursor",
             Some("not-a-token".to_string()),
-            every_rule.clone(),
+            Vec::new(),
         ),
         (
             "an opaque blob of another service's form",
             Some("eyJuZXh0Ijoibm90aGluZyJ9".to_string()),
-            every_rule.clone(),
+            Vec::new(),
         ),
         (
             "a blob whose bytes are no text",
             Some("AAAA".to_string()),
-            every_rule.clone(),
+            Vec::new(),
         ),
-        ("a minted cursor truncated", Some(truncated), every_rule.clone()),
+        ("a minted cursor truncated", Some(truncated), Vec::new()),
     ];
 
     for (case, token, expected) in cases {

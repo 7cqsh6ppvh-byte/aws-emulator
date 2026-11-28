@@ -98,9 +98,8 @@ pub enum ListAlarmMuteRulesErrorModeled {
     // answer with rather than the scaffold's 501.
     InternalServiceFault(InternalServiceFault),
     // Declared because the model declares it, and not answered by the handler below: a
-    // `NextToken` this listing cannot read a cursor out of names no position in this
-    // enumeration, so it is ignored and the first page is served rather than the request
-    // refused ([`ResumedAt`]).
+    // `NextToken` this listing cannot read a cursor out of names a position it cannot locate,
+    // so it is answered the end of the listing rather than refused ([`ResumedAt`]).
     InvalidNextToken(InvalidNextToken),
     ResourceNotFoundException(ResourceNotFoundException),
 }
@@ -183,8 +182,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Where this page resumes from, read off the token the request offered
         // ([`crate::state::ResumedAt`], the one rule every listing of this service that SERVES an
         // unreadable token shares): a value this listing can read a cursor out of names the rule
-        // the page starts at, and one it cannot names no position at all — so it is ignored and
-        // the page served is the first.
+        // the page starts at, and one it cannot names a position this listing cannot locate, which
+        // is answered at the END of the listing — the only remainder that hands a walk no rule it
+        // was already served.
         let resume = crate::state::ResumedAt::of(input.next_token.as_deref());
 
         let now = crate::state::now_secs();
@@ -216,9 +216,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // name the rule the next page starts at: a page boundary keeps naming the same rule even
         // when rules are created or deleted between two calls.
         //
-        // Every rule of the Region is selected before the page is cut out of it, so a cursor
-        // naming a key past its last rule is a position this listing can resume AT: that is the
-        // empty page an exhausted walk asks for.
+        // Every rule of the Region is selected before the page is cut out of it, so a position at
+        // or past its last rule is one this listing can resume AT: that is the empty page an
+        // exhausted walk asks for.
         let mut selected: Vec<(&String, &crate::state::StoredAlarmMuteRule)> = store
             .alarm_mute_rules
             .iter()
@@ -238,8 +238,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resumed at the position the inbound token names. "The token to use when requesting the
         // next set of results. If this field is absent, there are no more results to retrieve."
         // (`ListAlarmMuteRulesOutput$NextToken`) — so a token is owed only while a rule is left
-        // over beyond this page, and a walk already carried past the selection is served an
-        // empty `AlarmMuteRuleSummaries` with no token, which terminates it.
+        // over beyond this page, and a walk already carried to or past the end of the selection is
+        // served an empty `AlarmMuteRuleSummaries` with no token, which terminates it.
         let crate::state::ListingPage { items, next_token } =
             resume.page_of(&selected, page_size, |(name, _)| name.as_str());
 

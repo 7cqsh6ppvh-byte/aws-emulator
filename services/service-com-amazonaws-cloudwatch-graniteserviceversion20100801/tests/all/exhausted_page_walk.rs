@@ -3,15 +3,17 @@
 //! What the END of a paginated walk of this service looks like: which page owes a token, what
 //! the page past the last item holds, and what a token the listing cannot place is answered.
 //!
-//! The rule under test: a `NextToken` is a POSITION a walk reached. A page owes one only while
-//! an item is left over beyond it ("The token returned by a previous call to indicate that
-//! there is more data available.", `DescribeAlarmsInput$NextToken`; "If this field is absent,
-//! there are no more results to retrieve.", `ListAlarmMuteRulesOutput$NextToken`), so the last
-//! page carrying items ends the walk — even one the listing filled exactly. A cursor naming a
-//! position past every item is the END of a walk: the page served holds no item and owes no
-//! token. A value this listing can read no cursor out of names no position at all, so it is
-//! ignored and the page served is the first. So no page ever delivers an item the walk already
-//! delivered, and every walk terminates.
+//! The rule under test: a `NextToken` is a POSITION a walk already REACHED, so a continuation is
+//! served the REMAINDER of the listing from there on and never an item a page already delivered.
+//! A page owes a token only while an item is left over beyond it ("The token returned by a
+//! previous call to indicate that there is more data available.",
+//! `DescribeAlarmsInput$NextToken`; "If this field is absent, there are no more results to
+//! retrieve.", `ListAlarmMuteRulesOutput$NextToken`), so the last page carrying items ends the
+//! walk — even one the listing filled exactly. A cursor naming a position past every item is the
+//! END of a walk: the page served holds no item and owes no token. A value this listing can read
+//! no cursor out of is a position it cannot locate, and is answered at that same end rather than
+//! at the beginning, since only the ABSENT member asks for the beginning. So no page ever
+//! delivers an item the walk already delivered, and every walk terminates.
 //!
 //! The rows differ along what the rule generalises over: how many items the listing holds (none
 //! through more than one page's worth), the page size the request asks for (each published bound
@@ -213,43 +215,39 @@ async fn a_mute_rule_walk_ends_on_the_last_page_carrying_items() {
 /// A cursor of this service's own naming a position past every item of the selection is the END
 /// of that walk on both listings: the page delivers nothing and owes no token, so a client that
 /// walks while a token is present stops there, having seen each item once. A value NO cursor can
-/// be read out of names no position at all and is ignored instead, so the page it is served is
-/// the listing's first.
+/// be read out of names a position this listing cannot locate, which is answered at that same end
+/// — the only remainder that hands the walk no item it already holds.
 #[tokio::test]
 async fn a_token_past_the_end_of_a_walk_is_answered_the_empty_page() {
     let router = build_router();
     let names = given_alarms(&router, 2).await;
     let arns = given_rules(&router, 2).await;
 
-    // (case, the token the continuation carries, the items the page it is served delivers) — a
-    // token this service never minted, in the two forms one can take, which names no position and
-    // is ignored, and one of its OWN tokens whose cursor is past every item, which names the end.
+    // (case, the token the continuation carries) — a token this service never minted, in the two
+    // forms one can take, and one of its OWN tokens whose cursor is past every item: each names a
+    // position at or past the end of the listing, so each is answered the empty page.
     let past_every_alarm = ::hex::encode("exhausted-alarm-zzz");
     let past_every_rule = ::hex::encode("exhausted-rule-zzz");
-    let alarm_tokens: [(&str, &str, bool); 3] = [
-        ("a value that is no cursor at all", "not-a-cursor", true),
+    let alarm_tokens: [(&str, &str); 3] = [
+        ("a value that is no cursor at all", "not-a-cursor"),
         (
             "an opaque blob of the form AWS mints a token in",
             "eyJhIjoxfQ==",
-            true,
         ),
         (
             "a cursor of its own, past every alarm",
             past_every_alarm.as_str(),
-            false,
         ),
     ];
-    let rule_tokens: [(&str, &str, bool); 3] = [
-        ("a value that is no cursor at all", "not-a-cursor", true),
+    let rule_tokens: [(&str, &str); 3] = [
+        ("a value that is no cursor at all", "not-a-cursor"),
         (
             "an opaque blob of the form AWS mints a token in",
             "eyJhIjoxfQ==",
-            true,
         ),
         (
             "a cursor of its own, past every rule",
             past_every_rule.as_str(),
-            false,
         ),
     ];
 
@@ -267,12 +265,11 @@ async fn a_token_past_the_end_of_a_walk_is_answered_the_empty_page() {
         first.token
     );
 
-    for (case, token, ignored) in alarm_tokens {
+    for (case, token) in alarm_tokens {
         let page = alarm_page(&router, 2, Some(token)).await;
-        let expected: Vec<String> = if ignored { names.clone() } else { vec![] };
         assert!(
-            page.items == expected && page.token.is_none(),
-            "case {case:?}: expected {expected:?} with no token, got {:?} with {:?}",
+            page.items.is_empty() && page.token.is_none(),
+            "case {case:?}: expected the empty page with no token, got {:?} with {:?}",
             page.items,
             page.token
         );
@@ -290,14 +287,28 @@ async fn a_token_past_the_end_of_a_walk_is_answered_the_empty_page() {
         first.token
     );
 
-    for (case, token, ignored) in rule_tokens {
+    for (case, token) in rule_tokens {
         let page = rule_page(&router, 2, Some(token)).await;
-        let expected: Vec<String> = if ignored { arns.clone() } else { vec![] };
         assert!(
-            page.items == expected && page.token.is_none(),
-            "case {case:?}: expected {expected:?} with no token, got {:?} with {:?}",
+            page.items.is_empty() && page.token.is_none(),
+            "case {case:?}: expected the empty page with no token, got {:?} with {:?}",
             page.items,
             page.token
         );
     }
+
+    // None of those readings removed an item: the pages above answered a POSITION, not a store
+    // the walk emptied.
+    let whole = alarm_page(&router, 100, None).await;
+    assert_eq!(
+        whole.items, names,
+        "expected every alarm to survive the readings, got {:?}",
+        whole.items
+    );
+    let whole = rule_page(&router, 100, None).await;
+    assert_eq!(
+        whole.items, arns,
+        "expected every mute rule to survive the readings, got {:?}",
+        whole.items
+    );
 }

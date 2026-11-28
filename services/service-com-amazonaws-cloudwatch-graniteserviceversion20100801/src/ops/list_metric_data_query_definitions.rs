@@ -90,8 +90,8 @@ pub enum ListMetricDataQueryDefinitionsErrorModeled {
     // `InternalServiceFault` is widened in through `extra_errors`: this SERVICE models it and
     // other operations declare it, so an unreachable store has a modelled server failure to
     // answer with rather than the scaffold's 501. The model declares this listing no error of its
-    // own, so a `NextToken` it cannot read a cursor out of is served the first page rather than
-    // refused (`crate::state::ResumedAt`).
+    // own, so a `NextToken` it cannot read a cursor out of is served a page rather than refused
+    // (`crate::state::ResumedAt`).
     InternalServiceFault(InternalServiceFault),
 }
 
@@ -176,17 +176,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Where this page resumes from, read off the token the request offered
         // (`crate::state::ResumedAt`, the one rule every listing of this service that SERVES an
         // unreadable token shares): a value this listing can read a cursor out of names the
-        // definition the page starts at, and one it cannot names no position at all — so it is
-        // ignored and the page served is the first.
+        // definition the page starts at, and one it cannot names a position this listing cannot
+        // locate, which is answered at the END of the listing — the only remainder that hands a
+        // walk no definition it was already served.
         let resume = crate::state::ResumedAt::of(input.next_token.as_deref());
 
         let store = state.lock();
         // Every definition of the Region in the listing's own order — by PATH, the definition's
         // name, which is unique in the Region
         // (`crate::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State::metric_data_query_definitions_of`)
-        // — selected before the page is cut out of it, so a cursor naming a key past its last
-        // definition is a position this listing can resume AT: that is the empty page an
-        // exhausted walk asks for.
+        // — selected before the page is cut out of it, so a position at or past its last
+        // definition is one this listing can resume AT: that is the empty page an exhausted walk
+        // asks for.
         let selected = store.metric_data_query_definitions_of(&region);
         // The page the request asked for, by the one rule every page of this service's listings
         // follows (`crate::state::ResumedAt::page_of`): cut at the size asked for and resumed at

@@ -2,17 +2,19 @@
 
 //! What `DescribeAlarms` answers a `NextToken` it cannot read a position out of.
 //!
-//! THE RULE: a continuation token NAMES a position the enumeration reached — "The token returned
-//! by a previous call to indicate that there is more data available."
+//! THE RULE: a continuation token NAMES a position the enumeration already REACHED — "The token
+//! returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
-//! returned results." (`DescribeAlarmsOutput$NextToken`) — and this listing refuses none: a value
-//! it cannot read a position out of names no position of this enumeration, so it names nothing
-//! and is IGNORED. The page served is the FIRST one of the selection the request's other filters
-//! name — exactly what the same request without the member is served, token and all.
+//! returned results." (`DescribeAlarmsOutput$NextToken`) — so a continuation is served the
+//! REMAINDER of the listing from that position on, and only an ABSENT (or empty) member asks for
+//! the beginning. This listing refuses no token: a value it cannot read a position out of names a
+//! position it cannot locate, and the one remainder that re-delivers nothing is the EMPTY one, so
+//! the page served is the END of the selection the request's other filters name — every alarm
+//! list present and empty, with no token after it.
 //!
 //! What a client gets from it: a paginator resuming with a token it kept from an earlier walk, or
-//! passing one through from another call, is served the listing it asked for rather than an empty
-//! page that hides every alarm it holds.
+//! passing one through from another call, terminates there instead of being handed alarms it has
+//! already processed, so no walk loops and no alarm is counted twice.
 //!
 //! The rows span what the rule generalises over: the FORM the unreadable value takes (a word, text
 //! that is no cursor, a hexadecimal cursor whose bytes are no text, an opaque base64 blob of
@@ -118,7 +120,7 @@ fn unreadable_tokens(minted: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_read_is_ignored_and_the_first_page_served() {
+async fn a_next_token_this_listing_cannot_read_is_answered_the_end_of_the_listing() {
     let router = build_router();
     for (name, topic) in [
         ("other-quiet", "delta"),
@@ -200,22 +202,28 @@ async fn a_next_token_this_listing_cannot_read_is_ignored_and_the_first_page_ser
             let answered = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
             assert_eq!(
                 listed(&answered),
-                expected,
-                "case {case:?}: expected the first page of that selection {expected:?}, got \
+                Vec::<String>::new(),
+                "case {case:?}: expected the end of that selection to deliver no alarm, got \
                  {answered}"
             );
+            for member in ["CompositeAlarms", "MetricAlarms", "LogAlarms"] {
+                assert_eq!(
+                    answered.get(member).and_then(Value::as_array),
+                    Some(&Vec::new()),
+                    "case {case:?}: expected {member} present and empty, got {answered}"
+                );
+            }
             assert_eq!(
                 next_token(&answered),
-                next_token(&baseline),
-                "case {case:?}: expected the first page's own token {:?}, got {answered}",
-                next_token(&baseline)
+                None,
+                "case {case:?}: a page at the end of the listing owes no token, got {answered}"
             );
             // Nothing was consumed: the same request answers the same page again, and the
             // selection itself is still there to be read without a token.
             let again = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
             assert_eq!(
                 listed(&again),
-                expected,
+                Vec::<String>::new(),
                 "case {case:?}: expected the same page twice, got {again}"
             );
             let untouched = ok(&router, "DescribeAlarms", &request).await;
@@ -229,11 +237,12 @@ async fn a_next_token_this_listing_cannot_read_is_ignored_and_the_first_page_ser
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_read_is_ignored_over_a_filtered_selection() {
+async fn a_next_token_this_listing_cannot_read_ends_a_filtered_selection_too() {
     // The recorded shape of the rule: a name list naming two alarms in DIFFERENT states, narrowed
     // by `StateValue`. "Specify this parameter to receive information only about alarms that are
     // currently in the state that you specify." (`DescribeAlarmsInput$StateValue`) — the selection
-    // the filters name is what the read answers, with the unreadable token ignored.
+    // the filters name is what the read answers without a token, and the end of that selection is
+    // what it answers with a token it cannot place.
     //
     // The states are forced rather than evaluated: "Temporarily sets the state of an alarm for
     // testing purposes." (`SetAlarmState`) — a metric alarm returns to its evaluated state
@@ -271,8 +280,8 @@ async fn a_next_token_this_listing_cannot_read_is_ignored_over_a_filtered_select
         let answered = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
         assert_eq!(
             (listed(&answered), next_token(&answered)),
-            (expected.clone(), None),
-            "case {form:?}: expected the narrowed selection's first page, got {answered}"
+            (Vec::new(), None),
+            "case {form:?}: expected the end of the narrowed selection, got {answered}"
         );
     }
     // The narrowed selection is still what the same request without a token reports.
