@@ -28,7 +28,7 @@ use service_com_amazonaws_connectcampaigns_amazonconnectcampaignservice::state::
     campaign_not_found_message, ALL_DIALER_TYPES,
 };
 
-use super::common::{call, router, Answer, Harness};
+use super::common::{call, router, Answer, Harness, READING_LAYER_CODE};
 
 /// The region every case here signs for.
 const REGION: &str = "us-east-1";
@@ -601,14 +601,6 @@ async fn a_dialing_capacity_outside_its_published_range_is_refused_and_the_store
             "an agentless dialing capacity far over its maximum",
             json!({"agentlessDialerConfig": {"dialingCapacity": CAPACITY_MAX * 100.0}}),
         ),
-        (
-            "the predictive member without its required bandwidth allocation",
-            json!({"predictiveDialerConfig": {"dialingCapacity": 0.5}}),
-        ),
-        (
-            "the progressive member without its required bandwidth allocation",
-            json!({"progressiveDialerConfig": {"dialingCapacity": 0.5}}),
-        ),
     ];
 
     for (case, wanted) in rows {
@@ -623,6 +615,36 @@ async fn a_dialing_capacity_outside_its_published_range_is_refused_and_the_store
             refused.error_code.ends_with("ValidationException"),
             "case {case:?}: expected ValidationException, got {:?}",
             refused.error_code
+        );
+        let after = described(&router, &id).await;
+        assert_dialer_config(case, &after["dialerConfig"], &created);
+    }
+
+    // A config carrying no value for a member its own shape requires never became the
+    // operation's input at all, so the layer that READS a request answers it — its own
+    // error type and no payload (the crate's `service::error_type_locator`) — and the
+    // stored config is left alone either way.
+    let omitted: Vec<(&str, Value)> = vec![
+        (
+            "the predictive member without its required bandwidth allocation",
+            json!({"predictiveDialerConfig": {"dialingCapacity": 0.5}}),
+        ),
+        (
+            "the progressive member without its required bandwidth allocation",
+            json!({"progressiveDialerConfig": {"dialingCapacity": 0.5}}),
+        ),
+    ];
+
+    for (case, wanted) in omitted {
+        let refused = update(&router, &id, &wanted).await;
+        assert_eq!(
+            (refused.status, refused.error_code.as_str(), &refused.body),
+            (400, READING_LAYER_CODE, &json!({})),
+            "case {case:?}: expected the bodiless refusal of the layer that reads a \
+             request, got {} {:?} {}",
+            refused.status,
+            refused.error_code,
+            refused.body
         );
         let after = described(&router, &id).await;
         assert_dialer_config(case, &after["dialerConfig"], &created);

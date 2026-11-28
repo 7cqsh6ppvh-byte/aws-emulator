@@ -1955,6 +1955,20 @@ pub fn onboarding_job_not_found_message(connect_instance_id: &str) -> String {
     )
 }
 
+/// What this service answers when a parameter the request it carries MUST name is absent:
+/// a requirement no modelled trait can state, because what makes the parameter required is
+/// the value of another member beside it.
+///
+/// A FIXED sentence around ONE variable part — the name of the absent parameter, as this
+/// service's API spells a parameter name. Nothing else of the request and nothing of state
+/// is named: neither the value that made the parameter required, nor the resource the call
+/// addresses, so every refusal of this class reads the same for one parameter. The one text
+/// for this class, so two operations refusing an absent parameter cannot word it
+/// differently.
+pub fn missing_required_parameter_message(parameter: &str) -> String {
+    format!("Missing required parameter {parameter}.")
+}
+
 /// What this service answers when a campaign's own `CampaignState` does not permit
 /// the action a request asks of it — a lifecycle transition
 /// ([`CampaignState::after`]) or a batch of outbound requests

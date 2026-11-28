@@ -440,11 +440,25 @@ async fn an_arn_outside_the_modelled_constraints_is_refused() {
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} {response}"
         );
-        assert!(
-            error_code(&response).ends_with("ValidationException"),
-            "case {case:?}: expected ValidationException, got {}",
-            error_code(&response)
-        );
+        // A request that carries no value for the member at fault never became the
+        // operation's input, so the layer that READS a request answers it — its own error
+        // type in `x-amzn-errortype` and no payload at all (the crate's
+        // `service::error_type_locator`). The rows that DO carry a value are the weighing
+        // layer's, and keep the modelled code and its clause.
+        if body.get("connectCampaignFlowArn").is_some() {
+            assert!(
+                error_code(&response).ends_with("ValidationException"),
+                "case {case:?}: expected ValidationException, got {}",
+                error_code(&response)
+            );
+        } else {
+            assert_eq!(
+                response,
+                json!({}),
+                "case {case:?}: expected the bodiless refusal of the layer that reads a \
+                 request, got {response}"
+            );
+        }
         let campaign = describe(&router, region, &id, &case).await;
         assert_eq!(
             campaign["connectCampaignFlowArn"].as_str(),

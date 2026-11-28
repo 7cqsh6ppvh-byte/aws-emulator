@@ -676,14 +676,6 @@ async fn a_config_outside_the_modelled_constraints_is_refused() {
             })),
         ),
         (
-            "a block carrying no outboundMode",
-            json!({
-                "telephony": {
-                    "defaultOutboundConfig": {"connectContactFlowId": "flow-0001"}
-                }
-            }),
-        ),
-        (
             "an email address outside the address pattern",
             json!({
                 "email": {
@@ -729,6 +721,35 @@ async fn a_config_outside_the_modelled_constraints_is_refused() {
             campaign["channelSubtypeConfig"]
         );
     }
+
+    // A config carrying no value for a member its shape requires never became the
+    // operation's input at all, so the layer that READS a request answers it — its own
+    // error type in `x-amzn-errortype` and no payload (the crate's
+    // `service::error_type_locator`) — and the stored config is left alone either way.
+    let case = "a block carrying no outboundMode";
+    let (status, response) = update_subtype_config(
+        &router,
+        region,
+        &id,
+        &json!({
+            "telephony": {
+                "defaultOutboundConfig": {"connectContactFlowId": "flow-0001"}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, &response),
+        (400, &json!({})),
+        "case {case:?}: expected the bodiless refusal of the layer that reads a request, \
+         got {status} {response}"
+    );
+    let campaign = describe(&router, region, &id, case).await;
+    assert_eq!(
+        campaign["channelSubtypeConfig"], kept,
+        "case {case:?}: expected the refusal to leave the config alone, got {:?}",
+        campaign["channelSubtypeConfig"]
+    );
 
     // (case, a config sitting exactly ON a published bound) — every row accepted and
     // stored, so each range is refused only outside itself.

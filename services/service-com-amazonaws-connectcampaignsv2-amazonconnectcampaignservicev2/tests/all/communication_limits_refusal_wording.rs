@@ -352,11 +352,13 @@ async fn a_handler_caught_bound_and_a_boundary_caught_one_read_the_same() {
         .expect("a minted campaign id")
         .to_string();
 
-    // One refusal per layer that can raise one, all for the same request family: the
+    // One refusal per layer that WORDS one, all for the same request family: the
     // `@length` on a union member, which only the handler can weigh; a tag key, which
-    // the handler weighs because a map's key is never a leaf of the walk; and a member
-    // the model makes required, which the boundary catches. The rule says all three are
-    // one sentence shape.
+    // the handler weighs because a map's key is never a leaf of the walk; and a value the
+    // boundary catches. The rule says all three are one sentence shape. A member the
+    // request does not carry is not worded at all — the layer that READS a request answers
+    // it with no payload (the crate's `service::error_type_locator`) — and is asserted as
+    // that, after the loop.
     let (_, handler_length) =
         update_campaign_limits(&router, &id, &config_of(MAX_COMMUNICATION_LIMITS + 1)).await;
     let (_, handler_instance_length) = put_instance_limits(
@@ -379,7 +381,22 @@ async fn a_handler_caught_bound_and_a_boundary_caught_one_read_the_same() {
         }),
     )
     .await;
-    let (_, boundary_required) = call(
+    let (_, boundary_value) = call(
+        &router,
+        REGION,
+        "POST",
+        &format!("/v2/campaigns/{id}/communication-limits"),
+        // A `maxCountPerRecipient` below its published minimum: a value the boundary
+        // weighs, because the member that carries it IS a leaf of the walk.
+        &json!({"communicationLimitsOverride": {"allChannelSubtypes": {
+            "communicationLimitsList": [
+                {"maxCountPerRecipient": 0, "frequency": 1,
+                 "unit": COMMUNICATION_LIMIT_TIME_UNIT_VALUES[0]},
+            ],
+        }}}),
+    )
+    .await;
+    let (_, reading_layer_required) = call(
         &router,
         REGION,
         "POST",
@@ -395,11 +412,15 @@ async fn a_handler_caught_bound_and_a_boundary_caught_one_read_the_same() {
             &handler_instance_length,
         ),
         ("a tag key, caught in the handler", &handler_tag_key),
-        (
-            "a required member, caught at the boundary",
-            &boundary_required,
-        ),
+        ("a value, caught at the boundary", &boundary_value),
     ] {
         assert_envelope_shape(case, message_of(response));
     }
+
+    assert_eq!(
+        reading_layer_required,
+        json!({}),
+        "case \"a required member the request does not carry\": expected the bodiless \
+         refusal of the layer that reads a request, got {reading_layer_required}"
+    );
 }

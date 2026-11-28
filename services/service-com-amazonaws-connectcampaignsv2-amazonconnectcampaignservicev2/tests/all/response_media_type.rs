@@ -60,8 +60,9 @@ const FRONT_DOOR_MEDIA_TYPE: &str = "application/x-amz-json-1.1";
 const TAG_TIER_MEDIA_TYPE: &str = "application/json";
 
 /// One row: what to send, the status it must answer, what the body must carry — a
-/// member name that has to be present (`Some`) or an empty body (`None`) — and the media
-/// type the layer that answers it announces.
+/// member name that has to be present (`Some`), the empty JSON document a refusal of the
+/// layer that READS a request carries (`Some("")`) or no body at all (`None`) — and the
+/// media type the layer that answers it announces.
 struct Row {
     case: &'static str,
     method: &'static str,
@@ -143,8 +144,11 @@ fn rows(stored: &str, stored_arn: &str) -> Vec<Row> {
         },
         // The boundary validator's own refusal: `name` is @required, so the request is
         // refused BEFORE any handler runs — the layer `override_protocol` cannot reach.
+        // A member the request does not carry never became the operation's input, so the
+        // layer that READS a request answers it, with its own error type and the empty
+        // document (the crate's `service::error_type_locator`).
         Row {
-            case: "CreateCampaign with a required member absent (400, the validator)",
+            case: "CreateCampaign with a required member absent (400, the reading layer)",
             method: "PUT",
             path: "/v2/campaigns".to_string(),
             body: json!({
@@ -155,7 +159,7 @@ fn rows(stored: &str, stored_arn: &str) -> Vec<Row> {
                 }},
             }),
             status: 400,
-            member: Some("message"),
+            member: Some(""),
             announced: FRONT_DOOR_MEDIA_TYPE,
         },
         // A value outside a modelled bound, refused by the same layer.
@@ -270,6 +274,13 @@ async fn every_reply_announces_the_media_type_of_the_layer_that_answered_it() {
             row.case, row.status
         );
         match row.member {
+            Some("") => assert_eq!(
+                body,
+                json!({}),
+                "case {:?}: expected the empty document a reading-layer refusal carries, \
+                 got {body}",
+                row.case
+            ),
             Some(member) => assert!(
                 body.get(member).is_some(),
                 "case {:?}: expected the body to carry {member:?}, got {body}",

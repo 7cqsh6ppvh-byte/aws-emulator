@@ -356,11 +356,25 @@ async fn a_request_without_a_source_is_refused() {
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} {response}"
         );
-        assert!(
-            error_code(&response).ends_with("ValidationException"),
-            "case {case:?}: expected ValidationException, got {}",
-            error_code(&response)
-        );
+        // A request that carries no `source` at all never became the operation's input, so
+        // the layer that READS a request answers it — its own error type in
+        // `x-amzn-errortype` and no payload at all (the crate's
+        // `service::error_type_locator`). A request whose union IS there but selects no
+        // member is the weighing layer's, and keeps the modelled code and its clause.
+        if body.get("source").is_some() {
+            assert!(
+                error_code(&response).ends_with("ValidationException"),
+                "case {case:?}: expected ValidationException, got {}",
+                error_code(&response)
+            );
+        } else {
+            assert_eq!(
+                response,
+                json!({}),
+                "case {case:?}: expected the bodiless refusal of the layer that reads a \
+                 request, got {response}"
+            );
+        }
         let campaign = describe_campaign(&router, region, &id, case).await;
         assert_eq!(
             campaign["source"], stored,

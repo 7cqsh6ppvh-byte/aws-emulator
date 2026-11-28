@@ -949,6 +949,11 @@ pub mod signed_payload_hash;
 /// How AWS Signer states a refusal of an input member a request supplied nothing for, for
 /// the two service crates that are two views of that one endpoint.
 pub mod signer_input_refusals;
+/// The refusal a request is answered with when the layer that READS it into an operation's
+/// input shape cannot — a member the shape requires that the request does not carry — which
+/// a service whose wire shows that layer separately from the one that WEIGHS the values it
+/// read answers with the reading layer's error type and no modelled payload.
+pub mod serialization_refusal;
 /// The ONE `pyspark` package this emulator puts on a caller-supplied Spark program's
 /// import path, for every service whose data plane RUNS one.
 pub mod spark_runtime;

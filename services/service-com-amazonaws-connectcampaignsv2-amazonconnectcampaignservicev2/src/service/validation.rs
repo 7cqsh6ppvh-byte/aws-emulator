@@ -14,13 +14,21 @@
 //! rendering of a `@pattern` — is the fleet's one home for it
 //! ([`::service_common::validation_message`] and [`::service_common::validation`]), so a
 //! clause this service states cannot drift from another service's for the same constraint.
-//! Three things about such a report are this API's own, and they are all this module holds:
+//! A refusal that carries no clause at all reaches none of this: a member the request does
+//! not carry never became the input, so the layer that READS a request answers it
+//! ([`super::error_type_locator`]) and [`refusal`] hands that answer back before wording
+//! anything. Four things about a clause are this API's own, and they are all this module
+//! holds:
 //!
 //! * a `@pattern` is quoted as the expression BODY, without the anchors the model writes
 //!   around it ([`::service_common::validation::unanchored`], re-exported here as
 //!   [`unanchored`] for the handler-side clauses and the suites that pin them);
 //! * the Amazon Connect instance id is never echoed: the member that carries one is named,
 //!   its value is not ([`carries_connect_instance_id`]);
+//! * a value the refusal cannot state as the caller SENT it — one the framework's own walk
+//!   elided into a prefix plus its byte count, because it is too long to quote — is not
+//!   stated at all: the clause names the member and the requirement alone
+//!   ([`elides_the_submitted_value`]);
 //! * a value outside an ENUMERATED type's set is refused by naming the member and the set
 //!   alone, with the set stated in ascending order and the rejected value not echoed
 //!   ([`enum_value_set`]);
@@ -195,17 +203,37 @@ fn enum_value_set(violation: &Violation) -> Violation {
     in_sorted_enum_order(violation)
 }
 
+/// Whether the clause `violation` states carries a value this service cannot state as the
+/// caller SENT it: the framework's own elision of a value too long to quote — a byte-bounded
+/// prefix followed by the marker naming the whole value's length, read by the one shared
+/// rule for telling that marker from a value that merely ends in those characters
+/// ([`::service_common::validation::named_byte_count`]).
+///
+/// Such a clause states NO value: the elision is wire text AWS never emits, and the recorded
+/// refusal of a value past a `@length` maximum names the member and the requirement alone.
+/// It is the value's SIZE that decides it and not which member carried it, so it holds for
+/// every constrained member of every operation.
+fn elides_the_submitted_value(violation: &Violation) -> bool {
+    violation.value.as_deref().is_some_and(|stored| {
+        ::service_common::validation::named_byte_count(stored).is_some()
+    })
+}
+
 /// The member paths whose clause states no value at all: every member a refusal weighed
-/// against an ENUMERATED type's set (see [`enum_value_set`]), beside the ones that carry an
+/// against an ENUMERATED type's set (see [`enum_value_set`]) and every member whose value the
+/// framework elided ([`elides_the_submitted_value`]), beside the ones that carry an
 /// Amazon Connect instance id ([`carries_connect_instance_id`]).
 ///
 /// A set of PATHS because that is what the shared renderer asks about, built from the
-/// violations by the CONSTRAINT each one broke: a member is weighed against one type, so the
-/// two readings cannot disagree about a path.
+/// violations by the CONSTRAINT each one broke and by the value each one holds: a member is
+/// weighed against one type, so the readings cannot disagree about a path.
 fn withholds_value_at(violations: &[Violation]) -> HashSet<&str> {
     violations
         .iter()
-        .filter(|violation| matches!(violation.kind, ViolationKind::EnumValue(_)))
+        .filter(|violation| {
+            matches!(violation.kind, ViolationKind::EnumValue(_))
+                || elides_the_submitted_value(violation)
+        })
         .map(|violation| violation.path.as_str())
         .collect()
 }
@@ -218,6 +246,13 @@ pub fn refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
+    // WHICH LAYER refused the request is decided first: a member the request does not carry
+    // never became the operation's input, so the layer that READS a request answers it with
+    // its own error type and no payload (see [`super::error_type_locator`], whose rule this
+    // delegates to), and nothing below is reached.
+    if let Some(refused) = ::service_common::serialization_refusal::refused(violations) {
+        return Some(refused);
+    }
     // Each clause's enumerated set is re-ordered BEFORE the envelope is rendered, and the
     // members stated without a value are collected off the same violations, so one walk
     // decides both halves of what an enum clause reads like.
@@ -400,12 +435,27 @@ mod tests {
         assert_eq!(
             chosen.map(|refused| (refused.code, refused.message)),
             Some((
+                ::service_common::serialization_refusal::SERIALIZATION_EXCEPTION.to_string(),
+                String::new(),
+            )),
+            "case \"an absent required member\": the request never became the input, so the \
+             layer that READS one answers it with its own error type and no message"
+        );
+        // A value the request DID carry is the weighing layer's, and keeps the clause.
+        let weighed = refusal(&Refusal::Invalid(vec![violation(
+            "name",
+            ViolationKind::MinLength(1),
+            Some(""),
+        )]));
+        assert_eq!(
+            weighed.map(|refused| (refused.code, refused.message)),
+            Some((
                 "ValidationException".to_string(),
-                "1 validation error detected: Value null at 'name' failed to satisfy constraint: \
-                 Member must not be null"
+                "1 validation error detected: Value '' at 'name' failed to satisfy constraint: \
+                 Member must have length greater than or equal to 1"
                     .to_string(),
             )),
-            "case \"an absent required member\": expected the framework's clause under this \
+            "case \"a value outside its bound\": expected the framework's clause under this \
              service's code"
         );
     }

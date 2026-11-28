@@ -20,7 +20,7 @@ use service_com_amazonaws_connectcampaigns_amazonconnectcampaignservice::ops::ty
     CAMPAIGN_STATE_VALUES, GET_CAMPAIGN_STATE_BATCH_FAILURE_CODE_VALUES,
 };
 
-use super::common::{call, router, Harness};
+use super::common::{call, router, Harness, READING_LAYER_CODE};
 
 /// The region every case here signs for.
 const REGION: &str = "us-west-2";
@@ -440,21 +440,20 @@ async fn a_batch_outside_the_bounds_of_campaign_ids_is_refused_as_a_bad_request(
     // `campaignIds` is required and carries a `@length` of one to 500 entries, so the three
     // ways a batch can break the contract are refused as bad requests rather than answered
     // with an empty pair of lists: no list at all, an empty list, and one id past the
-    // modelled maximum. Each row carries the sentence that class is refused with — the one
+    // modelled maximum. A request carrying NO list never became the operation's input, so
+    // the layer that READS a request answers it with its own error type and no payload (the
+    // crate's `service::error_type_locator`); the two that DO carry one are the weighing
+    // layer's, and each row carries the sentence its class is refused with — the one
     // envelope, with the value half each class states.
-    let rows: Vec<(&str, Value, String)> = vec![
-        (
-            "no campaignIds member at all",
-            json!({}),
-            envelope("Value null at 'campaignIds'", "Member must not be null"),
-        ),
+    let rows: Vec<(&str, Value, Option<String>)> = vec![
+        ("no campaignIds member at all", json!({}), None),
         (
             "the empty list",
             json!({"campaignIds": []}),
-            envelope(
+            Some(envelope(
                 "Value '[]' at 'campaignIds'",
                 "Member must have length greater than or equal to 1",
-            ),
+            )),
         ),
         (
             // The oversize clause states the list the caller submitted as the value of the
@@ -462,10 +461,10 @@ async fn a_batch_outside_the_bounds_of_campaign_ids_is_refused_as_a_bad_request(
             // the half a scalar member's clause drops.
             "one id past the modelled maximum",
             json!({"campaignIds": oversize_ids()}),
-            envelope(
+            Some(envelope(
                 &format!("Value '[{}]' at 'campaignIds'", oversize_ids().join(", ")),
                 &format!("Member must have length less than or equal to {MAX_BATCH}"),
-            ),
+            )),
         ),
     ];
 
@@ -477,18 +476,30 @@ async fn a_batch_outside_the_bounds_of_campaign_ids_is_refused_as_a_bad_request(
              bounds, got {} {}",
             refused.status, refused.body
         );
-        assert!(
-            refused.error_code.ends_with("ValidationException"),
-            "case {case:?}: expected ValidationException, got {:?} on HTTP {}",
-            refused.error_code,
-            refused.status
-        );
-        assert_eq!(
-            refused.message(),
-            expected,
-            "case {case:?}: expected this service's constraint sentence, got {}",
-            refused.body
-        );
+        match expected {
+            Some(expected) => {
+                assert!(
+                    refused.error_code.ends_with("ValidationException"),
+                    "case {case:?}: expected ValidationException, got {:?} on HTTP {}",
+                    refused.error_code,
+                    refused.status
+                );
+                assert_eq!(
+                    refused.message(),
+                    expected,
+                    "case {case:?}: expected this service's constraint sentence, got {}",
+                    refused.body
+                );
+            }
+            None => assert_eq!(
+                (refused.error_code.as_str(), &refused.body),
+                (READING_LAYER_CODE, &json!({})),
+                "case {case:?}: expected the bodiless refusal of the layer that reads a \
+                 request, got {:?} {}",
+                refused.error_code,
+                refused.body
+            ),
+        }
         assert!(
             refused.body.get("successfulRequests").is_none()
                 && refused.body.get("failedRequests").is_none(),

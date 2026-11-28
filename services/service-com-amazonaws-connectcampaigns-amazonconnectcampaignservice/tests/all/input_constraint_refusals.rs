@@ -9,9 +9,12 @@
 //! * A constraint clause names the member and the requirement it broke, and states a VALUE
 //!   only where that value is the collection the caller submitted: a scalar member's own
 //!   value is never echoed back, whatever its type, its length or the constraint class it
-//!   broke, while a member that was ABSENT is still stated `Value null` — the one thing the
-//!   value half reports about a value nobody sent — and a list is stated as the list it is.
-//!   The envelope and the requirements themselves stay the ones every AWS service states.
+//!   broke, and a list is stated as the list it is. The envelope and the requirements
+//!   themselves stay the ones every AWS service states. A member the request does not CARRY
+//!   is not worded at all: it never became the operation's input, so the layer that READS a
+//!   request answers it with its own error type and no payload (the crate's
+//!   `service::error_type_locator`), which the last test below asserts over the operations
+//!   that declare one.
 //! * How many campaign ids one batch state read may name is the `@length` its model
 //!   declares: a batch up to that maximum is processed, one answer per requested id, and
 //!   only a batch past it is refused — with the list the caller submitted stated as the
@@ -32,7 +35,7 @@
 
 use serde_json::{json, Value};
 
-use super::common::{call, router, Harness};
+use super::common::{call, router, Harness, READING_LAYER_CODE};
 
 /// The region every case here signs for.
 const REGION: &str = "us-east-1";
@@ -189,18 +192,6 @@ async fn a_constraint_clause_states_the_member_and_the_requirement_and_echoes_no
                 "Member must have length greater than or equal to 1",
             ),
             // The submitted value is the empty string, which every message contains.
-            submitted: String::new(),
-        },
-        Row {
-            case: "a required member the request omits",
-            method: "PUT",
-            path: "/campaigns".to_string(),
-            body: json!({
-                "connectInstanceId": INSTANCE,
-                "dialerConfig": {"progressiveDialerConfig": {"bandwidthAllocation": 0.5}},
-                "outboundCallConfig": {"connectContactFlowId": "flow-1"},
-            }),
-            expected: one_error("Value null at 'name'", "Member must not be null"),
             submitted: String::new(),
         },
         Row {
@@ -425,6 +416,105 @@ async fn a_constraint_clause_states_the_member_and_the_requirement_and_echoes_no
 /// (len 0..256, pattern `^[\S]*$`).
 fn unknown_ids(count: usize) -> Vec<String> {
     (0..count).map(|index| format!("absent-{index}")).collect()
+}
+
+#[tokio::test]
+async fn a_member_the_request_does_not_carry_is_refused_by_the_layer_that_reads_it() {
+    let router = router();
+    router.register_connect_instance(REGION, INSTANCE);
+
+    // A request that does not carry a member its input shape requires never became that
+    // input at all, so the layer that READS a request answers it rather than the one that
+    // weighs values: its own error type, which is the name of no shape this model declares,
+    // and no payload — no error shape in the body and no clause (the crate's
+    // `service::error_type_locator`). The rows span what the rule generalises over: the
+    // operation, the member's own type (a string, a structure, a list) and the depth it sits
+    // at (the request's own member, and one nested inside a union member).
+    let rows: Vec<(&str, &str, String, Value)> = vec![
+        (
+            "CreateCampaign without its name",
+            "PUT",
+            "/campaigns".to_string(),
+            json!({
+                "connectInstanceId": INSTANCE,
+                "dialerConfig": {"progressiveDialerConfig": {"bandwidthAllocation": 0.5}},
+                "outboundCallConfig": {"connectContactFlowId": "flow-1"},
+            }),
+        ),
+        (
+            "CreateCampaign without its dialerConfig",
+            "PUT",
+            "/campaigns".to_string(),
+            json!({
+                "name": "reading-layer",
+                "connectInstanceId": INSTANCE,
+                "outboundCallConfig": {"connectContactFlowId": "flow-1"},
+            }),
+        ),
+        (
+            "CreateCampaign whose dialer config omits its own required member",
+            "PUT",
+            "/campaigns".to_string(),
+            json!({
+                "name": "reading-layer-nested",
+                "connectInstanceId": INSTANCE,
+                "dialerConfig": {"progressiveDialerConfig": {"dialingCapacity": 0.5}},
+                "outboundCallConfig": {"connectContactFlowId": "flow-1"},
+            }),
+        ),
+        (
+            "GetCampaignStateBatch without its campaignIds",
+            "POST",
+            "/campaigns-state".to_string(),
+            json!({}),
+        ),
+        (
+            "StartInstanceOnboardingJob without its encryptionConfig",
+            "PUT",
+            format!("/connect-instance/{INSTANCE}/onboarding"),
+            json!({}),
+        ),
+    ];
+
+    for (case, method, path, body) in rows {
+        let refused = call(&router, REGION, method, &path, &body).await;
+        assert_eq!(
+            (refused.status, refused.error_code.as_str(), &refused.body),
+            (400, READING_LAYER_CODE, &json!({})),
+            "case {case:?}: expected HTTP 400 under {READING_LAYER_CODE} with no payload, \
+             got {} {:?} {}",
+            refused.status,
+            refused.error_code,
+            refused.body
+        );
+    }
+
+    // And a request that DOES carry every required member, with a value outside a bound, is
+    // still the weighing layer's: the rule above is about absence and not about 400s at
+    // large.
+    let weighed = call(
+        &router,
+        REGION,
+        "PUT",
+        "/campaigns",
+        &create_body("", INSTANCE),
+    )
+    .await;
+    assert_eq!(
+        (weighed.status, weighed.error_code.as_str()),
+        (400, "ValidationException"),
+        "case \"a value below its length minimum\": expected the weighing layer's modelled \
+         code, got {} {:?} {}",
+        weighed.status,
+        weighed.error_code,
+        weighed.body
+    );
+    assert!(
+        weighed.message().contains("at 'name'"),
+        "case \"a value below its length minimum\": expected the clause to name the member, \
+         got {}",
+        weighed.body
+    );
 }
 
 #[tokio::test]

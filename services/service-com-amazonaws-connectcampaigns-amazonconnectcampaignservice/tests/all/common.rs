@@ -84,13 +84,23 @@ impl Harness {
     }
 }
 
-/// One answer from the emulator: its status, the media type it announces, the wire
-/// error code it carries when it is a refusal, and its parsed JSON body.
+/// The error type a refusal of the layer that READS a request into an operation's input
+/// shape carries: the name of no shape this service's model declares, which is what says the
+/// request never reached the operation. Such a refusal carries no payload either — the empty
+/// JSON document — and the crate's `service::error_type_locator` states which requests it
+/// answers.
+pub const READING_LAYER_CODE: &str =
+    service_common::serialization_refusal::SERIALIZATION_EXCEPTION;
+
+/// One answer from the emulator: its status, the media type it announces, the error shape
+/// a client resolves when it is a refusal, the whole `x-amzn-errortype` value that shape
+/// was named in, and its parsed JSON body.
 #[derive(Debug)]
 pub struct Answer {
     pub status: u16,
     pub media_type: String,
     pub error_code: String,
+    pub error_type: String,
     pub body: Value,
 }
 
@@ -194,6 +204,12 @@ pub async fn call(
     } else {
         serde_json::from_slice(&raw).unwrap_or(Value::Null)
     };
+    // The error shape a client resolves is the LEADING token of what names it — the text
+    // before the locator this service's front door qualifies a shape name with, and after
+    // any namespace — which is the shared rule for reading that value
+    // (`service_common::error_type_locator`). The whole value is kept beside it, for the
+    // suite that asserts the FORM the shape is named in.
+    let error_type = header_code.clone().unwrap_or_default();
     let error_code = header_code
         .or_else(|| {
             parsed
@@ -201,11 +217,13 @@ pub async fn call(
                 .and_then(Value::as_str)
                 .map(str::to_string)
         })
+        .map(|named| service_common::error_type_locator::header_shape_named(&named).to_string())
         .unwrap_or_default();
     Answer {
         status,
         media_type,
         error_code,
+        error_type,
         body: parsed,
     }
 }

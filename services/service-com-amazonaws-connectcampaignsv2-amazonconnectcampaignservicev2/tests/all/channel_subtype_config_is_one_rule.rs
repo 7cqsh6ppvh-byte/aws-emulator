@@ -88,6 +88,13 @@ struct Refused {
     case: &'static str,
     config: Value,
     names: &'static str,
+    /// Whether the config carries NO value for the member at fault. Such a request never
+    /// became the operation's input, so the layer that READS a request answers it — its own
+    /// error type in `x-amzn-errortype` and no payload at all (the crate's
+    /// `service::error_type_locator`) — while a config that carries a value the shape
+    /// forbids is the weighing layer's and carries the modelled code and a clause naming
+    /// the leaf.
+    the_member_is_absent: bool,
 }
 
 /// Every row a bad request: one leaf of the config outside the shape it targets, each
@@ -269,7 +276,20 @@ fn refused_configs() -> Vec<Refused> {
             }),
             "outboundMode.preview.agentActions",
         ),
-        // The `@required` members behind the union, at each of its three depths.
+    ];
+    let mut refused: Vec<Refused> = rows
+        .into_iter()
+        .map(|(case, config, names)| Refused {
+            case,
+            config,
+            names,
+            the_member_is_absent: false,
+        })
+        .collect();
+    // The `@required` members behind the union, at each of its three depths: a config
+    // carrying no value for one of them is refused by the layer that READS a request, so
+    // each is a row of its own class (see [`Refused::the_member_is_absent`]).
+    for (case, config, names) in [
         (
             "a progressive config carrying no bandwidthAllocation",
             telephony(json!({"progressive": {}})),
@@ -292,14 +312,15 @@ fn refused_configs() -> Vec<Refused> {
             ),
             "evaluationWindow",
         ),
-    ];
-    rows.into_iter()
-        .map(|(case, config, names)| Refused {
+    ] {
+        refused.push(Refused {
             case,
             config,
             names,
-        })
-        .collect()
+            the_member_is_absent: true,
+        });
+    }
+    refused
 }
 
 /// Every row a config the model admits, each sitting exactly ON a published bound or
@@ -488,17 +509,26 @@ async fn both_operations_refuse_a_config_the_model_forbids() {
             status, 400,
             "case {case:?}: CreateCampaign expected HTTP 400, got {status} {body}"
         );
-        assert!(
-            error_code(&body).ends_with("ValidationException"),
-            "case {case:?}: CreateCampaign expected ValidationException, got {}",
-            error_code(&body)
-        );
-        assert!(
-            refusal_names(&body, row.names),
-            "case {case:?}: CreateCampaign expected the refusal to name {:?}, got {:?}",
-            row.names,
-            body["message"]
-        );
+        if row.the_member_is_absent {
+            assert_eq!(
+                body,
+                json!({}),
+                "case {case:?}: CreateCampaign expected the bodiless refusal of the layer \
+                 that reads a request, got {body}"
+            );
+        } else {
+            assert!(
+                error_code(&body).ends_with("ValidationException"),
+                "case {case:?}: CreateCampaign expected ValidationException, got {}",
+                error_code(&body)
+            );
+            assert!(
+                refusal_names(&body, row.names),
+                "case {case:?}: CreateCampaign expected the refusal to name {:?}, got {:?}",
+                row.names,
+                body["message"]
+            );
+        }
         let names = campaign_names(&router, region, case).await;
         assert!(
             !names.contains(&name),
@@ -511,19 +541,28 @@ async fn both_operations_refuse_a_config_the_model_forbids() {
             "case {case:?}: UpdateCampaignChannelSubtypeConfig expected HTTP 400, \
              got {status} {body}"
         );
-        assert!(
-            error_code(&body).ends_with("ValidationException"),
-            "case {case:?}: UpdateCampaignChannelSubtypeConfig expected ValidationException, \
-             got {}",
-            error_code(&body)
-        );
-        assert!(
-            refusal_names(&body, row.names),
-            "case {case:?}: UpdateCampaignChannelSubtypeConfig expected the refusal to name \
-             {:?}, got {:?}",
-            row.names,
-            body["message"]
-        );
+        if row.the_member_is_absent {
+            assert_eq!(
+                body,
+                json!({}),
+                "case {case:?}: UpdateCampaignChannelSubtypeConfig expected the bodiless \
+                 refusal of the layer that reads a request, got {body}"
+            );
+        } else {
+            assert!(
+                error_code(&body).ends_with("ValidationException"),
+                "case {case:?}: UpdateCampaignChannelSubtypeConfig expected \
+                 ValidationException, got {}",
+                error_code(&body)
+            );
+            assert!(
+                refusal_names(&body, row.names),
+                "case {case:?}: UpdateCampaignChannelSubtypeConfig expected the refusal to \
+                 name {:?}, got {:?}",
+                row.names,
+                body["message"]
+            );
+        }
         let campaign = describe_campaign(&router, region, &id, case).await;
         assert_eq!(
             campaign["channelSubtypeConfig"], kept,

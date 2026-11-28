@@ -73,10 +73,20 @@
 //! ([`announced_by_the_modelled_front_door`]). The sibling ConnectCampaignsV2 API is served
 //! by the same front door and the same tag tier, and splits its wire at the same place.
 //!
+//! ## Which layer refused a request
+//!
+//! A refusal names the error TYPE of the layer that answered it, and carries that layer's
+//! payload: a member the request does not carry never became an operation's input, so the
+//! layer that READS a request answers it with its own type and nothing else, while a value
+//! the WEIGHING layer refused carries this service's modelled `ValidationException` and its
+//! clause. See [`error_type_locator`], where that split is stated and mounted over every
+//! layer `override_operation` serves a routed request through.
+//!
 //! One response is announced by the framework alone, because no author seam reaches it:
 //! the authentication refusal, which the router renders through
 //! `definition().refusal_response(..)` before this service is asked anything.
 
+mod error_type_locator;
 mod submitted_collection;
 
 use crate::ops::get_campaign_state_batch::GetCampaignStateBatch;
@@ -145,6 +155,12 @@ fn stated(violations: Vec<Violation>, quoted: &HashSet<String>) -> Option<Refuse
 /// `refusal` stated the way this service states a constraint refusal, or `None` for a
 /// refusal that is not one.
 ///
+/// WHICH LAYER refused the request decides it first: a member the request does not carry
+/// never became the operation's input, so the layer that READS a request answers it with its
+/// own error type and no payload ([`error_type_locator`], whose rule this delegates to), and
+/// nothing below is reached. Everything the reading layer turned into an input and the
+/// WEIGHING layer then refused is worded here.
+///
 /// The wording is [`stated`]'s. The one collection this layer can quote is the EMPTY one:
 /// it is handed the violations and not the request they were found in, so the only
 /// collection a clause here can state is the one the walk's own summary determines
@@ -155,6 +171,9 @@ fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
+    if let Some(refused) = service_common::serialization_refusal::refused(violations) {
+        return Some(refused);
+    }
     let (violations, quoted) = restated(violations.iter().map(|violation| {
         let written_by_the_walk = violation.value.clone();
         (
@@ -176,9 +195,19 @@ fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
 /// a caller can tell; what this entry point adds is the VALUE half of a clause about a
 /// collection, restored from the echo the request itself was read for by the one shared rule
 /// for it ([`service_common::validation_message::quoting_the_submitted_collection`]).
+///
+/// A refusal the READING layer answered carries no clause at all, so this states none of
+/// them and leaves it to [`stated_refusal`]'s first question.
 fn stated_refusal_quoting_collections(
     refusing: &[(Violation, SubmittedEcho)],
 ) -> Option<(Vec<Violation>, Refused)> {
+    let violations: Vec<Violation> = refusing
+        .iter()
+        .map(|(violation, _)| violation.clone())
+        .collect();
+    if service_common::serialization_refusal::a_member_the_request_does_not_carry(&violations) {
+        return None;
+    }
     let (violations, quoted) = restated(refusing.iter().map(|(violation, echo)| {
         let written_by_the_walk = violation.value.clone();
         (
@@ -274,22 +303,27 @@ fn can_handle_parts(parts: &http::request::Parts) -> bool {
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// The wrapper every routable request is served through, so a refusal raised
-    /// inside the request walk announces this service's media type too. Held in a
+    /// inside the request walk announces this service's media type too and carries the
+    /// payload the LAYER that refused it carries ([`error_type_locator`]). Held in a
     /// field, built once, because [`Service::override_operation`] hands back a borrow
     /// of it.
-    media_type: ResponseMediaTypeOperation,
+    media_type: ServingTheRequestLayerRefusal<ResponseMediaTypeOperation>,
     /// The operations whose input declares a COLLECTION member a caller can take outside
     /// its modelled bounds, each served through the wrapper that quotes the collection the
     /// request carried in the clause about it ([`submitted_collection`]). Held in fields for
     /// the same reason [`Self::media_type`] is, and each delegating to that same wrapper for
     /// every request it words no refusal for.
-    campaign_ids: CollectionStated<GetCampaignStateBatch<Eng>>,
-    dial_requests: CollectionStated<PutDialRequestBatch<Eng>>,
-    tag_keys: CollectionStated<UntagResource<Eng>>,
+    campaign_ids: ServingTheRequestLayerRefusal<CollectionStated<GetCampaignStateBatch<Eng>>>,
+    dial_requests: ServingTheRequestLayerRefusal<CollectionStated<PutDialRequestBatch<Eng>>>,
+    tag_keys: ServingTheRequestLayerRefusal<CollectionStated<UntagResource<Eng>>>,
 }
 
 /// One operation served through the collection-quoting wrapper, as the fields above hold it.
 type CollectionStated<O> = submitted_collection::StatingTheSubmittedCollection<O>;
+
+/// One layer served through the wrapper that carries the payload the layer that refused a
+/// request carries, as the fields above hold it.
+type ServingTheRequestLayerRefusal<O> = error_type_locator::ServingTheRequestLayerRefusal<O>;
 
 /// The ceilings the echo walk runs under for the BATCH STATE READ, both computed from the
 /// model this operation's input is declared from (`smithy-model/local-additions.json`, see
@@ -332,12 +366,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 announced_by_the_modelled_front_door,
             )
         };
+        let entry = crate::ServiceDefinition::new(engine);
         Self {
-            entry: crate::ServiceDefinition::new(engine),
-            media_type: announced(),
-            campaign_ids: CollectionStated::new(announced(), Some(CAMPAIGN_IDS_QUOTING)),
-            dial_requests: CollectionStated::new(announced(), None),
-            tag_keys: CollectionStated::new(announced(), None),
+            media_type: error_type_locator::serving(announced()),
+            campaign_ids: error_type_locator::serving(CollectionStated::new(
+                announced(),
+                Some(CAMPAIGN_IDS_QUOTING),
+            )),
+            dial_requests: error_type_locator::serving(CollectionStated::new(announced(), None)),
+            tag_keys: error_type_locator::serving(CollectionStated::new(announced(), None)),
+            entry,
         }
     }
 
@@ -349,13 +387,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// ([`submitted_collection::StatingTheSubmittedCollection::serves`]), so the mounting is
     /// the model's and not a path this file spells.
     fn stating_the_submitted_collection(&self, routing_key: &str) -> Option<&dyn ErasedOperation> {
-        if self.campaign_ids.serves(routing_key) {
+        if self.campaign_ids.inner().serves(routing_key) {
             return Some(&self.campaign_ids);
         }
-        if self.dial_requests.serves(routing_key) {
+        if self.dial_requests.inner().serves(routing_key) {
             return Some(&self.dial_requests);
         }
-        if self.tag_keys.serves(routing_key) {
+        if self.tag_keys.inner().serves(routing_key) {
             return Some(&self.tag_keys);
         }
         None

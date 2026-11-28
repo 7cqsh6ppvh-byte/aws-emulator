@@ -15,7 +15,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaigns_amazonconnectcampaignservice::state::campaign_not_found_message;
 
-use super::common::{call, router, Harness};
+use super::common::{call, router, Harness, READING_LAYER_CODE};
 
 /// The region every case here signs for.
 const REGION: &str = "us-east-1";
@@ -372,11 +372,26 @@ async fn a_name_outside_its_published_length_bounds_is_refused_and_the_stored_na
              got {} {}",
             refused.status, refused.body
         );
-        assert!(
-            refused.error_code.ends_with("ValidationException"),
-            "case {case:?}: expected ValidationException, got {:?}",
-            refused.error_code
-        );
+        // A request that carries no `name` at all never became the operation's input, so
+        // the layer that READS a request answers it — its own error type and no payload
+        // (the crate's `service::error_type_locator`). A request that DOES carry one is the
+        // weighing layer's, and keeps the modelled code.
+        if body.get("name").is_some() {
+            assert!(
+                refused.error_code.ends_with("ValidationException"),
+                "case {case:?}: expected ValidationException, got {:?}",
+                refused.error_code
+            );
+        } else {
+            assert_eq!(
+                (refused.error_code.as_str(), &refused.body),
+                (READING_LAYER_CODE, &json!({})),
+                "case {case:?}: expected the bodiless refusal of the layer that reads a \
+                 request, got {:?} {}",
+                refused.error_code,
+                refused.body
+            );
+        }
         let after = described(&router, &id).await;
         assert_eq!(
             name_of(&after),

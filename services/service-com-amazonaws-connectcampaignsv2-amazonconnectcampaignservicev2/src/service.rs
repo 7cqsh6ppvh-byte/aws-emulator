@@ -69,6 +69,15 @@
 //! the authentication refusal, which the router renders through
 //! `definition().refusal_response(..)` before this service is asked anything.
 //!
+//! ## Which layer refused a request
+//!
+//! A refusal names the error TYPE of the layer that answered it, and carries that layer's
+//! payload: a member the request does not carry never became an operation's input, so the
+//! layer that READS a request answers it with its own type and nothing else, while a value
+//! the WEIGHING layer refused carries this service's modelled `ValidationException` and its
+//! clause. See [`error_type_locator`], where that split is stated and mounted over the layer
+//! `override_operation` serves a routed request through.
+//!
 //! ## The form a timestamp travels in
 //!
 //! Every timestamp member of this model targets one shape, `TimeStamp`, which carries
@@ -89,6 +98,8 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 pub mod validation;
+
+mod error_type_locator;
 
 /// The media type the `restJson1` protocol trait this service's model declares implies,
 /// which the framework's renderers stamp on every response — the one value
@@ -169,10 +180,11 @@ fn can_handle_parts(parts: &http::request::Parts) -> bool {
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// The wrapper every routable request is served through, so a refusal raised
-    /// inside the request walk announces this service's media type too. Held in a
+    /// inside the request walk announces this service's media type too and carries the
+    /// payload the LAYER that refused it carries ([`error_type_locator`]). Held in a
     /// field, built once, because [`Service::override_operation`] hands back a borrow
     /// of it.
-    media_type: ResponseMediaTypeOperation,
+    media_type: error_type_locator::ServingTheRequestLayerRefusal<ResponseMediaTypeOperation>,
     /// This service's wire protocol: its model's `restJson1` with every timestamp in the
     /// `date-time` form that model declares (see the module header). Held in a field,
     /// built once, because [`Service::override_protocol`] hands back a borrow of it.
@@ -186,10 +198,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            media_type: ResponseMediaTypeOperation::announcing(
+            media_type: error_type_locator::serving(ResponseMediaTypeOperation::announcing(
                 RESPONSE_MEDIA_TYPE,
                 announced_by_the_modelled_front_door,
-            ),
+            )),
             protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
         }
     }

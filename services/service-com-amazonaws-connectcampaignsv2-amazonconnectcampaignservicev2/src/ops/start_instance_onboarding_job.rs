@@ -128,14 +128,26 @@ impl From<StartInstanceOnboardingJobErrorModeled> for StartInstanceOnboardingJob
     }
 }
 
+/// The name of the parameter an `encryptionConfig` that enables encryption without naming a
+/// key leaves out — `EncryptionConfig$keyArn`, as this service's API spells a parameter name
+/// rather than as the wire member spells it. The ONLY variable part of that refusal's
+/// message ([`crate::state::missing_required_parameter_message`]).
+const KEY_ARN_PARAMETER: &str = "KeyArn";
+
 /// Refuse an `encryptionConfig` whose members cannot hold together, with the
-/// modelled `ValidationException` (HTTP 400) naming the member at fault.
+/// modelled `ValidationException` (HTTP 400) naming the parameter at fault.
 ///
 /// Only what `EncryptionConfig`'s own documentation states, which the shape cannot
 /// express: a KMS key id is needed when encryption is enabled, and KMS is the only
-/// supported encryption type. The doc says nothing about a key sent with encryption
-/// disabled, so that combination is accepted and persisted as sent rather than
-/// refused on a rule the service is not known to enforce.
+/// supported encryption type. A key the request does not carry is therefore a parameter the
+/// request MUST name and did not, and that half is worded the way this service words that
+/// class ([`crate::state::missing_required_parameter_message`]): the parameter's name is all
+/// of it that varies, so neither the instance the call addresses nor the value that made the
+/// parameter required is echoed back.
+///
+/// The doc says nothing about a key sent with encryption disabled, so that combination is
+/// accepted and persisted as sent rather than refused on a rule the service is not known to
+/// enforce.
 fn check_encryption_config(
     config: &EncryptionConfig,
 ) -> Result<(), StartInstanceOnboardingJobError> {
@@ -164,10 +176,9 @@ fn check_encryption_config(
     }
 
     if config.enabled && key.is_empty() {
-        return refuse(
-            "encryptionConfig.keyArn: a KMS key arn is required when encryption is enabled"
-                .to_string(),
-        );
+        return refuse(crate::state::missing_required_parameter_message(
+            KEY_ARN_PARAMETER,
+        ));
     }
 
     Ok(())

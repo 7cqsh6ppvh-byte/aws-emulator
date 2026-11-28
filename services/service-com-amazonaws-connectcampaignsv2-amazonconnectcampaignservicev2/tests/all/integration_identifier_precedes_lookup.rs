@@ -257,16 +257,17 @@ async fn an_identifier_whose_required_arn_is_absent_is_a_bad_request() {
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} {body}"
         );
-        assert!(
-            error_code(&body).ends_with("ValidationException"),
-            "case {case:?}: expected ValidationException, got {}",
-            error_code(&body)
-        );
-        let message = body["message"].as_str().unwrap_or("<no message>");
-        assert!(
-            message.contains(member) && message.contains("Member must not be null"),
-            "case {case:?}: expected the refusal to state that {member:?} must not be \
-             null, got {message:?}"
+        // The identifier carries no value for its `@required` ARN, so the request never
+        // became the operation's input: the layer that READS a request answers it with its
+        // own error type and no payload (the crate's `service::error_type_locator`), and
+        // the member at fault is named by no clause. What the row still proves is that the
+        // refusal comes BEFORE the lookup, which the assertion below is about.
+        let _ = member;
+        assert_eq!(
+            body,
+            json!({}),
+            "case {case:?}: expected the bodiless refusal of the layer that reads a \
+             request, got {body}"
         );
     }
 }

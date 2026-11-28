@@ -63,7 +63,8 @@ pub fn create_body(name: &str, instance: &str) -> Value {
 }
 
 /// One row: what to send, the status it must answer, what the body must carry — a member
-/// name that has to be present (`Some`) or an empty body (`None`) — and the media type the
+/// name that has to be present (`Some`), the empty JSON document a refusal of the layer that
+/// READS a request carries (`Some("")`) or no body at all (`None`) — and the media type the
 /// layer that answers it announces.
 struct Row {
     case: &'static str,
@@ -151,9 +152,12 @@ fn rows(stored: &str, stored_arn: &str, fresh: &str) -> Vec<Row> {
             announced: FRONT_DOOR_MEDIA_TYPE,
         },
         // The boundary validator's own refusal: `name` is @required, so the request is
-        // refused BEFORE any handler runs — the layer a codec swap cannot reach.
+        // refused BEFORE any handler runs — the layer a codec swap cannot reach. A member
+        // the request does not carry never became the operation's input, so the layer that
+        // READS a request answers it, with its own error type and the empty document (the
+        // crate's `service::error_type_locator`).
         Row {
-            case: "CreateCampaign with a required member absent (400, the validator)",
+            case: "CreateCampaign with a required member absent (400, the reading layer)",
             method: "PUT",
             path: "/campaigns".to_string(),
             body: json!({
@@ -162,7 +166,7 @@ fn rows(stored: &str, stored_arn: &str, fresh: &str) -> Vec<Row> {
                 "outboundCallConfig": {"connectContactFlowId": "flow-1"},
             }),
             status: 400,
-            member: Some("message"),
+            member: Some(""),
             announced: FRONT_DOOR_MEDIA_TYPE,
         },
         // A value outside a modelled bound (`maxResults` is @range(min 1, max 50)),
@@ -283,6 +287,14 @@ async fn every_reply_announces_the_media_type_of_the_layer_that_answered_it() {
             row.case, row.status, answer.status, answer.body
         );
         match row.member {
+            Some("") => assert_eq!(
+                answer.body,
+                json!({}),
+                "case {:?}: expected the empty document a reading-layer refusal carries, \
+                 got {}",
+                row.case,
+                answer.body
+            ),
             Some(member) => assert!(
                 answer.body.get(member).is_some(),
                 "case {:?}: expected the body to carry {member:?}, got {}",

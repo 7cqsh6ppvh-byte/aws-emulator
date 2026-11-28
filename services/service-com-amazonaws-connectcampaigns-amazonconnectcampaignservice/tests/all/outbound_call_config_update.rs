@@ -17,7 +17,7 @@
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_connectcampaigns_amazonconnectcampaignservice::state::campaign_not_found_message;
 
-use super::common::{call, router, Answer, Harness};
+use super::common::{call, router, Answer, Harness, READING_LAYER_CODE};
 
 /// The region every case here signs for.
 const REGION: &str = "us-east-1";
@@ -447,10 +447,6 @@ async fn a_value_outside_its_published_length_bounds_is_refused_and_the_stored_c
             "a source phone number far past its length maximum",
             json!({"connectSourcePhoneNumber": "9".repeat(SOURCE_PHONE_MAX * 4)}),
         ),
-        (
-            "a detection config without its required member",
-            json!({"answerMachineDetectionConfig": {"awaitAnswerMachinePrompt": true}}),
-        ),
     ];
 
     for (case, amendment) in rows {
@@ -473,4 +469,31 @@ async fn a_value_outside_its_published_length_bounds_is_refused_and_the_stored_c
             "case {case:?}: a refused update writes nothing, got {after}"
         );
     }
+
+    // An amendment carrying no value for a member its own shape requires never became the
+    // operation's input, so the layer that READS a request answers it — its own error type
+    // and no payload (the crate's `service::error_type_locator`) — and it writes nothing
+    // either.
+    let case = "a detection config without its required member";
+    let refused = amend(
+        &router,
+        &id,
+        &json!({"answerMachineDetectionConfig": {"awaitAnswerMachinePrompt": true}}),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.error_code.as_str(), &refused.body),
+        (400, READING_LAYER_CODE, &json!({})),
+        "case {case:?}: expected the bodiless refusal of the layer that reads a request, \
+         got {} {:?} {}",
+        refused.status,
+        refused.error_code,
+        refused.body
+    );
+    let after = described(&router, &id).await;
+    assert_eq!(
+        without_nulls(&after["outboundCallConfig"]),
+        without_nulls(&created_config()),
+        "case {case:?}: a refused update writes nothing, got {after}"
+    );
 }

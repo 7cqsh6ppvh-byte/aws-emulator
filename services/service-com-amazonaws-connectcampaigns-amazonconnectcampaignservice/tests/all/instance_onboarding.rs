@@ -74,6 +74,13 @@ const RECORD_ABSENT_WORDING: &str =
 const ALREADY_ONBOARDED_WORDING: &str =
     "Instance {id} under account {account} is already onboarded.";
 
+/// The sentence a start call that leaves out the KMS key its `enabled` encryption needs is
+/// refused with: the service's missing-parameter sentence around the name of that parameter
+/// and nothing else. The wording, and the rule it belongs to, are
+/// `onboarding_missing_parameter_refusal.rs`'s to pin; this suite names it so the rows below
+/// read the same sentence.
+const MISSING_KEY_ARN_MESSAGE: &str = "Missing required parameter KeyArn.";
+
 /// `wording` with the request's instance `id` — and the caller's account id, which the
 /// emulator presents as its own canonical one — in the places it names.
 fn worded(wording: &str, id: &str) -> String {
@@ -744,9 +751,10 @@ async fn a_kms_key_is_required_exactly_when_encryption_is_enabled() {
                 "case {case:?}: expected ValidationException, got {:?}",
                 answer.error_code
             );
-            assert!(
-                answer.message().contains("encryptionConfig.keyArn"),
-                "case {case:?}: expected the refusal to name the member at fault, got {}",
+            assert_eq!(
+                answer.message(),
+                MISSING_KEY_ARN_MESSAGE,
+                "case {case:?}: expected the refusal to name the missing parameter, got {}",
                 answer.body
             );
             // A refusal persists nothing, so the instance still has no job at all.

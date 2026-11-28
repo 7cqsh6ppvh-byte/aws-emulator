@@ -465,6 +465,33 @@ async fn a_config_outside_the_modelled_constraints_is_refused() {
                 "allChannelSubtypes": {"communicationLimitsList": [limit(1, 1, "WEEK")]}
             }}),
         ),
+    ];
+
+    for (case, body) in cases {
+        let (status, response) = update_limits(&router, region, &id, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {response}"
+        );
+        assert!(
+            error_code(&response).ends_with("ValidationException"),
+            "case {case:?}: expected ValidationException, got {}",
+            error_code(&response)
+        );
+        let campaign = describe(&router, region, &id, &case).await;
+        assert_eq!(
+            campaign["communicationLimitsOverride"], stored,
+            "case {case:?}: expected the refusal to leave {stored} stored, got {}",
+            campaign["communicationLimitsOverride"]
+        );
+    }
+
+    // A request carrying no value for a member the shape requires never became the
+    // operation's input at all, so the layer that READS a request answers it — its own
+    // error type in `x-amzn-errortype` and no payload (the crate's
+    // `service::error_type_locator`) — and it writes nothing either. The rows span the
+    // depths a required member sits at: inside a list's element, and the config itself.
+    let omitted: Vec<(String, Value)> = vec![
         (
             "the required unit omitted".to_string(),
             json!({"communicationLimitsOverride": {
@@ -487,16 +514,13 @@ async fn a_config_outside_the_modelled_constraints_is_refused() {
         ),
     ];
 
-    for (case, body) in cases {
+    for (case, body) in omitted {
         let (status, response) = update_limits(&router, region, &id, &body).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} {response}"
-        );
-        assert!(
-            error_code(&response).ends_with("ValidationException"),
-            "case {case:?}: expected ValidationException, got {}",
-            error_code(&response)
+            (status, &response),
+            (400, &json!({})),
+            "case {case:?}: expected the bodiless refusal of the layer that reads a \
+             request, got {status} {response}"
         );
         let campaign = describe(&router, region, &id, &case).await;
         assert_eq!(

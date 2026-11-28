@@ -502,11 +502,25 @@ async fn a_name_outside_the_modelled_length_is_a_bad_request() {
             "case {case:?}: expected HTTP {expected}, got {status} {response}"
         );
         if *expected == 400 {
-            assert!(
-                error_code(&response).ends_with("ValidationException"),
-                "case {case:?}: expected ValidationException, got {} ({response})",
-                error_code(&response)
-            );
+            // A request that carries no `name` at all never became the operation's input, so
+            // the layer that READS a request answers it — its own error type in
+            // `x-amzn-errortype` and no payload at all (the crate's
+            // `service::error_type_locator`). A request that DOES carry one is the weighing
+            // layer's, and keeps the modelled code and its clause.
+            if body.get("name").is_some() {
+                assert!(
+                    error_code(&response).ends_with("ValidationException"),
+                    "case {case:?}: expected ValidationException, got {} ({response})",
+                    error_code(&response)
+                );
+            } else {
+                assert_eq!(
+                    response,
+                    json!({}),
+                    "case {case:?}: expected the bodiless refusal of the layer that reads a \
+                     request, got {response}"
+                );
+            }
         }
         let expected_name = if *stored == "<127>" {
             "m".repeat(127)

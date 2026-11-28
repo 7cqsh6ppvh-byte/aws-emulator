@@ -161,13 +161,16 @@ async fn call_signed_for(
     }
 }
 
-/// The wire error code of an answer: the `x-amzn-errortype` header, else the body's
-/// `__type` discriminator.
+/// The error shape of an answer: the shape named by the `x-amzn-errortype` header, else by
+/// the body's `__type` discriminator. The LEADING token of either, since this service's
+/// front door names a shape qualified by a locator and a client resolves the shape from the
+/// text before it (`service_common::error_type_locator`).
 fn error_code(answer: &Answer) -> String {
     answer
         .error_code
         .clone()
         .or_else(|| answer.string_member("__type").map(str::to_string))
+        .map(|named| service_common::error_type_locator::header_shape_named(&named).to_string())
         .unwrap_or_default()
 }
 
