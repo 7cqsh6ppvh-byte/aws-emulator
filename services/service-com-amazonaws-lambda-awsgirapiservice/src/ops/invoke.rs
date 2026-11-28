@@ -845,6 +845,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &*self.engine,
                         &metered,
                     )),
+                    // Whether the execution environment the delivery runs in is RESTORED
+                    // FROM A SNAPSHOT, which is what gives it a restore phase at all
+                    // (`crate::state::restores_from_a_snapshot`).
+                    restored_from_a_snapshot: crate::state::restores_from_a_snapshot(
+                        resolved_config.snap_start_apply_on.as_deref(),
+                        &executed_version,
+                    ),
                     // An event delivery is the BUFFERED delivery: nothing streams a queued
                     // event's answer anywhere, so the run answers under that quota.
                     streamed: false,
@@ -1042,6 +1049,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &*self.engine,
                 &metered,
             )),
+            // Whether the execution environment this invocation runs in is RESTORED FROM A
+            // SNAPSHOT, which is what gives it a restore phase at all
+            // (`crate::state::restores_from_a_snapshot`).
+            restored_from_a_snapshot: crate::state::restores_from_a_snapshot(
+                resolved_config.snap_start_apply_on.as_deref(),
+                &executed_version,
+            ),
             // `Invoke` IS the buffered delivery — "BUFFERED … Invocation results are
             // available when the payload is complete" (`InvokeMode`) — so the run answers
             // under that quota and not the response-streaming one.

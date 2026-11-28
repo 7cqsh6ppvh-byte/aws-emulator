@@ -39,6 +39,15 @@ pub struct FunctionFacts {
     pub region: String,
     /// The instruction set architecture the function runs on, as its configuration names it.
     pub architecture: String,
+    /// Whether this execution environment was RESTORED FROM A SNAPSHOT rather than
+    /// initialized from the deployment package, which is what an environment of a
+    /// SnapStart-enabled published version is
+    /// ([`super::super::super::restores_from_a_snapshot`]).
+    ///
+    /// It is the one fact the RESTORE phase of the interface is served from
+    /// ([`super::RESTORE_NEXT_PATH`]): an environment that was never restored has no restore
+    /// phase, so that path is no route of its runtime API.
+    pub restored_from_a_snapshot: bool,
 }
 
 /// ONE extension registered in this sandbox.
@@ -210,6 +219,7 @@ mod tests {
             account_id: "000000000000".to_string(),
             region: "us-east-1".to_string(),
             architecture: "x86_64".to_string(),
+            restored_from_a_snapshot: false,
         }
     }
 

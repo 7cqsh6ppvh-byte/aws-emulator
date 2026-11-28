@@ -94,6 +94,23 @@ pub fn applies_snap_start(apply_on: Option<&str>) -> bool {
     apply_on == Some(super::SNAP_START_APPLY_ON_PUBLISHED_VERSIONS)
 }
 
+/// Whether an invocation of `executed_version` of a function whose configuration holds the
+/// `SnapStart$ApplyOn` `apply_on` runs in an execution environment RESTORED FROM A SNAPSHOT
+/// rather than one initialized from the deployment package.
+///
+/// The member asks Lambda to "create a snapshot of the initialized execution environment when
+/// you publish a function version", so what is restored from a snapshot is an environment of a
+/// PUBLISHED version: an invocation of the unpublished version initializes its environment
+/// however the function is configured, because no snapshot was ever taken of it.
+///
+/// It is what decides whether the execution environment has a RESTORE PHASE at all, which is
+/// the phase the runtime API's restore endpoint belongs to
+/// (`super::execution::runtime_api`).
+#[must_use]
+pub fn restores_from_a_snapshot(apply_on: Option<&str>, executed_version: &str) -> bool {
+    applies_snap_start(apply_on) && executed_version != super::VERSION_LATEST
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +167,45 @@ mod tests {
             assert_eq!(
                 answered, *applies,
                 "case {apply_on:?}: expected applies {applies}, got {answered}"
+            );
+        }
+    }
+
+    /// RULE: the environment an invocation runs in is restored from a snapshot exactly when
+    /// the configuration applies SnapStart AND the version executed is a published one — the
+    /// snapshot is taken when a version is published, so the unpublished version has none.
+    ///
+    /// The rows span what the rule generalises over: each `ApplyOn` value and its absence,
+    /// against the unpublished version and published versions of more than one number.
+    #[test]
+    fn only_a_published_version_of_a_snap_start_function_is_restored_from_a_snapshot() {
+        // (the ApplyOn the configuration holds, the version executed, restored from a snapshot)
+        let rows: &[(Option<&str>, &str, bool)] = &[
+            (
+                Some(super::super::SNAP_START_APPLY_ON_PUBLISHED_VERSIONS),
+                "1",
+                true,
+            ),
+            (
+                Some(super::super::SNAP_START_APPLY_ON_PUBLISHED_VERSIONS),
+                "42",
+                true,
+            ),
+            (
+                Some(super::super::SNAP_START_APPLY_ON_PUBLISHED_VERSIONS),
+                super::super::VERSION_LATEST,
+                false,
+            ),
+            (Some(super::super::SNAP_START_APPLY_ON_NONE), "1", false),
+            (None, "1", false),
+            (None, super::super::VERSION_LATEST, false),
+        ];
+        for (apply_on, executed_version, restored) in rows {
+            let answered = restores_from_a_snapshot(*apply_on, executed_version);
+            assert_eq!(
+                answered, *restored,
+                "case {apply_on:?} at {executed_version:?}: expected restored {restored}, got \
+                 {answered}"
             );
         }
     }

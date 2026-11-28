@@ -528,6 +528,13 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
                 &*self.engine,
                 &metered,
             )),
+            // Whether the execution environment this invocation runs in is RESTORED FROM A
+            // SNAPSHOT, which is what gives it a restore phase at all
+            // (`crate::state::restores_from_a_snapshot`).
+            restored_from_a_snapshot: crate::state::restores_from_a_snapshot(
+                resolved_config.snap_start_apply_on.as_deref(),
+                &executed_version,
+            ),
             // This operation IS the response-streaming delivery, so the run answers under
             // that delivery's own quota rather than the buffered one
             // (`crate::state::execution::MAX_STREAMED_RESPONSE_BYTES`).

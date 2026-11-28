@@ -730,6 +730,7 @@ mod tests {
             account_id: "000000000000".to_string(),
             region: region.to_string(),
             architecture: "arm64".to_string(),
+            restored_from_a_snapshot: false,
         }
     }
 

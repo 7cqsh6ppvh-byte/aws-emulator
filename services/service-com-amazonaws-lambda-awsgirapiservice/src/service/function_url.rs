@@ -725,6 +725,13 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
             // the time the run took and the failure it came to
             // (`crate::state::metrics`).
             metrics: Some(crate::state::InvocationMetrics::new(&*self.engine, &metered)),
+            // Whether the execution environment this invocation runs in is RESTORED FROM A
+            // SNAPSHOT, which is what gives it a restore phase at all
+            // (`crate::state::restores_from_a_snapshot`).
+            restored_from_a_snapshot: crate::state::restores_from_a_snapshot(
+                resolved_config.snap_start_apply_on.as_deref(),
+                &executed_version,
+            ),
             // The DELIVERY this URL serves in, which is what the run's answer is bounded by:
             // a `RESPONSE_STREAM` URL answers the bytes the handler wrote
             // ([`served_as_a_stream`]), under the response-streaming quota rather than the
@@ -862,7 +869,11 @@ const AUTH_TYPE_AWS_IAM: &str = "AWS_IAM";
 /// The `InvokeMode` whose URLs answer the bytes the handler WROTE rather than the response a
 /// value it returned describes: "RESPONSE_STREAM – Your function streams payload results as
 /// they become available".
-const INVOKE_MODE_RESPONSE_STREAM: &str = "RESPONSE_STREAM";
+///
+/// It is also what the ANSWER's framing is decided by, by the listener that writes it to the
+/// client's connection (`crate::state::function_url_endpoint`), so the one spelling of the
+/// value serves both.
+pub(crate) const INVOKE_MODE_RESPONSE_STREAM: &str = "RESPONSE_STREAM";
 
 /// Whether the URL `target` SERVES IN the response-streaming mode, which is the mode stored
 /// on it or the documented default when none ever was

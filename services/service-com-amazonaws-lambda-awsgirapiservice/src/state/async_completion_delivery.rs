@@ -839,6 +839,7 @@ mod tests {
             logs: None,
             file_systems: Ok(Vec::new()),
             metrics: None,
+            restored_from_a_snapshot: false,
             streamed: false,
         }
     }

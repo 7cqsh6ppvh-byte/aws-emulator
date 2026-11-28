@@ -836,6 +836,14 @@ pub struct Invocation {
     /// the run never happens and the mount failure is what the calling operation answers
     /// ([`Unrunnable::FileSystemUnmountable`]).
     pub file_systems: Result<Vec<super::FileSystemMount>, super::MountDenied>,
+    /// Whether this invocation's execution environment is RESTORED FROM A SNAPSHOT: the
+    /// function applies SnapStart and the version executed is a published one
+    /// ([`super::restores_from_a_snapshot`]).
+    ///
+    /// It is what gives the environment a RESTORE PHASE, which is the phase the runtime API's
+    /// restore endpoint belongs to ([`runtime_api`]): an environment initialized from the
+    /// deployment package has none, and that endpoint is no route of its interface.
+    pub restored_from_a_snapshot: bool,
     /// The AWS/Lambda series this invocation is metered on once it has RUN — what its run
     /// took, and the failure it came to ([`super::metrics::InvocationMetrics`]) — or `None`
     /// for a run metered nowhere.
@@ -1041,6 +1049,9 @@ pub async fn run_invocation(
         // addressed to, and the architecture the function is configured to run on.
         region: invocation.region.clone(),
         architecture: invocation.architecture.clone(),
+        // Whether this environment was RESTORED FROM A SNAPSHOT, which is what decides
+        // whether its runtime API has a restore phase to serve at all ([`runtime_api`]).
+        restored_from_a_snapshot: invocation.restored_from_a_snapshot,
     })
     // The METADATA SESSION it reads that service through is the ENVIRONMENT's, not this one
     // invocation's: a session token stays good for the lifetime it was issued for however many
@@ -2680,6 +2691,7 @@ mod tests {
             logs: None,
             file_systems: Ok(Vec::new()),
             metrics: None,
+            restored_from_a_snapshot: false,
             streamed: false,
         }
     }

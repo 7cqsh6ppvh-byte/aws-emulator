@@ -5,13 +5,20 @@
 //!
 //! RULE: a request a running handler makes to that address reaches the runtime API, so a
 //! runtime, an extension or a handler that probes one of the paths this emulator answers
-//! reads that answer — `GET /2018-06-01/runtime/restore/next` is `404` while no snapshot is
-//! being restored, which every invocation here is — and the probing invocation itself
-//! succeeds, rather than failing inside the sandbox on an address it could not resolve.
+//! reads that answer — and the probing invocation itself succeeds, rather than failing
+//! inside the sandbox on an address it could not resolve.
+//!
+//! `GET /2018-06-01/runtime/restore/next` is the RESTORE phase of the execution environment.
+//! An environment restored from a snapshot — one of a SnapStart-enabled published version —
+//! has one restore turn, taken by its runtime while it was being restored, so a request made
+//! from inside a running invocation comes after that turn and is refused `403`. An environment
+//! initialized from its deployment package has no restore phase at all, so that path is no
+//! route of its interface and answers `404`.
 //!
 //! The rows differ along what the rule generalises over: how the handler addresses the
-//! interface (the address the environment names, and the same address written out), and the
-//! runtime the probe runs on.
+//! interface (the address the environment names, and the same address written out), the path
+//! and method it probes, whether the function applies SnapStart, and which qualifier the
+//! invocation resolved.
 
 use std::io::Write as _;
 use std::sync::Arc;
@@ -138,22 +145,31 @@ fn package() -> Vec<u8> {
 
 /// Create the probing function and wait out the provisioning window.
 async fn given_function(router: &MultiServiceRouter, name: &str) {
+    given_function_with(router, name, &Value::Null).await;
+}
+
+/// The same create, with the `SnapStart` setting `snap_start` names — absent for
+/// `Value::Null`, which is a function no snapshot is ever taken of.
+async fn given_function_with(router: &MultiServiceRouter, name: &str, snap_start: &Value) {
+    let mut body = json!({
+        "FunctionName": name,
+        "Role": ROLE,
+        "Runtime": "python3.12",
+        "Handler": "lambda_function.lambda_handler",
+        "Timeout": 20,
+        "MemorySize": 512,
+        "Code": {
+            "ZipFile": base64::engine::general_purpose::STANDARD.encode(package()),
+        },
+    });
+    if !snap_start.is_null() {
+        body["SnapStart"] = snap_start.clone();
+    }
     let created = call(
         router,
         "POST",
         FUNCTIONS_URI,
-        &serde_json::to_vec(&json!({
-            "FunctionName": name,
-            "Role": ROLE,
-            "Runtime": "python3.12",
-            "Handler": "lambda_function.lambda_handler",
-            "Timeout": 20,
-            "MemorySize": 512,
-            "Code": {
-                "ZipFile": base64::engine::general_purpose::STANDARD.encode(package()),
-            },
-        }))
-        .expect("the request body must serialize"),
+        &serde_json::to_vec(&body).expect("the request body must serialize"),
     )
     .await;
     assert_eq!(
@@ -166,8 +182,40 @@ async fn given_function(router: &MultiServiceRouter, name: &str) {
     tokio::time::sleep(ACTIVATION_DELAY + SLACK).await;
 }
 
-/// RULE: the restore endpoint of the runtime API answers `404` while no snapshot is being
-/// restored, and the probing invocation itself succeeds.
+/// `PublishVersion` on `function`, answering the version it published, and wait out the
+/// provisioning window of that version.
+async fn given_published_version(router: &MultiServiceRouter, function: &str) -> String {
+    let published = call(
+        router,
+        "POST",
+        &format!("{FUNCTIONS_URI}/{function}/versions"),
+        b"{}",
+    )
+    .await;
+    assert_eq!(
+        published.status,
+        201,
+        "PublishVersion on {function:?} must succeed, got {} {}",
+        published.status,
+        published.text()
+    );
+    let version = published
+        .json()
+        .get("Version")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            panic!(
+                "the publish must answer a Version, got {}",
+                published.text()
+            )
+        });
+    tokio::time::sleep(ACTIVATION_DELAY + SLACK).await;
+    version
+}
+
+/// RULE: the restore endpoint of an environment with no restore phase answers `404` — the path
+/// is no route of its interface — and the probing invocation itself succeeds.
 #[tokio::test]
 async fn a_handler_probing_the_restore_endpoint_reads_its_answer() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -209,6 +257,101 @@ async fn a_handler_probing_the_restore_endpoint_reads_its_answer() {
             &router,
             "POST",
             &format!("{FUNCTIONS_URI}/runtime-api-probe/invocations"),
+            &serde_json::to_vec(event).expect("the event must serialize"),
+        )
+        .await;
+        assert_eq!(
+            answered.status,
+            200,
+            "case {case:?}: expected the probing invocation to succeed, got {} {}",
+            answered.status,
+            answered.text()
+        );
+        assert_eq!(
+            answered.header("x-amz-function-error"),
+            None,
+            "case {case:?}: the probe itself must not fail, got {}",
+            answered.text()
+        );
+        assert_eq!(
+            answered.json(),
+            json!({ "status": status }),
+            "case {case:?}: expected the interface's own answer, got {}",
+            answered.text()
+        );
+    }
+}
+
+/// RULE: the restore phase belongs to the EXECUTION ENVIRONMENT. An environment of a
+/// SnapStart-enabled PUBLISHED version is restored from a snapshot, and its one restore turn is
+/// taken by its runtime while it is being restored — before any handler runs in it — so a
+/// handler probing the endpoint is refused `403`. Every other environment has no restore phase,
+/// so the path is no route of its interface: the unpublished version of that same function and
+/// a function that applies no SnapStart at all both answer `404`.
+///
+/// The rows span what the rule generalises over: whether the function applies SnapStart, which
+/// qualifier the invocation resolved, and the method the path is probed with.
+#[tokio::test]
+async fn the_restore_endpoint_of_a_restored_environment_refuses_a_turn_already_taken() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    given_function_with(
+        &router,
+        "snap-start-probe",
+        &json!({ "ApplyOn": "PublishedVersions" }),
+    )
+    .await;
+    let version = given_published_version(&router, "snap-start-probe").await;
+    given_function(&router, "no-snap-start-probe").await;
+
+    // (case, the function, the qualifier the invocation names, the probe, the status read)
+    let rows: &[(&str, &str, Option<&str>, Value, u16)] = &[
+        (
+            "a SnapStart version, restored from a snapshot",
+            "snap-start-probe",
+            Some(&version),
+            json!({ "path": RESTORE_NEXT_PATH }),
+            403,
+        ),
+        (
+            "the same version, addressed with a query",
+            "snap-start-probe",
+            Some(&version),
+            json!({ "path": format!("{RESTORE_NEXT_PATH}?probe=1") }),
+            403,
+        ),
+        (
+            // The snapshot is taken when a version is published, so the unpublished version
+            // of the very same function is initialized rather than restored.
+            "the unpublished version of a SnapStart function",
+            "snap-start-probe",
+            None,
+            json!({ "path": RESTORE_NEXT_PATH }),
+            404,
+        ),
+        (
+            "a published version of a function with no SnapStart",
+            "no-snap-start-probe",
+            None,
+            json!({ "path": RESTORE_NEXT_PATH }),
+            404,
+        ),
+        (
+            // Only the GET is a route of the restore phase; any other method on that path is
+            // one the interface does not route.
+            "another method on a restored environment's restore endpoint",
+            "snap-start-probe",
+            Some(&version),
+            json!({ "path": RESTORE_NEXT_PATH, "method": "POST" }),
+            404,
+        ),
+    ];
+    for (case, function, qualifier, event, status) in rows {
+        let query = qualifier.map_or_else(String::new, |value| format!("?Qualifier={value}"));
+        let answered = call(
+            &router,
+            "POST",
+            &format!("{FUNCTIONS_URI}/{function}/invocations{query}"),
             &serde_json::to_vec(event).expect("the event must serialize"),
         )
         .await;
