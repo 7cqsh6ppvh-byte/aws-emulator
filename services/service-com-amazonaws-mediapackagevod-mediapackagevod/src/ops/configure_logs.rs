@@ -19,14 +19,15 @@
 //! `DescribePackagingGroup` agree. An `Id` no group is stored under is answered with
 //! the modelled `NotFoundException` (404).
 //!
-//! NOTE ON THE MODEL: `ApproximateAssetCount` (jsonName `approximateAssetCount`,
-//! `__integer`) was ADDED to `ConfigureLogsResponse` in this service's `smithy-model/`
-//! copy. The shipped model omits it there while declaring it on
-//! `DescribePackagingGroupResponse`, but AWS answers this operation with the same
+//! NOTE ON THE MODEL: the upstream model omits `ApproximateAssetCount` (jsonName
+//! `approximateAssetCount`, `__integer`) from this operation's response while declaring
+//! it on `DescribePackagingGroupResponse`, but AWS answers this operation with the same
 //! group projection a describe returns — `approximateAssetCount` included — as the
-//! recorded wire responses for it show. Like every other read of that member it is
-//! COUNTED from the asset map rather than stored, so configuring logs cannot change
-//! it.
+//! recorded wire responses for it show. The upstream model is kept exactly as the update
+//! wrote it, so the output shape is declared from this crate's own overlay model instead
+//! (`src/ops/types/configure_logs_types.rs`, see `smithy-model/LOCAL-ADDITIONS.md`).
+//! Like every other read of that member it is COUNTED from the asset map rather than
+//! stored, so configuring logs cannot change it.
 //!
 //! ## Shape of an operation
 //!

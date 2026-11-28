@@ -1,0 +1,158 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.mediapackagevod#ConfigureLogsResponse": {
+      "type": "structure",
+      "members": {
+        "ApproximateAssetCount": {
+          "target": "com.amazonaws.mediapackagevod#__integer",
+          "traits": {
+            "smithy.api#documentation": "The approximate asset count of the PackagingGroup.",
+            "smithy.api#jsonName": "approximateAssetCount"
+          }
+        },
+        "Arn": {
+          "target": "com.amazonaws.mediapackagevod#__string",
+          "traits": {
+            "smithy.api#documentation": "The ARN of the PackagingGroup.",
+            "smithy.api#jsonName": "arn"
+          }
+        },
+        "Authorization": {
+          "target": "com.amazonaws.mediapackagevod#Authorization",
+          "traits": { "smithy.api#jsonName": "authorization" }
+        },
+        "CreatedAt": {
+          "target": "com.amazonaws.mediapackagevod#__string",
+          "traits": {
+            "smithy.api#documentation": "The time the PackagingGroup was created.",
+            "smithy.api#jsonName": "createdAt"
+          }
+        },
+        "DomainName": {
+          "target": "com.amazonaws.mediapackagevod#__string",
+          "traits": {
+            "smithy.api#documentation": "The fully qualified domain name for Assets in the PackagingGroup.",
+            "smithy.api#jsonName": "domainName"
+          }
+        },
+        "EgressAccessLogs": {
+          "target": "com.amazonaws.mediapackagevod#EgressAccessLogs",
+          "traits": { "smithy.api#jsonName": "egressAccessLogs" }
+        },
+        "Id": {
+          "target": "com.amazonaws.mediapackagevod#__string",
+          "traits": {
+            "smithy.api#documentation": "The ID of the PackagingGroup.",
+            "smithy.api#jsonName": "id"
+          }
+        },
+        "Tags": {
+          "target": "com.amazonaws.mediapackagevod#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.mediapackagevod#CreatePackagingGroupResponse": {
+      "type": "structure",
+      "members": {
+        "ApproximateAssetCount": {
+          "target": "com.amazonaws.mediapackagevod#__integer",
+          "traits": {
+            "smithy.api#documentation": "The approximate asset count of the PackagingGroup.",
+            "smithy.api#jsonName": "approximateAssetCount"
+          }
+        },
+        "Arn": {
+          "target": "com.amazonaws.mediapackagevod#__string",
+          "traits": {
+            "smithy.api#documentation": "The ARN of the PackagingGroup.",
+            "smithy.api#jsonName": "arn"
+          }
+        },
+        "Authorization": {
+          "target": "com.amazonaws.mediapackagevod#Authorization",
+          "traits": { "smithy.api#jsonName": "authorization" }
+        },
+        "CreatedAt": {
+          "target": "com.amazonaws.mediapackagevod#__string",
+          "traits": {
+            "smithy.api#documentation": "The time the PackagingGroup was created.",
+            "smithy.api#jsonName": "createdAt"
+          }
+        },
+        "DomainName": {
+          "target": "com.amazonaws.mediapackagevod#__string",
+          "traits": {
+            "smithy.api#documentation": "The fully qualified domain name for Assets in the PackagingGroup.",
+            "smithy.api#jsonName": "domainName"
+          }
+        },
+        "EgressAccessLogs": {
+          "target": "com.amazonaws.mediapackagevod#EgressAccessLogs",
+          "traits": { "smithy.api#jsonName": "egressAccessLogs" }
+        },
+        "Id": {
+          "target": "com.amazonaws.mediapackagevod#__string",
+          "traits": {
+            "smithy.api#documentation": "The ID of the PackagingGroup.",
+            "smithy.api#jsonName": "id"
+          }
+        },
+        "Tags": {
+          "target": "com.amazonaws.mediapackagevod#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.mediapackagevod#Authorization": {
+      "type": "structure",
+      "members": {
+        "CdnIdentifierSecret": {
+          "target": "com.amazonaws.mediapackagevod#__string",
+          "traits": {
+            "smithy.api#clientOptional": {},
+            "smithy.api#jsonName": "cdnIdentifierSecret",
+            "smithy.api#required": {}
+          }
+        },
+        "SecretsRoleArn": {
+          "target": "com.amazonaws.mediapackagevod#__string",
+          "traits": {
+            "smithy.api#clientOptional": {},
+            "smithy.api#jsonName": "secretsRoleArn",
+            "smithy.api#required": {}
+          }
+        }
+      },
+      "traits": { "smithy.api#documentation": "CDN Authorization credentials" }
+    },
+    "com.amazonaws.mediapackagevod#EgressAccessLogs": {
+      "type": "structure",
+      "members": {
+        "LogGroupName": {
+          "target": "com.amazonaws.mediapackagevod#__string",
+          "traits": {
+            "smithy.api#documentation": "Customize the log group name.",
+            "smithy.api#jsonName": "logGroupName"
+          }
+        }
+      },
+      "traits": { "smithy.api#documentation": "Configure egress access logging." }
+    },
+    "com.amazonaws.mediapackagevod#Tags": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.mediapackagevod#__string" },
+      "value": { "target": "com.amazonaws.mediapackagevod#__string" },
+      "traits": {
+        "smithy.api#documentation": "A collection of tags associated with a resource"
+      }
+    },
+    "com.amazonaws.mediapackagevod#__integer": {
+      "type": "integer"
+    },
+    "com.amazonaws.mediapackagevod#__string": {
+      "type": "string"
+    }
+  }
+}

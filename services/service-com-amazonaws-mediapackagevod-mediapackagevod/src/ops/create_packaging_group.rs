@@ -11,14 +11,15 @@
 //! `DescribePackagingGroup` returns the identical `Arn`, `DomainName` and
 //! `CreatedAt`. This is the ONLY file to touch for this operation.
 //!
-//! NOTE ON THE MODEL: `ApproximateAssetCount` (jsonName `approximateAssetCount`,
-//! `__integer`) was ADDED to `CreatePackagingGroupResponse` in this service's
-//! `smithy-model/` copy. The shipped model omits it from the create response while
-//! declaring it on `DescribePackagingGroupResponse`, but AWS answers the create with
-//! the same group projection a describe returns — `approximateAssetCount` included
-//! (0 for a brand-new group) — as the recorded wire responses for this operation
-//! show. The emulator serialises what AWS puts on the wire, so the member is modeled
-//! here; nothing else in the shipped model was changed.
+//! NOTE ON THE MODEL: the upstream model omits `ApproximateAssetCount` (jsonName
+//! `approximateAssetCount`, `__integer`) from the create response while declaring it on
+//! `DescribePackagingGroupResponse`, but AWS answers the create with the same group
+//! projection a describe returns — `approximateAssetCount` included (0 for a brand-new
+//! group) — as the recorded wire responses for this operation show. The upstream model
+//! is kept exactly as the update wrote it, so the output shape is declared from this
+//! crate's own overlay model instead (`src/ops/types/create_packaging_group_types.rs`,
+//! see `smithy-model/LOCAL-ADDITIONS.md`). Like every other read of that member it is
+//! COUNTED from the asset map rather than stored, so a brand-new group reports 0.
 //!
 //! ## Shape of an operation
 //!

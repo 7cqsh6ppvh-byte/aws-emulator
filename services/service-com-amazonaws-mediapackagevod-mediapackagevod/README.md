@@ -14,10 +14,12 @@ cargo test  -p service-com-amazonaws-mediapackagevod-mediapackagevod
 service-com-amazonaws-mediapackagevod-mediapackagevod/
 ├── build.rs              # calls emulator_core_build_support::generate(...)
 ├── smithy-model/
-│   └── com-amazonaws-mediapackagevod-mediapackagevod.json      # the Smithy model — drives routing + wire shapes
+│   ├── com-amazonaws-mediapackagevod-mediapackagevod.json      # the Smithy model — drives routing + wire shapes
+│   ├── local-additions.json  # overlay model for the member AWS answers with that the snapshot lacks
+│   └── LOCAL-ADDITIONS.md    # what that overlay declares, and why
 ├── OPERATIONS.md         # every operation's contract, re-rendered from the model
 ├── tests/
-│   └── state_roundtrip.rs  # compiled example of the state API
+│   └── all/              # one `all` test target: main.rs + one suite per file
 └── src/
     ├── lib.rs            # #[smithy_service] decl (generated — do not hand-edit)
     ├── service.rs        # impl Service — can_handle + routing/refusal overrides (yours to edit)
