@@ -526,6 +526,62 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
             .any(|vpc_origin| vpc_origin.endpoint_config.name == name)
     }
 
+    /// Replace the endpoint configuration of the VPC origin `id` names, and report the record
+    /// as it now stands.
+    ///
+    /// `UpdateVpcOrigin` submits one document — `VpcOriginEndpointConfig`, "the VPC origin
+    /// endpoint configuration" — and it is `@required`, so the submitted configuration becomes
+    /// the stored one WHOLE, down to the optional members the request left out: a read after
+    /// the update answers from this record and not from the one the create stored. The write
+    /// versions the VPC origin exactly as every other change to a resource of this service
+    /// does ([`ComAmazonawsCloudfrontCloudfront20200531State::apply_anycast_ip_list_update`]):
+    ///
+    /// * `LastModifiedTime` becomes `now`, while `CreatedTime` is the instant the create ran
+    ///   and never moves;
+    /// * a fresh version token is minted, so the token the caller matched on no longer
+    ///   satisfies an `If-Match` against this VPC origin;
+    /// * the VPC origin re-enters [`VPC_ORIGIN_STATUS_DEPLOYING`] with a new deployment
+    ///   deadline, since the endpoint it now fronts has to reach the edge locations before it
+    ///   is in effect, and the CLOCK — not a later call — owes it [`STATUS_DEPLOYED`] again.
+    ///
+    /// The VPC origin's identity (its id and the ARN built from it) and its tag set are
+    /// untouched: an update submits neither.
+    ///
+    /// `None` when the store holds no such VPC origin, checked BEFORE the mint so a version
+    /// token is never spent on a VPC origin that is not there.
+    pub fn apply_vpc_origin_update(
+        &mut self,
+        id: &str,
+        config: VpcOriginEndpointConfig,
+        now: SystemTime,
+    ) -> Option<&StoredVpcOrigin> {
+        if !self.vpc_origins.contains_key(id) {
+            return None;
+        }
+        let etag = self.next_etag();
+        let stored = self.vpc_origins.get_mut(id)?;
+        stored.endpoint_config = config;
+        stored.status = VPC_ORIGIN_STATUS_DEPLOYING.to_string();
+        stored.deployed_due = now + PROPAGATION_DELAY;
+        stored.last_modified_time = now;
+        stored.etag = etag;
+        Some(stored)
+    }
+
+    /// The VPC origin OTHER than the one `id` names whose endpoint configuration is called
+    /// `name`, or `None` when no other stored VPC origin holds that name.
+    ///
+    /// What makes a name a conflict for an UPDATE: a name identifies ONE VPC origin of the
+    /// account ([`Self::holds_vpc_origin_named`] is the create's form of the same rule), so a
+    /// name another stored VPC origin holds cannot be moved onto this one, while the VPC
+    /// origin keeping the name it already holds conflicts with nothing — which is why the
+    /// holder's id is compared, exactly as the origin-access-control update compares it.
+    pub fn vpc_origin_named_other_than(&self, name: &str, id: &str) -> Option<&StoredVpcOrigin> {
+        self.vpc_origins
+            .values()
+            .find(|vpc_origin| vpc_origin.endpoint_config.name == name && vpc_origin.id != id)
+    }
+
     /// The id of the distribution one of whose origins fronts the VPC origin `id` names, or
     /// `None` when nothing stored does.
     ///
