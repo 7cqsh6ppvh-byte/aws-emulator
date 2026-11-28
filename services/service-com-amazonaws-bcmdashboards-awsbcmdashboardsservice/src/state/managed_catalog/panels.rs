@@ -35,9 +35,8 @@ pub(super) const PANEL_HEIGHT: i32 = 4;
 pub(super) const PANEL_HORIZONTAL_OFFSET: i32 = 0;
 
 /// The `Granularity` the catalog's panels aggregate at: a month, which is the period a bill
-/// covers, or a day for a panel charting the latest month.
+/// covers.
 pub(super) const GRANULARITY_MONTHLY: &str = "MONTHLY";
-pub(super) const GRANULARITY_DAILY: &str = "DAILY";
 
 /// The `GroupDefinitionType` a grouping by a cost dimension carries — also the member's
 /// modelled `@default`.
@@ -67,14 +66,14 @@ pub(super) const DIMENSION_SERVICE: &str = "SERVICE";
 pub(super) const DIMENSION_LINKED_ACCOUNT: &str = "LINKED_ACCOUNT";
 pub(super) const DIMENSION_REGION: &str = "REGION";
 pub(super) const DIMENSION_PURCHASE_TYPE: &str = "PURCHASE_TYPE";
-pub(super) const DIMENSION_DATABASE_ENGINE: &str = "DATABASE_ENGINE";
+pub(super) const DIMENSION_RECORD_TYPE: &str = "RECORD_TYPE";
+pub(super) const DIMENSION_OPERATION: &str = "OPERATION";
+pub(super) const DIMENSION_INSTANCE_TYPE_FAMILY: &str = "INSTANCE_TYPE_FAMILY";
 pub(super) const DIMENSION_INSTANCE_TYPE: &str = "INSTANCE_TYPE";
 pub(super) const DIMENSION_USAGE_TYPE: &str = "USAGE_TYPE";
-pub(super) const DIMENSION_DEPLOYMENT_OPTION: &str = "DEPLOYMENT_OPTION";
+pub(super) const DIMENSION_USAGE_TYPE_GROUP: &str = "USAGE_TYPE_GROUP";
 pub(super) const DIMENSION_PLATFORM: &str = "PLATFORM";
 pub(super) const DIMENSION_TENANCY: &str = "TENANCY";
-pub(super) const DIMENSION_SAVINGS_PLANS_TYPE: &str = "SAVINGS_PLANS_TYPE";
-pub(super) const DIMENSION_AZ: &str = "AZ";
 
 /// The year of bills a trend panel covers, as the relative bounds the catalog publishes:
 /// the twelve months up to the current one.
@@ -85,11 +84,6 @@ pub(super) fn trailing_year() -> DateTimeRange {
 /// The quarter of bills the cost-efficiency panel covers.
 pub(super) fn trailing_quarter() -> DateTimeRange {
     relative_range("-P3M", "P0M")
-}
-
-/// The latest month, for a panel charting the current bill day by day.
-pub(super) fn latest_month() -> DateTimeRange {
-    relative_range("-P1M", "P0M")
 }
 
 /// The trailing year EXTENDED into the forecast window: the range the recorded forecast
@@ -141,6 +135,16 @@ fn group_by_dimensions(dimensions: &[&str]) -> Vec<GroupDefinition> {
             r#type: GROUP_DEFINITION_TYPE_DIMENSION.to_string(),
         })
         .collect()
+}
+
+/// An `Expression` that holds only where EVERY part of it holds (`Expression$and`) — how a
+/// panel scoped by two readings of the bill at once (a family of services AND a purchase
+/// type) states that scope, rather than by one `dimensions` member.
+pub(super) fn all_of(parts: Vec<Expression>) -> Expression {
+    Expression {
+        and: Some(parts),
+        ..Expression::default()
+    }
 }
 
 /// An `Expression` narrowing a query to the `values` of one `Dimension` — how a panel scoped

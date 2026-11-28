@@ -53,26 +53,28 @@ pub(super) const EC2_SERVICES: [&str; 3] = [
     "Amazon Elastic Compute Cloud - Compute",
 ];
 
-/// The instance usage a reservation covers, as the recorded reservation-coverage panel's own
-/// filter states it: the compute charge of Amazon EC2 alone.
+/// The instance usage a reservation covers, as the recorded reservation-coverage and
+/// reservation-utilization panels' own filter states it: the compute charge of Amazon EC2
+/// alone.
 pub(super) const EC2_COMPUTE_SERVICE: [&str; 1] = ["Amazon Elastic Compute Cloud - Compute"];
 
-/// The container services inside [`COMPUTE_SERVICES`], for the panel published over the
-/// container part of the compute bill.
-pub(super) const CONTAINER_SERVICES: [&str; 5] = [
-    "Amazon Elastic Container Service",
-    "Amazon Elastic Container Service for Kubernetes",
-    "Amazon EC2 Container Registry (ECR)",
-    "Amazon Elastic Container Registry Public",
-    "Amazon EKS Anywhere",
-];
+/// The relational-database charge the recorded RDS panels narrow to, as the recorded
+/// cost-by-instance-type panel of the reservation entry lists it.
+pub(super) const RDS_SERVICE: [&str; 1] = ["Amazon Relational Database Service"];
 
-/// The serverless function service inside [`COMPUTE_SERVICES`], for the panel published over
-/// that part of the compute bill.
-pub(super) const LAMBDA_SERVICE: [&str; 1] = ["AWS Lambda"];
+/// The machine-learning service whose own Savings Plans the catalog reports beside the
+/// compute ones, named as a bill spells it.
+pub(super) const SAGEMAKER_SERVICE: [&str; 1] = ["Amazon SageMaker"];
+
+/// The container services inside [`COMPUTE_SERVICES`] are not published on a panel of their
+/// own; the instance hours a compute usage panel reports are selected by the
+/// `USAGE_TYPE_GROUP` a bill files them under, which is the value below.
+pub(super) const EC2_RUNNING_HOURS_USAGE_TYPE_GROUP: [&str; 1] = ["EC2: Running Hours"];
 
 /// The `PURCHASE_TYPE` dimension values the commitment panels narrow to, as a bill spells
-/// them — on-demand usage as the recorded on-demand panel's own filter carries it.
+/// them — on-demand usage as the recorded on-demand panel's own filter carries it, the two
+/// commitments beside it, and both of them together for a panel reporting committed spend.
 pub(super) const PURCHASE_TYPE_ON_DEMAND: [&str; 1] = ["On Demand Instances"];
 pub(super) const PURCHASE_TYPE_RESERVED_INSTANCES: [&str; 1] = ["Reserved Instances"];
 pub(super) const PURCHASE_TYPE_SAVINGS_PLANS: [&str; 1] = ["Savings Plans"];
+pub(super) const PURCHASE_TYPE_COMMITTED: [&str; 2] = ["Reserved Instances", "Savings Plans"];

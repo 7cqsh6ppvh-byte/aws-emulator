@@ -27,6 +27,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+// The grammar of the text members a panel carries, from the one place this crate states it:
+// the same compiled `@pattern` a refusal quotes.
+use service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::state::ConstrainedText;
+
 use super::dashboard_lifecycle::{call, ok_call, router};
 // The scaffolding this suite shares with its siblings rather than copying: the paginated
 // listing walk and the `WidgetId` shape check live in the catalog suite, and the one
@@ -86,7 +90,9 @@ pub(crate) const PUBLISHED_CATALOG: [(&str, &str, &str, f64); 5] = [
 /// from that entry's recorded detail read.
 ///
 /// A panel's id identifies the PANEL and not its place on a dashboard, which is why an id
-/// appears in two rows wherever the catalog publishes the same reading on both entries.
+/// appears in two rows wherever the catalog publishes the same reading on both entries — and
+/// why a row holds only the ids the record places on THAT entry: the recorded read of an
+/// entry carries no panel beyond them.
 pub(crate) const PUBLISHED_WIDGET_IDS: [(&str, &[&str]); 5] = [
     (
         "4dc5619130f2463687fc45e003e4b930",
@@ -116,11 +122,8 @@ pub(crate) const PUBLISHED_WIDGET_IDS: [(&str, &[&str]); 5] = [
             "434a31f03b942d9ce04a675c01c0a6f3",
             "548b95216f045ec2f5da23067f8e3768",
             "5b409f68aa9093525bfe5195b04cb975",
-            "5cb4febf03139a4babd954e306ae690f",
-            "b896d55ac55b132f02d9308b64cf7eaa",
             "c5465ef3f521aa1c1be28b07625cff5d",
             "da7ad4ebb647e09f893b338b1cf42ad4",
-            "efa71a19fa4273a8572a2a583ab62af8",
             "f8b45d4e6069b5b3ba5ff44dfb5394b0",
         ],
     ),
@@ -130,14 +133,11 @@ pub(crate) const PUBLISHED_WIDGET_IDS: [(&str, &[&str]); 5] = [
             "01216d7f7d6e870db27b792d5d0345a8",
             "0d5ddc308ef25720bd8562bf4bba82b6",
             "423d943a56564575c875bdd732402fba",
-            "4727ff333834e765dc2f7fa729258736",
             "4e40df2d0f9cb3ac7abb5d3688003be8",
-            "4f605948b37e4a9280d3b650c7803828",
             "51f0badeb0ddc3d0e5a76fdc7baa53b8",
             "559f2986324410639d4c80f5beb3cd0b",
             "721eb011eeaf1e687e19d7929defc99b",
             "9cfcef554e56b7042da915140598b563",
-            "ad179972fea2e5f44a33275b363fee6f",
             "c38bf72d2d4bc27a135ed376bd1fa3a4",
             "fb17570c6dda591b0e782b79fbb56440",
             "fdef4552aa22ac47727c7ed8e5de4f84",
@@ -150,9 +150,6 @@ pub(crate) const PUBLISHED_WIDGET_IDS: [(&str, &[&str]); 5] = [
             "51f0badeb0ddc3d0e5a76fdc7baa53b8",
             "539c389259acdcf07bec62ac4161446e",
             "77e82a3edc9e977a00c56ba2e80842af",
-            "7ada8c46db87963f7a2d35137b1726dc",
-            "910ca6ed6bbb0c4f0a0be48dc2ca40a4",
-            "a60b3f8f5f8e072d81a4fb3499a1a5f9",
             "ad7743135629887f412539aba11687a7",
             "c1cf6a66575e56af84757e176f34bf0e",
             "c5465ef3f521aa1c1be28b07625cff5d",
@@ -174,10 +171,7 @@ pub(crate) const PUBLISHED_WIDGET_IDS: [(&str, &[&str]); 5] = [
             "3c990530b4b45ba456c93ccf6c0258aa",
             "40d727374c54df419fc4b162a03cfbe7",
             "434a31f03b942d9ce04a675c01c0a6f3",
-            "4c642d0693fa7117525e53250a43b207",
             "4e40df2d0f9cb3ac7abb5d3688003be8",
-            "8256bb6dab24548a7dca7a3f01d48104",
-            "bfcb4256607d135afd495710ebbafdd3",
             "cd071457df17c5708f88c46d16a30bca",
             "e856e20f051f124e39b20bd7982f5c83",
             "fb6d2f8cf6a44118f898249f8b55c962",
@@ -357,8 +351,9 @@ async fn every_published_arn_reads_back_with_its_widgets() {
 }
 
 /// EVERY published entry serves exactly the widget ids the catalog publishes for it — one
-/// row per entry, from the ten-panel overview to the sixteen-panel compute and reservation
-/// entries — so no published panel is missing and no panel AWS never published is served.
+/// row per entry, from the ten-panel overview to the thirteen-panel compute and reservation
+/// entries — so no published panel is missing and no panel AWS never published on that entry
+/// is served.
 #[tokio::test]
 async fn every_entry_serves_exactly_its_published_widget_ids() {
     let router = router();
@@ -618,6 +613,9 @@ const EC2_SERVICES: [&str; 3] = [
 ];
 const EC2_COMPUTE_SERVICE: [&str; 1] = ["Amazon Elastic Compute Cloud - Compute"];
 
+/// The one `SERVICE` dimension value the recorded relational-database panels narrow to.
+const RDS_SERVICE: [&str; 1] = ["Amazon Relational Database Service"];
+
 /// The `PURCHASE_TYPE` dimension value the recorded on-demand panel narrows to.
 const ON_DEMAND_PURCHASE_TYPE: [&str; 1] = ["On Demand Instances"];
 
@@ -666,11 +664,13 @@ struct RecordedPanel {
 
 /// The panels of the published catalog whose configuration the wire record spells out, across
 /// every entry that has one: the forecast, budget, cost-efficiency, purchase-type, by-service,
-/// table and commitment-spend panels of the overview entry, the cost-per-service pair of the
-/// compute and database entries, the EC2 cost and reservation-coverage panels of the
-/// reservation entry (the coverage panel read on both entries that publish it), and the
-/// total-cost and on-demand panels of the Savings Plans entry.
-const RECORDED_PANELS: [RecordedPanel; 18] = [
+/// table and unfiltered graph panels of the overview entry, the cost-per-service and
+/// committed-vs-flexible panels of the compute and database entries, the compute
+/// cost-by-instance-type and usage panels, the EC2 cost, reservation-coverage and
+/// reservation-utilization panels (each commitment panel read on BOTH entries that publish
+/// it), the RDS cost panel and the database instance-cost and by-Region panels, and the
+/// total-cost, on-demand, utilization and coverage panels of the Savings Plans entry.
+const RECORDED_PANELS: [RecordedPanel; 27] = [
     RecordedPanel {
         label: "the overview forecast panel",
         entry: "4dc5619130f2463687fc45e003e4b930",
@@ -708,7 +708,7 @@ const RECORDED_PANELS: [RecordedPanel; 18] = [
         label: "the overview by-service panel",
         entry: "4dc5619130f2463687fc45e003e4b930",
         id: "2a7e51a22e1c00af3843c5cccb82b046",
-        title: None,
+        title: Some("Cost By Top Spending Services"),
         description: Some("Top services driving your total monthly unblended cost."),
         width: None,
         query_member: "costAndUsage",
@@ -745,8 +745,8 @@ const RECORDED_PANELS: [RecordedPanel; 18] = [
         label: "the overview cost-efficiency panel",
         entry: "4dc5619130f2463687fc45e003e4b930",
         id: "a15901be3f2d2c9f07f2c90938ca73d3",
-        title: None,
-        description: None,
+        title: Some("Overall Cost Efficiency"),
+        description: Some("Monthly cost efficiency score trend across your usage."),
         width: None,
         query_member: "costEfficiency",
         metrics: None,
@@ -758,7 +758,7 @@ const RECORDED_PANELS: [RecordedPanel; 18] = [
         graph: Some(("EfficiencyScore", Some("LINE"))),
     },
     RecordedPanel {
-        label: "the overview usage-type table",
+        label: "the overview purchase-type table",
         entry: "4dc5619130f2463687fc45e003e4b930",
         id: "a7a5c864d98bfa0bcb1359bd4e3529f3",
         title: None,
@@ -775,26 +775,26 @@ const RECORDED_PANELS: [RecordedPanel; 18] = [
         graph: None,
     },
     RecordedPanel {
-        label: "the overview account table",
+        label: "the overview service table",
         entry: "4dc5619130f2463687fc45e003e4b930",
         id: "a80cc87050b1e60b97c65e38be2876ae",
-        title: None,
-        description: None,
+        title: Some("Cost By Service Breakdown"),
+        description: Some("Tabular breakdown of monthly unblended costs by service."),
         // The second panel the overview publishes across twice the narrow span.
         width: Some(4),
         query_member: "costAndUsage",
         metrics: Some(&["UnblendedCost"]),
         granularity: Some("MONTHLY"),
-        group_by: Some(&["LINKED_ACCOUNT"]),
+        group_by: Some(&["SERVICE"]),
         range: Some(("-P12M", "P0M")),
         filter: None,
         absent: &["filter"],
         graph: None,
     },
     RecordedPanel {
-        // The record shows these two drawn as a graph over a cost-and-usage query; which
-        // series they graph is this emulator's reading of the commitment they report.
-        label: "the overview Savings Plans spend panel",
+        // The record shows these two drawn as a graph of UNBLENDED cost over a cost-and-usage
+        // query the whole bill feeds — neither carries a filter.
+        label: "the overview by-charge-type graph panel",
         entry: "4dc5619130f2463687fc45e003e4b930",
         id: "b8fe9c2e86f1737da142b62be6e865a8",
         title: None,
@@ -806,24 +806,24 @@ const RECORDED_PANELS: [RecordedPanel; 18] = [
         group_by: None,
         range: None,
         filter: None,
-        absent: &[],
-        graph: Some(("AmortizedCost", None)),
+        absent: &["filter"],
+        graph: Some(("UnblendedCost", None)),
     },
     RecordedPanel {
-        label: "the overview reservation spend panel",
+        label: "the overview by-account graph panel",
         entry: "4dc5619130f2463687fc45e003e4b930",
         id: "ce2a10fcd1ab3961dc32b6a3c595166c",
         title: None,
         description: None,
         width: Some(2),
         query_member: "costAndUsage",
-        metrics: None,
+        metrics: Some(&["UnblendedCost"]),
         granularity: Some("MONTHLY"),
-        group_by: None,
+        group_by: Some(&["LINKED_ACCOUNT"]),
         range: None,
         filter: None,
-        absent: &[],
-        graph: Some(("AmortizedCost", None)),
+        absent: &["filter"],
+        graph: Some(("UnblendedCost", Some("STACK"))),
     },
     RecordedPanel {
         label: "the compute cost-per-service panel",
@@ -842,16 +842,16 @@ const RECORDED_PANELS: [RecordedPanel; 18] = [
         graph: Some(("UnblendedCost", Some("STACK"))),
     },
     RecordedPanel {
-        label: "the compute amortized cost-per-service panel",
+        label: "the compute committed-vs-flexible panel",
         entry: "b0e4f3ab71454cf48a7d148287222f9d",
         id: "548b95216f045ec2f5da23067f8e3768",
-        title: None,
-        description: None,
+        title: Some("Committed vs Flexible Compute Spend"),
+        description: Some("Monthly amortized compute cost split by purchase type."),
         width: None,
         query_member: "costAndUsage",
         metrics: Some(&["AmortizedCost"]),
         granularity: Some("MONTHLY"),
-        group_by: Some(&["SERVICE"]),
+        group_by: Some(&["PURCHASE_TYPE"]),
         range: Some(("-P12M", "P0M")),
         filter: Some(("SERVICE", &COMPUTE_SERVICES)),
         absent: &[],
@@ -862,8 +862,8 @@ const RECORDED_PANELS: [RecordedPanel; 18] = [
         entry: "b0e4f3ab71454cf48a7d148287222f9d",
         id: "c5465ef3f521aa1c1be28b07625cff5d",
         title: None,
-        description: None,
-        width: None,
+        description: Some("Shows percentage of eligible EC2 usage covered by Reserved Instances."),
+        width: Some(4),
         query_member: "reservationCoverage",
         metrics: Some(&["Cost", "Hour"]),
         granularity: Some("MONTHLY"),
@@ -878,8 +878,8 @@ const RECORDED_PANELS: [RecordedPanel; 18] = [
         entry: "a8f4e2b1c3d6490ea1b7f5c8d2e94a03",
         id: "c5465ef3f521aa1c1be28b07625cff5d",
         title: None,
-        description: None,
-        width: None,
+        description: Some("Shows percentage of eligible EC2 usage covered by Reserved Instances."),
+        width: Some(4),
         query_member: "reservationCoverage",
         metrics: Some(&["Cost", "Hour"]),
         granularity: Some("MONTHLY"),
@@ -906,16 +906,16 @@ const RECORDED_PANELS: [RecordedPanel; 18] = [
         graph: Some(("UnblendedCost", Some("STACK"))),
     },
     RecordedPanel {
-        label: "the database amortized cost-per-service panel",
+        label: "the database committed-vs-flexible panel",
         entry: "d2effbcc2dfd44eeb8ebec3f6e83382a",
         id: "01216d7f7d6e870db27b792d5d0345a8",
-        title: None,
-        description: None,
+        title: Some("Committed vs Flexible Database Spend"),
+        description: Some("Monthly amortized database cost split by purchase option."),
         width: None,
         query_member: "costAndUsage",
         metrics: Some(&["AmortizedCost"]),
         granularity: Some("MONTHLY"),
-        group_by: Some(&["SERVICE"]),
+        group_by: Some(&["PURCHASE_TYPE"]),
         range: Some(("-P12M", "P0M")),
         filter: Some(("SERVICE", &DATABASE_SERVICES)),
         absent: &[],
@@ -969,6 +969,156 @@ const RECORDED_PANELS: [RecordedPanel; 18] = [
         filter: Some(("PURCHASE_TYPE", &ON_DEMAND_PURCHASE_TYPE)),
         absent: &[],
         graph: Some(("UnblendedCost", Some("STACK"))),
+    },
+    RecordedPanel {
+        // Drawn as a BAR graph and NOT as a table, which is what the record shows for it.
+        label: "the compute cost-by-instance-type panel",
+        entry: "b0e4f3ab71454cf48a7d148287222f9d",
+        id: "31d834ccdeedda0007ee07a0c2f5e811",
+        title: Some("Compute Cost By Instance Type"),
+        description: Some("Monthly unblended compute cost by instance type."),
+        width: None,
+        query_member: "costAndUsage",
+        metrics: Some(&["UnblendedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["INSTANCE_TYPE"]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &COMPUTE_SERVICES)),
+        absent: &[],
+        graph: Some(("UnblendedCost", Some("BAR"))),
+    },
+    RecordedPanel {
+        // The record discloses how this panel is drawn and what it groups by.
+        label: "the compute usage panel",
+        entry: "b0e4f3ab71454cf48a7d148287222f9d",
+        id: "176354389adbb656d157b533fd239069",
+        title: None,
+        description: None,
+        width: None,
+        query_member: "costAndUsage",
+        metrics: Some(&["UsageQuantity"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["USAGE_TYPE"]),
+        range: Some(("-P12M", "P0M")),
+        filter: None,
+        absent: &[],
+        graph: Some(("UsageQuantity", Some("STACK"))),
+    },
+    RecordedPanel {
+        label: "the EC2 reservation-utilization panel on the compute entry",
+        entry: "b0e4f3ab71454cf48a7d148287222f9d",
+        id: "083532331e8f5e5e1487aa7ae50c74f7",
+        title: None,
+        description: Some("Shows whether purchased EC2 Reserved Instances are being fully used."),
+        width: Some(4),
+        query_member: "reservationUtilization",
+        metrics: None,
+        granularity: Some("MONTHLY"),
+        group_by: Some(&[]),
+        range: Some(("-P12M", "P0M")),
+        // The record shows this panel narrowed to the ONE EC2 compute charge.
+        filter: Some(("SERVICE", &EC2_COMPUTE_SERVICE)),
+        absent: &[],
+        graph: None,
+    },
+    RecordedPanel {
+        label: "the EC2 reservation-utilization panel on the reservation entry",
+        entry: "a8f4e2b1c3d6490ea1b7f5c8d2e94a03",
+        id: "083532331e8f5e5e1487aa7ae50c74f7",
+        title: None,
+        description: Some("Shows whether purchased EC2 Reserved Instances are being fully used."),
+        width: Some(4),
+        query_member: "reservationUtilization",
+        metrics: None,
+        granularity: Some("MONTHLY"),
+        group_by: Some(&[]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &EC2_COMPUTE_SERVICE)),
+        absent: &[],
+        graph: None,
+    },
+    RecordedPanel {
+        // A cost-and-usage panel on the reservation entry, not a coverage one.
+        label: "the RDS cost-by-instance-type panel",
+        entry: "a8f4e2b1c3d6490ea1b7f5c8d2e94a03",
+        id: "c9f6e32918eb4dac492753fcaead75d4",
+        title: None,
+        description: None,
+        width: None,
+        query_member: "costAndUsage",
+        metrics: Some(&["UnblendedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["INSTANCE_TYPE"]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &RDS_SERVICE)),
+        absent: &[],
+        graph: Some(("UnblendedCost", Some("BAR"))),
+    },
+    RecordedPanel {
+        label: "the database instance-cost panel",
+        entry: "d2effbcc2dfd44eeb8ebec3f6e83382a",
+        id: "c38bf72d2d4bc27a135ed376bd1fa3a4",
+        title: Some("Database Instance Cost"),
+        description: Some("Monthly unblended database cost by instance type."),
+        width: None,
+        query_member: "costAndUsage",
+        metrics: Some(&["UnblendedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["INSTANCE_TYPE"]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &DATABASE_SERVICES)),
+        absent: &[],
+        graph: Some(("UnblendedCost", Some("STACK"))),
+    },
+    RecordedPanel {
+        label: "the database cost-by-region panel",
+        entry: "d2effbcc2dfd44eeb8ebec3f6e83382a",
+        id: "423d943a56564575c875bdd732402fba",
+        title: None,
+        description: None,
+        width: None,
+        query_member: "costAndUsage",
+        metrics: Some(&["UnblendedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["REGION"]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &DATABASE_SERVICES)),
+        absent: &[],
+        graph: Some(("UnblendedCost", Some("BAR"))),
+    },
+    RecordedPanel {
+        label: "the Savings Plans utilization panel",
+        entry: "7b3c91d4e5f2a0186c4d8e9f1a2b3c4d",
+        id: "fb6d2f8cf6a44118f898249f8b55c962",
+        title: Some("Savings Plans Utilization"),
+        description: Some("Shows whether purchased Savings Plans are being fully used."),
+        width: Some(4),
+        query_member: "savingsPlansUtilization",
+        metrics: None,
+        granularity: Some("MONTHLY"),
+        group_by: None,
+        range: Some(("-P12M", "P0M")),
+        filter: None,
+        absent: &["filter"],
+        graph: None,
+    },
+    RecordedPanel {
+        // The record shows this one selecting the coverage query and the table display, in
+        // place of a graph over a cost-and-usage query.
+        label: "the Savings Plans coverage-by-region panel",
+        entry: "7b3c91d4e5f2a0186c4d8e9f1a2b3c4d",
+        id: "cd071457df17c5708f88c46d16a30bca",
+        title: None,
+        description: None,
+        width: Some(4),
+        query_member: "savingsPlansCoverage",
+        metrics: None,
+        granularity: Some("MONTHLY"),
+        group_by: None,
+        range: Some(("-P12M", "P0M")),
+        filter: None,
+        absent: &["filter"],
+        graph: None,
     },
 ];
 
@@ -1137,4 +1287,83 @@ async fn every_recorded_panel_carries_its_published_configuration() {
             }
         }
     }
+}
+
+/// EVERY panel of EVERY published entry — not only the ones whose configuration the record
+/// spells out — carries text the model admits and exactly one member of each union it
+/// carries: one `QueryParameters` member, so a client deserialising a panel's query reads the
+/// query the panel runs, and one `DisplayConfig` member, so it is drawn either as a graph or
+/// as a table and never as both.
+///
+/// The text is judged by the crate's own grammar for the member
+/// (`state::ConstrainedText::WidgetTitle` / `Description`, which compiles the modelled
+/// `@pattern` the service publishes) beside the modelled `@length`, so this check cannot
+/// drift from the expression a refusal quotes.
+#[tokio::test]
+async fn every_published_panel_carries_modelled_text_and_one_member_per_union() {
+    let router = router();
+
+    let mut panels = 0_usize;
+    for (resource_id, _) in PUBLISHED_WIDGET_IDS {
+        for panel in widgets_of(&router, resource_id).await {
+            let id = panel["id"].as_str().unwrap_or("<none>");
+            let case = format!("entry {resource_id} panel {id}");
+            panels += 1;
+
+            let title = panel["title"].as_str().unwrap_or("");
+            assert!(
+                (2..=50).contains(&title.chars().count())
+                    && ConstrainedText::WidgetTitle.admits(title),
+                "case {case}: expected a title inside WidgetTitle's 2..50 length and matching \
+                 {}, got {title:?}",
+                ConstrainedText::WidgetTitle.pattern()
+            );
+            let description = panel["description"].as_str().unwrap_or("");
+            assert!(
+                (1..=200).contains(&description.chars().count())
+                    && ConstrainedText::Description.admits(description),
+                "case {case}: expected a description inside Description's 1..200 length and \
+                 matching {}, got {description:?}",
+                ConstrainedText::Description.pattern()
+            );
+
+            let configs = panel["configs"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case}: configs is @required: {panel}"));
+            for config in configs {
+                let parameters = &config["queryParameters"];
+                let members: Vec<&str> = QUERY_MEMBERS
+                    .into_iter()
+                    .filter(|member| !parameters[member].is_null())
+                    .collect();
+                assert_eq!(
+                    members.len(),
+                    1,
+                    "case {case}: a queryParameters union carries exactly one member, got \
+                     {members:?} in {config}"
+                );
+                let display = &config["displayConfig"];
+                let drawn: Vec<&str> = ["graph", "table"]
+                    .into_iter()
+                    .filter(|member| !display[member].is_null())
+                    .collect();
+                assert_eq!(
+                    drawn.len(),
+                    1,
+                    "case {case}: a displayConfig union carries exactly one member, got \
+                     {drawn:?} in {config}"
+                );
+            }
+        }
+    }
+    // The catalog's whole panel population: ten overview panels, thirteen compute, eleven
+    // database, thirteen reservation and eleven Savings Plans ones.
+    let published: usize = PUBLISHED_WIDGET_IDS
+        .iter()
+        .map(|(_, ids)| ids.len())
+        .sum();
+    assert_eq!(
+        panels, published,
+        "case the whole catalog: expected one panel per published id ({published}), got {panels}"
+    );
 }

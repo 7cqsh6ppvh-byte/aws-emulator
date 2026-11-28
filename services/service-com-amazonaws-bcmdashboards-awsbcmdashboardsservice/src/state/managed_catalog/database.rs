@@ -2,46 +2,47 @@
 
 //! The panels the `Database` entry publishes.
 //!
-//! Recorded here are: the fourteen `WidgetId`s this entry publishes; the `SERVICE` values its
-//! panels narrow the bill to ([`super::scopes::DATABASE_SERVICES`]); and the cost-per-service
-//! pair in full — the unblended `STACK` graph grouped by service over the trailing year with
-//! its published title and description, and its amortized counterpart over the same filter.
-//! Three of its panels are the reservation and commitment panels the catalog also publishes
-//! on another entry, so they are defined once in [`super::shared_panels`].
+//! Recorded here are: the eleven `WidgetId`s this entry publishes; the `SERVICE` values its
+//! panels narrow the bill to ([`super::scopes::DATABASE_SERVICES`]); the cost-per-service
+//! panel in full — the unblended `STACK` graph grouped by service over the trailing year with
+//! its published title and description; the published title, description and
+//! `PURCHASE_TYPE` grouping of the committed-vs-flexible panel; the instance-cost panel in
+//! full (its published title and description, its `STACK` graph of unblended cost, and a
+//! MONTHLY query grouped by `INSTANCE_TYPE` over the trailing year); and that the
+//! cost-by-Region panel is drawn as a `BAR` graph. Three of its panels are the reservation
+//! and commitment panels the catalog also publishes on another entry, so they are defined
+//! once in [`super::shared_panels`].
 //!
 //! The remaining panels are this emulator's reading of the database bill under the ids the
 //! catalog publishes for them: the record does not disclose their title, description or
-//! query, and the model only bounds that text.
+//! query, and the model only bounds that text. What the record DOES state for them is which
+//! `QueryParameters` member each runs, how it is drawn, the span it is published across, and
+//! that one of them runs over the WHOLE bill rather than the database part of it.
 
 use crate::ops::types::Widget;
 
 use super::panels::{
-    cost_and_usage, dimension_filter, graph_display, latest_month, monthly_cost, panel,
-    table_display, DIMENSION_DATABASE_ENGINE, DIMENSION_DEPLOYMENT_OPTION, DIMENSION_INSTANCE_TYPE,
-    DIMENSION_LINKED_ACCOUNT, DIMENSION_PURCHASE_TYPE, DIMENSION_REGION, DIMENSION_SERVICE,
-    GRANULARITY_DAILY, METRIC_AMORTIZED_COST, METRIC_UNBLENDED_COST, METRIC_USAGE_QUANTITY,
-    VISUAL_TYPE_BAR, VISUAL_TYPE_LINE, VISUAL_TYPE_STACK,
+    dimension_filter, graph_display, monthly_cost, panel, reservation_utilization,
+    savings_plans_coverage, table_display, trailing_year, wide_panel, DIMENSION_INSTANCE_TYPE,
+    DIMENSION_PURCHASE_TYPE, DIMENSION_REGION, DIMENSION_SERVICE, METRIC_AMORTIZED_COST,
+    METRIC_UNBLENDED_COST, PANEL_WIDTH_WIDE, VISUAL_TYPE_BAR, VISUAL_TYPE_STACK,
 };
-use super::scopes::DATABASE_SERVICES;
+use super::scopes::{DATABASE_SERVICES, RDS_SERVICE};
 use super::shared_panels::{
-    database_reservation_coverage, database_reservation_utilization,
-    database_savings_plans_coverage,
+    database_reservation_coverage, database_savings_plans_utilization, rds_reservation_coverage,
 };
 
 /// The published `WidgetId`s of this entry's own panels, from its recorded detail read.
 const WIDGET_ID_COST_PER_SERVICE: &str = "9cfcef554e56b7042da915140598b563";
-const WIDGET_ID_AMORTIZED_PER_SERVICE: &str = "01216d7f7d6e870db27b792d5d0345a8";
-const WIDGET_ID_COST_PER_ENGINE: &str = "0d5ddc308ef25720bd8562bf4bba82b6";
+const WIDGET_ID_COMMITTED_VS_FLEXIBLE: &str = "01216d7f7d6e870db27b792d5d0345a8";
+const WIDGET_ID_SAVINGS_PLANS_COVERAGE: &str = "0d5ddc308ef25720bd8562bf4bba82b6";
 const WIDGET_ID_COST_PER_REGION: &str = "423d943a56564575c875bdd732402fba";
-const WIDGET_ID_COST_PER_ACCOUNT: &str = "4727ff333834e765dc2f7fa729258736";
-const WIDGET_ID_COST_PER_INSTANCE_TYPE: &str = "4f605948b37e4a9280d3b650c7803828";
-const WIDGET_ID_COST_PER_PURCHASE_TYPE: &str = "559f2986324410639d4c80f5beb3cd0b";
-const WIDGET_ID_USAGE_TREND: &str = "721eb011eeaf1e687e19d7929defc99b";
-const WIDGET_ID_COST_TABLE: &str = "ad179972fea2e5f44a33275b363fee6f";
-const WIDGET_ID_DAILY_COST: &str = "c38bf72d2d4bc27a135ed376bd1fa3a4";
-const WIDGET_ID_COST_PER_DEPLOYMENT: &str = "fdef4552aa22ac47727c7ed8e5de4f84";
+const WIDGET_ID_RESERVATION_UTILIZATION: &str = "559f2986324410639d4c80f5beb3cd0b";
+const WIDGET_ID_TOTAL_SERVICE_TABLE: &str = "721eb011eeaf1e687e19d7929defc99b";
+const WIDGET_ID_COST_PER_INSTANCE_TYPE: &str = "c38bf72d2d4bc27a135ed376bd1fa3a4";
+const WIDGET_ID_RDS_RESERVATION_UTILIZATION: &str = "fdef4552aa22ac47727c7ed8e5de4f84";
 
-/// The fourteen panels this entry publishes.
+/// The eleven panels this entry publishes.
 pub(super) fn widgets() -> Vec<Widget> {
     let databases = || dimension_filter(DIMENSION_SERVICE, &DATABASE_SERVICES);
     vec![
@@ -57,64 +58,9 @@ pub(super) fn widgets() -> Vec<Widget> {
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_STACK),
         ),
         panel(
-            WIDGET_ID_AMORTIZED_PER_SERVICE,
-            "Amortized Database Cost Per Service",
-            "Monthly amortized cost across top spending database services.",
-            monthly_cost(
-                METRIC_AMORTIZED_COST,
-                &[DIMENSION_SERVICE],
-                Some(databases()),
-            ),
-            graph_display(METRIC_AMORTIZED_COST, VISUAL_TYPE_STACK),
-        ),
-        panel(
-            WIDGET_ID_COST_PER_ENGINE,
-            "Database Cost By Engine",
-            "Monthly unblended database cost by database engine.",
-            monthly_cost(
-                METRIC_UNBLENDED_COST,
-                &[DIMENSION_DATABASE_ENGINE],
-                Some(databases()),
-            ),
-            graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_STACK),
-        ),
-        panel(
-            WIDGET_ID_COST_PER_REGION,
-            "Database Cost By Region",
-            "Monthly unblended cost of your database services by Region.",
-            monthly_cost(
-                METRIC_UNBLENDED_COST,
-                &[DIMENSION_REGION],
-                Some(databases()),
-            ),
-            graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_STACK),
-        ),
-        panel(
-            WIDGET_ID_COST_PER_ACCOUNT,
-            "Database Cost By Account",
-            "Monthly unblended cost of your database services by account.",
-            monthly_cost(
-                METRIC_UNBLENDED_COST,
-                &[DIMENSION_LINKED_ACCOUNT],
-                Some(databases()),
-            ),
-            graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_STACK),
-        ),
-        panel(
-            WIDGET_ID_COST_PER_INSTANCE_TYPE,
-            "Database Cost By Instance Type",
-            "Monthly unblended cost of your database services by instance type.",
-            monthly_cost(
-                METRIC_UNBLENDED_COST,
-                &[DIMENSION_INSTANCE_TYPE],
-                Some(databases()),
-            ),
-            graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_BAR),
-        ),
-        panel(
-            WIDGET_ID_COST_PER_PURCHASE_TYPE,
-            "Database Cost By Purchase Type",
-            "Monthly amortized cost of your database services by purchase type.",
+            WIDGET_ID_COMMITTED_VS_FLEXIBLE,
+            "Committed vs Flexible Database Spend",
+            "Monthly amortized database cost split by purchase option.",
             monthly_cost(
                 METRIC_AMORTIZED_COST,
                 &[DIMENSION_PURCHASE_TYPE],
@@ -123,51 +69,72 @@ pub(super) fn widgets() -> Vec<Widget> {
             graph_display(METRIC_AMORTIZED_COST, VISUAL_TYPE_STACK),
         ),
         panel(
-            WIDGET_ID_USAGE_TREND,
-            "Database Usage Trend",
-            "Monthly usage quantity of your database services.",
-            monthly_cost(METRIC_USAGE_QUANTITY, &[], Some(databases())),
-            graph_display(METRIC_USAGE_QUANTITY, VISUAL_TYPE_LINE),
-        ),
-        panel(
-            WIDGET_ID_COST_TABLE,
-            "Database Cost Breakdown",
-            "Monthly unblended cost of each database service you use, as a table.",
+            WIDGET_ID_COST_PER_INSTANCE_TYPE,
+            "Database Instance Cost",
+            "Monthly unblended database cost by instance type.",
             monthly_cost(
                 METRIC_UNBLENDED_COST,
-                &[DIMENSION_SERVICE],
+                &[DIMENSION_INSTANCE_TYPE],
                 Some(databases()),
             ),
-            table_display(),
+            graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_STACK),
         ),
         panel(
-            WIDGET_ID_DAILY_COST,
-            "Daily Database Cost",
-            "Daily unblended cost of your database services over the latest month.",
-            cost_and_usage(
-                METRIC_UNBLENDED_COST,
-                GRANULARITY_DAILY,
-                latest_month(),
-                &[],
-                Some(databases()),
-            ),
-            graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_LINE),
-        ),
-        panel(
-            WIDGET_ID_COST_PER_DEPLOYMENT,
-            "Database Cost By Deployment Option",
-            "Monthly unblended database cost by deployment option.",
+            WIDGET_ID_COST_PER_REGION,
+            "Database Cost By Region",
+            "Monthly unblended database cost by Region.",
             monthly_cost(
                 METRIC_UNBLENDED_COST,
-                &[DIMENSION_DEPLOYMENT_OPTION],
+                &[DIMENSION_REGION],
                 Some(databases()),
             ),
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_BAR),
         ),
+        // The one panel of this entry published over the WHOLE bill rather than the database
+        // part of it: it carries no filter, so the database spend above can be read against
+        // every other service's.
+        wide_panel(
+            WIDGET_ID_TOTAL_SERVICE_TABLE,
+            "Total Cost By Service",
+            "Tabular breakdown of monthly unblended costs across all services.",
+            PANEL_WIDTH_WIDE,
+            monthly_cost(METRIC_UNBLENDED_COST, &[DIMENSION_SERVICE], None),
+            table_display(),
+        ),
+        // The commitment readings of the database bill: a utilization and a coverage query
+        // rather than a cost one, each across twice the narrow span.
+        wide_panel(
+            WIDGET_ID_RESERVATION_UTILIZATION,
+            "Database Reservation Utilization",
+            "Shows whether purchased database Reserved Instances are being fully used.",
+            PANEL_WIDTH_WIDE,
+            reservation_utilization(trailing_year(), &[], Some(databases())),
+            table_display(),
+        ),
+        wide_panel(
+            WIDGET_ID_RDS_RESERVATION_UTILIZATION,
+            "RDS Reservation Utilization",
+            "Shows whether purchased RDS Reserved Instances are being fully used.",
+            PANEL_WIDTH_WIDE,
+            reservation_utilization(
+                trailing_year(),
+                &[],
+                Some(dimension_filter(DIMENSION_SERVICE, &RDS_SERVICE)),
+            ),
+            table_display(),
+        ),
+        wide_panel(
+            WIDGET_ID_SAVINGS_PLANS_COVERAGE,
+            "Database Savings Plans Coverage",
+            "Shows percentage of eligible database spend covered by Savings Plans.",
+            PANEL_WIDTH_WIDE,
+            savings_plans_coverage(trailing_year(), &[], Some(databases())),
+            table_display(),
+        ),
         // The commitment panels this entry shares with the dashboards published for the
         // commitments themselves.
-        database_reservation_utilization(),
         database_reservation_coverage(),
-        database_savings_plans_coverage(),
+        rds_reservation_coverage(),
+        database_savings_plans_utilization(),
     ]
 }
