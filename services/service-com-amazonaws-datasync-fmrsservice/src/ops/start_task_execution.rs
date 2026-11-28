@@ -3,10 +3,12 @@
 //! @op StartTaskExecution
 //!
 //! Starts a transfer for a task this service holds: mints a `TaskExecutionArn` nested
-//! under the task's ARN, stores the execution (with the options actually in effect),
-//! and moves the task to `RUNNING` with the new execution as its
-//! `CurrentTaskExecutionArn`. An unknown `TaskArn`, or a task that is not `AVAILABLE`
-//! yet, is `InvalidRequestException` (HTTP 400).
+//! under the task's ARN and stores the execution with the options actually in effect.
+//! A task runs one execution at a time, so a start while a run is under way puts the new
+//! execution in the task's QUEUE, where it waits for the run ahead of it to end — unless
+//! the options in effect for it turn `TaskQueueing` off, which leaves the task's busy
+//! status as the refusal. An unknown `TaskArn`, or a task in a status it cannot run from,
+//! is `InvalidRequestException` (HTTP 400).
 //!
 //! ## Shape of an operation
 //!
@@ -201,9 +203,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(StartTaskExecutionErrorModeled::InvalidRequestException(refusal).into());
         }
-        // A task is only free to start a run once the run it is already on has finished,
-        // which is work the clock owes: the phases of every execution it has made due run
-        // before this request reads any task's status.
+        // A task's queue only moves when the run ahead finishes, which is work the clock
+        // owes: the phases of every execution it has made due run before this request
+        // reads any task's status.
         crate::state::transfer::advance_transfers(&*self.engine, ctx.callback(), now).await;
         let mut store = state.lock();
         store.advance_clock(now);
@@ -214,23 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-
-        // A transfer can only start on a task that finished being created and is not
-        // already running one.
-        if task.status != crate::state::TaskStatus::Available {
-            return Err(StartTaskExecutionErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(format!(
-                        "Task {} is in status {} and cannot start an execution.",
-                        input.task_arn,
-                        task.status.as_str()
-                    )),
-                    error_code: None,
-                    datasync_error_code: None,
-                },
-            )
-            .into());
-        }
+        let task_status = task.status;
 
         // The execution's effective configuration: the task's own, with each member
         // the caller overrode for this run replacing it, and each metadata option
@@ -280,6 +266,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A task runs one execution at a time. A task this service accepted is validated
+        // and ready, so the one thing that stands in a run's way is a run already under
+        // way on the same task — and that puts this run in the task's QUEUE unless the
+        // options in effect for it turned queueing off, in which case there is nowhere for
+        // it to wait and the busy status is the refusal.
+        let queued = match task_status {
+            crate::state::TaskStatus::Available => false,
+            _ if crate::state::queueing_enabled(&options) => true,
+            _ => {
+                return Err(StartTaskExecutionErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(format!(
+                            "Task {} is in status {} and cannot start an execution.",
+                            input.task_arn,
+                            task_status.as_str()
+                        )),
+                        error_code: None,
+                        datasync_error_code: None,
+                    },
+                )
+                .into());
+            }
+        };
+
         if let Some(message) = store.at_capacity(crate::state::ResourceStore::TaskExecutions) {
             return Err(StartTaskExecutionErrorModeled::InvalidRequestException(
                 InvalidRequestException {
@@ -298,7 +308,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 arn: execution_arn.clone(),
                 seq,
                 task_arn: input.task_arn.clone(),
-                status: crate::state::TaskExecutionStatus::Launching,
+                status: if queued {
+                    crate::state::TaskExecutionStatus::Queued
+                } else {
+                    crate::state::TaskExecutionStatus::Launching
+                },
                 options,
                 includes,
                 excludes,
@@ -306,20 +320,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 task_report_config,
                 tags: input.tags.unwrap_or_default(),
                 task_mode,
+                // `StartTime` is when DataSync was asked to run this execution, whether
+                // or not it could start it then; a queued run's phases are scheduled from
+                // the instant the run ahead of it ends, so it has no schedule yet.
                 start_time: now,
                 launch_time: None,
                 end_time: None,
-                schedule: crate::state::ExecutionSchedule::starting_at(now),
+                schedule: (!queued).then(|| crate::state::ExecutionSchedule::starting_at(now)),
                 counters: crate::state::ExecutionCounters::default(),
                 progress: crate::state::ExecutionProgress::default(),
             },
         );
 
         if let Some(task) = store.tasks.get_mut(&input.task_arn) {
-            task.status = crate::state::TaskStatus::Running;
+            // `CurrentTaskExecutionArn` is the most recent execution of the task, which
+            // is this one whether it starts now or waits its turn.
             task.current_task_execution_arn = Some(execution_arn.clone());
             task.execution_arns.push(execution_arn.clone());
         }
+        // The task's own status follows the execution just stored.
+        store.advance_clock(now);
         drop(store);
 
         Ok(StartTaskExecutionOutput {

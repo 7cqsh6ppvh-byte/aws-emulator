@@ -11,8 +11,9 @@
 //!   agent answers to in the same words.
 //!
 //! * [`ComAmazonawsDatasyncFmrsserviceState::advance_clock`], which materialises the
-//!   transitions the clock has already made due (a task leaving `CREATING`, an
-//!   execution walking its phases). Every handler calls it before reading or writing,
+//!   transitions the clock has already made due (an execution walking its phases, and
+//!   the task it belongs to leaving `RUNNING` when it ends). Every handler calls it
+//!   before reading or writing,
 //!   so a reporting operation reports what the clock already owed and nothing more.
 //! * the WORK each phase of a task execution does, and what it established
 //!   ([`transfer`]): the objects the two locations hold, the bytes moved between them
@@ -56,13 +57,18 @@ use crate::ops::types::{
     TagListEntry, TaskReportConfig, TaskSchedule,
 };
 
-/// How long each clock-owed transition takes.
+/// How long each clock-owed transition of a task execution takes.
 ///
-/// The project's emulator contract requires a transition the clock owes to fall due
-/// 250–750 ms after the call that starts it, so a caller acting immediately after a
-/// create or a start still observes the transient state. 300 ms sits inside that band
-/// and is used for every span in this service: `CREATING` -> `AVAILABLE` for a task,
-/// and each phase of a task execution.
+/// One span per phase of a run: `LAUNCHING` -> `PREPARING` -> `TRANSFERRING` ->
+/// `VERIFYING` -> the terminal status, and the span a queued run waits before it
+/// launches once the run ahead of it has ended. It is never zero, so a caller acting
+/// immediately after a start still observes the transient phase, and nothing sleeps:
+/// the instants are stored and every phase is a function of the clock.
+///
+/// A transfer TASK owes no such transition. `CreateTask` does the whole of this
+/// service's task validation before it answers — it resolves both locations, assumes
+/// every role the configuration names and rejects a contradictory set of options — so a
+/// task it accepted is already validated and its first read reports it `AVAILABLE`.
 pub const TRANSITION_SPAN: Duration = Duration::from_millis(300);
 
 /// The region segment to use when a request carries no SigV4 credential scope to read
@@ -566,13 +572,15 @@ pub struct Location {
 
 /// A transfer task's lifecycle status, as the modelled `TaskStatus` enum spells it.
 ///
-/// Only the three states this slice can reach are modelled here; `QUEUED` and
-/// `UNAVAILABLE` belong to behaviour (task queueing, agent health) that no implemented
-/// operation drives yet.
+/// Only the three states this slice can reach are modelled here. `CREATING` is the
+/// status of a task whose validation has not finished, and `CreateTask` finishes it
+/// before it answers, so no stored task is ever in it; `UNAVAILABLE` belongs to agent
+/// health, which no implemented operation drives yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
-    Creating,
     Available,
+    /// This task's most recent execution is waiting for an earlier one to finish.
+    Queued,
     Running,
 }
 
@@ -580,8 +588,8 @@ impl TaskStatus {
     /// The wire value, one of `shared_types::TASK_STATUS_VALUES`.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Creating => "CREATING",
             Self::Available => "AVAILABLE",
+            Self::Queued => "QUEUED",
             Self::Running => "RUNNING",
         }
     }
@@ -597,8 +605,6 @@ pub struct Task {
     pub seq: u64,
     pub name: Option<String>,
     pub status: TaskStatus,
-    /// When `CREATING` -> `AVAILABLE` falls due. See [`TRANSITION_SPAN`].
-    pub available_at: SystemTime,
     pub source_location_arn: String,
     pub destination_location_arn: String,
     pub cloud_watch_log_group_arn: Option<String>,
@@ -618,10 +624,13 @@ pub struct Task {
 
 /// A task execution's status, as the modelled `TaskExecutionStatus` enum spells it.
 ///
-/// `QUEUED` and `CANCELLING` belong to task queueing and `CancelTaskExecution`, neither
-/// of which an implemented operation drives yet.
+/// `CANCELLING` belongs to `CancelTaskExecution`, which no implemented operation drives
+/// yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskExecutionStatus {
+    /// This execution is waiting for an earlier execution of the same task to finish
+    /// before it starts; none of its phases has begun. See [`TaskExecution::schedule`].
+    Queued,
     Launching,
     Preparing,
     Transferring,
@@ -636,6 +645,7 @@ impl TaskExecutionStatus {
     /// The wire value, one of `shared_types::TASK_EXECUTION_STATUS_VALUES`.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Queued => "QUEUED",
             Self::Launching => "LAUNCHING",
             Self::Preparing => "PREPARING",
             Self::Transferring => "TRANSFERRING",
@@ -652,10 +662,11 @@ impl TaskExecutionStatus {
 
     /// This status's position in the phase sequence an execution walks, so a reader
     /// can ask whether a given phase is already behind the execution. Both terminal
-    /// statuses sit past every phase.
+    /// statuses sit past every phase, and a queued execution sits where a launching one
+    /// does: no phase is behind either.
     pub fn phase_index(self) -> u8 {
         match self {
-            Self::Launching => 0,
+            Self::Queued | Self::Launching => 0,
             Self::Preparing => 1,
             Self::Transferring => 2,
             Self::Verifying => 3,
@@ -818,7 +829,12 @@ pub struct TaskExecution {
     pub start_time: SystemTime,
     pub launch_time: Option<SystemTime>,
     pub end_time: Option<SystemTime>,
-    pub schedule: ExecutionSchedule,
+    /// When this execution's phases fall due, once it has LAUNCHED.
+    ///
+    /// `None` while the execution is `QUEUED` behind an earlier execution of the same
+    /// task: a task runs one execution at a time, so this one's instants are stored when
+    /// the execution ahead of it ends, because that is when this one starts.
+    pub schedule: Option<ExecutionSchedule>,
     pub counters: ExecutionCounters,
     /// What the phases that have already run established. See [`ExecutionProgress`].
     pub progress: ExecutionProgress,
@@ -827,12 +843,16 @@ pub struct TaskExecution {
 impl TaskExecution {
     /// The status this execution is in at `now`.
     ///
-    /// Two things decide it, and both are already recorded: the schedule stored when the
-    /// execution started says how far the CLOCK has carried it, and
-    /// [`ExecutionProgress`] says what the phases whose work has run established. The
-    /// execution never reports a phase as behind it until that phase's work is recorded,
-    /// and it ends in `ERROR` once the clock passes the end of a phase that failed.
+    /// Three things decide it, and all are already recorded: an execution with no
+    /// schedule has not left its task's queue, the schedule stored when it launched says
+    /// how far the CLOCK has carried it, and [`ExecutionProgress`] says what the phases
+    /// whose work has run established. The execution never reports a phase as behind it
+    /// until that phase's work is recorded, and it ends in `ERROR` once the clock passes
+    /// the end of a phase that failed.
     pub fn status_at(&self, now: SystemTime) -> TaskExecutionStatus {
+        if self.schedule.is_none() {
+            return TaskExecutionStatus::Queued;
+        }
         let clock = self.clock_index(now);
         if let Some(failed) = self.progress.failed_phase() {
             // A failed phase ends the execution at the end of its own span; before that
@@ -848,15 +868,18 @@ impl TaskExecution {
     }
 
     /// How many phase boundaries the clock has carried this execution past at `now`: 0
-    /// while it is still launching, 4 once its last phase's span has elapsed.
+    /// while it is still queued or launching, 4 once its last phase's span has elapsed.
     pub fn clock_index(&self, now: SystemTime) -> u8 {
-        if now >= self.schedule.finished_at {
+        let Some(schedule) = self.schedule else {
+            return 0;
+        };
+        if now >= schedule.finished_at {
             4
-        } else if now >= self.schedule.verify_at {
+        } else if now >= schedule.verify_at {
             3
-        } else if now >= self.schedule.transfer_at {
+        } else if now >= schedule.transfer_at {
             2
-        } else if now >= self.schedule.launched_at {
+        } else if now >= schedule.launched_at {
             1
         } else {
             0
@@ -870,13 +893,15 @@ impl TaskExecution {
     }
 
     /// When this execution ended, if it has: the end of its last phase, or the end of
-    /// the phase that failed.
+    /// the phase that failed. An execution still waiting in its task's queue has no
+    /// phase instants at all, so it has not ended.
     pub fn ended_at(&self) -> Option<SystemTime> {
+        let schedule = self.schedule?;
         match self.progress.failed_phase() {
-            Some(0) => Some(self.schedule.transfer_at),
-            Some(1) => Some(self.schedule.verify_at),
-            Some(_) => Some(self.schedule.finished_at),
-            None => (self.progress.settled() == 3).then_some(self.schedule.finished_at),
+            Some(0) => Some(schedule.transfer_at),
+            Some(1) => Some(schedule.verify_at),
+            Some(_) => Some(schedule.finished_at),
+            None => (self.progress.settled() == 3).then_some(schedule.finished_at),
         }
     }
 }
@@ -944,36 +969,94 @@ impl ComAmazonawsDatasyncFmrsserviceState {
     ///
     /// This is the ONLY write a reporting operation performs: each change here was
     /// owed at `now` whether or not anybody called, because its due instant was stored
-    /// when the task was created or the execution was started.
+    /// when the execution was started or when the execution ahead of it ended.
+    ///
+    /// An execution finishing is what releases its task, so the two steps repeat until
+    /// nothing moves: a queue of executions whose spans are all behind `now` settles in
+    /// one call, in the order it was queued.
     pub fn advance_clock(&mut self, now: SystemTime) {
-        for task in self.tasks.values_mut() {
-            if task.status == TaskStatus::Creating && now >= task.available_at {
-                task.status = TaskStatus::Available;
+        loop {
+            self.settle_executions(now);
+            if !self.launch_head_of_each_queue() {
+                return;
             }
         }
+    }
 
-        // The executions that have just reached a terminal phase, with the task each
-        // belongs to: a task stops being RUNNING when its current execution finishes.
-        let mut finished: Vec<(String, String)> = Vec::new();
+    /// Carry every LAUNCHED execution to the status, launch time and end time the clock
+    /// has made due at `now`, and report each task in the status its own most recent
+    /// execution puts it in.
+    fn settle_executions(&mut self, now: SystemTime) {
         for execution in self.task_executions.values_mut() {
             execution.status = execution.status_at(now);
-            if execution.launch_time.is_none() && now >= execution.schedule.launched_at {
-                execution.launch_time = Some(execution.schedule.launched_at);
+            let launched_at = execution.schedule.map(|schedule| schedule.launched_at);
+            if execution.launch_time.is_none() && launched_at.is_some_and(|due| now >= due) {
+                execution.launch_time = launched_at;
             }
             if execution.status.is_terminal() && execution.end_time.is_none() {
                 execution.end_time = execution.ended_at();
-                finished.push((execution.task_arn.clone(), execution.arn.clone()));
             }
         }
 
-        for (task_arn, execution_arn) in finished {
-            if let Some(task) = self.tasks.get_mut(&task_arn) {
-                let is_current = task.current_task_execution_arn.as_deref() == Some(&execution_arn);
-                if is_current && task.status == TaskStatus::Running {
-                    task.status = TaskStatus::Available;
-                }
+        // A task is busy exactly as long as the last execution started on it is: that
+        // execution is the one `CurrentTaskExecutionArn` names, so the task reports the
+        // status that execution is in (`QUEUED` behind an earlier run, `RUNNING` while it
+        // runs) and is free again once it has ended.
+        for task in self.tasks.values_mut() {
+            let latest = task
+                .execution_arns
+                .iter()
+                .rev()
+                .find_map(|arn| self.task_executions.get(arn));
+            task.status = match latest.map(|execution| execution.status) {
+                Some(TaskExecutionStatus::Queued) => TaskStatus::Queued,
+                Some(status) if !status.is_terminal() => TaskStatus::Running,
+                _ => TaskStatus::Available,
+            };
+        }
+    }
+
+    /// Start the execution at the head of every task's queue whose task is free, and
+    /// report whether any did.
+    ///
+    /// A queued execution starts the instant the execution ahead of it ENDED, not the
+    /// instant somebody looked, so its phases fall due from that instant: the queue
+    /// moves on the clock alone.
+    fn launch_head_of_each_queue(&mut self) -> bool {
+        let mut launched = false;
+        for task in self.tasks.values() {
+            let executions: Vec<&TaskExecution> = task
+                .execution_arns
+                .iter()
+                .filter_map(|arn| self.task_executions.get(arn))
+                .collect();
+            if executions
+                .iter()
+                .any(|execution| execution.schedule.is_some() && !execution.status.is_terminal())
+            {
+                continue;
+            }
+            let Some(head) = executions
+                .iter()
+                .filter(|execution| execution.schedule.is_none())
+                .min_by_key(|execution| execution.seq)
+            else {
+                continue;
+            };
+            // The run this one was queued behind: the latest-ending execution of the same
+            // task, whose end is when this one starts.
+            let starts_at = executions
+                .iter()
+                .filter_map(|execution| execution.end_time)
+                .max()
+                .unwrap_or(head.start_time);
+            let head_arn = head.arn.clone();
+            if let Some(head) = self.task_executions.get_mut(&head_arn) {
+                head.schedule = Some(ExecutionSchedule::starting_at(starts_at));
+                launched = true;
             }
         }
+        launched
     }
 
     /// The refusal a create earns because `store` is full, if it is.
@@ -1551,6 +1634,17 @@ pub fn default_options(task_mode: &str) -> Options {
         object_metadata: Some("PRESERVE".to_string()),
     }
 }
+
+/// Whether `options` leave this service free to put a run into its task's queue.
+///
+/// `TaskQueueing` is documented "`ENABLED` by default", so a set of options that names
+/// nothing queues: only the value that turns queueing off takes the queue away.
+pub fn queueing_enabled(options: &Options) -> bool {
+    options.task_queueing.as_deref() != Some(TASK_QUEUEING_DISABLED)
+}
+
+/// The `TaskQueueing` value that keeps a run out of its task's queue.
+const TASK_QUEUEING_DISABLED: &str = "DISABLED";
 
 /// `base` with every member the caller declared in `requested` replacing it.
 ///

@@ -12,7 +12,7 @@
 //! through the same front door a client uses.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use service_com_amazonaws_datasync_fmrsservice::state;
 use smithy_server_runtime::MultiServiceRouter;
@@ -22,10 +22,6 @@ const SIGNED_REGION: &str = "us-west-2";
 
 /// The canonical account id every emulator ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
 const ACCOUNT: &str = "000000000000";
-
-/// Long enough for a task's `CREATING` -> `AVAILABLE` transition to fall due
-/// (`state::TRANSITION_SPAN` is 300 ms), with margin for a loaded test machine.
-const ONE_SPAN: Duration = Duration::from_millis(500);
 
 /// A router with just this service mounted, and the engine its state lives in.
 fn service_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
@@ -306,9 +302,6 @@ async fn the_task_execution_store_is_bounded() {
         }
     }
 
-    // Both tasks leave `CREATING` on the clock, so neither start is refused for status.
-    tokio::time::sleep(ONE_SPAN).await;
-
     let _ = created(
         &router,
         "StartTaskExecution",
@@ -344,7 +337,7 @@ async fn the_task_execution_store_is_bounded() {
     );
 }
 
-/// A stored transfer task that is past `CREATING`, for filling the task store.
+/// A stored transfer task ready to run, for filling the task store.
 fn filler_task(arn: &str, seq: u64) -> state::Task {
     let now = SystemTime::now();
     state::Task {
@@ -352,7 +345,6 @@ fn filler_task(arn: &str, seq: u64) -> state::Task {
         seq,
         name: None,
         status: state::TaskStatus::Available,
-        available_at: now,
         source_location_arn: filler_arn("location", 0),
         destination_location_arn: filler_arn("location", 1),
         cloud_watch_log_group_arn: None,
@@ -388,7 +380,7 @@ fn filler_execution(arn: &str, task_arn: &str) -> state::TaskExecution {
         start_time: now,
         launch_time: None,
         end_time: None,
-        schedule: state::ExecutionSchedule::starting_at(now),
+        schedule: Some(state::ExecutionSchedule::starting_at(now)),
         counters: state::ExecutionCounters::default(),
         progress: state::ExecutionProgress::default(),
     }}

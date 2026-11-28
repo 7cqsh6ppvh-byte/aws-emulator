@@ -4,8 +4,10 @@
 //!
 //! Reports the execution `StartTaskExecution` stored under this `TaskExecutionArn`.
 //! The phase, the timestamps and `Result`'s per-phase durations all come from the
-//! schedule stored when the execution started, so they advance with the clock and are
-//! the same for every observer. An unknown ARN is `InvalidRequestException` (HTTP 400).
+//! schedule stored when the execution launched, so they advance with the clock and are
+//! the same for every observer; an execution still waiting in its task's queue has no
+//! such instants yet, so it reports no `LaunchTime` and no durations. An unknown ARN is
+//! `InvalidRequestException` (HTTP 400).
 //!
 //! ## Shape of an operation
 //!
@@ -386,22 +388,26 @@ fn phase_result(execution: &crate::state::TaskExecution) -> TaskExecutionResultD
         }
     };
     // A phase that has not run took no time, whether because the execution has not
-    // reached it or because an earlier phase ended the execution.
-    let duration = |phase: u8, from, to| {
+    // reached it, because it is still waiting in its task's queue and so has no phase
+    // instants at all, or because an earlier phase ended the execution.
+    let duration = |phase: u8,
+                    from: fn(&crate::state::ExecutionSchedule) -> ::std::time::SystemTime,
+                    to: fn(&crate::state::ExecutionSchedule) -> ::std::time::SystemTime| {
+        let schedule = schedule.as_ref()?;
         (reported(phase) != crate::state::PhaseStatus::Pending)
-            .then(|| crate::state::millis_between(from, to))
+            .then(|| crate::state::millis_between(from(schedule), to(schedule)))
     };
     let failed = status == crate::state::TaskExecutionStatus::Error;
 
     TaskExecutionResultDetail {
-        prepare_duration: duration(0, schedule.launched_at, schedule.transfer_at),
+        prepare_duration: duration(0, |s| s.launched_at, |s| s.transfer_at),
         prepare_status: Some(reported(0).as_str().to_string()),
         total_duration: execution
             .end_time
             .map(|end| crate::state::millis_between(execution.start_time, end)),
-        transfer_duration: duration(1, schedule.transfer_at, schedule.verify_at),
+        transfer_duration: duration(1, |s| s.transfer_at, |s| s.verify_at),
         transfer_status: Some(reported(1).as_str().to_string()),
-        verify_duration: duration(2, schedule.verify_at, schedule.finished_at),
+        verify_duration: duration(2, |s| s.verify_at, |s| s.finished_at),
         verify_status: Some(reported(2).as_str().to_string()),
         error_code: failed.then(|| progress.error_code.clone()).flatten(),
         error_detail: failed.then(|| progress.error_detail.clone()).flatten(),

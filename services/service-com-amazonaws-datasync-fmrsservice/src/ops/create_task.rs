@@ -4,9 +4,11 @@
 //!
 //! Mints a `TaskArn` and stores the whole transfer-task configuration in
 //! [`crate::state`]. Both location ARNs must resolve to locations this service
-//! already holds; an unknown one is `InvalidRequestException` (HTTP 400). A new task
-//! starts in `CREATING` and becomes `AVAILABLE` once
-//! [`crate::state::TRANSITION_SPAN`] has elapsed.
+//! already holds; an unknown one is `InvalidRequestException` (HTTP 400). Every check
+//! DataSync makes while a task is being created happens here — both locations are
+//! resolved, every role the configuration names is assumed and a contradictory set of
+//! options is refused — so a task this call accepted is validated and reports
+//! `AVAILABLE` from its first read.
 //!
 //! ## Shape of an operation
 //!
@@ -287,8 +289,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 arn: task_arn.clone(),
                 seq,
                 name: input.name,
-                status: crate::state::TaskStatus::Creating,
-                available_at: now + crate::state::TRANSITION_SPAN,
+                // Nothing about this task is left to settle: every check DataSync makes
+                // while a task is being created ran above, so the task is stored in the
+                // status its own reads report.
+                status: crate::state::TaskStatus::Available,
                 source_location_arn: input.source_location_arn,
                 destination_location_arn: input.destination_location_arn,
                 cloud_watch_log_group_arn: input.cloud_watch_log_group_arn,

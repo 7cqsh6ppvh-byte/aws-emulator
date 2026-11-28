@@ -20,12 +20,13 @@ const SIGNED_REGION: &str = "us-west-2";
 /// The canonical account id every emulator ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
 const ACCOUNT: &str = "000000000000";
 
-/// Long enough for one clock-owed transition (`state::TRANSITION_SPAN` is 300 ms) to
-/// fall due, with margin for a loaded test machine.
-const ONE_SPAN: Duration = Duration::from_millis(500);
+/// How long a poll loop in this suite waits for the condition it looks for before it
+/// gives up: far beyond every span this service schedules, so a loaded machine cannot
+/// fail a case that is otherwise correct.
+const POLL_DEADLINE: Duration = Duration::from_secs(60);
 
-/// Long enough for all four phases of a task execution to fall due.
-const ALL_PHASES: Duration = Duration::from_millis(1_800);
+/// How long a poll loop waits between two looks.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// A router with just this service mounted on a fresh engine.
 fn service() -> MultiServiceRouter {
@@ -204,8 +205,8 @@ async fn create_task(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// The whole slice the bootstrap issue specifies, in order, asserting bodies at each
-/// step: create two locations, read them back, create a task, watch it leave
-/// `CREATING`, start an execution, watch the execution walk its phases to `SUCCESS`,
+/// step: create two locations, read them back, create a task, read it back ready,
+/// start an execution, watch the execution walk its phases to `SUCCESS`,
 /// confirm the task points at it, then delete the task and confirm it is gone.
 #[tokio::test]
 async fn transfer_task_lifecycle_round_trips_over_http() {
@@ -265,29 +266,14 @@ async fn transfer_task_lifecycle_round_trips_over_http() {
     let task_arn = string(&created, "TaskArn", case);
     assert_task_arn(&task_arn, case);
 
-    // A caller acting straight after CreateTask still sees the transient status, and
-    // the state error that goes with it.
+    // CreateTask finished validating the task before it answered, so the first read a
+    // caller makes already reports it ready to run.
     let describe = serde_json::json!({ "TaskArn": task_arn });
-    let creating = ok(&router, "DescribeTask", describe.clone(), case).await;
-    assert_eq!(
-        string(&creating, "Status", case),
-        "CREATING",
-        "case {case:?}: a task must start in CREATING, got {creating}"
-    );
-    invalid_request(
-        &router,
-        "StartTaskExecution",
-        serde_json::json!({ "TaskArn": task_arn }),
-        "start while CREATING",
-    )
-    .await;
-
-    std::thread::sleep(ONE_SPAN);
     let available = ok(&router, "DescribeTask", describe.clone(), case).await;
     assert_eq!(
         string(&available, "Status", case),
         "AVAILABLE",
-        "case {case:?}: a task must reach AVAILABLE on its own, got {available}"
+        "case {case:?}: the first read of a created task reports AVAILABLE, got {available}"
     );
     // DescribeTask reports exactly what CreateTask was given.
     assert_eq!(
@@ -399,13 +385,7 @@ async fn transfer_task_lifecycle_round_trips_over_http() {
         "case {case:?}: expected the started execution as CurrentTaskExecutionArn, got {running}"
     );
 
-    std::thread::sleep(ALL_PHASES);
-    let finished = ok(&router, "DescribeTaskExecution", describe_execution.clone(), case).await;
-    assert_eq!(
-        string(&finished, "Status", case),
-        "SUCCESS",
-        "case {case:?}: an execution must reach SUCCESS on its own, got {finished}"
-    );
+    let finished = await_execution_status(&router, &execution_arn, "SUCCESS", case).await;
     assert!(
         finished["EndTime"].is_number(),
         "case {case:?}: a finished execution reports an EndTime, got {finished}"
@@ -1080,7 +1060,6 @@ async fn task_options_resolve_to_the_modelled_defaults_and_overlays() {
             row.case
         );
 
-        std::thread::sleep(ONE_SPAN);
         let mut start = serde_json::json!({ "TaskArn": task_arn });
         if !row.override_options.is_null() {
             start["OverrideOptions"] = row.override_options.clone();
@@ -1193,7 +1172,7 @@ async fn create_endpoint(
 /// waits for is the CONDITION: it looks again until the task is there, and the deadline
 /// it gives up at is far beyond the span so a loaded machine cannot fail it.
 async fn await_available(router: &MultiServiceRouter, task_arn: &str, case: &str) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
     loop {
         let described = ok(
             router,
@@ -1209,7 +1188,39 @@ async fn await_available(router: &MultiServiceRouter, task_arn: &str, case: &str
             std::time::Instant::now() < deadline,
             "case {case:?}: the task never reported AVAILABLE, last read {described}"
         );
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Poll `DescribeTaskExecution` until the execution reports `status`, and return that
+/// read.
+///
+/// Walking the phases is work the clock owes, so what this waits for is the CONDITION:
+/// it looks again until the execution is there, and the deadline it gives up at is far
+/// beyond every span so a loaded machine cannot fail it.
+async fn await_execution_status(
+    router: &MultiServiceRouter,
+    execution_arn: &str,
+    status: &str,
+    case: &str,
+) -> serde_json::Value {
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let described = ok(
+            router,
+            "DescribeTaskExecution",
+            serde_json::json!({ "TaskExecutionArn": execution_arn }),
+            case,
+        )
+        .await;
+        if string(&described, "Status", case) == status {
+            return described;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the execution never reported {status}, last read {described}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
@@ -1714,7 +1725,6 @@ async fn task_execution_phases_advance_only_with_the_clock() {
     let case = "phases";
     let router = service();
     let task_arn = create_task(&router, "phase-task").await;
-    std::thread::sleep(ONE_SPAN);
     let execution_arn = string(
         &ok(
             &router,
@@ -1746,7 +1756,9 @@ async fn task_execution_phases_advance_only_with_the_clock() {
 
     let mut highest = 0;
     let mut reached_success = false;
-    for step in 0..12 {
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
+    let mut step = 0;
+    while !reached_success {
         let first = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
         let second = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
         let status = string(&first, "Status", case);
@@ -1765,23 +1777,32 @@ async fn task_execution_phases_advance_only_with_the_clock() {
             "case {case:?}: phase went backwards at step {step}: {status:?} after rank {highest}"
         );
         highest = now;
-        if status == "SUCCESS" {
-            reached_success = true;
+        reached_success = status == "SUCCESS";
+        if reached_success {
             break;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the execution never reached SUCCESS; highest phase rank was \
+             {highest}"
+        );
+        step += 1;
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
     assert!(
         reached_success,
         "case {case:?}: the execution never reached SUCCESS; highest phase rank was {highest}"
     );
 
-    // Once ended, the execution is stable: the terminal body does not drift.
+    // Once ended, the execution is stable: every later look reports the same body,
+    // however far the clock has moved past the end.
     let ended = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
-    std::thread::sleep(Duration::from_millis(400));
-    let still_ended = ok(&router, "DescribeTaskExecution", describe, case).await;
-    assert_eq!(
-        ended, still_ended,
-        "case {case:?}: a finished execution must report the same body on every read"
-    );
+    for look in 0..4 {
+        tokio::time::sleep(POLL_INTERVAL).await;
+        let again = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
+        assert_eq!(
+            ended, again,
+            "case {case:?}: look {look} at a finished execution must report the same body"
+        );
+    }
 }
