@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAddressLists
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAddressLists`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAddressLists::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: reports one page of the account's stored address lists, in the stable order
+//! their `AddressListId` keys them in, bounded by `PageSize` and resumed by the `NextToken`
+//! this operation itself handed out.
 //!
 //! ## Shape of an operation
 //!
@@ -77,6 +71,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The top of `PageSize`'s modelled `range(1..50)`, which is also the page a request naming
+/// no size takes.
+const MAX_PAGE_SIZE: i32 = 50;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -148,18 +146,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAddressLists` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAddressListsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAddressLists"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with a modelled retryable error rather than a 501,
+            // which would claim the operation is unwritten.
+            return Err(ListAddressListsErrorModeled::ThrottlingException(ThrottlingException {
+                message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+            })
+            .into());
+        };
+
+        // `PageSize` is modelled `range(1..50)`, so the boundary validator is the enforcement
+        // point and has already refused anything outside it; the modelled maximum stands in
+        // when the caller names none. The clamp is belt-and-braces for that unreachable case,
+        // so a page can never be zero-sized (an empty page carrying a `NextToken` would make
+        // a paging caller loop forever).
+        let requested = input
+            .page_size
+            .unwrap_or(MAX_PAGE_SIZE)
+            .clamp(1, MAX_PAGE_SIZE);
+        let page_size = usize::try_from(requested).unwrap_or(1);
+
+        // `@readonly`: this handler only reports what is stored, and an address list has no
+        // state the clock owes a transition to.
+        let store = state.lock();
+
+        // A `NextToken` is this operation's own output, so it names an `AddressListId` this
+        // service minted. Anything else is a token from another emulator run, one whose
+        // address list has since been deleted, or a value the caller invented: refused with
+        // the modelled `ValidationException` rather than answered with a plausible page the
+        // caller never asked for.
+        if let Some(token) = input.next_token.as_deref() {
+            if !store.address_lists.contains_key(token) {
+                return Err(ListAddressListsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(format!(
+                            "NextToken {token} is not a valid pagination token."
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // The address lists are keyed by `AddressListId` in a `BTreeMap`, so this walk is in
+        // one stable order and `NextToken` is simply the id to resume at — the range starts
+        // directly at that key rather than rescanning from the front. One extra record is
+        // taken to decide whether a further page exists, and is not reported.
+        let resume_from = input.next_token.clone().unwrap_or_default();
+        let mut page: Vec<&crate::state::AddressListRecord> = store
+            .address_lists
+            .range(resume_from..)
+            .map(|(_, record)| record)
+            .take(page_size.saturating_add(1))
+            .collect();
+
+        let next_token = page
+            .get(page_size)
+            .map(|record| record.address_list_id.clone());
+        page.truncate(page_size);
+
+        Ok(ListAddressListsOutput {
+            address_lists: page
+                .into_iter()
+                .map(|record| AddressList {
+                    address_list_id: record.address_list_id.clone(),
+                    address_list_arn: record.address_list_arn.clone(),
+                    address_list_name: record.address_list_name.clone(),
+                    created_timestamp: crate::state::timestamp(record.created_at_millis),
+                    last_updated_timestamp: crate::state::timestamp(
+                        record.last_updated_at_millis,
+                    ),
+                })
+                .collect(),
+            next_token,
+        })
     }
 }

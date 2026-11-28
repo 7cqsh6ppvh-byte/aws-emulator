@@ -652,7 +652,7 @@ async fn get_traffic_policy_on_an_unknown_id_is_refused() {
         );
         assert_eq!(
             out["Message"].as_str(),
-            Some(format!("Could not find TrafficPolicy with id {id}").as_str()),
+            Some(format!("TrafficPolicy <{id}> does not exist").as_str()),
             "case {id:?}: unexpected refusal message, got {out:?}"
         );
     }

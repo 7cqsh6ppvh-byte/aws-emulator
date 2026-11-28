@@ -496,7 +496,7 @@ async fn get_rule_set_on_an_unknown_id_is_refused() {
         );
         assert_eq!(
             out["Message"].as_str(),
-            Some(format!("Could not find RuleSet with id {id}").as_str()),
+            Some(format!("Rule set does not exist: {id}").as_str()),
             "case {id:?}: unexpected refusal message, got {out:?}"
         );
     }

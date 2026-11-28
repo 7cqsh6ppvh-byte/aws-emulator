@@ -321,7 +321,7 @@ fn rows() -> Vec<Row> {
                 json!({
                     "ArnLike": {
                         "aws:SourceArn":
-                            format!("arn:aws:ses:{REGION}:{ACCOUNT}:mail-manager-archive/*")
+                            format!("arn:aws:ses:{REGION}:{ACCOUNT}:mailmanager-archive/*")
                     }
                 }),
             )])),

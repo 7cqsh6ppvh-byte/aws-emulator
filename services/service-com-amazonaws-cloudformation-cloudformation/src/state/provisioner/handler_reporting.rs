@@ -214,6 +214,22 @@ impl Provisioner {
         if matches!(self, Self::AcmCertificate) && code.contains(INVALID_CHANGE_BATCH) {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // Each `AWS::SES::MailManager*` provider maps that service's own `ConflictException`
+        // onto the plugin's ALREADY-EXISTS class: a name another resource of the account is
+        // already using is what Mail Manager answers it for, and a client reading the class
+        // sees a name to change rather than a conflict that clears on its own. Recorded
+        // behaviour, read from the reason of the failed resource of a stack declaring two
+        // address lists under one name (in the behavioral corpus
+        // `simparity-behavioral-aws-v1`, check `cloudformation__mailmanager.deploy-\
+        // mailmanager-duplicate-address-list-name-rejected`, whose failure is reported with
+        // the error code `AlreadyExists`), and decided — as everywhere here — by the CODE
+        // that service answered rather than by its message. The five types are one provider
+        // family over one service's exception, so the mapping is stated for all of them.
+        if matches!(self, Self::MailManagerResource(_))
+            && code == ses_mail_manager::MAIL_MANAGER_CONFLICT_EXCEPTION
+        {
+            return super::provisioning::HANDLER_ERROR_ALREADY_EXISTS;
+        }
         // The `AWS::AppFlow::ConnectorProfile` provider maps none of Amazon AppFlow's
         // CONNECTOR-ENDPOINT exceptions: a connection test that service could not complete is
         // the connector failing rather than the declaration being wrong, and the plugin reports

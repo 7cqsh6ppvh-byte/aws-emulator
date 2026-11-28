@@ -192,11 +192,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        if let Some(existing) = store.address_list_names.get(&input.address_list_name) {
+        if store.address_list_names.contains_key(&input.address_list_name) {
             return Err(CreateAddressListErrorModeled::ConflictException(ConflictException {
-                message: Some(format!(
-                    "Address list name {} is already used by address list {existing}.",
-                    input.address_list_name
+                message: Some(crate::state::address_list_name_in_use_message(
+                    &input.address_list_name,
                 )),
             })
             .into());

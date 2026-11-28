@@ -2599,6 +2599,80 @@ pub(crate) fn return_values(
             );
             (arn, attributes)
         }
+        // Amazon SES Mail Manager's own control plane: the five resources the
+        // `AWS::SES::MailManager*` types declare. Each type's `Ref` returns the identifier
+        // Mail Manager minted (its primary identifier) and `Fn::GetAtt` reads that identifier
+        // and the ARN built around it. The identifiers are that service's own — none of its
+        // creates takes a member for one, and each answers the id it drew — so the values here
+        // are STAND-INS of those forms, which `super::provisioning` re-points at what the
+        // create really answered
+        // ([`super::provisioner::Provisioner::MailManagerResource`]). An ARCHIVE's
+        // `ArchiveState` is that service's own and is not computed here: it reaches the
+        // resource off its report of the archive.
+        SES_MAILMANAGER_ADDRESS_LIST
+        | SES_MAILMANAGER_ARCHIVE
+        | SES_MAILMANAGER_RELAY
+        | SES_MAILMANAGER_RULE_SET
+        | SES_MAILMANAGER_TRAFFIC_POLICY => {
+            let (salt, path, id_prefix, id_attribute, arn_attribute) = match resource_type {
+                SES_MAILMANAGER_ADDRESS_LIST => (
+                    SES_MAILMANAGER_ADDRESS_LIST_ID_SALT,
+                    SES_MAILMANAGER_ADDRESS_LIST_PATH,
+                    "",
+                    "AddressListId",
+                    "AddressListArn",
+                ),
+                SES_MAILMANAGER_ARCHIVE => (
+                    SES_MAILMANAGER_ARCHIVE_ID_SALT,
+                    SES_MAILMANAGER_ARCHIVE_PATH,
+                    SES_MAILMANAGER_ARCHIVE_ID_PREFIX,
+                    "ArchiveId",
+                    "ArchiveArn",
+                ),
+                SES_MAILMANAGER_RELAY => (
+                    SES_MAILMANAGER_RELAY_ID_SALT,
+                    SES_MAILMANAGER_RELAY_PATH,
+                    "",
+                    "RelayId",
+                    "RelayArn",
+                ),
+                SES_MAILMANAGER_RULE_SET => (
+                    SES_MAILMANAGER_RULE_SET_ID_SALT,
+                    SES_MAILMANAGER_RULE_SET_PATH,
+                    "",
+                    "RuleSetId",
+                    "RuleSetArn",
+                ),
+                // The one remaining arm of the five this branch is reached for.
+                _ => (
+                    SES_MAILMANAGER_TRAFFIC_POLICY_ID_SALT,
+                    SES_MAILMANAGER_TRAFFIC_POLICY_PATH,
+                    "",
+                    "TrafficPolicyId",
+                    "TrafficPolicyArn",
+                ),
+            };
+            let resource_id = format!(
+                "{id_prefix}{}",
+                derived_digits(salt, name, SES_MAILMANAGER_ID_HEX_DIGITS, Alphabet::Lower)
+            );
+            attributes.insert(
+                arn_attribute.to_string(),
+                ::emulator_server::emulator_arn(
+                    SES_ARN_NAMESPACE,
+                    region,
+                    &format!("{path}/{resource_id}"),
+                ),
+            );
+            attributes.insert(id_attribute.to_string(), resource_id.clone());
+            if resource_type == SES_MAILMANAGER_ARCHIVE {
+                attributes.insert(
+                    "ArchiveState".to_string(),
+                    service_assigned_document(name, "ArchiveState"),
+                );
+            }
+            (resource_id, attributes)
+        }
         // AWS Direct Connect's own control plane: the gateway an
         // `AWS::DirectConnect::DirectConnectGateway` declares and the group an
         // `AWS::DirectConnect::ResiliencyGroup` declares. Either type's `Ref` returns the

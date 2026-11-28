@@ -169,7 +169,7 @@ async fn create_then_get_round_trips_every_modelled_retention_period() {
         assert_eq!(
             out["ArchiveArn"].as_str(),
             Some(
-                format!("arn:aws:ses:{REGION}:{ACCOUNT}:mail-manager-archive/{archive_id}")
+                format!("arn:aws:ses:{REGION}:{ACCOUNT}:mailmanager-archive/{archive_id}")
                     .as_str()
             ),
             "case {period:?}: unexpected ArchiveArn, got {out:?}"

@@ -17,7 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
     ArchiveBooleanToEvaluate, ArchiveFilterCondition, ArchiveFilters, ArchiveRetention,
-    ArchiveStringToEvaluate, ExportStatus, PolicyStatement, Row, Rule, SearchStatus, Tag,
+    ArchiveStringToEvaluate, ExportStatus, PolicyStatement, RelayAuthentication, Row, Rule,
+    SearchStatus, Tag,
 };
 
 /// The two `ArchiveState` values this service's model declares; see
@@ -747,12 +748,17 @@ pub struct RuleSetRecord {
 /// How a rule-set operation words the refusal of a `RuleSetId` that resolves to no stored
 /// rule set.
 ///
-/// The fixed text is "Could not find RuleSet with id " and the one variable part is the id
-/// the request named, copied verbatim — the shape this service's resource lookups state a
-/// miss in (see [`address_list_not_found_message`]), carried by the modelled
-/// `ResourceNotFoundException` ("Occurs when a requested resource is not found").
+/// The fixed text is "Rule set does not exist: " and the one variable part is the id the
+/// request named, copied verbatim — recorded behaviour, read from the refusal `GetRuleSet`
+/// answers for a rule set that has been deleted (in the behavioral corpus
+/// `simparity-behavioral-aws-v1`, check
+/// `cloudformation__mailmanager.deploy-mailmanager-ruleset-and-trafficpolicy-functional`) —
+/// carried by the modelled `ResourceNotFoundException` ("Occurs when a requested resource is
+/// not found"). The wording is per RESOURCE KIND rather than one sentence for the service: an
+/// address list that is not there is reported as [`address_list_not_found_message`] words it,
+/// which is that resource's own recorded sentence.
 pub fn rule_set_not_found_message(rule_set_id: &str) -> String {
-    format!("Could not find RuleSet with id {rule_set_id}")
+    format!("Rule set does not exist: {rule_set_id}")
 }
 
 /// The most traffic policies this emulator keeps, i.e. its per-account traffic-policy quota.
@@ -804,13 +810,96 @@ pub struct TrafficPolicyRecord {
 /// How a traffic-policy operation words the refusal of a `TrafficPolicyId` that resolves to
 /// no stored traffic policy.
 ///
-/// The fixed text is "Could not find TrafficPolicy with id " and the one variable part is
-/// the id the request named, copied verbatim — the shape this service's resource lookups
-/// state a miss in (see [`address_list_not_found_message`] and
-/// [`rule_set_not_found_message`]), carried by the modelled `ResourceNotFoundException`
-/// ("Occurs when a requested resource is not found").
+/// The fixed text is "TrafficPolicy <" followed by "> does not exist" — the angle brackets
+/// included — and the one variable part is the id the request named, copied verbatim between
+/// them: recorded behaviour, read from the refusal `GetTrafficPolicy` answers for a policy
+/// that has been deleted (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+/// `cloudformation__mailmanager.deploy-mailmanager-ruleset-and-trafficpolicy-functional`),
+/// carried by the modelled `ResourceNotFoundException` ("Occurs when a requested resource is
+/// not found"). The wording is per RESOURCE KIND rather than one sentence for the service,
+/// exactly as [`rule_set_not_found_message`]'s and [`relay_not_found_message`]'s are.
 pub fn traffic_policy_not_found_message(traffic_policy_id: &str) -> String {
-    format!("Could not find TrafficPolicy with id {traffic_policy_id}")
+    format!("TrafficPolicy <{traffic_policy_id}> does not exist")
+}
+
+/// The most relays this emulator keeps, i.e. its per-account relay quota.
+///
+/// `CreateRelay` models `ServiceQuotaExceededException` ("Occurs when an operation exceeds a
+/// predefined service quota or limit") precisely because the real service caps the resource.
+/// The model does not state the number, so this value is CHOSEN on the same reasoning as
+/// [`MAX_ARCHIVES`]: large enough that ordinary use never reaches it, small enough that a
+/// caller cannot grow the process's memory without limit. It bounds the whole relay side of
+/// the store: `relays` holds one entry per live relay, and `relay_idempotency` is only
+/// written on a create that succeeded.
+pub const MAX_RELAYS: usize = 100;
+
+/// One stored relay: the SMTP destination Mail Manager hands a message to — "the relay
+/// resource … specify the destination server and the credentials it is reached with" (the
+/// model's `Relay` doc).
+///
+/// The single source of truth for every relay operation: `CreateRelay` writes it and
+/// `GetRelay` reads it back. The model declares no status member for a relay, so a created
+/// one is immediately usable — there is no transition for the clock to owe.
+#[derive(Debug, Clone)]
+pub struct RelayRecord {
+    pub relay_id: String,
+    pub relay_name: String,
+    pub relay_arn: String,
+    /// `ServerName` and `ServerPort`: the destination the relay delivers to, stored exactly
+    /// as they were submitted because `GetRelay` reports them back.
+    pub server_name: String,
+    pub server_port: i32,
+    /// `Authentication`, the union naming either the Secrets Manager secret the relay's SMTP
+    /// credentials live in or the empty structure that says the destination needs none. The
+    /// model makes it **required** on the create, so a record always carries one.
+    pub authentication: RelayAuthentication,
+    pub created_at_millis: i64,
+    /// The instant the relay was last written, which is its creation instant until an update
+    /// rewrites it — what a relay read reports as `LastModifiedTimestamp`.
+    pub last_modified_at_millis: i64,
+    pub tags: Vec<Tag>,
+}
+
+/// How a relay operation words the refusal of a `RelayId` that resolves to no stored relay.
+///
+/// The fixed text is "Relay does not exist: " and the one variable part is the id the request
+/// named, copied verbatim — recorded behaviour, read from the refusal `GetRelay` answers for a
+/// relay that has been deleted (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+/// `cloudformation__mailmanager.deploy-mailmanager-addresslist-archive-relay-functional`) —
+/// carried by the modelled `ResourceNotFoundException` ("Occurs when a requested resource is
+/// not found"). The wording is per RESOURCE KIND, exactly as
+/// [`rule_set_not_found_message`]'s is.
+pub fn relay_not_found_message(relay_id: &str) -> String {
+    format!("Relay does not exist: {relay_id}")
+}
+
+/// How `CreateAddressList` words the refusal of an `AddressListName` another address list of
+/// this account already holds.
+///
+/// The fixed text is "SimpleAddressList name " followed by " already exists in account ", and
+/// the two variable parts are the name the request asked for, copied verbatim, and the
+/// account that holds the list already using it — the one account this emulator presents
+/// ([`::engine::emulator_account_id()`]), which is also the account segment of every
+/// [`address_list_arn`] it mints. Carried by the modelled `ConflictException` ("The request
+/// configuration has conflicts"), whose `@httpError` is 409.
+pub fn address_list_name_in_use_message(address_list_name: &str) -> String {
+    format!(
+        "SimpleAddressList name {address_list_name} already exists in account {}",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// How a tag read words the refusal of a `ResourceArn` that addresses no resource this
+/// service holds.
+///
+/// The fixed text is "Could not find resource with arn " and the one variable part is the ARN
+/// the request named, copied verbatim — the shape every resource lookup of this service
+/// states a miss in (see [`address_list_not_found_message`] and
+/// [`rule_set_not_found_message`]), carried by the modelled `ResourceNotFoundException`
+/// ("Occurs when a requested resource is not found"). The ARN is the handle rather than an id
+/// because `TaggableResourceArn` is one member over every taggable resource of this service.
+pub fn taggable_resource_not_found_message(resource_arn: &str) -> String {
+    format!("Could not find resource with arn {resource_arn}")
 }
 
 /// Per-service state for com-amazonaws-mailmanager-mailmanagersvc. A handler reaches it through [`service_state`].
@@ -921,6 +1010,20 @@ pub struct ComAmazonawsMailmanagerMailmanagersvcState {
     /// [`ComAmazonawsMailmanagerMailmanagersvcState::mint_traffic_policy_id`]; see
     /// [`Self::archive_sequence`].
     pub traffic_policy_sequence: u64,
+    /// Relays by `RelayId`.
+    ///
+    /// A `BTreeMap`, so `ListRelays` walks them in one stable, deterministic order and a
+    /// continuation token can name the next key to resume from. Bounded by [`MAX_RELAYS`].
+    pub relays: BTreeMap<String, RelayRecord>,
+    /// `RelayName` -> `RelayId`; the index behind the name-uniqueness `ConflictException`.
+    pub relay_names: BTreeMap<String, String>,
+    /// `ClientToken` -> the `CreateRelay` it completed. Separate from the other token maps so
+    /// a token recorded for one resource is never read as a retry of a create of another.
+    pub relay_idempotency: BTreeMap<String, IdempotentCreate>,
+    /// Monotonic counter feeding
+    /// [`ComAmazonawsMailmanagerMailmanagersvcState::mint_relay_id`]; see
+    /// [`Self::archive_sequence`].
+    pub relay_sequence: u64,
 }
 
 impl ComAmazonawsMailmanagerMailmanagersvcState {
@@ -1100,6 +1203,58 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
         self.traffic_policy_sequence = self.traffic_policy_sequence.wrapping_add(1);
         mint_id(self.traffic_policy_sequence, now_millis)
     }
+
+    /// Mint a fresh `RelayId`, the same way [`Self::mint_archive_id`] mints an archive id: 32
+    /// lowercase hex characters, which satisfy `RelayId`'s modelled 1..100 length and
+    /// `^[a-zA-Z0-9-]+$` pattern.
+    pub fn mint_relay_id(&mut self, now_millis: i64) -> String {
+        self.relay_sequence = self.relay_sequence.wrapping_add(1);
+        mint_id(self.relay_sequence, now_millis)
+    }
+
+    /// The tags of the Mail Manager resource `resource_arn` addresses, or `None` where this
+    /// store holds no resource under that ARN.
+    ///
+    /// `TaggableResourceArn` is one member over every taggable resource of this service, so
+    /// one lookup resolves it: the ARN is matched against the one each record carries, which
+    /// is the value that resource's own read reports. The ARNs are distinct across the kinds —
+    /// each carries its own resource-type segment ([`address_list_arn`], [`archive_arn`],
+    /// [`relay_arn`], [`rule_set_arn`], [`traffic_policy_arn`]) — so at most one record can
+    /// match.
+    pub fn tags_of_resource(&self, resource_arn: &str) -> Option<&[Tag]> {
+        if let Some(record) = self
+            .address_lists
+            .values()
+            .find(|record| record.address_list_arn == resource_arn)
+        {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self
+            .archives
+            .values()
+            .find(|record| record.archive_arn == resource_arn)
+        {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self
+            .relays
+            .values()
+            .find(|record| record.relay_arn == resource_arn)
+        {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self
+            .rule_sets
+            .values()
+            .find(|record| record.rule_set_arn == resource_arn)
+        {
+            return Some(&record.tags);
+        }
+        self.traffic_policies
+            .values()
+            .find(|record| record.traffic_policy_arn == resource_arn)
+            .map(|record| record.tags.as_slice())
+    }
 }
 
 /// The identifier minted for the `sequence`-th resource of its kind: 32 lowercase hex
@@ -1241,6 +1396,25 @@ pub fn create_traffic_policy_fingerprint(
     )
 }
 
+/// A stable description of the members a relay is created from; see
+/// [`create_archive_fingerprint`] for what it is compared against and why.
+///
+/// The authentication is part of it because the record stores it, rendered with the derived
+/// `Debug` formatting of the modelled union for the same reason
+/// [`create_rule_set_fingerprint`] renders rules that way.
+pub fn create_relay_fingerprint(
+    relay_name: &str,
+    server_name: &str,
+    server_port: i32,
+    authentication: &RelayAuthentication,
+    tags: Option<&[Tag]>,
+) -> String {
+    format!(
+        "{relay_name}\u{1e}{server_name}\u{1e}{server_port}\u{1e}{authentication:?}\u{1e}{}",
+        render_tags(tags)
+    )
+}
+
 /// A stable description of the members an address-list import job is created from; see
 /// [`create_archive_fingerprint`] for what it is compared against and why.
 pub fn create_import_job_fingerprint(
@@ -1320,10 +1494,22 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
 
 /// The ARN of an archive, in this service's ARN namespace.
 ///
-/// `smithy_query(query="service_info")` reports `arnNamespace: ses` for MailManager, and
-/// the archive resource type is `mail-manager-archive`.
+/// `smithy_query(query="service_info")` reports `arnNamespace: ses` for MailManager, and SES
+/// names the Mail Manager archive resource type `mailmanager-archive` in an ARN — the prefix
+/// `TaggableResourceArn` requires of every taggable resource of this service
+/// (`smithy_query(query="shape",shape="TaggableResourceArn")`:
+/// `^arn:aws(|-cn|-us-gov|-eusc):ses:[a-z0-9-]{1,20}:[0-9]{12}:(mailmanager-|addon-).+$`), so
+/// an archive's own ARN is one its tag read and its tag writes accept.
 pub fn archive_arn(region: &str, archive_id: &str) -> String {
-    ::engine::emulator_arn("ses", region, &format!("mail-manager-archive/{archive_id}"))
+    ::engine::emulator_arn("ses", region, &format!("mailmanager-archive/{archive_id}"))
+}
+
+/// The ARN of a relay, in this service's ARN namespace.
+///
+/// `RelayArn` carries `@arnReference` (`smithy_query(query="shape",shape="RelayArn")`), and
+/// SES names the Mail Manager relay resource type `mailmanager-relay` in an ARN.
+pub fn relay_arn(region: &str, relay_id: &str) -> String {
+    ::engine::emulator_arn("ses", region, &format!("mailmanager-relay/{relay_id}"))
 }
 
 /// The ARN of an address list, in this service's ARN namespace.

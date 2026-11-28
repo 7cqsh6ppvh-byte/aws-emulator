@@ -448,6 +448,16 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // resource off that service's own report of it.
         HEALTHLAKE_FHIR_DATASTORE => HEALTHLAKE_FHIR_DATASTORE_ATTRIBUTES,
         HEALTHLAKE_DATA_TRANSFORMATION_PROFILE => HEALTHLAKE_PROFILE_ATTRIBUTES,
+        // Each Amazon SES Mail Manager resource publishes the ARN that service minted and the
+        // identifier inside it, which are the two return values these naming rules compute a
+        // stand-in for before the resource exists; an ARCHIVE publishes its `ArchiveState`
+        // beside them, which is that service's own and reaches the resource off its report of
+        // the archive rather than from here.
+        SES_MAILMANAGER_ADDRESS_LIST => SES_MAILMANAGER_ADDRESS_LIST_ATTRIBUTES,
+        SES_MAILMANAGER_ARCHIVE => SES_MAILMANAGER_ARCHIVE_ATTRIBUTES,
+        SES_MAILMANAGER_RELAY => SES_MAILMANAGER_RELAY_ATTRIBUTES,
+        SES_MAILMANAGER_RULE_SET => SES_MAILMANAGER_RULE_SET_ATTRIBUTES,
+        SES_MAILMANAGER_TRAFFIC_POLICY => SES_MAILMANAGER_TRAFFIC_POLICY_ATTRIBUTES,
         // A Direct Connect gateway and a resiliency group each publish the identifier AWS
         // Direct Connect minted for them, which is the one return value these naming rules
         // compute a stand-in for before the resource exists.
@@ -1304,6 +1314,20 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // that service answered.
         || resource_type == HEALTHLAKE_FHIR_DATASTORE
         || resource_type == HEALTHLAKE_DATA_TRANSFORMATION_PROFILE
+        // The five AMAZON SES MAIL MANAGER types are five more: none of their creates takes
+        // an identifier for the resource — a template declares an address list's name, an
+        // archive's name and retention, a relay's destination and authentication, a rule
+        // set's rules and a traffic policy's statements — and each create answers the
+        // identifier Mail Manager minted (an `AddressListId`, an `ArchiveId`, a `RelayId`, a
+        // `RuleSetId`, a `TrafficPolicyId`). That identifier is what the type's `Ref` returns
+        // and the handle every later call of that service on the resource takes, so no name
+        // CloudFormation decides is the identity and the one in force is what that service
+        // answered.
+        || resource_type == SES_MAILMANAGER_ADDRESS_LIST
+        || resource_type == SES_MAILMANAGER_ARCHIVE
+        || resource_type == SES_MAILMANAGER_RELAY
+        || resource_type == SES_MAILMANAGER_RULE_SET
+        || resource_type == SES_MAILMANAGER_TRAFFIC_POLICY
         // The two Amazon VPC LATTICE types are two more: `CreateServiceNetwork` takes the
         // network's name and answers the `sn-` id it drew with the ARN built around it, and
         // `CreateAccessLogSubscription` takes no identifier at all and answers the `als-` id

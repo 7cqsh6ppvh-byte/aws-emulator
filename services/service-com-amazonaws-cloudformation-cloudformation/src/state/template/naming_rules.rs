@@ -1024,6 +1024,18 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         // type's last segment is `ApplicationInferenceProfile`: neither
         // `ApplicationInferenceProfileName` nor `Name` finds it.
         BEDROCK_APPLICATION_INFERENCE_PROFILE => Some("InferenceProfileName"),
+        // Each Amazon SES Mail Manager create takes the resource's own noun plus `Name` — an
+        // `AddressListName`, an `ArchiveName`, a `RelayName`, a `RuleSetName`, a
+        // `TrafficPolicyName` — and each type publishes that property, while the type's last
+        // segment is `MailManager<Noun>`: neither `MailManagerAddressListName` nor `Name`
+        // finds any of them. (The name is what the resource is CALLED; its identity is the
+        // identifier that service mints, which is why
+        // [`super::identity_is_service_assigned`] names all five.)
+        SES_MAILMANAGER_ADDRESS_LIST => Some("AddressListName"),
+        SES_MAILMANAGER_ARCHIVE => Some("ArchiveName"),
+        SES_MAILMANAGER_RELAY => Some("RelayName"),
+        SES_MAILMANAGER_RULE_SET => Some("RuleSetName"),
+        SES_MAILMANAGER_TRAFFIC_POLICY => Some("TrafficPolicyName"),
         // Amazon RDS takes a cluster snapshot's own identifier as
         // `CreateDBClusterSnapshot.DBClusterSnapshotIdentifier` — the identifier this type's
         // `Ref` returns and every call on the snapshot takes — where the type's last segment

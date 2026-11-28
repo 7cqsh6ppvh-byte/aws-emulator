@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteTrafficPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteTrafficPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteTrafficPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: removes the stored traffic policy the `TrafficPolicyId` names and drops the
+//! `ClientToken` recorded for its create; an id this service holds no traffic policy for is
+//! refused with the modelled `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -137,18 +131,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteTrafficPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteTrafficPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteTrafficPolicy"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with the modelled `ValidationException` rather
+            // than a 501, which would claim the operation is unwritten.
+            return Err(DeleteTrafficPolicyErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+
+        // The policy has to exist for there to be anything to delete: the modelled
+        // `ResourceNotFoundException` ("Occurs when a requested resource is not found") is
+        // what says the named one does not.
+        let Some(record) = store.traffic_policies.remove(&input.traffic_policy_id) else {
+            return Err(DeleteTrafficPolicyErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::traffic_policy_not_found_message(
+                        &input.traffic_policy_id,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // A `ClientToken` recorded for this create names a policy that no longer exists, so
+        // it is dropped with it: a later retry carrying that token must not be answered with
+        // the id of a policy nothing can resolve.
+        store
+            .traffic_policy_idempotency
+            .retain(|_, create| create.resource_id != record.traffic_policy_id);
+
+        Ok(DeleteTrafficPolicyOutput {})
     }
 }

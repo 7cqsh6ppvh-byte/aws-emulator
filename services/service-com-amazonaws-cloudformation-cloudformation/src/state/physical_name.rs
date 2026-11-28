@@ -51,20 +51,41 @@ pub fn already_exists_in_stack(physical_resource_id: &str, stack_id: &str) -> St
     format!("{physical_resource_id} already exists in stack {stack_id}")
 }
 
+/// Whether a physical resource id of `resource_type` IS a physical NAME — a value the
+/// declaration asked for, which identifies one resource of the type and which a second
+/// declaration therefore cannot take again.
+///
+/// It is not, for a type whose identity the OWNING SERVICE assigns
+/// ([`super::template::identity_is_service_assigned`]): that service mints the identifier on
+/// the create and the value a resource carries before then is a STAND-IN the naming rules
+/// computed, which the create's own answer replaces. Two such stand-ins that read alike — two
+/// declarations stating the same NAME for a resource whose identity is not its name — say
+/// nothing about an identifier being in use, so the question this module answers does not
+/// arise: the owning service arbitrates its own namespace and its refusal is what reports a
+/// name it will not take again.
+///
+/// Asked by both collision questions below, so a type is in or out of this rule once.
+fn identity_is_a_physical_name(resource_type: &str) -> bool {
+    !super::template::identity_is_service_assigned(resource_type)
+}
+
 /// The record of `recorded` whose resource holds the physical name `candidate` would be
 /// created under, or `None` when nothing recorded there holds it.
 ///
 /// A record of the SAME logical resource is never a collision: that is the resource itself,
 /// which is what a deployment carries forward or replaces. A record with no physical name at
-/// all cannot collide with anything, and the question is asked per TYPE, because a physical
-/// name identifies a resource of one type — and, for a type whose resource lives INSIDE a
-/// parent, within that parent ([`scope_of`]), because that is the scope the owning service
-/// identifies one of its resources in.
+/// all cannot collide with anything — and neither can one whose identifier is not a NAME at
+/// all ([`identity_is_a_physical_name`]) — and the question is asked per TYPE, because a
+/// physical name identifies a resource of one type — and, for a type whose resource lives
+/// INSIDE a parent, within that parent ([`scope_of`]), because that is the scope the owning
+/// service identifies one of its resources in.
 pub fn taken_in_the_stack<'a>(
     candidate: &StoredResource,
     recorded: impl IntoIterator<Item = &'a StoredResource>,
 ) -> Option<&'a StoredResource> {
-    if candidate.physical_resource_id.is_empty() {
+    if candidate.physical_resource_id.is_empty()
+        || !identity_is_a_physical_name(&candidate.resource_type)
+    {
         return None;
     }
     let scope = scope_of(candidate);
@@ -155,13 +176,16 @@ impl ComAmazonawsCloudformationCloudformationState {
 /// re-created by its own rollback — and a second declaration of it inside that stack is what
 /// [`taken_in_the_stack`] answers. The question is asked per TYPE, because a physical name
 /// identifies a resource of one type — and within the scope that type's resources are
-/// identified in ([`scope_of`]) — and an unnamed candidate collides with nothing.
+/// identified in ([`scope_of`]) — and an unnamed candidate collides with nothing, as does one
+/// whose identifier is not a NAME at all ([`identity_is_a_physical_name`]).
 pub fn taken_by_another_stack<'a>(
     candidate: &StoredResource,
     managed: &'a [ManagedName],
     deploying: &str,
 ) -> Option<&'a ManagedName> {
-    if candidate.physical_resource_id.is_empty() {
+    if candidate.physical_resource_id.is_empty()
+        || !identity_is_a_physical_name(&candidate.resource_type)
+    {
         return None;
     }
     let scope = scope_of(candidate);

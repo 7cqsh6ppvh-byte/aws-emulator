@@ -827,6 +827,18 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Mail Manager's own read of the resource this physical id names — its `Get…` of
+            // the one kind the declaration is. Boxed, as the arms that reach a service through
+            // another of this emulator's own are.
+            Self::MailManagerResource(resource_kind) => {
+                Box::pin(describe_mail_manager_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Amazon CloudWatch investigations' own read of ONE investigation group, by the
             // ARN it minted for the group — this resource's physical id.
             Self::AiOpsInvestigationGroup => {

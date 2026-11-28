@@ -131,6 +131,8 @@ use super::template::{
     NETWORK_SECURITY_MANAGER_POLICY, NETWORK_SECURITY_MANAGER_RULE,
     NETWORK_SECURITY_MANAGER_SCOPE, NETWORK_SECURITY_MANAGER_TEMPLATE,
     RBIN_RULE, SES_EMAIL_IDENTITY, SSM_QUICKSETUP_CONFIGURATION_MANAGER,
+    SES_MAILMANAGER_ADDRESS_LIST, SES_MAILMANAGER_ARCHIVE, SES_MAILMANAGER_RELAY,
+    SES_MAILMANAGER_RULE_SET, SES_MAILMANAGER_TRAFFIC_POLICY,
     SMSVOICE_CONFIGURATION_SET, SMSVOICE_OPT_OUT_LIST, SMSVOICE_PROTECT_CONFIGURATION,
     SMSVOICE_RCS_AGENT, SMSVOICE_REGISTRATION, SMSVOICE_REGISTRATION_ATTACHMENT,
     SMSVOICE_RESOURCE_POLICY,
@@ -1040,6 +1042,14 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // The email identity is created in the owning service (`super::provisioner`), through
     // that service's own `CreateEmailIdentity`.
     SES_EMAIL_IDENTITY,
+    // The five MAIL MANAGER resources of that service, each created in the control plane
+    // that owns it (`super::provisioner::ses_mail_manager`): `CreateAddressList`,
+    // `CreateArchive`, `CreateRelay`, `CreateRuleSet` and `CreateTrafficPolicy`.
+    SES_MAILMANAGER_ADDRESS_LIST,
+    SES_MAILMANAGER_ARCHIVE,
+    SES_MAILMANAGER_RELAY,
+    SES_MAILMANAGER_RULE_SET,
+    SES_MAILMANAGER_TRAFFIC_POLICY,
     "AWS::SES::ReceiptRule",
     "AWS::SES::ReceiptRuleSet",
     "AWS::SES::Template",

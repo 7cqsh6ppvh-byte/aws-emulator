@@ -787,7 +787,112 @@ const SDK_SHARED_NAME_SERVICES: &[(&str, &str, &str, SdkDiagnostic)] = &[
         BEDROCK_DATA_AUTOMATION_SDK_NAME,
         SdkDiagnostic::Operation,
     ),
+    // Amazon SES MAIL MANAGER, the fourth claimant of the `ses` signing name — which Amazon
+    // SES's classic surface, its v2 surface and this one share — named by that model's own
+    // `sdkId` (`MailManager`, `smithy_query(query="service_info")` on that service's model).
+    // The shape is the ATTEMPT-counting one, read from the recorded `ResourceStatusReason` of
+    // an `AWS::SES::MailManagerAddressList` whose `AddressListName` another resource of the
+    // same stack already took (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__mailmanager.deploy-mailmanager-duplicate-address-list-name-rejected`,
+    // whose reason carries `<the service's sentence> (Service: MailManager, Status Code: 409,
+    // Request ID: …) (SDK Attempt Count: …)`). One row per call the arms that provision that
+    // family's types make ([`provisioner::ses_mail_manager`]), so no other claimant of the
+    // shared name gains a diagnostic from one of them.
+    (
+        "ses",
+        "CreateAddressList",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "GetAddressList",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "DeleteAddressList",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "CreateArchive",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "GetArchive",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "DeleteArchive",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "CreateRelay",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "GetRelay",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "DeleteRelay",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "CreateRuleSet",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "GetRuleSet",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "DeleteRuleSet",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "CreateTrafficPolicy",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "GetTrafficPolicy",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "ses",
+        "DeleteTrafficPolicy",
+        MAIL_MANAGER_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
 ];
+
+/// The name the SDK of Amazon SES Mail Manager states for it, written once so the rows above
+/// cannot spell it differently.
+const MAIL_MANAGER_SDK_NAME: &str = "MailManager";
 
 /// The name the SDK of Amazon Bedrock Data Automation states for it, written once so the rows
 /// above cannot spell it differently.
@@ -1591,7 +1696,11 @@ pub(crate) const HANDLER_ERROR_INVALID_REQUEST: &str = "InvalidRequest";
 /// The class a refusal that the resource's NAME is already in use falls in — the one class
 /// CloudFormation's own record of the account and Region can say more about than the service
 /// that answered it ([`already_managed_reason`]).
-pub(super) const HANDLER_ERROR_ALREADY_EXISTS: &str = "AlreadyExists";
+///
+/// Read by [`crate::state::provisioner::Provisioner::handler_error_class`] too: it is the
+/// class a provider that maps its owning service's own CONFLICT exception onto this one
+/// reports a name collision under.
+pub(in crate::state) const HANDLER_ERROR_ALREADY_EXISTS: &str = "AlreadyExists";
 
 /// The resource-provider plugin's own INTERNAL-FAILURE class.
 ///

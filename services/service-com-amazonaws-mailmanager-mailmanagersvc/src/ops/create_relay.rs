@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateRelay
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateRelay`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateRelay::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: mints a `RelayId`, stores the relay in this service's state and returns the
+//! stored id. `ClientToken` (`@idempotencyToken`) makes a retry return the id the first call
+//! minted; a name already in use is refused with the modelled `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +148,109 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateRelay` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateRelayErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateRelay"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with the modelled `ValidationException` rather
+            // than a 501, which would claim the operation is unwritten; this operation
+            // models no retryable error, so the refusal says the request was not served.
+            return Err(CreateRelayErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+            })
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx);
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+
+        let fingerprint = crate::state::create_relay_fingerprint(
+            &input.relay_name,
+            &input.server_name,
+            input.server_port,
+            &input.authentication,
+            input.tags.as_deref(),
+        );
+
+        // `ClientToken` is `@idempotencyToken`: a retry must observe the first call's
+        // outcome, so it is resolved BEFORE the name-uniqueness check — otherwise the retry
+        // would be refused as a duplicate of the relay it itself created. A token presented
+        // with a DIFFERENT request is not a retry and is refused, rather than being answered
+        // with the first request's relay.
+        if let Some(recorded) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.relay_idempotency.get(token))
+        {
+            if recorded.fingerprint == fingerprint {
+                return Ok(CreateRelayOutput {
+                    relay_id: recorded.resource_id.clone(),
+                });
+            }
+            return Err(CreateRelayErrorModeled::ConflictException(ConflictException {
+                message: Some(format!(
+                    "ClientToken was already used to create relay {} with different \
+                     parameters.",
+                    recorded.resource_id
+                )),
+            })
+            .into());
+        }
+
+        // "The unique name of the relay resource": a name another live relay already holds
+        // is the conflict the modelled `ConflictException` refuses.
+        if let Some(existing) = store.relay_names.get(&input.relay_name) {
+            return Err(CreateRelayErrorModeled::ConflictException(ConflictException {
+                message: Some(format!(
+                    "Relay name {} is already used by relay {existing}.",
+                    input.relay_name
+                )),
+            })
+            .into());
+        }
+
+        // The per-account relay quota. Checked AFTER the idempotency lookup, so a retry of a
+        // create that already succeeded is never refused by a quota it did not consume, and
+        // BEFORE any insert, so a refused create stores nothing.
+        if store.relays.len() >= crate::state::MAX_RELAYS {
+            return Err(CreateRelayErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(format!(
+                        "The maximum number of relays ({}) has been reached. Delete a relay \
+                         before creating another.",
+                        crate::state::MAX_RELAYS
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let relay_id = store.mint_relay_id(now);
+        let record = crate::state::RelayRecord {
+            relay_arn: crate::state::relay_arn(&region, &relay_id),
+            relay_id: relay_id.clone(),
+            relay_name: input.relay_name.clone(),
+            server_name: input.server_name,
+            server_port: input.server_port,
+            authentication: input.authentication,
+            created_at_millis: now,
+            // A created relay has never been updated, so its `LastModifiedTimestamp` is its
+            // creation instant.
+            last_modified_at_millis: now,
+            tags: input.tags.unwrap_or_default(),
+        };
+
+        store.relay_names.insert(input.relay_name, relay_id.clone());
+        if let Some(token) = input.client_token {
+            store.relay_idempotency.insert(
+                token,
+                crate::state::IdempotentCreate {
+                    resource_id: relay_id.clone(),
+                    fingerprint,
+                },
+            );
+        }
+        store.relays.insert(relay_id.clone(), record);
+
+        Ok(CreateRelayOutput { relay_id })
     }
 }

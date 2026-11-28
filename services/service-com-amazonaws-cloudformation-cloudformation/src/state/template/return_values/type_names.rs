@@ -2691,3 +2691,72 @@ pub const SMSVOICE_PROTECT_CONFIGURATION_ID_ATTRIBUTE: &str = "ProtectConfigurat
 pub const SMSVOICE_RCS_AGENT_ID_ATTRIBUTE: &str = "RcsAgentId";
 pub const SMSVOICE_REGISTRATION_ID_ATTRIBUTE: &str = "RegistrationId";
 pub const SMSVOICE_REGISTRATION_ATTACHMENT_ID_ATTRIBUTE: &str = "RegistrationAttachmentId";
+
+/// The `AWS::SES::MailManager*` types of the five Amazon SES Mail Manager resources a
+/// template declares. The middle segment is that model's own
+/// `awsService.cloudFormationName` (`SES`), and the resource segment each resource's own
+/// noun — so the five sit in the SES namespace beside that service's classic types.
+///
+/// * an ADDRESS LIST — the list of addresses `CreateAddressList` makes. "Ref returns the
+///   AddressListId", and `Fn::GetAtt` reads `AddressListArn` and `AddressListId`;
+/// * an ARCHIVE — the mail archive `CreateArchive` makes. "Ref returns the ArchiveId", and
+///   `Fn::GetAtt` reads `ArchiveArn`, `ArchiveId` and `ArchiveState`;
+/// * a RELAY — the SMTP destination `CreateRelay` makes. "Ref returns the RelayId", and
+///   `Fn::GetAtt` reads `RelayArn` and `RelayId`;
+/// * a RULE SET — the ordered rules `CreateRuleSet` makes. "Ref returns the RuleSetId", and
+///   `Fn::GetAtt` reads `RuleSetArn` and `RuleSetId`;
+/// * a TRAFFIC POLICY — the policy statements `CreateTrafficPolicy` makes. "Ref returns the
+///   TrafficPolicyId", and `Fn::GetAtt` reads `TrafficPolicyArn` and `TrafficPolicyId`.
+///
+/// Every one of the five identifiers is MINTED by the owning service — none of those creates
+/// takes a member for it — so [`identity_is_service_assigned`] names all five and the values
+/// these naming rules compute for one are only stand-ins until its create has answered.
+pub const SES_MAILMANAGER_ADDRESS_LIST: &str = "AWS::SES::MailManagerAddressList";
+pub const SES_MAILMANAGER_ARCHIVE: &str = "AWS::SES::MailManagerArchive";
+pub const SES_MAILMANAGER_RELAY: &str = "AWS::SES::MailManagerRelay";
+pub const SES_MAILMANAGER_RULE_SET: &str = "AWS::SES::MailManagerRuleSet";
+pub const SES_MAILMANAGER_TRAFFIC_POLICY: &str = "AWS::SES::MailManagerTrafficPolicy";
+
+/// Amazon SES's ARN namespace, which the Mail Manager model carries as
+/// `awsService.arnNamespace` (`ses`) and all five resources' ARNs are named under.
+pub(super) const SES_ARN_NAMESPACE: &str = "ses";
+
+/// The resource path each of those ARNs carries before the identifier Mail Manager minted.
+///
+/// Source: the `TaggableResourceArn` pattern every taggable resource of that service is
+/// addressed by (`smithy_query(query="shape",shape="TaggableResourceArn",
+/// model_path="services/service-com-amazonaws-mailmanager-mailmanagersvc/smithy-model/\
+/// com-amazonaws-mailmanager-mailmanagersvc.json")`:
+/// `^arn:aws(|-cn|-us-gov|-eusc):ses:[a-z0-9-]{1,20}:[0-9]{12}:(mailmanager-|addon-).+$`),
+/// which fixes the `mailmanager-` prefix, with the resource's own noun after it.
+pub(super) const SES_MAILMANAGER_ADDRESS_LIST_PATH: &str = "mailmanager-address-list";
+pub(super) const SES_MAILMANAGER_ARCHIVE_PATH: &str = "mailmanager-archive";
+pub(super) const SES_MAILMANAGER_RELAY_PATH: &str = "mailmanager-relay";
+pub(super) const SES_MAILMANAGER_RULE_SET_PATH: &str = "mailmanager-rule-set";
+pub(super) const SES_MAILMANAGER_TRAFFIC_POLICY_PATH: &str = "mailmanager-traffic-policy";
+
+/// How many lowercase hexadecimal characters each identifier Mail Manager mints carries, and
+/// the prefix an ARCHIVE id carries before them (`ArchiveId`: `^a-[\w]{1,64}$`, the one of
+/// the five whose shape fixes a prefix) — so a STAND-IN computed before the create has the
+/// same form the create's own answer will. The salts keep the five labels distinct for one
+/// resource.
+pub(super) const SES_MAILMANAGER_ID_HEX_DIGITS: usize = 32;
+pub(super) const SES_MAILMANAGER_ARCHIVE_ID_PREFIX: &str = "a-";
+pub(super) const SES_MAILMANAGER_ADDRESS_LIST_ID_SALT: &str = "mailmanager/address-list";
+pub(super) const SES_MAILMANAGER_ARCHIVE_ID_SALT: &str = "mailmanager/archive";
+pub(super) const SES_MAILMANAGER_RELAY_ID_SALT: &str = "mailmanager/relay";
+pub(super) const SES_MAILMANAGER_RULE_SET_ID_SALT: &str = "mailmanager/rule-set";
+pub(super) const SES_MAILMANAGER_TRAFFIC_POLICY_ID_SALT: &str = "mailmanager/traffic-policy";
+
+/// Every `Fn::GetAtt` attribute each of the five types publishes, in the sorted order a
+/// resource's own attribute map holds them in: the ARN that service minted and the
+/// identifier inside it, plus — for an ARCHIVE — the state that service reports the archive
+/// in, which is its own and is not computed here.
+pub(super) const SES_MAILMANAGER_ADDRESS_LIST_ATTRIBUTES: &[&str] =
+    &["AddressListArn", "AddressListId"];
+pub(super) const SES_MAILMANAGER_ARCHIVE_ATTRIBUTES: &[&str] =
+    &["ArchiveArn", "ArchiveId", "ArchiveState"];
+pub(super) const SES_MAILMANAGER_RELAY_ATTRIBUTES: &[&str] = &["RelayArn", "RelayId"];
+pub(super) const SES_MAILMANAGER_RULE_SET_ATTRIBUTES: &[&str] = &["RuleSetArn", "RuleSetId"];
+pub(super) const SES_MAILMANAGER_TRAFFIC_POLICY_ATTRIBUTES: &[&str] =
+    &["TrafficPolicyArn", "TrafficPolicyId"];

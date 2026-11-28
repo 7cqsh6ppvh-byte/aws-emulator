@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteRelay
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteRelay`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteRelay::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: removes the stored relay the `RelayId` names, frees the name it held and
+//! drops the `ClientToken` recorded for its create; an id this service holds no relay for is
+//! refused with the modelled `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -137,18 +131,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteRelay` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteRelayErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteRelay"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with the modelled `ValidationException` rather
+            // than a 501, which would claim the operation is unwritten.
+            return Err(DeleteRelayErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+            })
+            .into());
+        };
+
+        let mut store = state.lock();
+
+        // The relay has to exist for there to be anything to delete: the modelled
+        // `ResourceNotFoundException` ("Occurs when a requested resource is not found") is
+        // what says the named one does not.
+        let Some(record) = store.relays.remove(&input.relay_id) else {
+            return Err(DeleteRelayErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::relay_not_found_message(&input.relay_id)),
+                },
+            )
+            .into());
+        };
+
+        // The deleted relay no longer holds its name, so a create may take it again. Only
+        // drop the index entry if it still points at THIS relay.
+        if store.relay_names.get(&record.relay_name) == Some(&record.relay_id) {
+            store.relay_names.remove(&record.relay_name);
+        }
+
+        // A `ClientToken` recorded for this create names a relay that no longer exists, so
+        // it is dropped with it: a later retry carrying that token must not be answered with
+        // the id of a relay nothing can resolve.
+        store
+            .relay_idempotency
+            .retain(|_, create| create.resource_id != record.relay_id);
+
+        Ok(DeleteRelayOutput {})
     }
 }

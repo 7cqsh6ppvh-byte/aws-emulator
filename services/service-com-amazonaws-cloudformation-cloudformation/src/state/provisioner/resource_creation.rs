@@ -1053,6 +1053,22 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Every `AWS::SES::MailManager*` type publishes `Tags` as the `[{Key, Value}]`
+            // list its create's own `Tags` member takes, so each resource a stack creates
+            // carries the tags CloudFormation gives it beside the ones its declaration asks
+            // for. Boxed, as the arms that reach a service through another of this emulator's
+            // own are, so this arm's future does not widen the one every create is polled
+            // through.
+            Self::MailManagerResource(resource_kind) => {
+                Box::pin(create_mail_manager_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // `AWS::AIOps::InvestigationGroup` publishes `Tags` as the usual `[{Key, Value}]`
             // list while `CreateInvestigationGroup` takes a tag MAP, so the tags
             // CloudFormation gives the group travel beside the declaration's own in that

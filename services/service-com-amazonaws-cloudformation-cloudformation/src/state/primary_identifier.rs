@@ -172,6 +172,15 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // handle its tagging surface addresses one by.
         HEALTHLAKE_FHIR_DATASTORE => "DatastoreId",
         HEALTHLAKE_DATA_TRANSFORMATION_PROFILE => "ProfileArn",
+        // Each Amazon SES Mail Manager resource is identified by the identifier that service
+        // minted for it ("Ref returns the AddressListId", and the same for the other four) —
+        // the handle every later call of that service on the resource takes. A resource's own
+        // name, where its declaration states one, is only what the resource is called.
+        SES_MAILMANAGER_ADDRESS_LIST => "AddressListId",
+        SES_MAILMANAGER_ARCHIVE => "ArchiveId",
+        SES_MAILMANAGER_RELAY => "RelayId",
+        SES_MAILMANAGER_RULE_SET => "RuleSetId",
+        SES_MAILMANAGER_TRAFFIC_POLICY => "TrafficPolicyId",
         // The two Amazon VPC Lattice types, each identified by the ARN that service minted for
         // the resource ("Ref returns the ARN") — one of the two forms every call of that
         // service on the resource takes as its identifier. A network's own `Name` is only what

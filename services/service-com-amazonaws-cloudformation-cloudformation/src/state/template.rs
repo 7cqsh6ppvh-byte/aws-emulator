@@ -3280,6 +3280,14 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // publishing the ARN and the id it minted for one.
     HEALTHLAKE_FHIR_DATASTORE,
     HEALTHLAKE_DATA_TRANSFORMATION_PROFILE,
+    // The five Amazon SES Mail Manager types: each publishes the ARN that service minted for
+    // the resource and the identifier inside it, and an archive its `ArchiveState` beside
+    // them.
+    SES_MAILMANAGER_ADDRESS_LIST,
+    SES_MAILMANAGER_ARCHIVE,
+    SES_MAILMANAGER_RELAY,
+    SES_MAILMANAGER_RULE_SET,
+    SES_MAILMANAGER_TRAFFIC_POLICY,
     IAM_ACCESS_KEY,
     "AWS::IAM::Role",
     // The AWS IoT Core Device Advisor suite definition, publishing the id that service mints

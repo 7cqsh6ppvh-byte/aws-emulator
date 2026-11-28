@@ -1484,6 +1484,15 @@ pub(super) enum Provisioner {
     /// by the ARN of the resource it is attached to. Each value names which of the seven the
     /// declaration is, so the one set of arms serves them all.
     SmsVoiceResource(sms_voice::Resource),
+    /// The five `AWS::SES::MailManager*` resources Amazon SES Mail Manager's own control
+    /// plane makes: the address list `CreateAddressList` makes, the archive `CreateArchive`
+    /// makes, the relay `CreateRelay` makes, the rule set `CreateRuleSet` makes and the
+    /// traffic policy `CreateTrafficPolicy` makes, each removed by that service's own
+    /// `Delete…`. Every one of the five carries the identifier that service MINTED, read off
+    /// the create's own answer, and publishes the ARN that service reports for it. Each value
+    /// names which of the five the declaration is, so the one set of arms serves them all
+    /// ([`ses_mail_manager`]).
+    MailManagerResource(ses_mail_manager::Resource),
     /// `AWS::AIOps::InvestigationGroup`: the per-Region investigation group Amazon CloudWatch
     /// investigations' own `CreateInvestigationGroup` makes, `UpdateInvestigationGroup`
     /// reconfigures and `DeleteInvestigationGroup` removes. That service MINTS the `arn` the
@@ -2227,6 +2236,10 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         _ => agentcore_provisioner_for(resource_type)
             .or_else(|| {
                 sms_voice_provisioner_for(resource_type).map(Provisioner::SmsVoiceResource)
+            })
+            .or_else(|| {
+                mail_manager_provisioner_for(resource_type)
+                    .map(Provisioner::MailManagerResource)
             })
             .or_else(|| {
                 vpc_lattice_provisioner_for(resource_type)
@@ -3089,6 +3102,18 @@ impl Provisioner {
             Self::SmsVoiceResource(resource_kind) => {
                 delete_sms_voice_resource(ctx, region, resource_kind, physical_resource_id).await
             }
+            // Each delete addresses the Mail Manager resource by the identifier that service
+            // minted for it, which is this resource's physical id. Boxed, as the arms that
+            // reach a service through another of this emulator's own are.
+            Self::MailManagerResource(resource_kind) => {
+                Box::pin(delete_mail_manager_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // The investigation group is removed by the ARN Amazon CloudWatch investigations
             // minted for it, which is this resource's physical id and the `identifier` that
             // delete takes.
@@ -3526,6 +3551,11 @@ mod platform_services;
 /// that service's API v2, which owns the type's properties, so its create, delete and read
 /// are their own concern.
 mod ses_email_identities;
+/// The Amazon SES MAIL MANAGER arms: the five `AWS::SES::MailManager*` resources of that
+/// control plane. Visible to the rest of this service's state because this family's own
+/// resource-type names, the error code its providers re-class and the identity of the service
+/// they call live beside those arms.
+pub(in crate::state) mod ses_mail_manager;
 /// The AWS X-Ray GROUP arms, beside the sampling-rule arms of the same service in
 /// [`platform_services`]: a group's identity is an ARN X-Ray draws per group, so its create,
 /// delete and read are their own concern.
@@ -3748,6 +3778,7 @@ use eks_cluster_workloads::*;
 use s3_table_buckets::*;
 use platform_services::*;
 use ses_email_identities::*;
+use ses_mail_manager::*;
 use xray_groups::*;
 use route53_policies::*;
 pub(crate) use application_services::*;

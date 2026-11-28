@@ -41,6 +41,65 @@ pub(crate) async fn call_json_rpc(
     target: &str,
     request: &Value,
 ) -> Result<Value, Refusal> {
+    // BOXED, like the per-type arms that reach a service through another of this emulator's
+    // own: the shared body below holds the request bytes, the header list and the answered
+    // document, and this wrapper is awaited from inside the one future the whole deployment
+    // walk is polled through ([`super::reconcile`]). Boxing it keeps that future's size — and
+    // so the stack the walk needs — independent of this call's own locals.
+    Box::pin(call_json_rpc_as(
+        ctx,
+        signing_name,
+        region,
+        content_type,
+        target,
+        None,
+        request,
+    ))
+    .await
+}
+
+/// [`call_json_rpc`] for a caller that states WHICH operation of that service it is calling,
+/// which is part of the diagnostic some SDKs word and what says which of the services sharing
+/// one signing name was called ([`super::sdk_diagnostics::sdk_diagnostic`]).
+///
+/// An RPC target already ENDS with the operation's name, but reading it back off the target
+/// would state one for every awsJson call this crate makes, including the services whose
+/// recorded diagnostics carry none. So the operation is stated by the arm that knows it is
+/// needed, exactly as [`call_rest_json_named`] states one on the REST wire.
+pub(crate) async fn call_json_rpc_named(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    signing_name: &str,
+    region: &str,
+    content_type: &str,
+    target: &str,
+    operation: &str,
+    request: &Value,
+) -> Result<Value, Refusal> {
+    // Boxed for the reason [`call_json_rpc`] records.
+    Box::pin(call_json_rpc_as(
+        ctx,
+        signing_name,
+        region,
+        content_type,
+        target,
+        Some(operation),
+        request,
+    ))
+    .await
+}
+
+/// The ONE body behind the two awsJson callers above, so the signing, the routing and the
+/// reading of an answer cannot differ between a call that names its operation and one that
+/// does not.
+async fn call_json_rpc_as(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    signing_name: &str,
+    region: &str,
+    content_type: &str,
+    target: &str,
+    operation: Option<&str>,
+    request: &Value,
+) -> Result<Value, Refusal> {
     // The call is made under the stack's service role, so what that role is DENIED is not
     // made at all: the operation an awsJson request invokes is the part of its `X-Amz-Target`
     // after the service shape's name ([`super::service_role::refusal`]).
@@ -67,7 +126,7 @@ pub(crate) async fn call_json_rpc(
     if (200..300).contains(&status) {
         return Ok(document);
     }
-    Err(refusal_of(signing_name, None, status, &document))
+    Err(refusal_of_call(signing_name, operation, None, status, &document))
 }
 
 /// The header an SDK of an `awsQueryCompatible` service opts into the legacy error report
