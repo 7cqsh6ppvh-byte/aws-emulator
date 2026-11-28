@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime};
 use service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader as archived_media;
 
 use archived_media::state::{
-    from_epoch_millis, service_state, ArchivedStream, SessionProtocol, StoredFragment,
-    StreamingSession,
+    from_epoch_millis, service_state, ArchivedStream, SessionProtocol, SessionWindow,
+    StoredFragment, StreamingSession, TimestampOrigin,
 };
 
 use crate::archived_media_read_path::{
@@ -1235,4 +1235,337 @@ async fn the_served_manifest_names_only_the_newer_of_two_shared_timestamp_fragme
         "case {case}: the manifest must not name the superseded fragment {superseded}, \
          got {manifest:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The span the selector's own `EndTimestamp` bounds.
+// ---------------------------------------------------------------------------
+
+/// How far past its `StartTimestamp` a stated `EndTimestamp` may sit, in seconds.
+///
+/// `smithy_query(query="doc",shape="DASHTimestampRange",member="EndTimestamp")`:
+/// the value "must be within 24 hours of the specified StartTimestamp, and it must
+/// be later than the StartTimestamp value".
+const MAX_RANGE_SPAN_SECS: i64 = 24 * 60 * 60;
+
+/// The sentence a range reaching further than [`MAX_RANGE_SPAN_SECS`] is refused
+/// with, worded with the documented bound it exceeds.
+const RANGE_TOO_WIDE: &str = "EndTimestamp must be within 24 hours of StartTimestamp.";
+
+/// The sentence the OTHER clause of that same documented sentence is refused with.
+const RANGE_OUT_OF_ORDER: &str = "StartTimestamp must be before EndTimestamp.";
+
+/// What one request over a given range is expected to be answered with.
+#[derive(Debug, Clone, Copy)]
+enum SpanOutcome {
+    /// The span is one the documented bound admits, so a session over it exists
+    /// and is recorded with the window it asked for.
+    Minted,
+    /// The span is admitted and the addressed archive simply holds no fragment in
+    /// it: `ResourceNotFoundException` (404), not a refusal on the arguments.
+    NoFragments,
+    /// HTTP 400 `InvalidArgumentException` with exactly this sentence, and nothing
+    /// minted.
+    Refused(&'static str),
+}
+
+/// One row of [`the_documented_end_timestamp_span_bounds_every_dash_session_range`]:
+/// a playback mode, a timestamp field, and a range given as offsets in seconds
+/// from [`T0_SECS`] whose end the row may leave unstated.
+#[derive(Debug, Clone, Copy)]
+struct SpanRow {
+    case: &'static str,
+    playback_mode: &'static str,
+    selector_type: &'static str,
+    start_secs: i64,
+    end_secs: Option<i64>,
+    expect: SpanOutcome,
+}
+
+/// RULE: a stated `EndTimestamp` of an MPEG-DASH session's timestamp range must
+/// sit no further than the documented 24 hours past its `StartTimestamp` — the
+/// bound is on the SPAN, inclusive of exactly that width, wherever on the time
+/// line the range sits and whichever timestamp field the selector reads — and a
+/// wider range is `InvalidArgumentException` (400) with one fixed sentence, with
+/// no session minted; an `EndTimestamp` the request leaves unstated states no span
+/// to bound.
+///
+/// The rows differ along what the rule generalises over: the playback mode that
+/// carries a range, the timestamp field selected on, the width (the narrowest, each
+/// side of the published bound, and hours to a year past it), where the range sits
+/// relative to the archive, whether the end is stated at all, and which clause of
+/// the documented sentence is broken.
+#[tokio::test]
+async fn the_documented_end_timestamp_span_bounds_every_dash_session_range() {
+    let rows: &[SpanRow] = &[
+        SpanRow {
+            case: "the narrowest range, ON_DEMAND on producer timestamps",
+            playback_mode: "ON_DEMAND",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: -1,
+            end_secs: Some(0),
+            expect: SpanOutcome::Minted,
+        },
+        SpanRow {
+            case: "exactly the published bound, ON_DEMAND on producer timestamps",
+            playback_mode: "ON_DEMAND",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: 0,
+            end_secs: Some(MAX_RANGE_SPAN_SECS),
+            expect: SpanOutcome::Minted,
+        },
+        SpanRow {
+            // The seeded archive's server timestamps sit a minute past its
+            // producer ones, so a range read on that field starts there.
+            case: "exactly the published bound, ON_DEMAND on server timestamps",
+            playback_mode: "ON_DEMAND",
+            selector_type: "SERVER_TIMESTAMP",
+            start_secs: 60,
+            end_secs: Some(60 + MAX_RANGE_SPAN_SECS),
+            expect: SpanOutcome::Minted,
+        },
+        SpanRow {
+            case: "one second inside the published bound, LIVE_REPLAY",
+            playback_mode: "LIVE_REPLAY",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: 0,
+            end_secs: Some(MAX_RANGE_SPAN_SECS - 1),
+            expect: SpanOutcome::Minted,
+        },
+        SpanRow {
+            case: "exactly the published bound, LIVE_REPLAY on producer timestamps",
+            playback_mode: "LIVE_REPLAY",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: 0,
+            end_secs: Some(MAX_RANGE_SPAN_SECS),
+            expect: SpanOutcome::Minted,
+        },
+        SpanRow {
+            case: "exactly the published bound, LIVE_REPLAY on server timestamps",
+            playback_mode: "LIVE_REPLAY",
+            selector_type: "SERVER_TIMESTAMP",
+            start_secs: 60,
+            end_secs: Some(60 + MAX_RANGE_SPAN_SECS),
+            expect: SpanOutcome::Minted,
+        },
+        SpanRow {
+            case: "one second past the published bound, ON_DEMAND",
+            playback_mode: "ON_DEMAND",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: 0,
+            end_secs: Some(MAX_RANGE_SPAN_SECS + 1),
+            expect: SpanOutcome::Refused(RANGE_TOO_WIDE),
+        },
+        SpanRow {
+            case: "one second past the published bound, LIVE_REPLAY",
+            playback_mode: "LIVE_REPLAY",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: 0,
+            end_secs: Some(MAX_RANGE_SPAN_SECS + 1),
+            expect: SpanOutcome::Refused(RANGE_TOO_WIDE),
+        },
+        SpanRow {
+            case: "one second past the published bound, LIVE_REPLAY on server timestamps",
+            playback_mode: "LIVE_REPLAY",
+            selector_type: "SERVER_TIMESTAMP",
+            start_secs: 60,
+            end_secs: Some(60 + MAX_RANGE_SPAN_SECS + 1),
+            expect: SpanOutcome::Refused(RANGE_TOO_WIDE),
+        },
+        SpanRow {
+            case: "an hour past the published bound, ON_DEMAND",
+            playback_mode: "ON_DEMAND",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: 0,
+            end_secs: Some(MAX_RANGE_SPAN_SECS + 3_600),
+            expect: SpanOutcome::Refused(RANGE_TOO_WIDE),
+        },
+        SpanRow {
+            case: "thirty days, ON_DEMAND on server timestamps",
+            playback_mode: "ON_DEMAND",
+            selector_type: "SERVER_TIMESTAMP",
+            start_secs: 60,
+            end_secs: Some(60 + 30 * MAX_RANGE_SPAN_SECS),
+            expect: SpanOutcome::Refused(RANGE_TOO_WIDE),
+        },
+        SpanRow {
+            case: "a hundred days, LIVE_REPLAY",
+            playback_mode: "LIVE_REPLAY",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: 0,
+            end_secs: Some(100 * MAX_RANGE_SPAN_SECS),
+            expect: SpanOutcome::Refused(RANGE_TOO_WIDE),
+        },
+        SpanRow {
+            case: "a year, ON_DEMAND",
+            playback_mode: "ON_DEMAND",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: 0,
+            end_secs: Some(365 * MAX_RANGE_SPAN_SECS),
+            expect: SpanOutcome::Refused(RANGE_TOO_WIDE),
+        },
+        SpanRow {
+            // Where the range sits decides nothing about its span: a range of
+            // exactly the published width months before the archive is answered
+            // by the archive, which holds nothing in it.
+            case: "exactly the published bound, a hundred days before the archive",
+            playback_mode: "ON_DEMAND",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: -100 * MAX_RANGE_SPAN_SECS,
+            end_secs: Some(-100 * MAX_RANGE_SPAN_SECS + MAX_RANGE_SPAN_SECS),
+            expect: SpanOutcome::NoFragments,
+        },
+        SpanRow {
+            case: "one second past the published bound, a hundred days before the archive",
+            playback_mode: "ON_DEMAND",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: -100 * MAX_RANGE_SPAN_SECS,
+            end_secs: Some(-100 * MAX_RANGE_SPAN_SECS + MAX_RANGE_SPAN_SECS + 1),
+            expect: SpanOutcome::Refused(RANGE_TOO_WIDE),
+        },
+        SpanRow {
+            // "The EndTimestamp value is required for ON_DEMAND mode, but
+            // optional for LIVE_REPLAY mode": an end the request does not state
+            // states no span, so however far back the start sits the clause
+            // bounds nothing.
+            case: "no end at all, a year before the archive, LIVE_REPLAY",
+            playback_mode: "LIVE_REPLAY",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: -365 * MAX_RANGE_SPAN_SECS,
+            end_secs: None,
+            expect: SpanOutcome::Minted,
+        },
+        SpanRow {
+            case: "no end at all, thirty days before the archive, on server timestamps",
+            playback_mode: "LIVE_REPLAY",
+            selector_type: "SERVER_TIMESTAMP",
+            start_secs: -30 * MAX_RANGE_SPAN_SECS,
+            end_secs: None,
+            expect: SpanOutcome::Minted,
+        },
+        SpanRow {
+            // The other clause of the same documented sentence keeps its own
+            // sentence, inside the span and outside it alike.
+            case: "an end at the start, ON_DEMAND",
+            playback_mode: "ON_DEMAND",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: 0,
+            end_secs: Some(0),
+            expect: SpanOutcome::Refused(RANGE_OUT_OF_ORDER),
+        },
+        SpanRow {
+            case: "an end a day before the start, LIVE_REPLAY",
+            playback_mode: "LIVE_REPLAY",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: 0,
+            end_secs: Some(-MAX_RANGE_SPAN_SECS),
+            expect: SpanOutcome::Refused(RANGE_OUT_OF_ORDER),
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        // One archive per row, so what the row asserts about the sessions the
+        // service holds is about its own call alone.
+        let harness = seeded();
+        let mut range = serde_json::json!({ "StartTimestamp": T0_SECS + row.start_secs });
+        if let Some(end_secs) = row.end_secs {
+            range["EndTimestamp"] = serde_json::json!(T0_SECS + end_secs);
+        }
+        let body = serde_json::json!({
+            "StreamName": STREAM,
+            "PlaybackMode": row.playback_mode,
+            "DASHFragmentSelector": {
+                "FragmentSelectorType": row.selector_type,
+                "TimestampRange": range,
+            },
+        });
+
+        let response = harness.post(PATH, &body).await;
+        match row.expect {
+            SpanOutcome::Minted => {
+                let url = minted_url(case, &response, "DASHStreamingSessionURL");
+                assert!(
+                    url.starts_with(&format!("https://{EMULATOR_ENDPOINT}")),
+                    "case {case}: expected a session URL on this emulator, got {url:?}"
+                );
+                // The session is recorded over the very window the request
+                // asked for: an unstated end leaves that end of the range open.
+                let session = recorded_session(&harness, &url);
+                let expected = SessionWindow::Range {
+                    start_millis: (T0_SECS + row.start_secs) * 1_000,
+                    end_millis: row
+                        .end_secs
+                        .map_or(i64::MAX, |end_secs| (T0_SECS + end_secs) * 1_000),
+                };
+                assert_eq!(
+                    session.window, expected,
+                    "case {case}: expected the window {expected:?}, got {:?}",
+                    session.window
+                );
+                assert_eq!(
+                    session.playback_mode, row.playback_mode,
+                    "case {case}: expected the mode {:?}, got {:?}",
+                    row.playback_mode, session.playback_mode
+                );
+                let origin = if row.selector_type == "SERVER_TIMESTAMP" {
+                    TimestampOrigin::Server
+                } else {
+                    TimestampOrigin::Producer
+                };
+                assert_eq!(
+                    session.origin, origin,
+                    "case {case}: expected the timestamp field {origin:?}, got {:?}",
+                    session.origin
+                );
+            }
+            SpanOutcome::NoFragments => {
+                assert_eq!(
+                    response.status().as_u16(),
+                    404,
+                    "case {case}: expected HTTP 404, got {} with body {:?}",
+                    response.status(),
+                    String::from_utf8_lossy(response.body())
+                );
+                let code = error_code(&response);
+                let message = error_message(&response);
+                assert_eq!(
+                    (code.as_str(), message.as_str()),
+                    ("ResourceNotFoundException", NO_FRAGMENTS),
+                    "case {case}: expected (\"ResourceNotFoundException\", {NO_FRAGMENTS:?}), \
+                     got ({code:?}, {message:?})"
+                );
+            }
+            SpanOutcome::Refused(expected) => {
+                assert_eq!(
+                    response.status().as_u16(),
+                    400,
+                    "case {case}: expected HTTP 400, got {} with body {:?}",
+                    response.status(),
+                    String::from_utf8_lossy(response.body())
+                );
+                let code = error_code(&response);
+                let message = error_message(&response);
+                assert_eq!(
+                    (code.as_str(), message.as_str()),
+                    ("InvalidArgumentException", expected),
+                    "case {case}: expected (\"InvalidArgumentException\", {expected:?}), got \
+                     ({code:?}, {message:?})"
+                );
+            }
+        }
+
+        // A refused request mints nothing: the refusal is decided before a
+        // session over the range could exist, and an admitted one records
+        // exactly the session its URL names.
+        let state = service_state(&*harness.engine).expect("the service store");
+        let state = state.lock();
+        let expected_sessions = usize::from(matches!(row.expect, SpanOutcome::Minted));
+        assert_eq!(
+            state.sessions.len(),
+            expected_sessions,
+            "case {case}: expected {expected_sessions} recorded session(s), held {:?}",
+            state.sessions.keys().collect::<Vec<_>>()
+        );
+    }
 }
