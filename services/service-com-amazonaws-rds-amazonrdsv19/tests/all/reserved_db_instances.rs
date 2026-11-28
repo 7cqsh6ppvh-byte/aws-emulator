@@ -365,16 +365,6 @@ async fn an_identifier_that_names_nothing_is_that_familys_own_fault() {
             message: format!("ReservedDBInstanceOffering {UNISSUED_OFFERING_ID} not found."),
         },
         NotFoundRow {
-            case: "a purchase of an offering id of another form",
-            action: "PurchaseReservedDBInstancesOffering",
-            params: vec![(
-                "ReservedDBInstancesOfferingId",
-                "not-an-offering".to_string(),
-            )],
-            code: "ReservedDBInstancesOfferingNotFound",
-            message: "ReservedDBInstanceOffering not-an-offering not found.".to_string(),
-        },
-        NotFoundRow {
             case: "a report of a reservation that was never purchased",
             action: "DescribeReservedDBInstances",
             params: vec![("ReservedDBInstanceId", "emu-never-purchased".to_string())],

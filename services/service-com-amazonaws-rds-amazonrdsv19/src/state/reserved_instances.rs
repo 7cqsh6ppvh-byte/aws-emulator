@@ -350,6 +350,40 @@ pub fn duration_filter_matches(requested: &str, duration: i32) -> bool {
     requested == years || requested.parse::<i32>() == Ok(duration)
 }
 
+/// What a request carrying a `ReservedDBInstancesOfferingId` that is no UUID is refused with.
+///
+/// Amazon RDS states the requirement on the MEMBER and nothing else: the sentence names the
+/// member and the form its values take, and reports neither the value the request carried nor
+/// the catalogue, so nothing of the request is substituted into it.
+pub const RESERVED_OFFERING_ID_FORMAT_MESSAGE: &str =
+    "ReservedDBInstanceOfferingId must be in valid UUID format";
+
+/// Refuse a `ReservedDBInstancesOfferingId` that is not written as a UUID, BEFORE it is
+/// resolved against the catalogue.
+///
+/// Every offering id this service issues is a UUID in the 8-4-4-4-12 form the member's own
+/// documentation publishes an example of (`438012d3-4052-4cc7-b2e3-8d3372e0e706`), so the
+/// member's form is a SYNTACTIC requirement on the request, checked before any lookup: a value
+/// written in another form names no offering that could ever exist, which is a caller error in
+/// the id it constructed ([`RESERVED_OFFERING_ID_FORMAT_MESSAGE`]), whereas the not-found fault
+/// says the id was well formed and no offering carries it — the answer that legitimately sends
+/// a client back to re-read the catalogue.
+///
+/// The form is the canonical hyphenated one alone — the length that spelling has
+/// (`uuid::fmt::Hyphenated::LENGTH`), so the compact and URN-wrapped spellings the parser also
+/// admits are not this member's form — and both the length and the parse are the maintained
+/// `uuid` crate's rather than a second hand-written reading of the layout
+/// [`super::uuid_of_seed`] writes. Hexadecimal is case-insensitive, so an id spelled in upper
+/// case is the same id and is accepted.
+pub fn check_reserved_offering_id_format(offering_id: &str) -> Result<(), String> {
+    if offering_id.len() == ::uuid::fmt::Hyphenated::LENGTH
+        && ::uuid::Uuid::try_parse(offering_id).is_ok()
+    {
+        return Ok(());
+    }
+    Err(RESERVED_OFFERING_ID_FORMAT_MESSAGE.to_string())
+}
+
 /// The message a `ReservedDBInstancesOfferingNotFoundFault` carries: the offering id the
 /// request named, which "does not exist".
 ///

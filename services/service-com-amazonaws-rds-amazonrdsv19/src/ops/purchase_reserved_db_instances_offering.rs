@@ -169,6 +169,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.reserved_db_instances_offering_id,
         )
         .map_err(PurchaseReservedDBInstancesOfferingError::invalid_parameter_value)?;
+        // And the member's FORM is checked before the catalogue is consulted at all: an id
+        // written in anything but a UUID names no offering this service could ever have
+        // issued, so it is a caller error in the value rather than an offering that is gone
+        // ([`crate::state::check_reserved_offering_id_format`]).
+        crate::state::check_reserved_offering_id_format(&input.reserved_db_instances_offering_id)
+            .map_err(PurchaseReservedDBInstancesOfferingError::invalid_parameter_value)?;
         if let Some(requested) = &input.reserved_db_instance_id {
             crate::state::check_free_form("ReservedDBInstanceId", requested)
                 .map_err(PurchaseReservedDBInstancesOfferingError::invalid_parameter_value)?;

@@ -179,6 +179,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let filters = input.filters.as_deref().unwrap_or_default();
         crate::state::check_filter_terms(filters)
             .map_err(DescribeReservedDBInstancesOfferingsError::validation)?;
+        // `ReservedDBInstancesOfferingId`'s FORM is checked before the catalogue is consulted
+        // at all: an id written in anything but a UUID names no offering this service could
+        // ever have issued, so it is a caller error in the value rather than an offering that
+        // is gone ([`crate::state::check_reserved_offering_id_format`]).
+        if let Some(requested) = &input.reserved_db_instances_offering_id {
+            crate::state::check_reserved_offering_id_format(requested)
+                .map_err(DescribeReservedDBInstancesOfferingsError::invalid_parameter_value)?;
+        }
 
         // Reference data: no store is reached at all, because no request creates an
         // offering — see [`crate::state::published_reserved_offerings`].
