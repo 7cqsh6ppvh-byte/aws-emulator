@@ -15,7 +15,14 @@
 //! answered the same way and then STOPPED at the instant it would otherwise have started, with
 //! the stop code of a task that never ran. A FARGATE placement is provisioned by Amazon ECS
 //! itself while this call is answered, so a role it may not assume refuses the CALL and places
-//! nothing ([`crate::state::execution_role_trust`]).
+//! nothing ([`crate::state::execution_role_trust`]) — as does an `overrides.executionRoleArn`
+//! naming a role the account holds none of, whatever the placement, since a role the REQUEST
+//! provides is a reference this call resolves.
+//!
+//! What the placement asks of the PLATFORM is judged the same way: a Fargate platform version
+//! that cannot serve a capability the revision requires refuses the call with
+//! `PlatformTaskDefinitionIncompatibilityException` and places nothing
+//! ([`crate::state::platform_withholds_required_capability`]).
 //!
 //! ## Shape of an operation
 //!
@@ -490,6 +497,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // weighed against it below, once the revision it runs is known.
         let roles_withholding_assumption =
             crate::state::roles_withholding_assumption(&*self.engine);
+        // And whether the role this CALL provides is one the account holds at all, read out
+        // of the same store under the same lock order: an `overrides` member is weighed
+        // against the state it replaces, and for the execution role that state is the
+        // account's own roles ([`crate::state::unheld_provided_role`]).
+        let unheld_execution_role = crate::state::unheld_provided_role(
+            &*self.engine,
+            input
+                .overrides
+                .as_ref()
+                .and_then(|overrides| overrides.execution_role_arn.as_deref()),
+        );
 
         let mut guard = state.lock();
         guard.advance_clock(now);
@@ -769,6 +787,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A role the CALL PROVIDES is a reference this call resolves, like every other
+        // reference the request carries: an `overrides.executionRoleArn` naming a role this
+        // account's IAM holds nothing under names nothing Amazon ECS could act as to
+        // provision the task, so the call is refused with the provided-role sentence and no
+        // task is created ([`crate::state::unheld_provided_role`], resolved above with no
+        // guard of this store held). Weighed with the rest of the `overrides`, before the
+        // placement itself is judged.
+        if let Some(role_arn) = unheld_execution_role.as_deref() {
+            return Err(RunTaskErrorModeled::ClientException(ClientException {
+                message: Some(crate::state::unable_to_assume_provided_role_message(role_arn)),
+            })
+            .into());
+        }
+
         // Amazon ECS reaches a role a launch resolves by ASSUMING it, and a Fargate placement
         // is provisioned by Amazon ECS ITSELF while this call is answered — there is no agent
         // of the caller's to report a failure later — so the assume is taken here, before any
@@ -814,6 +846,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+        // And a platform that EXISTS can still be one that cannot run this revision: the
+        // version a Fargate placement runs is what serves the capabilities the revision
+        // requires, so one that provides none of a capability the revision declares is the
+        // incompatibility `PlatformTaskDefinitionIncompatibilityException` is modelled for
+        // ([`crate::state::platform_withholds_required_capability`]) and nothing is placed.
+        if crate::state::places_on_fargate(input.launch_type.as_deref(), &effective_strategy)
+            && crate::state::platform_withholds_required_capability(
+                input.platform_version.as_deref(),
+                &crate::state::requested_os_family(definition.runtime_platform.as_ref()),
+                &definition,
+            )
+        {
+            return Err(
+                RunTaskErrorModeled::PlatformTaskDefinitionIncompatibilityException(
+                    PlatformTaskDefinitionIncompatibilityException {
+                        message: Some(
+                            crate::state::PLATFORM_CAPABILITIES_UNSUPPORTED_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
         }
 
         // "The EC2 launch type runs your tasks on Amazon EC2 instances registered to

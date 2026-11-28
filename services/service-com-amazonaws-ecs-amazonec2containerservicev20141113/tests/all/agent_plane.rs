@@ -522,8 +522,8 @@ async fn execute_command_resolves_the_cluster_then_the_task_then_the_container()
             (code.as_str(), message.as_str()),
             (
                 "InvalidParameterException",
-                "The specified container was not found. Specify a valid container name and \
-                 try again."
+                "Unable to start session because the container doesn\u{2019}t exist. Specify a \
+                 valid container and try again."
             ),
             "case {case:?}: expected the container-not-found refusal, got {code} with \
              {message:?}"

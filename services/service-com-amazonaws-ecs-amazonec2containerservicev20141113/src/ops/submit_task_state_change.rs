@@ -15,9 +15,11 @@
 //! `AccessDeniedException` ([`crate::state::unverified_task_report_violation`]) rather than
 //! recorded.
 //!
-//! The agent retries, so a report can arrive twice or behind a later one. What this
-//! handler stores is therefore the FURTHEST stage the task has been reported at (see
-//! `crate::state::task_stage_rank`), which is what keeps a stale replay from moving a
+//! The agent retries, so a report can arrive twice or behind a later one. Such a report is
+//! ABSORBED rather than refused — it is acknowledged and the task is left where it was
+//! ([`crate::state::task_report_does_not_advance`]), so at-least-once delivery is safe — and
+//! what this handler stores is therefore the FURTHEST stage the task has been reported at
+//! (see `crate::state::task_stage_rank`), which is what keeps a stale replay from moving a
 //! stopped task back to running; the same ranking governs each container entry
 //! (`crate::state::container_stage_rank`). Everything the report observed — the image-pull
 //! and execution instants, each container's outcome, each attachment's state, each managed
@@ -399,22 +401,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             attachment_targets.push((attachment_id, change.status.clone()));
         }
 
-        // "The status of the state change request", weighed against the stage the task has
-        // already reached: the lifecycle runs in ONE direction, so a report naming an
-        // earlier stage is refused rather than recorded
-        // ([`crate::state::out_of_order_task_status_violation`]) and nothing else the report
-        // carries is applied either — it is refused whole. A report of the stage the task is
-        // already at is the agent's RETRY of one that landed, so it is acknowledged and
-        // changes nothing. A stage this service's own lifecycle does not name is not ranked
-        // against the stored one, so the agent's word on it stands.
-        if let Some(reported) = input.status.as_deref() {
-            if let Some(message) =
-                crate::state::out_of_order_task_status_violation(reported, &task.last_status)
-            {
-                return Err(invalid_parameter(message));
-            }
-        }
-
         let task = guard
             .tasks
             .get_mut(&task_arn)
@@ -424,13 +410,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut changed = false;
 
         if let Some(reported) = input.status.as_deref() {
-            let stale = matches!(
-                (
-                    crate::state::task_stage_rank(reported),
-                    crate::state::task_stage_rank(&task.last_status),
-                ),
-                (Some(reported), Some(stored)) if reported <= stored
-            );
+            // "The status of the state change request", weighed against the stage the task
+            // has already reached: the lifecycle runs in ONE direction and ENDS at
+            // `STOPPED`, so a report naming a stage the task is already at or has passed
+            // describes no transition it can still make. The agent delivers its signals at
+            // least once, so such a report is its retry or a replay: it is ABSORBED —
+            // acknowledged, with `lastStatus` left where it was
+            // ([`crate::state::task_report_does_not_advance`]) — rather than refused.
+            let stale = crate::state::task_report_does_not_advance(reported, &task.last_status);
             if !stale {
                 task.last_status = reported.to_string();
                 changed = true;

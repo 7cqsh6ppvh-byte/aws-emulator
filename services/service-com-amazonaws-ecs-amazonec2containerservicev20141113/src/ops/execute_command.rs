@@ -11,8 +11,9 @@
 //! agent the clock brought up with the container ([`crate::state::execute_command_agent`]) —
 //! so the ANSWER is computed from the stored cluster, task, container and agent:
 //!
-//! * a request asking for a session of any other kind than interactive is refused on the
-//!   member's own rule, before the store is read at all;
+//! * a request carrying no `command` at all, and one asking for a session of any other kind
+//!   than interactive, are refused on their own member's rule, before the store is read at
+//!   all;
 //! * a `task` ARN naming another cluster than the request's `cluster` names two scopes at
 //!   once, which is no task at all: the two IDENTIFIERS are reported as conflicting, before
 //!   either of them is resolved;
@@ -224,6 +225,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::settle_execute_command_agent_connections`]): the agent's own status
         // follows from that answer, and the call below reads that status.
         crate::state::settle_execute_command_agent_connections(ctx.callback(), &self.engine);
+
+        // `command` is "the command to run on the container" and is REQUIRED: a value
+        // carrying no command at all asks for a session for nothing, which is a property of
+        // ONE member and so is read before any identifier is resolved, exactly as
+        // `interactive` is below ([`crate::state::is_blank_command`]).
+        if crate::state::is_blank_command(&input.command) {
+            return Err(ExecuteCommandErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(
+                        crate::state::EXECUTE_COMMAND_BLANK_COMMAND_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
 
         // `interactive`: "Amazon ECS only supports initiating interactive sessions, so you
         // must specify true for this value" — a request that asks for any other kind of

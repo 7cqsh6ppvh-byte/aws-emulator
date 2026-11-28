@@ -998,6 +998,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // And a platform that EXISTS can still be one that cannot run this revision: the
+            // version a Fargate deployment runs is what serves the capabilities the revision
+            // requires, so one that provides none of a capability it declares is the
+            // incompatibility `PlatformTaskDefinitionIncompatibilityException` is modelled
+            // for ([`crate::state::platform_withholds_required_capability`]), the same rule a
+            // client's own placement is held to.
+            if crate::state::places_on_fargate(input.launch_type.as_deref(), placement_strategy)
+                && crate::state::platform_withholds_required_capability(
+                    input.platform_version.as_deref(),
+                    &crate::state::requested_os_family(definition.runtime_platform.as_ref()),
+                    definition,
+                )
+            {
+                return Err(
+                    CreateServiceErrorModeled::PlatformTaskDefinitionIncompatibilityException(
+                        PlatformTaskDefinitionIncompatibilityException {
+                            message: Some(
+                                crate::state::PLATFORM_CAPABILITIES_UNSUPPORTED_MESSAGE
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
         }
 
         // A load-balancer binding attaches ONE container port of the task to a target

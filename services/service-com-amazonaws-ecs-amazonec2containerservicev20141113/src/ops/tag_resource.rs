@@ -240,6 +240,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And a task that has STOPPED is in the same position: its tags went with the stop
+        // ("Any tags associated with the task will be deleted"), so there is no live task
+        // for this call to write a tag set on
+        // ([`crate::state::stopped_task_tagging_refusal`]).
+        if let Some(message) =
+            crate::state::stopped_task_tagging_refusal(&guard.tasks, resource_arn)
+        {
+            return Err(TagResourceErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         let Some(stored) = guard.resource_tags_mut(kind, resource_arn) else {
             let (refusal, message) = kind.not_found_refusal(resource_arn);
             let message = Some(message);

@@ -46,6 +46,20 @@ pub const EXECUTE_COMMAND_NOT_AVAILABLE_MESSAGE: &str =
      run or the execute command agent isn't running. Wait and try again or run a new task \
      with execute command enabled and try again.";
 
+/// `InvalidParameterException$message` for an `ExecuteCommand` carrying no command to run.
+///
+/// `ExecuteCommandRequest$command` is "the command to run on the container" and is a REQUIRED
+/// member, so a value holding no command at all — empty, or nothing but whitespace — asks for
+/// a session for nothing: the call is refused on the member's own rule, before any session is
+/// minted. Fixed text about the member, carrying nothing of the request.
+pub const EXECUTE_COMMAND_BLANK_COMMAND_MESSAGE: &str = "Command can not be blank.";
+
+/// Whether `command` carries no command at all: empty, or nothing but whitespace
+/// ([`EXECUTE_COMMAND_BLANK_COMMAND_MESSAGE`] is what such a value earns).
+pub fn is_blank_command(command: &str) -> bool {
+    command.trim().is_empty()
+}
+
 /// `InvalidParameterException$message` for an `ExecuteCommand` asking for a session of a kind
 /// Amazon ECS does not open. The rule and its wording are the member's own:
 /// `ExecuteCommandRequest$interactive` — "Use this flag to run your command in interactive

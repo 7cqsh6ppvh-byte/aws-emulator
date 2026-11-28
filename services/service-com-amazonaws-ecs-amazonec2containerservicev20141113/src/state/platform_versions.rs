@@ -68,3 +68,65 @@ pub fn names_no_platform_for_os_family(requested: Option<&str>, os_family: &str)
         && is_windows_os_family(os_family)
         && requested != LATEST_WINDOWS_PLATFORM_VERSION
 }
+
+/// The container-agent capabilities the WINDOWS Fargate platform does not provide, by the
+/// prefix of the attribute each is published under.
+///
+/// A Fargate platform version is what a task's infrastructure can do, and the versions are
+/// published per operating system: the Windows families have exactly one
+/// ([`LATEST_WINDOWS_PLATFORM_VERSION`]), and the features it serves are a SUBSET of the Linux
+/// ones — the "Fargate platform versions" page's own Windows considerations, which exclude the
+/// FireLens log router from Amazon ECS Windows containers on Fargate. So a Windows placement
+/// requiring the log-router capability of either router kind
+/// ([`ATTRIBUTE_FIRELENS_PREFIX`], which `FirelensConfiguration$type` completes with `fluentd`
+/// or `fluentbit`) asks its platform for something no published Windows version provides.
+///
+/// Stated as a PREFIX because the capability is published per router kind, so one entry covers
+/// every kind the member takes, including a kind a later model adds.
+pub const WINDOWS_UNSUPPORTED_CAPABILITY_PREFIXES: [&str; 1] = [ATTRIBUTE_FIRELENS_PREFIX];
+
+/// Whether the Fargate platform a placement asks for cannot serve a capability the revision it
+/// runs REQUIRES — `PlatformTaskDefinitionIncompatibilityException`'s own condition: "The
+/// specified platform version doesn't satisfy the required capabilities of the task
+/// definition."
+///
+/// The capabilities a revision requires are the ones it reports through
+/// `TaskDefinition$requiresAttributes` ([`TaskDefinitionRecord::requires_attributes`]), derived
+/// from the features it declares, and which of them a platform provides is decided by the
+/// operating system the platform is published for: a Windows placement is refused for a
+/// capability [`WINDOWS_UNSUPPORTED_CAPABILITY_PREFIXES`] names, whether it asked for the one
+/// published Windows version by name or for [`PLATFORM_VERSION_LATEST`], which resolves to that
+/// same version ([`resolved_platform_version`]).
+///
+/// Asked only of a placement that runs on Fargate at all — the caller decides that
+/// ([`places_on_fargate`]) — since a platform version is "only specified for tasks hosted on
+/// Fargate" and a container instance publishes its own capabilities.
+pub fn platform_withholds_required_capability(
+    requested: Option<&str>,
+    os_family: &str,
+    definition: &TaskDefinitionRecord,
+) -> bool {
+    // The version a placement names is a version OF the family the revision declares — a
+    // value published for no family at all is already refused as the unknown platform it is
+    // ([`names_no_platform_for_os_family`], asked before this) — so what decides which
+    // capabilities the platform provides is that family, whether the request named the one
+    // published Windows version or `LATEST`, which resolves to it.
+    if !is_windows_os_family(os_family) || names_no_platform_for_os_family(requested, os_family) {
+        return false;
+    }
+    definition
+        .requires_attributes()
+        .into_iter()
+        .flatten()
+        .any(|attribute| {
+            WINDOWS_UNSUPPORTED_CAPABILITY_PREFIXES
+                .iter()
+                .any(|prefix| attribute.name.starts_with(prefix))
+        })
+}
+
+/// The message a `PlatformTaskDefinitionIncompatibilityException` carries: the FIXED sentence
+/// Amazon ECS answers for this condition, naming neither the platform version the request
+/// carried nor the capability the revision required.
+pub const PLATFORM_CAPABILITIES_UNSUPPORTED_MESSAGE: &str =
+    "One or more of the requested capabilities are not supported.";

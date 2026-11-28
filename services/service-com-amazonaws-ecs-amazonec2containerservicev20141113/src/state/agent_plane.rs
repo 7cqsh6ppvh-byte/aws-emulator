@@ -70,43 +70,29 @@ pub fn agent_report_task_status_violation(status: Option<&str>) -> Option<String
         .then(|| invalid_task_status_message(reported))
 }
 
-/// `InvalidParameterException$message` for a report that takes a task BACKWARDS: the stage
-/// it names is one the task has already passed.
+/// Whether a TASK report of `reported` against a task that has reached `reached` names no
+/// transition the task can still make: the stage it names is one the task is already at or has
+/// passed, or the task has reached the terminal [`STATUS_STOPPED`], which makes no further
+/// transition at all.
 ///
-/// Worded as the agent plane words a status it cannot read ([`invalid_task_status_message`]):
-/// the value is a valid status, but not one this task can be in, and the sentence says which
-/// stage it has already reached. Both parts are the request's and the record's, so nothing of
-/// one recording is fixed into it.
-pub fn backwards_task_status_message(reported: &str, reached: &str) -> String {
-    format!("The status {reported} is not a valid status for a task in the {reached} status.")
-}
-
-/// The refusal a report of `reported` earns against a task that has reached `reached`, or
-/// `None` when the report is one the plane may record.
+/// `SubmitTaskStateChange` is the agent-facing SIGNAL api — "sent to acknowledge that a task
+/// changed states" — and the agent delivers at least once, so a signal naming a stage already
+/// behind the task is that agent's retry, a duplicate or a replay of one that landed. Such a
+/// report is ABSORBED: it is acknowledged and the task is left exactly where it was, so
+/// `lastStatus` stays the sequence a client can rely on (a stopped task is never resurrected)
+/// without at-least-once delivery turning into a client error.
 ///
-/// The ORDER of the task lifecycle is server-enforced: a task passes through its stages in
-/// one direction ([`TASK_LIFECYCLE`]) and ENDS at the last of them, so two reports describe a
-/// transition that cannot have happened and are refused rather than recorded —
-///
-/// * one naming an EARLIER stage than the one the task has reached, which would run the
-///   lifecycle backwards;
-/// * any stage at all once the task has reached the terminal [`STATUS_STOPPED`], which makes
-///   no further transition, so there is nothing a report can change about it.
-///
-/// That is what keeps `lastStatus` a sequence a client can rely on. A report naming the stage
-/// a LIVE task is already at is the agent's retry of a report that landed, so it is recorded
-/// (changing nothing) and acknowledged. A stage this lifecycle does not name is not ranked at
-/// all, so the agent's word on it stands.
-pub fn out_of_order_task_status_violation(reported: &str, reached: &str) -> Option<String> {
+/// A stage this service's own lifecycle does not name ([`TASK_LIFECYCLE`]) is not ranked
+/// against the stored one, so the agent's word on it stands — unless the task has already
+/// stopped, which no report moves.
+pub fn task_report_does_not_advance(reported: &str, reached: &str) -> bool {
     if reached == STATUS_STOPPED {
-        return Some(backwards_task_status_message(reported, reached));
+        return true;
     }
-    match (task_stage_rank(reported), task_stage_rank(reached)) {
-        (Some(reported_rank), Some(reached_rank)) if reported_rank < reached_rank => {
-            Some(backwards_task_status_message(reported, reached))
-        }
-        _ => None,
-    }
+    matches!(
+        (task_stage_rank(reported), task_stage_rank(reached)),
+        (Some(reported_rank), Some(reached_rank)) if reported_rank <= reached_rank
+    )
 }
 
 /// `AccessDeniedException$message` for a TASK state report Amazon ECS cannot attribute to a

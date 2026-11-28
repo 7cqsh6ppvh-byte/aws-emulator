@@ -741,6 +741,88 @@ pub fn task_arn_from_reference(region: &str, cluster_name: &str, reference: &str
     }
 }
 
+/// The two lengths an Amazon ECS TASK id has. An id Amazon ECS mints is a UUID, written
+/// either as the 32 hexadecimal digits alone or as the 36 characters the hyphenated form
+/// spells (both forms appear as the last segment of a task ARN), so a value of any other
+/// length names no task of any account.
+///
+/// The task counterpart of [`CONTAINER_INSTANCE_ID_LENGTHS`], and stated the same way: the
+/// SHAPE of an identifier is a property of the request alone, so it is answered before the
+/// identifier is resolved against anything this store holds.
+pub const TASK_ID_LENGTHS: [usize; 2] = [32, 36];
+
+/// `InvalidParameterException$message` for a `task` identifier whose id part is of neither
+/// length [`TASK_ID_LENGTHS`] holds: the whole sentence is fixed text, naming the two forms
+/// of the id rather than the value the request carried — exactly as the sibling sentence for
+/// a container-instance id does ([`container_instance_id_length_message`]).
+pub fn task_id_length_message() -> String {
+    let lengths: Vec<String> = TASK_ID_LENGTHS.iter().map(usize::to_string).collect();
+    format!("taskId length should be one of [{}]", lengths.join(","))
+}
+
+/// `InvalidParameterException$message` for an identifier that ENDS with the separator its
+/// segments are divided by, so the segment it would have named is not there at all.
+///
+/// One of the `Invalid identifier: <what is wrong with it>` sentences this API states a
+/// malformed identifier with, beside [`CLUSTER_IDENTIFIERS_MISMATCH_MESSAGE`]: fixed text,
+/// carrying nothing of the value the request spelled.
+pub const ARN_TRAILING_SEPARATOR_MESSAGE: &str = "Invalid identifier: ARN ends with a separator";
+
+/// The refusal the SHAPE of a `task` reference earns, or `None` when the value is shaped
+/// like a task identifier.
+///
+/// Every `task` member documents two forms — "the task ID or full ARN of the task" — and
+/// both of them END in the id, so the id is what carries the shape. The ARN form is an ARN of
+/// THIS service ([`names_this_service`]): a value in another service's namespace names no
+/// task ARN at all, so it is read as the other form the member takes, the id itself
+/// ([`task_id_from_reference`] reads the id out of a task ARN).
+///
+/// * a value that ends in the `/` separator its segments are divided by names no id at all,
+///   which is reported as the malformed identifier it is
+///   ([`ARN_TRAILING_SEPARATOR_MESSAGE`]);
+/// * an id of neither length a task id has ([`TASK_ID_LENGTHS`]) names no task of any
+///   account ([`task_id_length_message`]).
+///
+/// Decided from the REQUEST alone, so a caller that sent a malformed identifier is told so
+/// rather than told the task is gone — the two take different branches in a client's retry
+/// and cleanup logic, and only one of them is worth retrying.
+pub fn task_reference_shape_violation(reference: &str) -> Option<String> {
+    if reference.ends_with('/') {
+        return Some(ARN_TRAILING_SEPARATOR_MESSAGE.to_string());
+    }
+    let id = if names_this_service(reference) {
+        task_id_from_reference(reference)
+    } else {
+        reference
+    };
+    (!TASK_ID_LENGTHS.contains(&id.chars().count())).then(task_id_length_message)
+}
+
+/// How long the `reason` a stop carries may be.
+///
+/// `StopTask$reason` is "an optional message specified when a task is stopped" which "appears
+/// in subsequent DescribeTasks API operations on this task" — it becomes
+/// `Task$stoppedReason`, the same "short (255 max characters) human-readable string" the
+/// agent plane's own `reason` is bounded at ([`MAX_CONTAINER_REASON_LENGTH`]), so one bound
+/// holds for the member whichever call carries it.
+pub const MAX_STOP_TASK_REASON_LENGTH: usize = MAX_CONTAINER_REASON_LENGTH;
+
+/// The refusal a stop's `reason` earns when it is longer than [`MAX_STOP_TASK_REASON_LENGTH`],
+/// or `None` for a reason at the bound or shorter (and for a stop carrying none).
+///
+/// Counted in CHARACTERS, as every other caller-supplied text of this service is, and stated
+/// in the one sentence this API bounds a text member with ([`at_most_characters_message`]):
+/// the member and its bound, and nothing of the value the request carried.
+pub fn stop_reason_length_violation(reason: Option<&str>) -> Option<String> {
+    let reason = reason?;
+    (reason.chars().count() > MAX_STOP_TASK_REASON_LENGTH).then(|| {
+        at_most_characters_message(STOP_TASK_REASON_MEMBER, MAX_STOP_TASK_REASON_LENGTH)
+    })
+}
+
+/// The member a stop names its reason, as the sentence above spells it.
+pub const STOP_TASK_REASON_MEMBER: &str = "reason";
+
 /// The ARN of a cluster: `arn:aws:ecs:<region>:<account>:cluster/<name>`.
 pub fn cluster_arn(region: &str, name: &str) -> String {
     ::engine::emulator_arn(ARN_NAMESPACE, region, &format!("cluster/{name}"))
@@ -2608,6 +2690,39 @@ impl TaggedResourceKind {
             ),
         }
     }
+}
+
+/// `InvalidParameterException$message` for a TAGGING call whose `resourceArn` names a task
+/// this store holds in its terminal [`STATUS_STOPPED`].
+///
+/// A stopped task's tags are gone — `StopTask`'s own doc: "Any tags associated with the task
+/// will be deleted" — so its tag set is neither read nor written as if the task were live:
+/// the call is refused as the bad parameter it carries, which is what keeps "this task
+/// stopped" apart from "this task has no tags". ONE fixed sentence, naming no resource from
+/// the request, worded as the sibling resource-state refusal of a tagging call is
+/// ([`CLUSTER_INACTIVE_FOR_TAGGING_MESSAGE`]).
+pub const TASK_STOPPED_FOR_TAGGING_MESSAGE: &str =
+    "The specified task is stopped. Specify a running task and try again.";
+
+/// The refusal a TAGGING call earns when its `resourceArn` names a task `tasks` holds that
+/// has reached its terminal [`STATUS_STOPPED`], or `None` when it names no such task.
+///
+/// `None` for an ARN that names no task at all: "this task stopped" and "this account holds
+/// no such task" are different conditions, and the second one is the not-found refusal every
+/// task resolution already answers ([`TaggedResourceKind::not_found_refusal`]). `None` too
+/// for a task that is only on its way there: a task still `DEACTIVATING` has not stopped yet.
+///
+/// The map is keyed by the task's own ARN, which is the value a `resourceArn` carries, so the
+/// task is reached by that key rather than by a scan — the same lookup every task-scoped
+/// operation of this service makes.
+pub fn stopped_task_tagging_refusal(
+    tasks: &::std::collections::HashMap<String, TaskRecord>,
+    resource_arn: &str,
+) -> Option<&'static str> {
+    tasks
+        .get(resource_arn)
+        .filter(|task| task.last_status == STATUS_STOPPED)
+        .map(|_| TASK_STOPPED_FOR_TAGGING_MESSAGE)
 }
 
 /// The `message` a refusal carries for a `resourceArn` that names no resource of a kind

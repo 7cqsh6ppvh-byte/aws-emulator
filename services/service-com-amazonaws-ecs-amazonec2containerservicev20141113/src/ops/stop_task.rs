@@ -12,6 +12,11 @@
 //! what happened to it, whoever asks afterwards, and what this call answers
 //! ([`terminal_stop_record`]).
 //!
+//! What the REQUEST carries is judged before any of it is resolved: the SHAPE of the
+//! identifier it names the task by (`crate::state::task_reference_shape_violation`) and the
+//! length of the message the stop carries (`crate::state::stop_reason_length_violation`), so
+//! a malformed identifier is reported as one rather than as a task that is not there.
+//!
 //! What the stop owes OUTSIDE this service is settled once the store's guard is released:
 //! the target this task held in the Elastic Load Balancing v2 groups its service binds is
 //! deregistered, so it drains and then leaves the group
@@ -201,6 +206,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let cluster_name = crate::state::cluster_name_from_reference(input.cluster.as_deref());
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
+
+        // What the REQUEST itself carries is judged before anything is resolved: the SHAPE
+        // of the identifier it names the task by ([`crate::state::task_reference_shape_violation`])
+        // and the length of the message it stops the task with
+        // ([`crate::state::stop_reason_length_violation`]). A caller that sent a malformed
+        // identifier is told that, rather than told the task was not found: one of those is
+        // worth retrying and the other never is.
+        if let Some(message) = crate::state::task_reference_shape_violation(&input.task) {
+            return Err(StopTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        if let Some(message) = crate::state::stop_reason_length_violation(input.reason.as_deref()) {
+            return Err(StopTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         let mut guard = state.lock();
         guard.advance_clock(now);

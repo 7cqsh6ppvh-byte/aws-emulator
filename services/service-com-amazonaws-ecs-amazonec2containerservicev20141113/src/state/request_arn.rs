@@ -198,6 +198,17 @@ pub fn task_definition_arn_violation<'a>(
         .map(|segment| format!("{TASK_DEFINITION_ARN_SUBJECT}: {}", segment.message()))
 }
 
+/// Whether `reference` is an ARN of THIS service's namespace — `arn:<partition>:ecs:…` —
+/// rather than a bare name or id, or an ARN of some other service's resource.
+///
+/// What a reference member documents is the resource's own ARN ("the task ID or full Amazon
+/// Resource Name (ARN) of the task"), so only an ARN of this namespace is the ARN FORM of such
+/// a member: a value in another service's namespace names no resource of this service at all,
+/// and is read as the other form the member takes.
+pub fn names_this_service(reference: &str) -> bool {
+    RequestArn::parse(reference).is_some_and(|arn| arn.service == ARN_NAMESPACE)
+}
+
 /// Whether `reference` is the full ARN of a CLUSTER of this service —
 /// `arn:<partition>:ecs:<region>:<account>:cluster/<name>` with a name of the character
 /// set a cluster name is spelled in — rather than a bare cluster name or an ARN of some

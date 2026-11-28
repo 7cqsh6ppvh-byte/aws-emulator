@@ -13,7 +13,10 @@
 //! (`InvalidParameterException`); one that is well formed but names nothing this store
 //! holds takes the refusal its KIND already earns everywhere else in this crate — a
 //! cluster's `ClusterNotFoundException`, a task definition's `ClientException`, and
-//! `InvalidParameterException` for the rest (`crate::state::TaggedResourceKind`).
+//! `InvalidParameterException` for the rest (`crate::state::TaggedResourceKind`). One that
+//! names a resource whose own life is OVER — a deleted cluster, a stopped task — is refused
+//! on that state ([`crate::state::TASK_STOPPED_FOR_TAGGING_MESSAGE`]), so "this resource is
+//! gone" never reads as "this resource has no tags".
 //!
 //! ## Shape of an operation
 //!
@@ -199,6 +202,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(ListTagsForResourceErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(crate::state::CLUSTER_INACTIVE_FOR_TAGGING_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A task that has STOPPED is in the same position: its tags went with the stop
+        // ("Any tags associated with the task will be deleted"), so the stopped task's ARN
+        // is refused as the parameter it is rather than answered with an empty list, and a
+        // client reading tags cannot conclude from a 200 that the task is still running
+        // ([`crate::state::stopped_task_tagging_refusal`]).
+        if let Some(message) =
+            crate::state::stopped_task_tagging_refusal(&guard.tasks, resource_arn)
+        {
+            return Err(ListTagsForResourceErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message.to_string()),
                 },
             )
             .into());

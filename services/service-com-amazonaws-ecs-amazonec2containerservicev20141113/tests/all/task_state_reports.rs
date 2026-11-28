@@ -13,11 +13,12 @@
 //!   `InvalidParameterException` — and a report carrying one unresolved reference records
 //!   none of its entries.
 //! * The agent RETRIES, so what is stored is the furthest stage the task has been reported
-//!   at: a report of the stage a live task is already at is acknowledged and changes nothing,
-//!   and one naming an EARLIER stage is refused — the task lifecycle runs in one direction
-//!   and the server enforces it. Once the task has reached the terminal `STOPPED` no report
-//!   is taken at all. The container entries keep the retry handling: a stale container entry
-//!   is acknowledged and changes nothing.
+//!   at: a report of the stage a live task is already at, and one naming an EARLIER stage,
+//!   are ABSORBED — acknowledged, with the task left where it was — since the lifecycle runs
+//!   in one direction and at-least-once delivery is the agent plane's own contract. Once the
+//!   task has reached the terminal `STOPPED` no report moves it at all, a replay of that
+//!   stage included. The container entries keep the same handling: a stale container entry is
+//!   acknowledged and changes nothing.
 //! * Everything a resolved report observed — the image-pull and execution instants, each
 //!   container's outcome, each attachment's state, each managed agent's status — is
 //!   recorded, and the caller-sized members of a container entry are bounded at the size
@@ -504,59 +505,42 @@ async fn a_task_report_never_runs_backwards_however_often_it_is_retried() {
     let stopped = describe_task(&router, CLUSTER, &task_arn, case).await;
     let version = count(&stopped, "version", case);
 
-    // A replay of the stage a task is AT is the agent's retry: acknowledged, changing
-    // nothing — but a task that has reached the TERMINAL stage makes no further transition,
-    // so even a replay of that stage is refused.
-    let row = "a replayed STOPPED";
-    let (code, message) = refusal(
-        &router,
-        "SubmitTaskStateChange",
-        json!({ "cluster": CLUSTER, "task": task_arn.clone(), "status": "STOPPED" }),
-        row,
-    )
-    .await;
-    assert_eq!(
-        (code.as_str(), message.as_str()),
-        (
-            "InvalidParameterException",
-            "The status STOPPED is not a valid status for a task in the STOPPED status."
-        ),
-        "case {row:?}: expected the terminal-state refusal, got {code} with {message:?}"
-    );
-
-    // The rows walk the lifecycle BACKWARDS from where the task now is: each names a
-    // transition the task cannot have made, so each is REFUSED and changes nothing.
+    // A replay of the stage a task is AT is the agent's retry, and a task that has reached
+    // the TERMINAL stage makes no further transition: the report is ABSORBED — acknowledged,
+    // with the task left exactly where it was — rather than refused, which is what makes the
+    // agent's at-least-once delivery safe. The rows walk the lifecycle BACKWARDS from where
+    // the task now is, the replayed terminal stage first: each names a transition the task
+    // cannot have made, so each is acknowledged and changes nothing.
     for (row, status) in [
+        ("a replayed STOPPED", "STOPPED"),
         ("a stale DEACTIVATING", "DEACTIVATING"),
         ("a stale RUNNING", "RUNNING"),
         ("a stale PENDING", "PENDING"),
         ("a stale PROVISIONING", "PROVISIONING"),
     ] {
-        let (code, message) = refusal(
+        let acknowledged = ok(
             &router,
             "SubmitTaskStateChange",
-            json!({ "cluster": CLUSTER, "task": task_arn.clone(), "status": status }),
+            json!({
+                "cluster": CLUSTER,
+                "task": task_arn.clone(),
+                "status": status,
+                "reason": "stale-replay",
+            }),
             row,
         )
         .await;
         assert_eq!(
-            (code.as_str(), message.as_str()),
-            (
-                "InvalidParameterException",
-                format!(
-                    "The status {status} is not a valid status for a task in the STOPPED \
-                     status."
-                )
-                .as_str()
-            ),
-            "case {row:?}: expected the out-of-order refusal, got {code} with {message:?}"
+            acknowledged["acknowledgment"].as_str(),
+            Some(ACK),
+            "case {row:?}: expected the signal to be acknowledged, got {acknowledged}"
         );
 
         let read = describe_task(&router, CLUSTER, &task_arn, row).await;
         assert_eq!(
             (read["lastStatus"].as_str(), count(&read, "version", row)),
             (Some("STOPPED"), version),
-            "case {row:?}: a refused report must change nothing, got {read}"
+            "case {row:?}: an absorbed report must change nothing, got {read}"
         );
     }
 }

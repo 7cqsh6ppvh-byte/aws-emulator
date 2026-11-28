@@ -273,9 +273,9 @@ pub use agent_endpoints::*;
 
 pub use request_arn::{
     foreign_arn_segment, is_cluster_arn, names_another_account, names_another_region,
-    request_arn_resource_violation, request_arn_violation, task_definition_arn_violation,
-    ForeignArnSegment, ACCOUNT_IDS_MISMATCH_MESSAGE, INVALID_ARN_MESSAGE,
-    INVALID_REGION_IN_ARN_MESSAGE, TASK_DEFINITION_ARN_SUBJECT,
+    names_this_service, request_arn_resource_violation, request_arn_violation,
+    task_definition_arn_violation, ForeignArnSegment, ACCOUNT_IDS_MISMATCH_MESSAGE,
+    INVALID_ARN_MESSAGE, INVALID_REGION_IN_ARN_MESSAGE, TASK_DEFINITION_ARN_SUBJECT,
 };
 
 /// The records a SERVICE is made of — the service itself, the deployments and service
@@ -1037,9 +1037,12 @@ pub const EXECUTE_COMMAND_TASK_NOT_FOUND_MESSAGE: &str =
     "The specified task was not found. Specify a valid task ID and try again.";
 
 /// `InvalidParameterException$message` for an `ExecuteCommand` whose `container` names no
-/// container of the task, worded as the task sentence above is.
+/// container of the task: Amazon ECS states what the call could not do — start the session —
+/// and what the caller has to change, in fixed text carrying nothing of the request (the
+/// apostrophe of "doesn't" is the typographic one the sentence is published with).
 pub const EXECUTE_COMMAND_CONTAINER_NOT_FOUND_MESSAGE: &str =
-    "The specified container was not found. Specify a valid container name and try again.";
+    "Unable to start session because the container doesn\u{2019}t exist. Specify a valid \
+     container and try again.";
 
 /// `Cluster$attachmentsStatus` while the cluster's capacity-provider association is
 /// being applied — the member's doc: "UPDATE_IN_PROGRESS: The available capacity

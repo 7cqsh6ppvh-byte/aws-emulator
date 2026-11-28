@@ -33,10 +33,18 @@
 //! ([`::service_common::iam_trust_policy::admits_service_principal`]), so no two services
 //! handed the same document answer differently.
 //!
-//! Only what IAM ANSWERED is refused: a role this account's IAM holds no record for (it may
-//! have been provisioned out of band, which is the ordinary way these roles exist), a role
-//! carrying no trust document, and a document this cannot read as a policy are each evidence
-//! of nothing.
+//! Only what IAM ANSWERED is refused where the role was fixed by the stored REVISION: a role
+//! this account's IAM holds no record for (it may have been provisioned out of band, which is
+//! the ordinary way these roles exist), a role carrying no trust document, and a document this
+//! cannot read as a policy are each evidence of nothing.
+//!
+//! A role the CALL ITSELF provides is a different question. `RunTask$overrides` stands in
+//! place of what the revision fixed, and every member of it is weighed against the state it
+//! replaces before any task is created — for `overrides.executionRoleArn` that state is the
+//! account's own roles, so an ARN naming a role IAM holds nothing under is a reference this
+//! call cannot resolve and the call is refused on it
+//! ([`unheld_provided_role`], answered with the same sentence a provided role that withholds
+//! the assume earns, since either way Amazon ECS cannot act as the role that was passed).
 
 /// The service principal Amazon ECS assumes a task's roles as, which is therefore the
 /// principal the trust policy of a task's execution role and task role has to admit (the
@@ -127,4 +135,30 @@ pub fn roles_withholding_assumption<Eng: Send + Sync + 'static>(engine: &Eng) ->
         .filter(|role| withholds_assumption(role.assume_role_policy_document.as_deref()))
         .map(|role| role.arn.clone())
         .collect()
+}
+
+/// The role a CALL provided that this account's IAM holds no record of at all, or `None` when
+/// the call provided none, when IAM holds it, or when there is no IAM store to ask.
+///
+/// A provided role is a REFERENCE the call carries, so it is resolved while the call is
+/// answered: Amazon ECS has to act AS that role to provision the task, and an ARN naming no
+/// role of the account names nothing it could act as. The refusal carries
+/// [`unable_to_assume_provided_role_message`] and no task is created, which is the same
+/// answer a provided role whose trust policy withholds the assume earns — the caller's
+/// remedy is the role it passed either way.
+///
+/// Read out of the IAM store under THAT store's own lock, so a handler asks with no guard of
+/// this service's store held (the lock order the module docs state).
+pub fn unheld_provided_role<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    role_arn: Option<&str>,
+) -> Option<String> {
+    let role_arn = role_arn.map(str::trim).filter(|arn| !arn.is_empty())?;
+    let iam =
+        ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::service_state(engine)?;
+    let held = {
+        let store = iam.lock();
+        store.roles.values().any(|role| role.arn == role_arn)
+    };
+    (!held).then(|| role_arn.to_string())
 }

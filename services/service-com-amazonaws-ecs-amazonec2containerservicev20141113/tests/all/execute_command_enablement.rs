@@ -355,8 +355,8 @@ async fn the_session_is_attempted_after_the_cluster_task_and_container() {
             "a container the task does not declare",
             json!({ "cluster": CLUSTER, "task": enabled.clone(), "container": "ghost" }),
             "InvalidParameterException",
-            "The specified container was not found. Specify a valid container name and try \
-             again.",
+            "Unable to start session because the container doesn\u{2019}t exist. Specify a valid \
+             container and try again.",
         ),
     ];
 

@@ -1085,6 +1085,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // And a platform that EXISTS can still be one that cannot run the revision this
+            // update leaves the service on: a version providing none of a capability that
+            // revision requires is the incompatibility
+            // `PlatformTaskDefinitionIncompatibilityException` is modelled for
+            // ([`crate::state::platform_withholds_required_capability`]), the same rule the
+            // create was held to.
+            if crate::state::places_on_fargate(effective_launch_type, effective_capacity_strategy)
+                && crate::state::platform_withholds_required_capability(
+                    effective_platform_version,
+                    &crate::state::requested_os_family(definition.runtime_platform.as_ref()),
+                    definition,
+                )
+            {
+                return Err(
+                    UpdateServiceErrorModeled::PlatformTaskDefinitionIncompatibilityException(
+                        PlatformTaskDefinitionIncompatibilityException {
+                            message: Some(
+                                crate::state::PLATFORM_CAPABILITIES_UNSUPPORTED_MESSAGE
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
         }
 
         // A load-balancer binding attaches ONE container port of the task to a target
