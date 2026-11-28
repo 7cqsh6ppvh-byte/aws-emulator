@@ -268,6 +268,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // documented as atomic — "either all of the attributes are created, or none
         // of them are" — so a request that fails on its last entry leaves the profile
         // exactly as it was.
+        //
+        // This pass reads the request as a REQUEST: every entry's own members, and the
+        // list's own contradictions, are checked against what the model and the docs
+        // admit, without consulting the profile at all. What the request asks of the
+        // profile's state is answered only afterwards, so a request that is malformed is
+        // reported as malformed whatever state it happened to meet, at the first entry
+        // (in the order the request listed them) that is at fault.
         let mut pending: Vec<crate::state::BrandProfileAttribute> =
             Vec::with_capacity(input.attributes.len());
         let mut pending_media_bytes: usize = 0;
@@ -345,18 +352,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
-            // A name the profile ALREADY holds is the other half: the request is
-            // well-formed and the state it met is what refuses it, so it conflicts with
-            // the state the profile would have to be in for both attributes to exist
-            // under it.
-            if profile.attributes.contains_key(&requested.attribute_name) {
-                return Err(CreateBrandProfileAttributesErrorModeled::ConflictException(
-                    crate::state::brand_profile_attribute_exists_conflict(
-                        &requested.attribute_name,
-                    ),
-                )
-                .into());
-            }
             let media = requested
                 .attachment_body
                 .clone()
@@ -388,6 +383,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 created_at: now,
                 updated_at: now,
             });
+        }
+
+        // Every entry of the request has now been read as a request: what is left is what
+        // the request asks of the profile's STATE. A name the profile already holds is
+        // that other half — the request is well-formed and the state it met is what
+        // refuses it, so it conflicts with the state the profile would have to be in for
+        // both attributes to exist under it. It is answered only once the whole request
+        // has been found well-formed, so a request that is BOTH malformed and in conflict
+        // is reported as the malformed request it is, whichever of its entries carries
+        // which fault.
+        for attribute in &pending {
+            if profile.attributes.contains_key(&attribute.name) {
+                return Err(CreateBrandProfileAttributesErrorModeled::ConflictException(
+                    crate::state::brand_profile_attribute_exists_conflict(&attribute.name),
+                )
+                .into());
+            }
         }
 
         // Both stores are bounded: past either ceiling a further create is refused

@@ -21,8 +21,9 @@
 //!   attribute and that type's file extension — including after a replacement;
 //! * an update of a media attribute takes an `s3://bucket/key` location in its text member
 //!   or bytes in its media member, and refuses a text value that is neither;
-//! * an `attributeName` the profile already holds, or one the request names twice, is
-//!   `ConflictException` (409), and the batch is atomic: nothing is created;
+//! * an `attributeName` the profile already holds is `ConflictException` (409), while one
+//!   the request itself names twice is `ValidationException` (400) — and either way the
+//!   batch is atomic: nothing is created;
 //! * an entry carrying content its `attributeType` does not take is `ValidationException`
 //!   (400);
 //! * a `brandProfileId` that names nothing is `ResourceNotFoundException` (404), as is an
@@ -49,6 +50,14 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_endusermessaging_endusermessaging::EmulatedService;
+
+/// The ORDER the create's two classes of gate run in, which is this suite's wire harness
+/// and tables read over requests that reach both of them. A child module of this suite, in
+/// `tests/all/brand_profile_attributes/`: this crate's one test target declares each suite
+/// DIRECTLY under `tests/all/`, so a child module of an already-declared suite is declared
+/// by its parent, here, with a `#[path]` relative to this file's own directory.
+#[path = "brand_profile_attributes/create_gate_order.rs"]
+mod create_gate_order;
 
 /// This service's sigv4 signing name, from the model (`OPERATIONS.md`, "Wire protocol").
 const SIGNING_NAME: &str = "end-user-messaging";
