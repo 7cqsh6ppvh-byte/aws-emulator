@@ -2,29 +2,31 @@
 
 //! WHEN a metric alarm may reach an evaluated verdict, end to end over the wire.
 //!
-//! ONE rule, asserted over a table: **a missing-data arm stands in only for a period the series
-//! an alarm reads really hold no datapoint for, so while those series hold a datapoint newer
-//! than the end of the range an evaluation covers, that evaluation has graded nothing and
-//! computes no state — the alarm keeps the state it has, and the FIRST decision record it ever
-//! reports is one computed over that datapoint.** "Sets how this alarm is to handle missing
-//! data points" (`smithy_query(query="doc",shape="MetricAlarm",member="TreatMissingData")`) is
-//! about the periods that are missing data; a period the client has just published into is not
-//! one of them, it is one the alarm's rolling range ("the evaluated range advances each time
-//! the alarm is evaluated, forming a rolling time window",
-//! `smithy_query(query="doc",shape="SlidingWindow")`) has not reached yet. So no verdict is ever
-//! reached from the arm alone over an EMPTY decision window while the metric is being published
-//! into, and every decision record an alarm reports names the datapoints it graded —
-//! `StateReasonData` is "an explanation for the alarm state, in JSON format"
-//! (`smithy_query(query="shape",shape="MetricAlarm")`), and an explanation with an empty
-//! `recentDatapoints` explains nothing a consumer can tell from an alarm that has no data at
-//! all.
+//! ONE rule, asserted over a table: **a datapoint in the period the clock is IN decides nothing
+//! yet — an evaluation grades only the periods of its range that have CLOSED ("the evaluated
+//! range advances each time the alarm is evaluated, forming a rolling time window",
+//! `smithy_query(query="doc",shape="SlidingWindow")`) — so the verdict over that datapoint is the
+//! one the evaluation whose range REACHES it computes, and the decision record the alarm then
+//! reports names it. What the alarm reports MEANWHILE is its missing-data arm's to say over the
+//! closed periods, which hold nothing at all: `ignore` and the default `missing` substitute
+//! nothing for them and leave the alarm where it stands, while `breaching` and `notBreaching`
+//! substitute a datapoint and decide it — a verdict the evaluation that reaches the real datapoint
+//! then takes over, explanation included.** "Sets how this alarm is to handle missing data points"
+//! (`smithy_query(query="doc",shape="MetricAlarm",member="TreatMissingData")`) is about the
+//! periods that hold no datapoint, which is what every closed period of a series just published
+//! into for the first time is. `StateReasonData` is "an explanation for the alarm state, in JSON
+//! format" (`smithy_query(query="shape",shape="MetricAlarm")`), so a state an arm decided is
+//! explained by a record naming no datapoint, and the state the real datapoint decides is
+//! explained by one that names it — which is how a consumer tells the two apart even where the
+//! state itself is the same.
 //!
 //! The rows differ along what the rule generalises over: the alarm's configuration (a `Metrics`
 //! metric-math array over TWO source metrics, an array over one, and a scalar single-metric
 //! alarm), the expression (a scaled quotient, a sum, a product, a halving), the `Stat` each
 //! source is folded by, the `TreatMissingData` arm (`notBreaching`, `breaching` and `missing` —
-//! each of which would otherwise produce a DIFFERENT premature verdict), the comparison
-//! operator, the threshold, the "M out of N" shape and the state the computed verdict reaches.
+//! each of which makes a DIFFERENT verdict of the window the datapoint has not reached), the
+//! comparison operator, the threshold, the "M out of N" shape and the state the computed verdict
+//! reaches.
 //!
 //! The second test is the recorded case at its own cadence: a one-minute metric-math alarm over
 //! two source metrics, created in the phase of the minute in which the period the client
@@ -92,6 +94,10 @@ struct Row {
     expression: Option<(&'static str, &'static str)>,
     /// The alarm's `TreatMissingData`.
     treat_missing_data: &'static str,
+    /// The `StateValue` the row reports while the period its datapoint fell in is still open:
+    /// what its own arm makes of the closed periods, which hold nothing — the state the write
+    /// set, for an arm that substitutes nothing for them.
+    before_grading: &'static str,
     /// The alarm's `ComparisonOperator`.
     comparison: &'static str,
     /// The alarm's `Threshold`.
@@ -129,6 +135,7 @@ const ROWS: &[Row] = &[
         ],
         expression: Some(("rate", "(errors / requests) * 100")),
         treat_missing_data: "notBreaching",
+        before_grading: "OK",
         comparison: "GreaterThanThreshold",
         threshold: 50.0,
         evaluation_periods: 1,
@@ -156,6 +163,7 @@ const ROWS: &[Row] = &[
         ],
         expression: Some(("rate", "(errors / requests) * 100")),
         treat_missing_data: "notBreaching",
+        before_grading: "OK",
         comparison: "GreaterThanThreshold",
         threshold: 50.0,
         evaluation_periods: 1,
@@ -183,6 +191,7 @@ const ROWS: &[Row] = &[
         ],
         expression: Some(("total", "errors + requests")),
         treat_missing_data: "breaching",
+        before_grading: "ALARM",
         comparison: "GreaterThanThreshold",
         threshold: 100.0,
         evaluation_periods: 1,
@@ -203,6 +212,7 @@ const ROWS: &[Row] = &[
         }],
         expression: Some(("e1", "m1 * 3")),
         treat_missing_data: "missing",
+        before_grading: "INSUFFICIENT_DATA",
         comparison: "GreaterThanThreshold",
         threshold: 10.0,
         evaluation_periods: 1,
@@ -223,6 +233,7 @@ const ROWS: &[Row] = &[
         }],
         expression: None,
         treat_missing_data: "notBreaching",
+        before_grading: "OK",
         comparison: "LessThanThreshold",
         threshold: 50.0,
         evaluation_periods: 1,
@@ -242,6 +253,7 @@ const ROWS: &[Row] = &[
         }],
         expression: Some(("e1", "m1 / 2")),
         treat_missing_data: "notBreaching",
+        before_grading: "OK",
         comparison: "GreaterThanThreshold",
         threshold: 30.0,
         evaluation_periods: 2,
@@ -354,16 +366,35 @@ fn numbers(document: &Value, member: &str) -> Vec<f64> {
         .unwrap_or_default()
 }
 
-/// Assert THE RULE over one reading: a decision record an alarm reports names the datapoints the
-/// evaluation graded, so it is never one with an empty `recentDatapoints`.
-fn assert_record_graded_something(case: &str, alarm: &Value) {
-    if let Some(record) = decision_record(case, alarm) {
-        assert!(
-            !numbers(&record, "recentDatapoints").is_empty(),
-            "case {case:?}: an alarm whose series holds a datapoint must not report a verdict \
-             reached over an empty decision window, got {record}"
-        );
+/// Whether `row`'s missing-data arm SUBSTITUTES a datapoint for a period that held none
+/// (`breaching`, `notBreaching`), as against leaving the alarm where it stands (`ignore`, the
+/// default `missing`) — which is what decides whether the row has a verdict at all before its own
+/// datapoint is graded.
+fn substitutes_a_datapoint(row: &Row) -> bool {
+    matches!(row.treat_missing_data, "breaching" | "notBreaching")
+}
+
+/// Assert THE RULE over one reading of a row whose arm substitutes NOTHING: such a row has no
+/// verdict until its own datapoint is graded, so any decision record it reports names the
+/// datapoints that verdict was reached over.
+fn assert_record_graded_something(case: &str, row: &Row, alarm: &Value) {
+    if !substitutes_a_datapoint(row) {
+        if let Some(record) = decision_record(case, alarm) {
+            assert!(
+                !numbers(&record, "recentDatapoints").is_empty(),
+                "case {case:?}: an alarm whose arm substitutes nothing must not report a verdict \
+                 reached over an empty decision window, got {record}"
+            );
+        }
     }
+}
+
+/// The datapoints the decision record of a described alarm names, and an empty list for an alarm
+/// reporting no record at all.
+fn cited_datapoints(case: &str, alarm: &Value) -> Vec<f64> {
+    decision_record(case, alarm)
+        .map(|record| numbers(&record, "recentDatapoints"))
+        .unwrap_or_default()
 }
 
 #[tokio::test]
@@ -392,9 +423,11 @@ async fn a_verdict_waits_for_the_datapoint_the_evaluation_has_not_reached_yet() 
         names.push(name);
     }
 
-    // The evaluation the write made due has now run, and it had nothing to grade: the period
-    // its datapoints are in is still open. So no arm of any row's treatment decided anything —
-    // every row is still the state its creation left it in, with no decision record at all.
+    // The evaluation the write made due has now run, and the period its datapoints are in is
+    // still open, so it graded none of them: what each row reports is what its own missing-data
+    // arm makes of the closed periods of its range, which hold nothing at all — and the record
+    // of such a verdict names no datapoint, while an arm that substitutes nothing reports no
+    // record at all.
     wait_for_evaluation();
     for (row, name) in ROWS.iter().zip(&names) {
         let case = row.case;
@@ -403,20 +436,30 @@ async fn a_verdict_waits_for_the_datapoint_the_evaluation_has_not_reached_yet() 
             .unwrap_or_else(|| panic!("case {case:?}: DescribeAlarms reports no alarm {name}"));
         assert_eq!(
             alarm.get("StateValue").and_then(Value::as_str),
-            Some("INSUFFICIENT_DATA"),
-            "case {case:?}: an evaluation that has reached none of the series' datapoints must \
-             leave the alarm in the state its creation set, got {alarm}"
+            Some(row.before_grading),
+            "case {case:?}: expected the arm {:?} to leave the alarm in {} while the period its \
+             datapoint fell in is still open, got {alarm}",
+            row.treat_missing_data,
+            row.before_grading
         );
-        assert_eq!(
-            alarm.get("StateReasonData").and_then(Value::as_str),
-            None,
-            "case {case:?}: an evaluation that graded nothing must report no decision record, \
-             got {alarm}"
+        assert!(
+            cited_datapoints(case, &alarm).is_empty(),
+            "case {case:?}: an evaluation that graded no datapoint must report no record naming \
+             one, got {alarm}"
         );
+        if !substitutes_a_datapoint(row) {
+            assert_eq!(
+                alarm.get("StateReasonData").and_then(Value::as_str),
+                None,
+                "case {case:?}: an arm that substitutes nothing decides nothing, so the alarm \
+                 must report no decision record at all, got {alarm}"
+            );
+        }
     }
 
     // Once the period those datapoints are in has closed, each row's verdict IS computed over
-    // them — and no reading in between ever carried a record of an empty window.
+    // them — and no reading in between ever carried a record of an empty window for a row whose
+    // arm substitutes nothing.
     let deadline = Instant::now() + GRADED_WITHIN;
     let mut graded: Vec<Option<Value>> = vec![None; ROWS.len()];
     loop {
@@ -427,8 +470,8 @@ async fn a_verdict_waits_for_the_datapoint_the_evaluation_has_not_reached_yet() 
             let alarm = described_alarm(&router, AlarmKind::Metric, name)
                 .await
                 .unwrap_or_else(|| panic!("case {}: no alarm {name}", row.case));
-            assert_record_graded_something(row.case, &alarm);
-            if decision_record(row.case, &alarm).is_some() {
+            assert_record_graded_something(row.case, row, &alarm);
+            if cited_datapoints(row.case, &alarm) == row.recent.to_vec() {
                 graded[index] = Some(alarm);
             }
         }
@@ -525,8 +568,8 @@ async fn publish_sources(router: &MultiServiceRouter, namespace: &str, errors: f
     .await;
 }
 
-/// Poll `name` until its decision record reports `wanted` values, asserting THE RULE on every
-/// reading, and answer with the alarm as it then reads.
+/// Poll `name` until its decision record reports `wanted` values, asserting the rule's invariant
+/// on every reading, and answer with the alarm as it then reads.
 async fn awaited_window(
     router: &MultiServiceRouter,
     name: &str,
@@ -538,10 +581,7 @@ async fn awaited_window(
         let alarm = described_alarm(router, AlarmKind::Metric, name)
             .await
             .unwrap_or_else(|| panic!("case {case:?}: DescribeAlarms reports no alarm {name}"));
-        assert_record_graded_something(case, &alarm);
-        let reached = decision_record(case, &alarm)
-            .map(|record| numbers(&record, "recentDatapoints"))
-            .unwrap_or_default();
+        let reached = cited_datapoints(case, &alarm);
         if reached == wanted || Instant::now() >= deadline {
             return alarm;
         }
@@ -578,27 +618,29 @@ async fn a_minute_long_metric_math_alarm_reaches_its_verdicts_over_the_computed_
     )
     .await;
 
-    // The first evaluation has run and reached none of the published data, so it decided
-    // nothing: the alarm is still un-evaluated rather than OK over an empty window.
+    // The first evaluation has run and reached none of the published data, so what the alarm
+    // reports is what its `notBreaching` arm makes of the closed minute of its range, which
+    // holds nothing: `OK`, over a window naming no datapoint at all.
     wait_for_evaluation();
     let alarm = described_alarm(&router, AlarmKind::Metric, name)
         .await
         .unwrap_or_else(|| panic!("case {case:?}: DescribeAlarms reports no alarm {name}"));
     assert_eq!(
         alarm.get("StateValue").and_then(Value::as_str),
-        Some("INSUFFICIENT_DATA"),
-        "case {case:?}: the alarm must stay un-evaluated while the minute it was published into \
-         is outside the evaluation's range, got {alarm}"
+        Some("OK"),
+        "case {case:?}: the arm that counts a period holding nothing as within the threshold \
+         must leave the alarm in OK while the minute it was published into is outside the \
+         evaluation's range, got {alarm}"
     );
-    assert_eq!(
-        alarm.get("StateReasonData").and_then(Value::as_str),
-        None,
-        "case {case:?}: an evaluation that graded nothing must report no decision record, got \
-         {alarm}"
+    assert!(
+        cited_datapoints(case, &alarm).is_empty(),
+        "case {case:?}: an evaluation that graded nothing must report no record naming a \
+         datapoint, got {alarm}"
     );
 
-    // The OK verdict is computed over the expression: one value per evaluation period, the
-    // ratio of the two sources, with the alarm's own threshold echoed beside it.
+    // The OK verdict over the expression replaces the one the arm had reached: one value per
+    // evaluation period, the ratio of the two sources, with the alarm's own threshold echoed
+    // beside it — the state is the same, so only this record tells the two verdicts apart.
     let alarm = awaited_window(&router, name, case, &[25.0]).await;
     assert_eq!(
         alarm.get("StateValue").and_then(Value::as_str),

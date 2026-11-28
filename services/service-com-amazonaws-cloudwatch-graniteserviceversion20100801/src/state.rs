@@ -1516,6 +1516,15 @@ pub struct StoredAlarm {
     /// read, because an entry's own transition instant is a fact about when its state last
     /// changed, which only the evaluation that changed it knows.
     pub contributors: Vec<StoredAlarmContributor>,
+    /// Whether the state this alarm now reports was decided over NO datapoint of the series it
+    /// watches — every slot of the window stood in for by its missing-data treatment.
+    ///
+    /// "An explanation for the alarm state" (`MetricAlarm$StateReasonData`) names the datapoints
+    /// the state rests on, so a state reached from the treatment alone is explained again by the
+    /// first evaluation that grades a real datapoint, even where that evaluation computes the
+    /// same state ([`alarm_evaluation`]). Stored rather than read back out of the explanation,
+    /// because what decided a state is a fact about the evaluation that decided it.
+    pub state_reached_without_datapoints: bool,
 }
 
 /// One CONTRIBUTOR of a multi-time-series alarm, as the evaluation that graded it left it: the

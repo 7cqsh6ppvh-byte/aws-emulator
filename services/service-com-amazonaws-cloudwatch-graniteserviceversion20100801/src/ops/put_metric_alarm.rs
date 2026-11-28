@@ -1317,6 +1317,11 @@ fn write_alarm(
             // so this write records none of them: the first evaluation that is due for the
             // alarm reads them out of the series the store holds.
             contributors: Vec::new(),
+            // The state this write leaves is the one it set, or the one an updated alarm
+            // already reported — neither of them a state an evaluation decided over a window
+            // its missing-data arm stood in for, so there is no explanation here for a later
+            // evaluation to replace ([`crate::state::alarm_evaluation`]).
+            state_reached_without_datapoints: false,
         },
     );
     store.record_history(

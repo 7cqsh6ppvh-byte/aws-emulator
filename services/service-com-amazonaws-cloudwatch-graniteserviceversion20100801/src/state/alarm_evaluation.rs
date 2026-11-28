@@ -978,6 +978,13 @@ struct Evaluation {
     /// `StateReasonData`: "An explanation for the alarm state, in JSON format."
     /// (`MetricAlarm$StateReasonData`)
     reason_data: String,
+    /// Whether a REAL datapoint of the series decided this state, as against every slot of the
+    /// window having been stood in for by the alarm's missing-data treatment.
+    ///
+    /// What an explanation names is the datapoints the state rests on, so a state decided from
+    /// the treatment alone is one the first evaluation that grades real datapoints explains
+    /// again ([`State::evaluate_metric_alarm`]).
+    measured: bool,
 }
 
 /// The Metrics Insights query one alarm's evaluation reads the store by: the query the alarm
@@ -1099,7 +1106,23 @@ impl State {
             // The instant the force stands until, so nothing brings the evaluation that takes
             // it back forward of it ([`State::make_alarms_due`]).
             stored.forced_state_until_secs = due;
+            // The explanation the alarm now reports is the CALLER'S ("The reason that this
+            // alarm is set to this specific state", `SetAlarmStateInput$StateReason`), so it is
+            // not one an evaluation that grades a datapoint explains again
+            // ([`Self::evaluate_metric_alarm`]).
+            stored.state_reached_without_datapoints = false;
         }
+    }
+
+    /// Whether the state the metric alarm `name` now reports was decided over no datapoint of
+    /// the series at all — every slot of the window stood in for by its missing-data treatment.
+    ///
+    /// Read by the evaluation that grades a real datapoint, which explains such a state again
+    /// ([`Self::evaluate_metric_alarm`]). `false` for a name no metric alarm carries.
+    fn state_reached_without_datapoints(&self, name: &str) -> bool {
+        self.alarms
+            .get(name)
+            .is_some_and(|stored| stored.state_reached_without_datapoints)
     }
 
     /// How long a state `SetAlarmState` forces on `alarm` stands before the evaluation takes
@@ -1233,6 +1256,21 @@ impl State {
         // about that state, so the alarm goes on reporting the record of the evaluation that
         // did, however many times it is graded again meanwhile.
         if alarm.state_value.as_deref() == Some(evaluation.state) {
+            // One exception, and it is about the EXPLANATION rather than the state: an alarm
+            // standing in a state its missing-data treatment decided — every slot of the window
+            // stood in for, so the record names no datapoint at all — is explained again by the
+            // first evaluation that grades a REAL datapoint of the series, even where that
+            // evaluation computes the same state. "An explanation for the alarm state" names
+            // what the state rests on, and from here it rests on the series rather than on the
+            // arm that stood in for it. Nothing else moves: the state did not change, so there
+            // is no transition instant, no history item and no action.
+            if evaluation.measured && self.state_reached_without_datapoints(name) {
+                if let Some(stored) = self.alarms.get_mut(name) {
+                    stored.alarm.state_reason = Some(evaluation.reason);
+                    stored.alarm.state_reason_data = Some(evaluation.reason_data);
+                    stored.state_reached_without_datapoints = false;
+                }
+            }
             return;
         }
 
@@ -1251,6 +1289,7 @@ impl State {
         stored.alarm.state_value = Some(evaluation.state.to_string());
         stored.alarm.state_reason = Some(evaluation.reason);
         stored.alarm.state_reason_data = Some(evaluation.reason_data);
+        stored.state_reached_without_datapoints = !evaluation.measured;
         stored.alarm.state_updated_timestamp = Some(to_timestamp(now_secs));
         // "The timestamp of the last change to the alarm's StateValue."
         // (`MetricAlarm$StateTransitionedTimestamp`) — this evaluation changed it.
@@ -1561,7 +1600,8 @@ impl State {
     ///
     /// `None` where this evaluation decided nothing: an evaluation whose every real datapoint was
     /// withheld, and one that graded no datapoint at all while the series it reads hold one its
-    /// range has not reached yet. Such an alarm keeps the state it has rather than being given
+    /// range has not reached yet AND the alarm's missing-data treatment substitutes nothing for
+    /// the empty periods it covered. Such an alarm keeps the state it has rather than being given
     /// one nothing computed.
     fn verdict_over(
         &self,
@@ -1639,22 +1679,35 @@ impl State {
             return None;
         }
         // An evaluation that graded NO datapoint at all, while the series this alarm reads hold
-        // one its range has not reached yet, has not graded this alarm's series: the periods it
-        // covered are not periods the series has no datapoint for — the datapoint belongs to a
-        // period NEWER than the end of this evaluation's range
-        // ([`EvaluationGrid::newest_graded_period`]) — so no arm of the missing-data treatment
-        // stands in for anything, and the alarm keeps the state it has until the evaluation
-        // whose range reaches that datapoint grades it. Without this an alarm would reach a
-        // decided state from the treatment alone, over an EMPTY window, while a client was
-        // publishing into the very series it watches.
+        // one its range has not reached yet, has graded no window of this alarm's series: the
+        // periods it covered are empty, and the one datapoint there is belongs to a period NEWER
+        // than the end of this evaluation's range ([`EvaluationGrid::newest_graded_period`]).
+        // What that leaves the alarm in is the missing-data treatment's to say, and the four
+        // values it may take fall into two kinds:
         //
-        // The wait is until the end of the period the datapoint was published into has passed,
-        // on either grid: no verdict is reported over a period that has not closed
-        // ([`EvaluationGrid::newest_graded_period`]), so a period the series really holds no
-        // datapoint for is decided by the treatment as soon as the period a newer datapoint
-        // landed in has itself closed.
+        // * the two that SUBSTITUTE a datapoint for a period that held none — a missing period
+        //   "counts as breaching" ([`MISSING_BREACHING`]) or "counts as not breaching"
+        //   ([`MISSING_NOT_BREACHING`]) — decide the closed, empty periods of the range here and
+        //   now, because that substitution is exactly what they ask for: a client that configures
+        //   one of them asks for a verdict over the windows its series holds nothing for, and
+        //   gets it at the evaluation its own cadence makes due rather than a period later. The
+        //   verdict is taken back by the evaluation whose range reaches the newer datapoint, as
+        //   soon as the period that datapoint landed in has closed;
+        // * the two that substitute NOTHING — `ignore`, under which "the current alarm state is
+        //   maintained" ([`MISSING_IGNORE`]), and the default `missing` ([`MISSING_MISSING`]),
+        //   under which an evaluation with too few datapoints decides nothing it did not already
+        //   report — leave this alarm where it stands until that later evaluation grades the
+        //   datapoint, since neither of them has anything to stand in for the empty periods with.
+        //
+        // The wait the second kind takes is until the end of the period the datapoint was
+        // published into has passed, on either grid: no verdict is reported over a period that
+        // has not closed ([`EvaluationGrid::newest_graded_period`]).
+        let substitutes_a_datapoint = matches!(treat_missing, MISSING_BREACHING | MISSING_NOT_BREACHING);
         let range_end = grid.range_end(now_secs, graded.period);
-        if evaluated.is_empty() && watched.newest_instant.is_some_and(|at| at >= range_end) {
+        if !substitutes_a_datapoint
+            && evaluated.is_empty()
+            && watched.newest_instant.is_some_and(|at| at >= range_end)
+        {
             return None;
         }
         self.graded_evaluation(
@@ -2168,6 +2221,7 @@ impl State {
         let (phrase, thresholds) = predicate.phrase(&evaluated);
         Some(Evaluation {
             state,
+            measured: evaluated.iter().any(Evaluated::measured),
             reason: state_reason(
                 state,
                 counts,

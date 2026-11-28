@@ -944,6 +944,11 @@ pub fn sync_policy_alarms<Eng: Send + Sync + 'static>(
                 // at all: contributors are the entries of a query that returns a vector of
                 // series (`cloudwatch::state::StoredAlarmContributor`).
                 contributors: Vec::new(),
+                // The state this write mints the alarm in is not one an evaluation decided
+                // over a window its missing-data treatment stood in for, so there is no
+                // explanation here for a later evaluation to replace
+                // (`cloudwatch::state::alarm_evaluation`).
+                state_reached_without_datapoints: false,
             },
         );
         minted.push(Alarm {

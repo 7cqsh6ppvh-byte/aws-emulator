@@ -635,6 +635,10 @@ fn write(
             // returns a vector of series are what the alarm's own evaluation grades
             // (`cw::StoredAlarmContributor`).
             contributors: Vec::new(),
+            // The state this write leaves is not one an evaluation decided over a window
+            // the alarm's missing-data treatment stood in for, so there is no explanation
+            // here for a later evaluation to replace (`cw::alarm_evaluation`).
+            state_reached_without_datapoints: false,
         },
     );
     store.record_history(

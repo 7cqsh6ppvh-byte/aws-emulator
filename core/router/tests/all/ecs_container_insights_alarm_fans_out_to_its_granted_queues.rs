@@ -559,10 +559,16 @@ fn alarm_of(row: &Row, topic: &str) -> Value {
     })
 }
 
-/// Look again until `alarm` reports `ALARM`, and answer the alarm as `DescribeAlarms` last
-/// reported it. NOTHING forces the state: the reads are reads, and what moves the alarm is the
-/// evaluation the clock owes it.
-async fn settled_in_alarm(router: &MultiServiceRouter, case: &str, alarm: &str) -> Value {
+/// Look again until `row`'s alarm reports `ALARM` over the value Amazon ECS published, and answer
+/// the alarm as `DescribeAlarms` last reported it. NOTHING forces the state: the reads are reads,
+/// and what moves the alarm is the evaluation the clock owes it.
+///
+/// The value is part of the condition because a `breaching` treatment decides the alarm over the
+/// CLOSED periods of its range too, and those hold nothing until the period Amazon ECS's first
+/// collection landed in has closed — so the verdict this suite is about is the one whose
+/// explanation names what that collection measured.
+async fn settled_in_alarm(router: &MultiServiceRouter, case: &str, row: &Row) -> Value {
+    let alarm = row.alarm;
     let deadline = Instant::now() + DEADLINE;
     loop {
         let described = cw(
@@ -574,13 +580,18 @@ async fn settled_in_alarm(router: &MultiServiceRouter, case: &str, alarm: &str) 
         )
         .await;
         let reported = described["MetricAlarms"][0].clone();
-        if reported["StateValue"].as_str() == Some(ALARM_STATE) {
+        let over_the_series = reported["StateReasonData"].as_str().is_some()
+            && measured_values(case, &reported)
+                .iter()
+                .any(|value| same_count(*value, row.published));
+        if reported["StateValue"].as_str() == Some(ALARM_STATE) && over_the_series {
             return reported;
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: the alarm {alarm} must reach {ALARM_STATE} on its own evaluation, got \
-             {described}"
+            "case {case:?}: the alarm {alarm} must reach {ALARM_STATE} over the published {} on \
+             its own evaluation, got {described}",
+            row.published
         );
         tokio::time::sleep(POLL).await;
     }
@@ -721,7 +732,7 @@ async fn an_ecs_container_insights_alarm_reaches_only_the_queue_its_policy_admit
 
     for (row, wiring) in ROWS.iter().zip(&wired) {
         let case = row.case;
-        let reported = settled_in_alarm(&router, case, row.alarm).await;
+        let reported = settled_in_alarm(&router, case, row).await;
 
         // The verdict rests on the series Amazon ECS published, not on an empty window: the
         // explanation the transition recorded names the value that series carried.
@@ -821,7 +832,7 @@ async fn a_queue_granted_after_a_silent_round_receives_the_next_notification() {
 
     // Round one, the transition the clock owes: the granted queue receives it and the queue with
     // no policy does not.
-    settled_in_alarm(&router, case, row.alarm).await;
+    settled_in_alarm(&router, case, row).await;
     let delivered = delivered_to(&router, case, &granted).await;
     assert_one_alarm_notification(case, row, &delivered);
     let withheld = what_arrived_over_several_looks(&router, case, &repaired).await;
