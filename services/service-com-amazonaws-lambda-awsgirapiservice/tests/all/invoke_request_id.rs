@@ -258,6 +258,13 @@ async fn invoke(
 const RUNTIME_OUT_OF_MEMORY: &str = "Runtime.OutOfMemory";
 const RUNTIME_KILLED: &str = "signal: killed";
 
+/// The same pair for a run this emulator GAVE UP on because it was taking more of this host's
+/// own time than one run may take: that bound is the emulator's own rather than the function's
+/// `Timeout`, so it is reported as the bound it is (`state::execution`'s report for
+/// `Stop::HostCeiling`) — the class of a runtime that ended, with the sentence that names it.
+const RUNTIME_EXIT_ERROR: &str = "Runtime.ExitError";
+const HOST_TIME_GIVEN_UP: &str = "the invocation took more host time than one run may take";
+
 /// How many times a row re-drives its invocation while the host keeps refusing or stopping
 /// the run.
 const HOST_STOP_ATTEMPTS: usize = 6;
@@ -465,12 +472,15 @@ async fn delete_function(router: &MultiServiceRouter, case: &str, name: &str) {
 /// Whether an answer of `status` carrying `body` reports one of the EMULATOR's own host
 /// bounds instead of what the run came to.
 ///
-/// Two of those bounds are shared by every suite of this test binary and belong to none of
-/// them: the run slots an invocation waits for, whose refusal says to retry the request,
-/// and the memory bound read from the WHOLE process, which stops whichever run is in
-/// flight once the test binary as a whole is over it. Neither says anything about what a run
-/// came to, so a row answered with one has nothing of a run to read, and a row driven through
-/// [`invoke_run`] is made again rather than read.
+/// Those bounds are shared by every suite of this test binary and belong to none of
+/// them: the run slots an invocation waits for, whose refusal says to retry the request;
+/// the memory bound read from the WHOLE process, which stops whichever run is in
+/// flight once the test binary as a whole is over it; and the host time one run may take,
+/// which this emulator gives a run up at whatever span its function's `Timeout` allows
+/// (`state::execution::HOST_WAIT_CEILING`), so a run doing the work its row asked for is
+/// stopped for the CPU every suite of this binary is competing for. None of them says
+/// anything about what a run came to, so a row answered with one has nothing of a run to
+/// read, and a row driven through [`invoke_run`] is made again rather than read.
 ///
 /// `pub(crate)` so the sibling suites that read what a RUN answered share this one reading
 /// of it.
@@ -478,7 +488,8 @@ pub(crate) fn is_host_bound(status: u16, body: &str) -> bool {
     if status != 200 {
         return body.contains("invocations are running in this emulator");
     }
-    body.contains(RUNTIME_OUT_OF_MEMORY) && body.contains(RUNTIME_KILLED)
+    (body.contains(RUNTIME_OUT_OF_MEMORY) && body.contains(RUNTIME_KILLED))
+        || (body.contains(RUNTIME_EXIT_ERROR) && body.contains(HOST_TIME_GIVEN_UP))
 }
 
 /// Whether `class` is an error class a runtime reports for a failure it raised while it

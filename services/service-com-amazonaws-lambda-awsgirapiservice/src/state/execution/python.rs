@@ -3052,8 +3052,23 @@ impl Bounds {
             || self.past_the_configured_timeout()
             || self.past_the_init_limit()
         {
-            self.breach(Stop::Deadline);
+            self.breach(self.deadline_stop());
         }
+    }
+
+    /// WHICH bound ended a run whose deadline has fallen ([`super::stop_at_a_fallen_deadline`]):
+    /// the function's own `Timeout` for a run that really had the whole span its configuration
+    /// allows it — its own work plus the waits it asked for — and the most of this host's time
+    /// one run may take for one this emulator gave up on sooner.
+    ///
+    /// An INITIALIZATION is judged against the span that phase is allowed rather than against
+    /// the function's `Timeout` ([`super::INIT_PHASE_LIMIT`]), which is the span a run stopped
+    /// while it is still initializing ran past, so that phase is reported as the timeout it is.
+    fn deadline_stop(&self) -> Stop {
+        if self.initializing() {
+            return Stop::Deadline;
+        }
+        super::stop_at_a_fallen_deadline(self.spent_against_the_timeout(), self.wall_clock)
     }
 
     /// When the run must be over.
@@ -3273,7 +3288,7 @@ impl Bounds {
             || self.past_the_configured_timeout()
             || self.past_the_init_limit()
         {
-            return Some(self.breach(Stop::Deadline));
+            return Some(self.breach(self.deadline_stop()));
         }
         // The run's OWN memory is sampled at EVERY traced event, so there is no sampling
         // interval for an allocating guest to outrun: the faulted pages of this run's own
@@ -4096,6 +4111,76 @@ mod tests {
                 watched.stopped(),
                 *expected,
                 "case {case}: expected the watch over the run to latch {expected:?}"
+            );
+        }
+    }
+
+    /// RULE: the bound a run whose DEADLINE has fallen is reported to have been stopped on is
+    /// the bound that really ended it — the function's own `Timeout` for a run that had the
+    /// whole span its configuration allows it, and this emulator giving up on the host time one
+    /// run may take for a run stopped before it reached that span — so no run is reported to
+    /// have outlasted a span it never reached.
+    ///
+    /// Read from the bounds themselves, against a clock whose span this host's speed cannot
+    /// spend ([`Clock::driven`]): what each row spends of the run is a NUMBER of readings, so
+    /// which bound answers the row is the clamp the row states and nothing of this host. The
+    /// rows differ along whether a run is held to less of its own span than its function asks
+    /// for: the `Timeout` past this emulator's ceiling that a request really carries, the same
+    /// span as the ceiling, and no clamp at all.
+    #[test]
+    fn a_run_given_up_on_for_host_time_is_not_reported_as_its_own_timeout() {
+        // How far ONE reading drives the clock each row is judged against.
+        const TICK: Duration = Duration::from_millis(100);
+        // The span a row holds its run to, far above one reading and far below the `Timeout`
+        // of the first row.
+        const HELD_TO: Duration = Duration::from_secs(3);
+        // (case, what the function's `Timeout` allows, the span the run is held to, the bound)
+        let cases: &[(&str, Duration, Option<Duration>, Stop)] = &[
+            (
+                "a run held to less of its span than its Timeout allows",
+                Duration::from_secs(120),
+                Some(HELD_TO),
+                Stop::HostCeiling,
+            ),
+            (
+                "a run whose Timeout is the span it is held to",
+                HELD_TO,
+                Some(HELD_TO),
+                Stop::Deadline,
+            ),
+            (
+                "a run held to nothing but its own Timeout",
+                HELD_TO,
+                None,
+                Stop::Deadline,
+            ),
+        ];
+        for (case, timeout, held_to, expected) in cases {
+            let mut whole = budget();
+            // Far more events than the readings below spend, so no row is answered by the
+            // step budget instead.
+            whole.steps = 2_000_000_000;
+            whole.wall_clock = *timeout;
+            let clock = match held_to {
+                Some(span) => Clock::driven(TICK).holding_a_run_to(*span),
+                None => Clock::driven(TICK),
+            };
+            let bounds = Bounds::new(&whole, clock);
+            // The INVOKE phase: the handler's own deadline runs from here, which is the phase
+            // the two bounds of this rule are told apart in.
+            bounds.start();
+            let mut stopped = None;
+            for _ in 0..10_000 {
+                if let Some(stop) = bounds.step() {
+                    stopped = Some(stop);
+                    break;
+                }
+            }
+            assert_eq!(
+                stopped,
+                Some(*expected),
+                "case {case:?}: a run of a function configured for {timeout:?} and held to \
+                 {held_to:?} must be stopped on {expected:?}, got {stopped:?}"
             );
         }
     }

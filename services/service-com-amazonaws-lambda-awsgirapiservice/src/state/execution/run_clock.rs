@@ -66,6 +66,11 @@ pub struct Clock {
     /// `false` — the default for a clock the host drives — spends the span on this clock
     /// alone; this host's own clock waits either way.
     waits_on_the_host: bool,
+    /// How much of a run's OWN span this clock holds a run to ([`Clock::holding_a_run_to`]),
+    /// or `None` to hold it to the span its function asks for — the most of this host one run
+    /// may take ([`super::HOST_WAIT_CEILING`]) on this host's own clock, and the whole of that
+    /// span on a clock the host drives, which spends no host time to hold ([`Self::host_span`]).
+    run_ceiling: Option<Duration>,
     /// When this clock was built, in THIS HOST's own time, which is what the ceiling above is
     /// measured from.
     built_at: Instant,
@@ -84,6 +89,7 @@ impl Clock {
             waited: Arc::new(AtomicU64::new(0)),
             host_ceiling: None,
             waits_on_the_host: false,
+            run_ceiling: None,
             built_at: Instant::now(),
         }
     }
@@ -104,6 +110,7 @@ impl Clock {
             waited: Arc::new(AtomicU64::new(0)),
             host_ceiling: None,
             waits_on_the_host: false,
+            run_ceiling: None,
             built_at: Instant::now(),
         }
     }
@@ -124,6 +131,7 @@ impl Clock {
             waited: Arc::new(AtomicU64::new(0)),
             host_ceiling: None,
             waits_on_the_host: false,
+            run_ceiling: None,
             built_at: Instant::now(),
         }
     }
@@ -143,6 +151,22 @@ impl Clock {
     #[must_use]
     pub fn waiting(mut self) -> Self {
         self.waits_on_the_host = true;
+        self
+    }
+
+    /// The same clock, holding a run to `span` of its OWN span whatever its function asks for
+    /// ([`Self::host_span`]).
+    ///
+    /// This host's own clock holds every run it bounds to the most of this host one run may
+    /// take ([`super::HOST_WAIT_CEILING`]), which is the span a run configured for longer than
+    /// that is really given — so the deadline of such a run falls where this emulator gives it
+    /// up rather than where its own `Timeout` would. A run DRIVEN to establish which of those
+    /// two bounds stopped it states that span here instead, so the reading is a span of the
+    /// run's own clock rather than one this host's speed has to spend. No request chooses it
+    /// and no configuration selects one: the operation path passes [`Self::host`].
+    #[must_use]
+    pub fn holding_a_run_to(mut self, span: Duration) -> Self {
+        self.run_ceiling = Some(span);
         self
     }
 
@@ -234,12 +258,17 @@ impl Clock {
     ///
     /// On this host's own clock a run's span IS host time, so it is held to the most of this
     /// host one run may take ([`super::HOST_WAIT_CEILING`]) — a run configured for a longer
-    /// span is judged against that span and still stopped here. A clock the host DRIVES spends
-    /// none of this host's time, and the caller that hands a run such a clock states what it
-    /// may take of this host on the clock itself ([`Self::within`]), so there the run's own
-    /// span stands.
+    /// span is judged against that span and still stopped here, under the bound that really
+    /// ended it rather than under its own `Timeout`. A clock the host DRIVES spends none of
+    /// this host's time, and the caller that hands a run such a clock states what it may take
+    /// of this host on the clock itself ([`Self::within`]), so there the run's own span stands
+    /// — unless that caller states the span to hold the run to ([`Self::holding_a_run_to`]),
+    /// which is how a run is driven to the bound this clamp decides.
     #[must_use]
     pub fn host_span(&self, run_span: Duration) -> Duration {
+        if let Some(ceiling) = self.run_ceiling {
+            return run_span.min(ceiling);
+        }
         if self.base.is_none() {
             run_span.min(super::HOST_WAIT_CEILING)
         } else {

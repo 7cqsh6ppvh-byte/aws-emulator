@@ -26,21 +26,31 @@
 //! Every invocation here carries ONE piece of that work ([`report_of`]): the multipart
 //! assembly, one row's write, or that row's read back. A run of a handler is held to the most
 //! of this host's own time one run may take, whatever `Timeout` the function is configured
-//! with, so what a run is asked to move decides whether the same requests are answered on an
-//! idle host and stopped on a loaded one. Moving one row one way stays an order of magnitude
-//! inside that bound, which is what makes a row's verdict the seam's doing rather than the
-//! host's. Nothing here sleeps, waits out a span or reads the clock: every row asserts the
-//! bytes the store holds, and the one wait is the poll for the function reporting `Active`
-//! ([`crate::event_source_mappings::await_function_active`]).
+//! with, and the bytes a row of this table moves make that a span the load of this test binary
+//! can reach — this target runs its suites in parallel over
+//! `state::execution::max_concurrent_runs` run slots, so a run doing exactly the work its row
+//! asked for can be refused a slot or given up on for the CPU every other suite is competing
+//! for. An answer reporting one of this process's own host bounds is no answer to the request
+//! the row made ([`crate::invoke_request_id::is_host_bound`]), so the invocation is simply made
+//! again — the writes and reads here are idempotent — and only an answer a RUN produced is
+//! read. The `Timeout` the functions carry is stated ABOVE that host ceiling on purpose, so a
+//! run this emulator gave up on is reported as its own bound rather than as a timeout of a span
+//! the handler never reached.
+//!
+//! Nothing here sleeps, waits out a span or reads the clock: every row asserts the bytes the
+//! store holds, and the waits are the poll for the function reporting `Active`
+//! ([`crate::event_source_mappings::await_function_active`]) and the look again above.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mapping_role_access::given_role;
-use crate::event_source_mappings::{await_function_active, call, router_on};
+use crate::event_source_mappings::{await_function_active, call, router_on, Answer};
+use crate::invoke_request_id::is_host_bound;
 
 /// Where `CreateFunction` is bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
@@ -333,6 +343,15 @@ def lambda_handler(event, context):
     return report
 "#;
 
+/// The `Timeout` the function this suite runs carries, in seconds.
+///
+/// Stated ABOVE the most of this host's own time one run may take
+/// (`state::execution::HOST_WAIT_CEILING`) on purpose: what ends a run of this suite slowed
+/// down by the load of this test binary is then that ceiling, which this emulator reports as
+/// the bound it is rather than as a timeout of a span the handler never reached — so a row can
+/// tell an answer no run produced from a verdict of its own ([`report_of`]).
+const FUNCTION_TIMEOUT_SECONDS: i64 = 120;
+
 /// Create the function `name`, running as `role_arn`.
 async fn given_function(router: &MultiServiceRouter, case: &str, name: &str, role_arn: &str) {
     let created = call(
@@ -344,7 +363,7 @@ async fn given_function(router: &MultiServiceRouter, case: &str, name: &str, rol
             "Role": role_arn,
             "Runtime": "python3.12",
             "Handler": "lambda_function.lambda_handler",
-            "Timeout": 120,
+            "Timeout": FUNCTION_TIMEOUT_SECONDS,
             "MemorySize": 512,
             "Code": {
                 "ZipFile": base64::engine::general_purpose::STANDARD
@@ -368,10 +387,17 @@ async fn given_function(router: &MultiServiceRouter, case: &str, name: &str, rol
 /// ONE DIRECTION OF ONE ROW per invocation, so the span a run of this handler spends on this
 /// host is what moving one row's bytes one way takes rather than what moving the whole table
 /// takes: a run is bounded by the most of this host one run of a handler may take, whatever
-/// `Timeout` the function is configured with, so a run asked for the whole table is answered
-/// on an idle host and stopped on a loaded one. The work each run is asked for stays an order
-/// of magnitude inside that bound, which is what makes the rows below assert what the seam did
-/// instead of how fast the host ran.
+/// `Timeout` the function is configured with.
+///
+/// What that bound can still end is a run this BINARY's own load slowed down, and such an
+/// answer says nothing about the seam: the run slots an invocation waits for, the memory read
+/// from the whole process and the host time one run may take are this process's own bounds,
+/// shared by every suite running in parallel beside this one. So the invocation is made again
+/// while the answer reports one of them ([`is_host_bound`]), a bounded number of times and
+/// with the suites holding those slots given a stretch of their own work in between, and the
+/// last answer is read whatever it is — a run that really failed still fails the row. The
+/// requests re-driven are idempotent: a write puts the same object's bytes again, and a read
+/// reads them back.
 ///
 /// Nothing here waits for a span: the answer of a synchronous invocation IS the handler's
 /// result ("keep the connection open until the function returns a response or times out",
@@ -382,13 +408,14 @@ async fn report_of(
     function: &str,
     event: &Value,
 ) -> Value {
-    let answered = call(
-        router,
-        "POST",
-        &format!("{FUNCTIONS_URI}/{function}/invocations"),
-        event,
-    )
-    .await;
+    let mut answered = invoked(router, function, event).await;
+    for _ in 1..HOST_STOP_ATTEMPTS {
+        if !is_host_bound(answered.status, &answered.text()) {
+            break;
+        }
+        tokio::time::sleep(BETWEEN_LOOKS).await;
+        answered = invoked(router, function, event).await;
+    }
     assert_eq!(
         answered.status,
         200,
@@ -403,6 +430,26 @@ async fn report_of(
         answered.text()
     );
     answered.json()
+}
+
+/// How many times one invocation is made again while the answer reports one of this process's
+/// own host bounds instead of a run of the handler.
+const HOST_STOP_ATTEMPTS: usize = 6;
+
+/// How long the suites holding this process's run slots and memory are given between two of
+/// those looks: a stretch of their own work, so the look again is not a busy loop. It bounds
+/// nothing the rule is about.
+const BETWEEN_LOOKS: Duration = Duration::from_millis(250);
+
+/// One `Invoke` of `function` with `event`, answered however it was answered.
+async fn invoked(router: &MultiServiceRouter, function: &str, event: &Value) -> Answer {
+    call(
+        router,
+        "POST",
+        &format!("{FUNCTIONS_URI}/{function}/invocations"),
+        event,
+    )
+    .await
 }
 
 /// The row `row` as the handler's event names it.

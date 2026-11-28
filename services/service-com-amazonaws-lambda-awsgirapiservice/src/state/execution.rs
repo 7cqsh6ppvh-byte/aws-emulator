@@ -493,10 +493,12 @@ pub fn run_memory_claim_mb(memory_size: i32) -> u32 {
 ///
 /// This is the HOST's ceiling, not the function's: a `Timeout` of up to 900 seconds would
 /// otherwise hold a request open for a quarter of an hour. The span the run is JUDGED against
-/// is the function's own clamped `Timeout` ([`run_budget`]) — which is what a run that outlasts
-/// it is reported to have run past — while this is the host time it may really take, so a
-/// handler configured for a longer span is still stopped here. A WAIT the handler asks for is
-/// spent inside that span and really passes on this host, up to [`GUEST_WAIT_HOST_SPAN`].
+/// is the function's own clamped `Timeout` ([`run_budget`]) — which is what a run that really
+/// spends it is reported to have run past — while this is the host time it may really take, so
+/// a handler configured for a longer span is still stopped here, under the bound that ended it
+/// ([`stop_at_a_fallen_deadline`]) rather than under a timeout it never reached. A WAIT the
+/// handler asks for is spent inside that span and really passes on this host, up to
+/// [`GUEST_WAIT_HOST_SPAN`].
 ///
 /// The wait a caller makes runs from the moment this invocation holds the memory to run in —
 /// beside the initialization of the execution environment the handler is called in, which is
@@ -1740,6 +1742,25 @@ fn platform_error_class(completion: &Completion) -> Option<&'static str> {
     }
 }
 
+/// Which bound ended a run whose DEADLINE has fallen: `spent` is how much of its own span the
+/// run has had, and `configured` the span its function's `Timeout` allows it.
+///
+/// The deadline a run is judged against is that configured span held to the most of this host's
+/// own time one run may take ([`HOST_WAIT_CEILING`], applied by [`run_clock::Clock::host_span`]),
+/// so for a function configured for longer than that ceiling the deadline that falls is this
+/// EMULATOR's bound rather than the function's. The two are reported differently — a run stopped
+/// at its `Timeout` is reported under the sandbox's timeout class and states the span it ran past
+/// ([`stopped_message`]), while a run this emulator gave up on is reported as the bound it is
+/// ([`Stop::HostCeiling`]) — so the bound a run is reported to have been stopped on is the one
+/// that really ended it, and no handler is said to have outlasted a span it never reached.
+fn stop_at_a_fallen_deadline(spent: Duration, configured: Duration) -> Stop {
+    if spent >= configured {
+        Stop::Deadline
+    } else {
+        Stop::HostCeiling
+    }
+}
+
 /// The `errorType` of a run whose runtime ended instead of answering.
 const RUNTIME_EXIT_ERROR: &str = "Runtime.ExitError";
 
@@ -2978,6 +2999,72 @@ mod tests {
                     "case {case}: expected the message to state what happened, got {parsed}"
                 );
             }
+        }
+    }
+
+    /// RULE: the bound a run whose DEADLINE has fallen is reported to have been stopped on is
+    /// the bound that really ended it — the function's own `Timeout` only for a run that had
+    /// the whole span its configuration allows it, and this emulator giving up on the host time
+    /// one run may take for a run stopped before it reached that span.
+    ///
+    /// The rows differ along how much of the configured span the run had when the deadline
+    /// fell: none of it, part of it, all of it, and past it — spanning both sides of the one
+    /// bound, with the span itself at each published end of what a `Timeout` may be
+    /// (`FunctionConfiguration$Timeout`, `@range(min: 1)`, "Function timeout: 900 seconds").
+    #[test]
+    fn a_fallen_deadline_names_the_bound_that_really_ended_the_run() {
+        // (case, how much of its own span the run had, what its `Timeout` allows, the bound)
+        let rows: &[(&str, Duration, Duration, Stop)] = &[
+            (
+                "a run stopped before it had any of its span",
+                Duration::ZERO,
+                Duration::from_secs(900),
+                Stop::HostCeiling,
+            ),
+            (
+                "a run stopped at the host ceiling, far inside its span",
+                HOST_WAIT_CEILING,
+                Duration::from_secs(900),
+                Stop::HostCeiling,
+            ),
+            (
+                "a run stopped one second inside its span",
+                Duration::from_secs(899),
+                Duration::from_secs(900),
+                Stop::HostCeiling,
+            ),
+            (
+                "a run that had the whole span its configuration allows",
+                Duration::from_secs(900),
+                Duration::from_secs(900),
+                Stop::Deadline,
+            ),
+            (
+                "a run that waited past the span its configuration allows",
+                Duration::from_secs(1_200),
+                Duration::from_secs(900),
+                Stop::Deadline,
+            ),
+            (
+                "the smallest span a function may be configured for, spent",
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Stop::Deadline,
+            ),
+            (
+                "a span inside the host ceiling, spent",
+                Duration::from_secs(3),
+                Duration::from_secs(3),
+                Stop::Deadline,
+            ),
+        ];
+        for (case, spent, configured, expected) in rows {
+            let actual = stop_at_a_fallen_deadline(*spent, *configured);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: a run that had {spent:?} of the {configured:?} its \
+                 configuration allows must be stopped on {expected:?}, got {actual:?}"
+            );
         }
     }
 

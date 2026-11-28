@@ -652,7 +652,7 @@ fn drive(engine: &Runtime, context: &Context, bounds: &Arc<Bounds>) -> Completio
         if let Some(delay) = delay {
             let remaining = bounds.remaining();
             if remaining.is_zero() {
-                return Completion::Stopped(bounds.breach(Stop::Deadline));
+                return Completion::Stopped(bounds.breach(bounds.deadline_stop()));
             }
             ::std::thread::sleep(delay.min(remaining).min(TIMER_WAIT_SLICE));
             if let Err(error) = context.with(|ctx| runtime_call::<_, ()>(&ctx, "runDueTimers", ()))
@@ -1777,7 +1777,7 @@ impl Bounds {
             return Some(self.breach(Stop::HostCeiling));
         }
         if self.clock.now() >= self.deadline() {
-            return Some(self.breach(Stop::Deadline));
+            return Some(self.breach(self.deadline_stop()));
         }
         // What the run HOLDS, sampled at the engine's own check: the figure the run is
         // reported to have used is the greatest of these readings.
@@ -1805,6 +1805,21 @@ impl Bounds {
     /// How long the run has left.
     fn remaining(&self) -> Duration {
         self.deadline().saturating_duration_since(self.clock.now())
+    }
+
+    /// WHICH bound ended a run whose deadline has fallen
+    /// ([`super::stop_at_a_fallen_deadline`]): the function's own `Timeout` for a run that
+    /// really had the whole span its configuration allows it, and the most of this host's time
+    /// one run may take ([`Self::host_span`]) for one this emulator gave up on sooner.
+    ///
+    /// An INITIALIZATION is judged against the span that phase is allowed rather than against
+    /// the function's `Timeout` ([`super::INIT_PHASE_LIMIT`]), so a run stopped while it is
+    /// still initializing is reported as the timeout that phase ran past.
+    fn deadline_stop(&self) -> Stop {
+        if !self.spending.load(Ordering::SeqCst) {
+            return Stop::Deadline;
+        }
+        super::stop_at_a_fallen_deadline(self.host_span(), self.wall_clock)
     }
 }
 
