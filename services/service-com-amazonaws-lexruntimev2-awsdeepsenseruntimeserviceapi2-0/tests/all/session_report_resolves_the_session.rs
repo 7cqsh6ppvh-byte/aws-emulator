@@ -28,30 +28,10 @@
 
 use serde_json::json;
 
-use crate::harness::{Emulator, TEST_ALIAS};
+use crate::harness::{session_absent, session_id_forms as session_ids, Emulator, TEST_ALIAS};
 
 /// The locale the fixture bots are built in.
 const LOCALE: &str = "en_US";
-
-/// How the runtime words an absent session: fixed text around the `sessionId` the request
-/// carried, with U+2019 as the apostrophe.
-fn session_absent(session_id: &str) -> String {
-    format!("The session for user {session_id} doesn\u{2019}t exist or has expired.")
-}
-
-/// Every `sessionId` form a row is asked for, and what makes it different from the others.
-fn session_ids() -> Vec<(&'static str, String)> {
-    vec![
-        ("the shortest id the member admits", "ab".to_string()),
-        ("a hyphenated id", "report-or-remove-1".to_string()),
-        (
-            "an id carrying every punctuation class the pattern allows",
-            "user_7.session:2-B".to_string(),
-        ),
-        ("digits only", "20261124".to_string()),
-        ("the longest id the member admits", "q".repeat(100)),
-    ]
-}
 
 /// RULE: every address whose labels name nothing is reported as the SESSION that is not
 /// there, by the read and by the delete, for every `sessionId` form.

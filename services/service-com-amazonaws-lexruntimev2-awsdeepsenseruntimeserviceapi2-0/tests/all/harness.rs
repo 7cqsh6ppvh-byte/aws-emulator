@@ -27,8 +27,9 @@ use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2 as lexmodels;
 use smithy_server_runtime::MultiServiceRouter;
 use std::io::{Read, Write};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
+use service_com_amazonaws_lexruntimev2_awsdeepsenseruntimeserviceapi2_0 as runtime;
 use service_com_amazonaws_lexruntimev2_awsdeepsenseruntimeserviceapi2_0::EmulatedService;
 
 /// The bot version every locale created here belongs to: the working copy, which
@@ -54,6 +55,37 @@ pub(crate) const SLOT_PROMPT: &str = "What size pizza would you like?";
 pub(crate) const CONFIRMATION_PROMPT: &str = "Shall I place the order?";
 /// The message of the intent's `intentClosingSetting.closingResponse`.
 pub(crate) const CLOSING_MESSAGE: &str = "Your order is on its way";
+
+/// How this runtime words a session that is not there: fixed text around the
+/// `sessionId` the request carried, with U+2019 as the apostrophe.
+///
+/// Held here because every suite that drives a session read, a session delete or
+/// a turn against an address asserts this ONE sentence, and a wording that drifted
+/// between them would assert nothing.
+pub(crate) fn session_absent(session_id: &str) -> String {
+    format!("The session for user {session_id} doesn\u{2019}t exist or has expired.")
+}
+
+/// Every `sessionId` form a suite drives a session address with, and what makes
+/// each different from the others.
+///
+/// The forms are the member's own
+/// (`smithy_query(query="shape",shape="SessionId")`: `@length 2..100`, pattern
+/// `^[0-9a-zA-Z._:-]+$`) — both ends of the length and each character class the
+/// pattern admits. Held here so the coverage cannot drift between the suites
+/// that assert over it.
+pub(crate) fn session_id_forms() -> Vec<(&'static str, String)> {
+    vec![
+        ("the shortest id the member admits", "ab".to_string()),
+        ("a hyphenated id", "session-probe-1".to_string()),
+        (
+            "an id carrying every punctuation class the pattern allows",
+            "user_7.session:2-B".to_string(),
+        ),
+        ("digits only", "20261128".to_string()),
+        ("the longest id the member admits", "q".repeat(100)),
+    ]
+}
 
 /// A bot the control plane created, with the locales it built for it.
 #[derive(Debug, Clone)]
@@ -481,6 +513,26 @@ impl Emulator {
                 locale.pending_status = Some((status, now));
             }
             locale.settle();
+        }
+    }
+
+    /// Move every session this runtime holds past the span it survives without
+    /// a request, so the sweep the next call runs has already dropped it.
+    ///
+    /// The clock, as [`Self::settle_control_plane`] moves the control plane's:
+    /// a session goes idle after a span no operation exposes, so a suite whose
+    /// subject is what an idle session is reported as moves its last-touch
+    /// instant instead of waiting for it.
+    pub(crate) fn idle_runtime_sessions(&self) {
+        let state = runtime::state::service_state(&*self.engine)
+            .expect("the runtime's session store is reachable through the shared engine");
+        let mut store = state.lock();
+        let idle = runtime::state::IDLE_SESSION_TTL + Duration::from_secs(1);
+        for session in store.sessions.values_mut() {
+            session.updated_at = session
+                .updated_at
+                .checked_sub(idle)
+                .expect("the test clock is further from the epoch than one idle span");
         }
     }
 

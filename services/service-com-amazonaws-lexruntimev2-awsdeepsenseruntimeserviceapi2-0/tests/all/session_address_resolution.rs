@@ -34,7 +34,7 @@
 use bytes::Bytes;
 use serde_json::{json, Value};
 
-use crate::harness::{Emulator, TEST_ALIAS};
+use crate::harness::{session_absent, session_id_forms as session_ids, Emulator, TEST_ALIAS};
 
 /// The locale the bots under test are built in.
 const LOCALE: &str = "en_US";
@@ -51,12 +51,6 @@ const LOCALE_NOT_VALID: &str = "The provided BotId/BotLocale combination is not 
 /// the two ids the request carried, then fixed text.
 fn alias_not_valid(bot_id: &str, bot_alias_id: &str) -> String {
     format!("{bot_id}/{bot_alias_id} is not a valid BotId/BotAliasId combination.")
-}
-
-/// How the runtime words an absent session: fixed text around the `sessionId` the
-/// request carried, with U+2019 as the apostrophe.
-fn session_absent(session_id: &str) -> String {
-    format!("The session for user {session_id} doesn\u{2019}t exist or has expired.")
 }
 
 /// One operation addressed to a session: the two that report or remove it, the
@@ -136,21 +130,6 @@ fn session_calls() -> [Call; 5] {
         Call::PutSession,
         Call::RecognizeText,
         Call::RecognizeUtterance,
-    ]
-}
-
-/// Every `sessionId` form a row addresses, and what makes it different from the
-/// others.
-fn session_ids() -> Vec<(&'static str, String)> {
-    vec![
-        ("the shortest id the member admits", "ab".to_string()),
-        ("a hyphenated id", "read-or-remove-1".to_string()),
-        (
-            "an id carrying every punctuation class the pattern allows",
-            "user_42.session:7-A".to_string(),
-        ),
-        ("digits only", "20261121".to_string()),
-        ("the longest id the member admits", "z".repeat(100)),
     ]
 }
 

@@ -38,8 +38,8 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 
 use crate::harness::{
-    Bot, Emulator, CLOSING_MESSAGE, CONFIRMATION_PROMPT, DRAFT, INTENT, SLOT, SLOT_PROMPT,
-    TEST_ALIAS,
+    session_absent as session_not_found, Bot, Emulator, CLOSING_MESSAGE, CONFIRMATION_PROMPT,
+    DRAFT, INTENT, SLOT, SLOT_PROMPT, TEST_ALIAS,
 };
 
 /// The text `requestContentType` `RecognizeUtterance` accepts.
@@ -147,11 +147,6 @@ fn session_calls() -> [Call; 5] {
 /// its bot's: the two ids from the request, then fixed text.
 fn alias_not_valid(bot_id: &str, bot_alias_id: &str) -> String {
     format!("{bot_id}/{bot_alias_id} is not a valid BotId/BotAliasId combination.")
-}
-
-/// The sentence AWS states for a session that is not there.
-fn session_not_found(session_id: &str) -> String {
-    format!("The session for user {session_id} doesn\u{2019}t exist or has expired.")
 }
 
 /// Seed the session the path addresses with `PutSession`, so a call that answers
