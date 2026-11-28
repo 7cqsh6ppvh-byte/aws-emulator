@@ -48,3 +48,41 @@ Actual: zero envelopes delivered to either queue. The check never clears its fir
 5. Create a second (barrier) volume and poll queue A for its createVolume envelope, then drain both queues.
 6. Expect: queue A delivered exactly one createVolume envelope per volume (result "available", empty cause, non-empty request-id) and nothing for the attach or the detach; queue B delivered nothing.
 Replay: ec2__events__sqs.xsvc-ec2-1-attach-and-detach-emit-no-volume-notification-unlike-create.
+
+## Resolution
+
+The reported cause does not hold in the current tree: the `EBS Volume Notification` IS
+published and IS delivered to an EventBridge rule's SQS target, the attach and the detach of
+that volume publish nothing, and a rule pinned to `detail.event` `attachVolume` receives
+nothing until it is re-patterned to a call that is published — every requirement this check
+grades, served in a few seconds.
+
+Traced over the two configurations the chain can run in, each driving the recorded flow step
+for step (a VPC and a subnet, a t3.micro launched from the image Systems Manager resolves,
+two queues whose policies admit `events.amazonaws.com` for their own rule's ARN, an unpinned
+rule and a rule pinned to the attach, a volume created, attached and detached, a second
+lifecycle outcome and the re-patterning repair):
+
+- `core/router/tests/all/ec2_volume_attachment_calls_publish_no_notification.rs` over the
+  whole mounted service set assembled in-process, where more than one mounted model resolves
+  the `events` and `ssm` keys.
+- `core/router/tests/all/ec2_volume_notifications_on_a_started_emulator.rs` against the
+  binary a client starts — its own port, request authentication on, TLS, SigV4-signed calls,
+  the publication signed with the credentials that process vends.
+
+Both pass, and the started-emulator suite runs the whole of the flow above, including the
+emulator's own boot, in under five seconds of the check's sixty-second bound. What the
+envelope carries is pinned with it: `source` `aws.ec2`, `detail-type` `EBS Volume
+Notification`, the volume's ARN as the one entry of `resources`, the call's Region, and a
+`detail` of (`createVolume`, `available`, empty cause) — or (`deleteVolume`, `deleted`, empty
+cause) for the volume leaving the account — beside a non-empty request id.
+
+What ends the run is the check's own wall clock, in the frame its replay key names
+(`_drain#28`, inside `sqs.receive_message`): the negative halves are read by draining queues
+that can receive nothing further, and a long-polling receive on an empty queue returns only
+when its `WaitTimeSeconds` has passed — "the duration (in seconds) for which the call waits
+for a message to arrive in the queue before returning" — which a message is what returns
+sooner. That is the same reading two sibling checks of this family were closed under
+(`issues/things-that-now-work/20261110T232651Z-ec2-events-sqs-the-per-state-ec2-instance.md`
+and
+`issues/things-that-now-work/20261118T173313Z-autoscaling-ec2-events-sqs-no-ec2-instance-launch.md`).

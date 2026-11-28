@@ -1,0 +1,791 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! WHICH calls on an EBS volume publish an `EBS Volume Notification`, over the WHOLE mounted
+//! service set — the one `core/router/src/lib.rs` assembles for the binary.
+//!
+//! RULE: an `EBS Volume Notification` reports an outcome of the VOLUME's OWN lifecycle — the
+//! volume coming into being (`createVolume`) and the volume leaving the account
+//! (`deleteVolume`) — published once onto the account's default EventBridge bus as `source`
+//! `aws.ec2` / `detail-type` `EBS Volume Notification`, naming the volume in the envelope's
+//! `resources` and carrying in the event `detail` the call it is the outcome of, the `result`
+//! that call reached, the `cause` of a failure (empty for an outcome that did not fail) and
+//! the id of the call. A call that only changes WHICH INSTANCE HOLDS the volume and SUCCEEDS
+//! in doing so — an attach, a detach, a forced detach — changes no lifecycle state of the
+//! volume itself and publishes NOTHING, so a rule pinned to such a call's name receives
+//! nothing for it. (An attach that FAILS is a different outcome, which AWS does publish with
+//! the `result` `failed` and the reason as its `cause`; every attach and detach below
+//! succeeds, which is what the negative half is about.)
+//!
+//! The negative half is only meaningful beside a live positive, which is why every row here
+//! drives one volume through the whole sequence on TWO rules at once: an unpinned rule, which
+//! must receive exactly the volume's own lifecycle outcomes and nothing for the attach or the
+//! detach, and a rule pinned to `detail.event` `attachVolume`, which must receive nothing —
+//! and which is then RE-PATTERNED to a call that IS published, proving the rule, its target
+//! and the queue's resource policy were live all along and that its pattern is what withheld
+//! the envelopes.
+//!
+//! The rows differ along what the rule generalises over: the volume type and whether it is
+//! Multi-Attach enabled, the device the attachment is exposed at, and whether the detach is
+//! forced — none of which makes an attachment call into a lifecycle outcome.
+//!
+//! What only this suite reaches, beside the crate-local
+//! `services/service-com-amazonaws-ec2-amazonec2/tests/all/volume_create_notifications.rs`
+//! (which pins the create outcome over a table of key states) and
+//! `core/router/tests/all/ec2_volume_notification_reaches_its_queue.rs` (which pins the
+//! routing of those outcomes): the publications an attach and a detach of a volume held by a
+//! real running instance make, over the production service set, where more than one mounted
+//! model resolves the `events` and `ssm` keys.
+
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+// The ONE percent-encoder and element readers this test crate keeps for form-wire suites
+// (`all/query_wire.rs`: "Nothing new should write another one — call this module").
+use crate::query_wire::{element, elements, form_encode};
+
+/// The EC2 API version an ec2Query body carries.
+const EC2_API_VERSION: &str = "2016-11-15";
+
+/// The Region every call below is signed for, and the zone the instance and every volume live
+/// in: "the volume and instance must be within the same Availability Zone"
+/// (`AttachVolumeRequest$VolumeId`).
+const REGION: &str = "us-east-1";
+const ZONE: &str = "us-east-1a";
+
+/// The network the instance is placed in.
+const VPC_CIDR: &str = "10.96.0.0/16";
+const SUBNET_CIDR: &str = "10.96.1.0/24";
+
+/// The public Systems Manager parameter a client resolves the Amazon Linux 2023 image id
+/// through, which is the image the instance here is launched from.
+const AL2023_PARAMETER: &str =
+    "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64";
+
+/// The instance type the launch asks for.
+const INSTANCE_TYPE: &str = "t3.micro";
+
+/// The `source`, `detail-type` and the two `detail.event` values a volume's own lifecycle
+/// outcomes are published under, spelled out here rather than imported from the service
+/// crate, so a wrong constant in the implementation cannot make this suite pass.
+const EC2_SOURCE: &str = "aws.ec2";
+const VOLUME_NOTIFICATION: &str = "EBS Volume Notification";
+const CREATE_VOLUME_EVENT: &str = "createVolume";
+const DELETE_VOLUME_EVENT: &str = "deleteVolume";
+
+/// The `detail.event` value the PINNED rule names: the attach, which publishes nothing.
+const ATTACH_VOLUME_EVENT: &str = "attachVolume";
+
+/// The `result` each of those outcomes reports: the state a created volume reaches, and the
+/// one outcome a delete has.
+const AVAILABLE: &str = "available";
+const DELETED: &str = "deleted";
+
+/// The volume state an attached volume reports, and the attachment states an attach and a
+/// detach move through.
+const IN_USE: &str = "in-use";
+const ATTACHED: &str = "attached";
+
+/// The bus an Amazon Web Services service's own events go to: "events generated by Amazon Web
+/// Services services go to your account's default event bus".
+const DEFAULT_BUS: &str = "default";
+
+/// The service principal EventBridge delivers to an SQS target as, which is what a queue's
+/// resource policy admits ("for Amazon SQS queues, EventBridge relies on resource-based
+/// policies").
+const EVENTS_PRINCIPAL: &str = "events.amazonaws.com";
+
+/// How long a wait looks for a condition another component's clock owes — a move, or the
+/// publication that reports it — and how often it looks. Generous on purpose: every wait looks
+/// for its CONDITION, so machine load decides when a leg finishes and never whether it passes.
+const DEADLINE: Duration = Duration::from_secs(120);
+const POLL: Duration = Duration::from_millis(50);
+
+/// How many times a leg re-reads the queues when asserting that NOTHING further arrives: the
+/// publications are made off another component's clock, so one that arrives late still fails
+/// the leg.
+const HELD_READS: usize = 6;
+
+/// The whole emulator over one engine, exactly as `core/router/src/lib.rs` assembles it for
+/// the binary: Amazon EC2 publishes through the in-process callback, so WHICH mounted model
+/// claims that `events`-scoped call has to be the one a client reaches too.
+fn router() -> MultiServiceRouter {
+    let engine = aws_emulator_router::new_engine();
+    let mut router = aws_emulator_router::build_router(engine);
+    // Signature verification is the front door's concern, not this suite's.
+    router.set_request_authentication(false);
+    router
+}
+
+/// A SigV4 `Authorization` whose credential scope names `service`, which is what routes the
+/// request. The signature is never checked: the router above runs with request authentication
+/// off.
+fn authorization(service: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{service}/aws4_request, \
+         SignedHeaders=host, Signature=0000"
+    )
+}
+
+/// What addresses one RPC call: the signing name that routes it, the `X-Amz-Target` prefix its
+/// operations are named under and the version of the awsJson wire it speaks.
+struct Wire {
+    signing_name: &'static str,
+    target_prefix: &'static str,
+    json_version: &'static str,
+}
+
+/// The three services a client reaches over an awsJson wire here.
+const EVENTS_WIRE: Wire = Wire {
+    signing_name: "events",
+    target_prefix: "AWSEvents",
+    json_version: "1.1",
+};
+const SQS_WIRE: Wire = Wire {
+    signing_name: "sqs",
+    target_prefix: "AmazonSQS",
+    json_version: "1.0",
+};
+const SSM_WIRE: Wire = Wire {
+    signing_name: "ssm",
+    target_prefix: "AmazonSSM",
+    json_version: "1.1",
+};
+
+/// One `X-Amz-Target` RPC call against the service `wire` addresses, which must answer 200.
+async fn rpc(
+    router: &MultiServiceRouter,
+    case: &str,
+    wire: &Wire,
+    operation: &str,
+    body: &Value,
+) -> Value {
+    let Wire {
+        signing_name,
+        target_prefix,
+        json_version,
+    } = wire;
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
+        .header("authorization", authorization(signing_name))
+        .header(
+            "content-type",
+            format!("application/x-amz-json-{json_version}"),
+        )
+        .header("x-amz-target", format!("{target_prefix}.{operation}"))
+        .body(Bytes::from(body.to_string()))
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed: Value = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from {signing_name} {operation}, got {status} with \
+         {parsed}"
+    );
+    parsed
+}
+
+/// One EventBridge call.
+async fn events(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+    rpc(router, case, &EVENTS_WIRE, operation, body).await
+}
+
+/// One Amazon SQS call.
+async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+    rpc(router, case, &SQS_WIRE, operation, body).await
+}
+
+/// One Systems Manager call.
+async fn ssm(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+    rpc(router, case, &SSM_WIRE, operation, body).await
+}
+
+/// One `ec2Query` call: an `application/x-www-form-urlencoded` POST answered with XML.
+async fn ec2(
+    router: &MultiServiceRouter,
+    case: &str,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
+    let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
+    for (name, value) in params {
+        body.push('&');
+        body.push_str(&form_encode(name));
+        body.push('=');
+        body.push_str(&form_encode(value));
+    }
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("ec2.{REGION}.amazonaws.com"))
+        .header("authorization", authorization("ec2"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Bytes::from(body))
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let text = String::from_utf8_lossy(response.body()).to_string();
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from EC2 {action}, got {status} with {text}"
+    );
+    text
+}
+
+/// A string member of a JSON response, or a panic naming the case and what came back.
+fn member(case: &str, body: &Value, pointer: &str) -> String {
+    body.pointer(pointer)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: expected {pointer} in {body}"))
+        .to_string()
+}
+
+/// An SQS queue called `name`, created through SQS itself and admitting EventBridge's service
+/// principal for calls made on behalf of `rule_arn`; answers its url.
+async fn queue(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    rule_arn: &str,
+) -> (String, String) {
+    let created = sqs(router, case, "CreateQueue", &json!({"QueueName": name})).await;
+    let url = member(case, &created, "/QueueUrl");
+    let attributes = sqs(
+        router,
+        case,
+        "GetQueueAttributes",
+        &json!({"QueueUrl": &url, "AttributeNames": ["QueueArn"]}),
+    )
+    .await;
+    let arn = member(case, &attributes, "/Attributes/QueueArn");
+    let policy = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Sid": "AllowEventBridge",
+            "Effect": "Allow",
+            "Principal": {"Service": EVENTS_PRINCIPAL},
+            "Action": "sqs:SendMessage",
+            "Resource": &arn,
+            "Condition": {"ArnEquals": {"aws:SourceArn": rule_arn}},
+        }],
+    })
+    .to_string();
+    sqs(
+        router,
+        case,
+        "SetQueueAttributes",
+        &json!({"QueueUrl": &url, "Attributes": {"Policy": policy}}),
+    )
+    .await;
+    (url, arn)
+}
+
+/// An ENABLED rule called `name` on the default bus carrying `pattern`; answers its ARN.
+async fn put_rule(router: &MultiServiceRouter, case: &str, name: &str, pattern: &Value) -> String {
+    let created = events(
+        router,
+        case,
+        "PutRule",
+        &json!({
+            "Name": name,
+            "EventBusName": DEFAULT_BUS,
+            "EventPattern": pattern.to_string(),
+            "State": "ENABLED",
+        }),
+    )
+    .await;
+    member(case, &created, "/RuleArn")
+}
+
+/// That rule with a queue of its own as its one target; answers the queue's url.
+async fn rule_with_queue(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    pattern: &Value,
+) -> String {
+    let rule_arn = put_rule(router, case, name, pattern).await;
+    let (url, queue_arn) = queue(router, case, name, &rule_arn).await;
+    let targeted = events(
+        router,
+        case,
+        "PutTargets",
+        &json!({
+            "Rule": name,
+            "EventBusName": DEFAULT_BUS,
+            "Targets": [{"Id": "sqs-target", "Arn": queue_arn}],
+        }),
+    )
+    .await;
+    assert_eq!(
+        targeted["FailedEntryCount"],
+        json!(0),
+        "case {case:?}: every target must be accepted, got {targeted}"
+    );
+    url
+}
+
+/// Every envelope waiting on the queue at `url` right now, DELETING what it hands over.
+async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
+    let received = sqs(
+        router,
+        case,
+        "ReceiveMessage",
+        &json!({"QueueUrl": url, "MaxNumberOfMessages": 10, "WaitTimeSeconds": 0}),
+    )
+    .await;
+    let messages = received["Messages"].as_array().cloned().unwrap_or_default();
+    let mut envelopes = Vec::with_capacity(messages.len());
+    for message in &messages {
+        if let Some(handle) = message["ReceiptHandle"].as_str() {
+            sqs(
+                router,
+                case,
+                "DeleteMessage",
+                &json!({"QueueUrl": url, "ReceiptHandle": handle}),
+            )
+            .await;
+        }
+        let raw = message["Body"].as_str().unwrap_or_default();
+        envelopes.push(serde_json::from_str::<Value>(raw).unwrap_or(Value::Null));
+    }
+    envelopes
+}
+
+/// Whether `envelope` names `volume_arn` in its `resources`.
+fn names_volume(envelope: &Value, volume_arn: &str) -> bool {
+    envelope["resources"].as_array().is_some_and(|resources| {
+        resources
+            .iter()
+            .any(|resource| resource.as_str() == Some(volume_arn))
+    })
+}
+
+/// The envelopes delivered to the queue at `url` that name `volume_arn` and report `event`,
+/// looked for until [`DEADLINE`] passes rather than waited out — so the answer is the one the
+/// service published however fast the host runs. Everything else drained on the way is handed
+/// back too, so no other leg's envelope is lost to this poll.
+async fn delivered_for(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    volume_arn: &str,
+    event: &str,
+) -> (Vec<Value>, Vec<Value>) {
+    let deadline = Instant::now() + DEADLINE;
+    let mut mine: Vec<Value> = Vec::new();
+    let mut others: Vec<Value> = Vec::new();
+    loop {
+        for envelope in drain(router, case, url).await {
+            if names_volume(&envelope, volume_arn) && envelope["detail"]["event"] == json!(event) {
+                mine.push(envelope);
+            } else {
+                others.push(envelope);
+            }
+        }
+        if !mine.is_empty() {
+            return (mine, others);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: an {event} notification for {volume_arn} must reach the rule's \
+             queue, drained {others:?} instead"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Look at `volume_id` until its `DescribeVolumes` report holds every state in `expected` and
+/// none in `forbidden`, so the call made next is made then and not before.
+async fn until_volume(
+    router: &MultiServiceRouter,
+    case: &str,
+    volume_id: &str,
+    expected: &[&str],
+    forbidden: &[&str],
+) {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let body = ec2(router, case, "DescribeVolumes", &[("VolumeId.1", volume_id)]).await;
+        let states = elements(&body, "status");
+        let holds_every = expected
+            .iter()
+            .all(|state| states.iter().any(|got| got == state));
+        let holds_none = forbidden
+            .iter()
+            .all(|state| !states.iter().any(|got| got == state));
+        if holds_every && holds_none {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {volume_id} must report {expected:?} and none of {forbidden:?}, \
+             got {states:?} in {body}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Every member a volume-lifecycle envelope carries, asserted off the one envelope `envelope`.
+fn assert_lifecycle_envelope(case: &str, envelope: &Value, event: &str, result: &str) {
+    assert_eq!(
+        envelope["source"],
+        json!(EC2_SOURCE),
+        "case {case:?}: expected the source {EC2_SOURCE}, got {envelope}"
+    );
+    assert_eq!(
+        envelope["detail-type"],
+        json!(VOLUME_NOTIFICATION),
+        "case {case:?}: expected the detail-type {VOLUME_NOTIFICATION}, got {envelope}"
+    );
+    assert_eq!(
+        envelope["region"],
+        json!(REGION),
+        "case {case:?}: the outcome is published in the volume's Region, got {envelope}"
+    );
+    assert_eq!(
+        envelope["resources"].as_array().map(Vec::len),
+        Some(1),
+        "case {case:?}: the envelope names the one volume it is about, got {envelope}"
+    );
+    let detail = &envelope["detail"];
+    assert_eq!(
+        detail["event"],
+        json!(event),
+        "case {case:?}: expected the event {event}, got {envelope}"
+    );
+    assert_eq!(
+        detail["result"],
+        json!(result),
+        "case {case:?}: expected the result {result}, got {envelope}"
+    );
+    assert_eq!(
+        detail["cause"],
+        json!(""),
+        "case {case:?}: an outcome that did not fail carries no cause, got {envelope}"
+    );
+    let request_id = detail["request-id"].as_str().unwrap_or_default();
+    assert!(
+        !request_id.is_empty(),
+        "case {case:?}: the outcome names the call it belongs to, got {envelope}"
+    );
+}
+
+/// One row: the volume the sequence is driven on and how its attachment is taken down.
+struct Row {
+    case: &'static str,
+    /// The members the create adds beyond the zone and the size.
+    extra: Vec<(&'static str, &'static str)>,
+    /// The device the attachment is exposed at.
+    device: &'static str,
+    /// Whether the detach is forced.
+    force: bool,
+}
+
+/// THE RULE: a volume's own lifecycle outcomes are published, and the calls that only change
+/// which instance holds it publish nothing — proved beside a rule pinned to the attach, which
+/// receives nothing until it is re-patterned to a call that IS published.
+#[tokio::test]
+async fn attaching_and_detaching_a_volume_publishes_no_volume_notification() {
+    let case = "the volume attachment wiring";
+    let router = router();
+
+    // The unpinned rule: every volume notification of this source, which is the live positive
+    // every negative below is read against.
+    let every_url = rule_with_queue(
+        &router,
+        case,
+        "ec2-volume-lifecycle",
+        &json!({"source": [EC2_SOURCE], "detail-type": [VOLUME_NOTIFICATION]}),
+    )
+    .await;
+    // The pinned rule: the same source and detail-type, pinned to the ATTACH — a call that
+    // publishes nothing, so this queue stays empty.
+    let pinned_name = "ec2-volume-attach-pinned";
+    let pinned_url = rule_with_queue(
+        &router,
+        case,
+        pinned_name,
+        &json!({
+            "source": [EC2_SOURCE],
+            "detail-type": [VOLUME_NOTIFICATION],
+            "detail": {"event": [ATTACH_VOLUME_EVENT]},
+        }),
+    )
+    .await;
+
+    // The network and the instance every attachment below is made to, created through Amazon
+    // EC2 itself and launched from the image Systems Manager resolves for a client.
+    let vpc = element(
+        &ec2(&router, case, "CreateVpc", &[("CidrBlock", VPC_CIDR)]).await,
+        "vpcId",
+    );
+    let subnet = element(
+        &ec2(
+            &router,
+            case,
+            "CreateSubnet",
+            &[
+                ("VpcId", &vpc),
+                ("CidrBlock", SUBNET_CIDR),
+                ("AvailabilityZone", ZONE),
+            ],
+        )
+        .await,
+        "subnetId",
+    );
+    let group = element(
+        &ec2(
+            &router,
+            case,
+            "CreateSecurityGroup",
+            &[
+                ("VpcId", &vpc),
+                ("GroupName", "ec2-volume-attachments"),
+                ("GroupDescription", "the instance the volumes are attached to"),
+            ],
+        )
+        .await,
+        "groupId",
+    );
+    let image = member(
+        case,
+        &ssm(&router, case, "GetParameter", &json!({"Name": AL2023_PARAMETER})).await,
+        "/Parameter/Value",
+    );
+    let instance = element(
+        &ec2(
+            &router,
+            case,
+            "RunInstances",
+            &[
+                ("ImageId", &image),
+                ("InstanceType", INSTANCE_TYPE),
+                ("SubnetId", &subnet),
+                ("SecurityGroupId.1", &group),
+                ("MinCount", "1"),
+                ("MaxCount", "1"),
+            ],
+        )
+        .await,
+        "instanceId",
+    );
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let body = ec2(
+            &router,
+            case,
+            "DescribeInstances",
+            &[("InstanceId.1", &instance)],
+        )
+        .await;
+        if elements(&body, "name").iter().any(|name| name == "running") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {instance} must reach running before a volume is attached to it, \
+             got {body}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+
+    let rows = [
+        Row {
+            case: "a gp3 volume attached and detached",
+            extra: vec![("VolumeType", "gp3")],
+            device: "/dev/sdf",
+            force: false,
+        },
+        Row {
+            case: "a Multi-Attach enabled io2 volume, detached by force",
+            extra: vec![
+                ("VolumeType", "io2"),
+                ("Iops", "100"),
+                ("MultiAttachEnabled", "true"),
+            ],
+            device: "/dev/sdg",
+            force: true,
+        },
+    ];
+
+    // Every envelope another row's poll drained, kept so no row loses its own.
+    let mut spare: Vec<Value> = Vec::new();
+    let mut created: Vec<(&str, String, String)> = Vec::new();
+    for row in &rows {
+        let case = row.case;
+        let mut params: Vec<(&str, &str)> = vec![("AvailabilityZone", ZONE), ("Size", "4")];
+        params.extend(row.extra.iter().copied());
+        let answer = ec2(&router, case, "CreateVolume", &params).await;
+        let volume_id = element(&answer, "volumeId");
+        let volume_arn = element(&answer, "volumeArn");
+
+        // The POSITIVE: the create's own outcome, delivered to the unpinned rule's queue.
+        let (mine, others) = delivered_for(
+            &router,
+            case,
+            &every_url,
+            &volume_arn,
+            CREATE_VOLUME_EVENT,
+        )
+        .await;
+        spare.extend(others);
+        assert_eq!(
+            mine.len(),
+            1,
+            "case {case:?}: exactly one {CREATE_VOLUME_EVENT} outcome is published for \
+             {volume_id}, got {mine:?}"
+        );
+        assert_lifecycle_envelope(case, &mine[0], CREATE_VOLUME_EVENT, AVAILABLE);
+
+        // The attach and the detach: the volume changes holder, and nothing about the volume's
+        // own lifecycle happens.
+        until_volume(&router, case, &volume_id, &[AVAILABLE], &[]).await;
+        ec2(
+            &router,
+            case,
+            "AttachVolume",
+            &[
+                ("VolumeId", &volume_id),
+                ("InstanceId", &instance),
+                ("Device", row.device),
+            ],
+        )
+        .await;
+        until_volume(&router, case, &volume_id, &[IN_USE, ATTACHED], &[]).await;
+        let mut detach: Vec<(&str, &str)> = vec![
+            ("VolumeId", &volume_id),
+            ("InstanceId", &instance),
+            ("Device", row.device),
+        ];
+        if row.force {
+            detach.push(("Force", "true"));
+        }
+        ec2(&router, case, "DetachVolume", &detach).await;
+        until_volume(&router, case, &volume_id, &[AVAILABLE], &[IN_USE, ATTACHED]).await;
+
+        // The NEGATIVE, over a run of reads so a late publication still fails the leg: the
+        // attach and the detach published nothing, on either rule.
+        for read in 0..HELD_READS {
+            for envelope in drain(&router, case, &every_url).await {
+                assert!(
+                    !names_volume(&envelope, &volume_arn),
+                    "case {case:?}, read {read}: the attach and the detach of {volume_id} \
+                     publish nothing, got {envelope}"
+                );
+                spare.push(envelope);
+            }
+            let pinned = drain(&router, case, &pinned_url).await;
+            assert!(
+                pinned.is_empty(),
+                "case {case:?}, read {read}: a rule pinned to {ATTACH_VOLUME_EVENT} receives \
+                 nothing, got {pinned:?}"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+        created.push((case, volume_id, volume_arn));
+    }
+
+    // The OTHER lifecycle outcome, so "nothing arrived" is never the reading of the negative
+    // above: a volume leaving the account is published, and the pinned rule still takes none
+    // of it.
+    let (delete_case, delete_id, delete_arn) = created
+        .first()
+        .cloned()
+        .expect("the table drives at least one volume");
+    ec2(
+        &router,
+        delete_case,
+        "DeleteVolume",
+        &[("VolumeId", &delete_id)],
+    )
+    .await;
+    let (deleted, others) = delivered_for(
+        &router,
+        delete_case,
+        &every_url,
+        &delete_arn,
+        DELETE_VOLUME_EVENT,
+    )
+    .await;
+    spare.extend(others);
+    assert_eq!(
+        deleted.len(),
+        1,
+        "case {delete_case:?}: exactly one {DELETE_VOLUME_EVENT} outcome is published for \
+         {delete_id}, got {deleted:?}"
+    );
+    assert_lifecycle_envelope(delete_case, &deleted[0], DELETE_VOLUME_EVENT, DELETED);
+    let pinned = drain(&router, delete_case, &pinned_url).await;
+    assert!(
+        pinned.is_empty(),
+        "case {delete_case:?}: a rule pinned to {ATTACH_VOLUME_EVENT} takes no other call's \
+         outcome, got {pinned:?}"
+    );
+
+    // The negative, read once more over the whole window that closes with THAT delivery:
+    // nothing drained on the way — through every row's held reads and through the wait for a
+    // LATER publication, which is what says the pump was running the whole time — holds an
+    // envelope about any volume the table drove. The only envelope each of those volumes may
+    // publish is the create outcome its own row took, so one of theirs reaching this
+    // accumulator is one the attach or the detach published under another `detail.event`.
+    for (case, volume_id, volume_arn) in &created {
+        let held: Vec<&Value> = spare
+            .iter()
+            .filter(|envelope| names_volume(envelope, volume_arn))
+            .collect();
+        assert!(
+            held.is_empty(),
+            "case {case:?}: the one envelope published for {volume_id} is the create outcome \
+             its row already took, got {held:?}"
+        );
+    }
+
+    // THE REPAIR the negative is only trustworthy with: the pinned rule, its target and its
+    // queue's policy were live all along — re-patterned to a call that IS published, the same
+    // rule starts delivering.
+    let repair = "the pinned rule re-patterned to a published call";
+    put_rule(
+        &router,
+        repair,
+        pinned_name,
+        &json!({
+            "source": [EC2_SOURCE],
+            "detail-type": [VOLUME_NOTIFICATION],
+            "detail": {"event": [CREATE_VOLUME_EVENT]},
+        }),
+    )
+    .await;
+    let answer = ec2(
+        &router,
+        repair,
+        "CreateVolume",
+        &[("AvailabilityZone", ZONE), ("Size", "4"), ("VolumeType", "gp2")],
+    )
+    .await;
+    let repaired_arn = element(&answer, "volumeArn");
+    let (delivered, _) = delivered_for(
+        &router,
+        repair,
+        &pinned_url,
+        &repaired_arn,
+        CREATE_VOLUME_EVENT,
+    )
+    .await;
+    assert_eq!(
+        delivered.len(),
+        1,
+        "case {repair:?}: the re-patterned rule delivers the outcome it now names, got \
+         {delivered:?}"
+    );
+    assert_lifecycle_envelope(repair, &delivered[0], CREATE_VOLUME_EVENT, AVAILABLE);
+}
