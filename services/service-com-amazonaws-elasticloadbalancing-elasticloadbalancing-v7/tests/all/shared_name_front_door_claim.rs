@@ -52,6 +52,10 @@ enum Claim {
 struct Row {
     case: &'static str,
     signing_name: &'static str,
+    /// The `Host` the request carries, where it is not this row's own endpoint host
+    /// (`<signing_name>.<region>.amazonaws.com`) — which is what tells a request ADDRESSED
+    /// to an endpoint from one that names its key by the credential scope alone.
+    host: Option<&'static str>,
     path: &'static str,
     claim: Claim,
 }
@@ -60,19 +64,21 @@ struct Row {
 ///
 /// The rows differ along what the rule generalises over: the root path the query wire
 /// uses, the `rpcv2Cbor` path space the peer of this signing name names itself in, a REST
-/// path no Elastic Load Balancing model binds on this endpoint and the same path on
-/// another service's endpoint, and the root path signed for a key that is not this
-/// endpoint's at all.
+/// path no Elastic Load Balancing model binds — addressed to this endpoint, then named by
+/// the credential scope alone, then addressed to another service's endpoint — and the root
+/// path signed for a key that is not this endpoint's at all.
 const ROWS: &[Row] = &[
     Row {
         case: "the query wire's own root path",
         signing_name: "elasticloadbalancing",
+        host: None,
         path: "/",
         claim: Claim::FrontDoor,
     },
     Row {
         case: "the rpcv2Cbor path space of the peer on this signing name",
         signing_name: "elasticloadbalancing",
+        host: None,
         path: "/service/ELBProxy/operation/ListProxies",
         claim: Claim::Elsewhere,
     },
@@ -83,8 +89,19 @@ const ROWS: &[Row] = &[
         // envelope, as the unresolvable request it is.
         case: "a REST path no Elastic Load Balancing model binds",
         signing_name: "elasticloadbalancing",
+        host: None,
         path: "/2012-06-01/load-balancers",
         claim: Claim::FrontDoor,
+    },
+    Row {
+        // The same path on a host that names no service at all, so this key comes from the
+        // credential scope alone: not addressed to this endpoint, so it is left to whatever
+        // names itself in it — nobody here.
+        case: "a REST path no Elastic Load Balancing model binds, named by the scope alone",
+        signing_name: "elasticloadbalancing",
+        host: Some("localhost:9297"),
+        path: "/2012-06-01/load-balancers",
+        claim: Claim::Elsewhere,
     },
     Row {
         // The same path addressed to ANOTHER service's endpoint: that host names no
@@ -92,12 +109,14 @@ const ROWS: &[Row] = &[
         // front door claims nothing of it.
         case: "a REST path on another service's endpoint",
         signing_name: "sqs",
+        host: None,
         path: "/2012-06-01/load-balancers",
         claim: Claim::Elsewhere,
     },
     Row {
         case: "the root path signed for another service's key",
         signing_name: "sqs",
+        host: None,
         path: "/",
         claim: Claim::Elsewhere,
     },
@@ -108,12 +127,19 @@ const ROWS: &[Row] = &[
 async fn addressed(
     router: &MultiServiceRouter,
     signing_name: &str,
+    host: Option<&str>,
     path: &str,
 ) -> (u16, String) {
     let request = http::Request::builder()
         .method("POST")
         .uri(path)
-        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
+        .header(
+            "host",
+            host.map_or_else(
+                || format!("{signing_name}.{REGION}.amazonaws.com"),
+                str::to_string,
+            ),
+        )
         .header(
             "authorization",
             format!(
@@ -139,7 +165,7 @@ async fn the_front_door_claims_its_own_wire_surface_and_leaves_the_rest() {
     let router = emulator();
 
     for row in ROWS {
-        let (status, answered) = addressed(&router, row.signing_name, row.path).await;
+        let (status, answered) = addressed(&router, row.signing_name, row.host, row.path).await;
         assert!(
             !answered.contains("AmbiguousService"),
             "case {:?}: one request keeps one claimant, got {status} with {answered}",
