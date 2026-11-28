@@ -259,10 +259,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(denied);
         }
 
-        // The sequence advances before the id is minted, so no two accepted messages
-        // can ever be handed the same `MessageId`.
-        store.next_message_seq += 1;
-        let message_id = mint_message_id(store.next_message_seq);
+        // The id is drawn from the system's randomness, so no two accepted messages are
+        // handed the same `MessageId` and no accepted message is handed one that reports
+        // anything about this store (see `mint_message_id`).
+        let message_id = mint_message_id();
 
         // CAP (`MAX_RECORDED_VOICE_MESSAGES`): evict oldest-first BEFORE pushing, so
         // the log never holds more than the bound. Sending is never refused for it —
@@ -300,15 +300,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Mint the opaque `MessageId` for the `seq`-th message this emulator accepted.
+/// Mint the opaque `MessageId` for a message this emulator accepted.
 ///
-/// Uniqueness comes from `seq`, a monotonic per-service counter; the wall-clock
-/// nanosecond at mint time is mixed in so the id is not a readable call count. The
-/// result is 32 lowercase hex characters — an opaque identifier, derived from nothing
-/// in the request.
-fn mint_message_id(seq: u64) -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0u64, |since| since.as_nanos() as u64);
-    format!("{nanos:016x}{seq:016x}")
+/// The identifier is OPAQUE: it is 32 lowercase hexadecimal characters of a value drawn
+/// from the system's randomness — the compact hexadecimal form of a random-bytes UUID,
+/// which is how this project writes a minted identifier of that width, and whose 122
+/// random bits are the whole of what the value carries. So no part of the id states any
+/// part of the request, any part of the instant it was minted or any part of how much this
+/// service has served: holding one tells a caller nothing about the one minted before or
+/// after it, and no send time, no ordering and no count of accepted messages can be read
+/// out of it. That randomness is also what keeps the ids apart — a repeat means a
+/// collision over 2^122 values — so nothing has to carry a counter in the id to tell one
+/// accepted message from the next.
+fn mint_message_id() -> String {
+    ::uuid::Uuid::new_v4().simple().to_string()
 }

@@ -59,9 +59,6 @@ pub struct ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState {
     /// `MAX_RECORDED_VOICE_MESSAGES` with oldest-first eviction by the handler that
     /// pushes onto it (`ops::send_voice_message`).
     pub sent_messages: Vec<SentVoiceMessage>,
-    /// Monotonic sequence behind the `MessageId` `SendVoiceMessage` mints, so two
-    /// calls can never be handed the same id.
-    pub next_message_seq: u64,
     /// The secret every `NextToken` this store's listing hands out is authenticated
     /// under — one key per store, drawn from the system's randomness when the store is
     /// created, never derived from a request and never reported.
@@ -150,7 +147,9 @@ pub struct SnsDest {
 /// One accepted voice message.
 #[derive(Debug, Clone)]
 pub struct SentVoiceMessage {
-    /// The `MessageId` reported to the caller; unique across this emulator's lifetime.
+    /// The `MessageId` reported to the caller: the opaque identifier
+    /// `ops::send_voice_message` minted from the system's randomness, unique across this
+    /// emulator's lifetime and reporting nothing about this store.
     pub message_id: String,
     pub configuration_set_name: Option<String>,
     pub caller_id: Option<String>,
