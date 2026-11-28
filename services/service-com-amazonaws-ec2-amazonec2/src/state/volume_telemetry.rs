@@ -20,10 +20,11 @@
 //! measure, which is why no datapoint is published for one. The queue, idle-time and burst-balance
 //! metrics measure quantities nothing here observes, and so are claimed by nothing.
 //!
-//! `VolumeConsumedReadWriteOps` is published for a volume of a PROVISIONED IOPS type only — "this
-//! metric is only available for Provisioned IOPS SSD volumes"
+//! `VolumeConsumedReadWriteOps` and `VolumeThroughputPercentage` are published for a volume of a
+//! PROVISIONED IOPS type only — "this metric is only available for Provisioned IOPS SSD volumes"
+//! and "used with Provisioned IOPS SSD volumes only"
 //! ([`super::volumes::PROVISIONED_IOPS_VOLUME_TYPES`] is the one reading of which types those are)
-//! — so a volume of any other type carries that series not at all, however much I/O it took.
+//! — so a volume of any other type carries those series not at all, however much I/O it took.
 //!
 //! # When a datapoint happens
 //!
@@ -78,6 +79,18 @@ pub const VOLUME_ID_DIMENSION: &str = "VolumeId";
 /// 4 IOPS" (`VolumeConsumedReadWriteOps`, Amazon EBS User Guide) — so a transfer of `n` bytes is
 /// the operations it takes to move them at this size each.
 pub const IO_OPERATION_BYTES: i64 = 256 * 1024;
+
+/// The reading `VolumeThroughputPercentage` carries for a period whose I/O the volume delivered
+/// with nothing left pending behind it.
+///
+/// The metric is "the percentage of I/O operations per second (IOPS) delivered of the total IOPS
+/// provisioned for an Amazon EBS volume", and its own documentation states the reading for exactly
+/// the case every transfer of this emulator is: "if there are no other pending I/O requests in a
+/// minute, the metric value will be 100 percent" (Amazon EBS User Guide,
+/// `VolumeThroughputPercentage`). Every operation a guest asks of a volume here is performed in the
+/// instant it was asked ([`super::guest_disk_io`]), so none is ever pending behind another and the
+/// volume delivered the whole of what it was asked for.
+pub const FULLY_DELIVERED_PERCENT: i64 = 100;
 
 /// How many I/O OPERATIONS a transfer of `bytes` is, counted as Amazon EBS counts them
 /// ([`IO_OPERATION_BYTES`]): a transfer of nothing is no operation, and anything up to one
@@ -142,6 +155,21 @@ pub const VOLUME_METRICS: &[VolumeMetric] = &[
         provisioned_iops_only: true,
         // "the total amount of read and write operations" the volume consumed.
         measures: |performed| performed.read_ops.saturating_add(performed.write_ops),
+    },
+    VolumeMetric {
+        name: "VolumeThroughputPercentage",
+        unit: super::instance_telemetry::PERCENT_UNIT,
+        provisioned_iops_only: true,
+        // How much of what the volume was asked for it delivered
+        // ([`FULLY_DELIVERED_PERCENT`]), which is a measurement of a transfer that happened and
+        // nothing at all for a period with no transfer to measure the delivery of.
+        measures: |performed| {
+            if performed.happened() {
+                FULLY_DELIVERED_PERCENT
+            } else {
+                0
+            }
+        },
     },
 ];
 
@@ -374,12 +402,13 @@ mod tests {
     }
 
     /// RULE: a transfer publishes exactly the series it is a measurement of, under the volume's own
-    /// dimension — and the consumed-IOPS series only for a provisioned-IOPS volume type.
+    /// dimension — and the series Amazon EBS documents for a Provisioned IOPS SSD volume alone only
+    /// for a provisioned-IOPS volume type.
     #[test]
     fn a_transfer_publishes_the_series_it_measures() {
         let at_secs = 1_700_000_000;
         // (case, the transfer, whether the volume provisions IOPS, the series expected)
-        let rows: [(&str, VolumeIo, bool, &[&str]); 4] = [
+        let rows: [(&str, VolumeIo, bool, &[&str]); 5] = [
             (
                 "a write on a gp3 volume",
                 VolumeIo {
@@ -402,6 +431,7 @@ mod tests {
                     "VolumeWriteOps",
                     "VolumeWriteBytes",
                     "VolumeConsumedReadWriteOps",
+                    "VolumeThroughputPercentage",
                 ],
             ),
             (
@@ -413,6 +443,21 @@ mod tests {
                 },
                 false,
                 &["VolumeReadOps", "VolumeReadBytes"],
+            ),
+            (
+                "a read alone on a volume that provisions IOPS",
+                VolumeIo {
+                    read_ops: 2,
+                    read_bytes: 512_000,
+                    ..VolumeIo::default()
+                },
+                true,
+                &[
+                    "VolumeReadOps",
+                    "VolumeReadBytes",
+                    "VolumeConsumedReadWriteOps",
+                    "VolumeThroughputPercentage",
+                ],
             ),
             (
                 "a read and a write together",
