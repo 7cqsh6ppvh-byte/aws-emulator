@@ -193,8 +193,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             std::time::SystemTime::now(),
         ) else {
             // Every replicator reference this endpoint resolves nothing for is
-            // worded one way by this family of operations: the fixed not-found
-            // sentence behind the framing that names the parameter carrying it.
+            // worded one way by this family of operations: the service's one fixed
+            // not-found sentence, with the parameter that carried the reference
+            // named in `invalidParameter`.
             return Err(DeleteReplicatorErrorModeled::NotFoundException(
                 crate::state::replicator_resolves_to_nothing(),
             )

@@ -15,10 +15,9 @@
 //!    request or of this endpoint's own state (no ARN, no region, no account) in
 //!    the text. It holds for the operation that CREATES a resource against
 //!    another one too: `CreateVpcConnection` cannot connect to a cluster that is
-//!    not there, which is a missing resource and not a malformed body. The
-//!    replicator family of operations words that one sentence its own way — behind
-//!    the `Invalid parameter <member>: ` framing — for every reference it resolves
-//!    nothing for, whether or not this endpoint ever held one.
+//!    not there, which is a missing resource and not a malformed body. Every
+//!    resource family of this service words that one sentence the same way,
+//!    the replicator family included, whether or not this endpoint ever held one.
 //! 2. A reference is resolved BEFORE the rest of the body is read, so a request
 //!    that both names a resource this endpoint holds none of and carries a member
 //!    the service would not accept is answered about the RESOURCE.
@@ -51,16 +50,11 @@ const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
 /// The WHOLE message a refusal that resolved nothing for `member` carries: the service's one
-/// fixed sentence, which the replicator family of operations puts the
-/// `Invalid parameter <member>: ` framing before — the one difference in wording this
-/// service's resource families draw, and one this suite states rather than reads from the
-/// code under test.
-fn not_found_message(member: &str) -> String {
-    if member == REPLICATOR_ARN_MEMBER {
-        format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}")
-    } else {
-        RESOURCE_NOT_FOUND.to_string()
-    }
+/// fixed sentence, whatever family the reference named — the member at fault is reported in
+/// `invalidParameter`, which is the member the model declares for naming it, so none of the
+/// attribution lives in the text. Stated here rather than read from the code under test.
+fn not_found_message(_member: &str) -> String {
+    RESOURCE_NOT_FOUND.to_string()
 }
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot
@@ -284,9 +278,9 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
     }
 }
 
-/// RULE 1, the replicator surface's own wording: the replicator APIs word every
-/// reference they resolve nothing for the same way — in the
-/// `Invalid parameter <member>` framing before the same fixed sentence — whether
+/// RULE 1, on the replicator surface: the replicator APIs word every reference
+/// they resolve nothing for the same way — the service's one fixed sentence,
+/// with `replicatorArn` in `invalidParameter` — whether
 /// the ARN names a replicator this region HELD and released or one it never
 /// minted. Both are the same 404 `NotFoundException`, both name `replicatorArn`
 /// in `invalidParameter`, and neither carries anything of the request.
@@ -340,9 +334,8 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
         deleted.status, deleted.body
     );
 
-    // The parameter-framed sentence the replicator APIs answer for every reference
-    // they resolve nothing for: fixed text around the member's wire name, with no
-    // part of the ARN in it.
+    // The one fixed sentence the replicator APIs answer for every reference they
+    // resolve nothing for, with no part of the ARN in it.
     let released_message = not_found_message(REPLICATOR_ARN_MEMBER);
 
     // The rows differ along which operation addresses the released replicator —
@@ -386,8 +379,8 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
         assert_eq!(
             (reply.status, reply.error_code(), reply.error_message()),
             (404, "NotFoundException", released_message.as_str()),
-            "case {case} on a released replicator: expected the parameter-framed refusal, got \
-             {} {}",
+            "case {case} on a released replicator: expected the service's one fixed refusal, \
+             got {} {}",
             reply.status,
             reply.body
         );

@@ -64,9 +64,11 @@ const ERROR: &str = "error";
 const SUCCEEDED: &str = "succeeded";
 const FAILED: &str = "failed";
 
-/// A snapshot id of the long form this service mints that no snapshot of the account carries:
-/// the copy of a source that is not there is what makes a failure observable.
-const MISSING_SNAPSHOT_ID: &str = "snap-0123456789abcdef0";
+/// A snapshot id the account could have been issued that no snapshot of it carries — the
+/// SHORT id form, which carries no long-form identifier to read against the count the
+/// account's mint has reached, so it is accepted and the copy fails asynchronously: the copy
+/// of a source that is not there is what makes a failure observable.
+const MISSING_SNAPSHOT_ID: &str = "snap-1a2b3c4d";
 
 /// The sentence a copy whose source could not be resolved reports as the `cause` of its
 /// failure, in AWS's own words: it names neither the id nor the Region.

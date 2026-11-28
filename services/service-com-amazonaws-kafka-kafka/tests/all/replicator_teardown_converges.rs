@@ -277,8 +277,9 @@ async fn the_cross_cluster_topic_sync_and_teardown_converges_at_every_step() {
         );
     }
 
-    // And the replicator itself: `ReplicatorArn` is a parameter of every replicator
-    // call, so its absence is reported as that parameter's.
+    // And the replicator itself: a reference this endpoint resolves nothing for is
+    // the service's one fixed not-found sentence, with `replicatorArn` named in
+    // `invalidParameter`.
     let deleted = emulator
         .call(
             "DELETE",
@@ -294,7 +295,7 @@ async fn the_cross_cluster_topic_sync_and_teardown_converges_at_every_step() {
     assert_absent(
         &describe_replicator(&emulator, &replicator).await,
         "the deleted replicator",
-        &format!("Invalid parameter replicatorArn: {NOT_FOUND_SENTENCE}"),
+        NOT_FOUND_SENTENCE,
     );
     let listed = emulator
         .call("GET", "/replication/v1/replicators", None)

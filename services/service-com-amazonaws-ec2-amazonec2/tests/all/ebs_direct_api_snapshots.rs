@@ -882,10 +882,12 @@ async fn the_other_ec2_snapshot_readers_resolve_a_direct_api_snapshot_and_still_
             "InvalidParameterValue",
         ),
         (
-            // `CopySnapshot` answers a value it cannot READ as a snapshot id with its own
-            // recorded refusal, which is about the PARAMETER rather than about a snapshot
-            // that does not exist. A well-formed id nothing holds is a different case: that
-            // copy is ACCEPTED and fails asynchronously, which `copy_snapshot.rs` covers.
+            // `CopySnapshot` answers a value it cannot READ as a snapshot id of this
+            // account with its own recorded refusal, which is about the PARAMETER rather
+            // than about a snapshot that does not exist. An id the account could have been
+            // issued but holds nothing under is a different case: that copy is ACCEPTED and
+            // fails asynchronously, which `copy_snapshot.rs` and
+            // `copy_snapshot_source_id_space.rs` cover.
             "a copy whose source is not a snapshot id at all",
             "CopySnapshot",
             vec![

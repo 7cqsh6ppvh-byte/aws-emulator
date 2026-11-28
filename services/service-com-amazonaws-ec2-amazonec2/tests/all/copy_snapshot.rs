@@ -66,8 +66,9 @@ const DATA_DEVICE: &str = "/dev/sdf";
 /// seeding excludes from the snapshot set.
 const ANY_AMI: &str = "ami-0123456789abcdef0";
 
-/// A snapshot id of the long form this service mints that no snapshot of the account
-/// carries.
+/// A snapshot id of the long form this service mints whose identifier is ABOVE every
+/// identifier the account's mint has issued — the `0123456789abcdef0` shape a probe reaches
+/// for, which names no snapshot the account could ever have held.
 const UNKNOWN_SNAPSHOT_ID: &str = "snap-0123456789abcdef0";
 
 /// The sentence EC2 answers a `CopySnapshot` whose `SourceSnapshotId` it cannot READ as a
@@ -719,15 +720,18 @@ async fn a_copy_source_region_has_to_name_a_region() {
 // RULE 3: the source id is VALIDATED, and a source that is not there fails the copy
 // ---------------------------------------------------------------------------
 
-/// RULE 3: a `SourceSnapshotId` this service cannot READ as a snapshot id is refused — 400
-/// `InvalidParameterValue` naming the member and not the value — and every value it CAN read
-/// is ACCEPTED, the copy of a source that is not there failing ASYNCHRONOUSLY: the snapshot
+/// RULE 3: a `SourceSnapshotId` this service cannot READ as a snapshot id of this account is
+/// refused — 400 `InvalidParameterValue` naming the member and not the value — and every
+/// value it CAN read is ACCEPTED, the copy of a source that is not there failing
+/// ASYNCHRONOUSLY: the snapshot
 /// the call minted stands `pending`, then settles in `error` carrying why, with no progress
 /// and no completion time.
 ///
-/// The refused rows span values outside the id form, the id of another kind of resource, and
-/// the null id no mint can issue; the accepted rows span both id forms EC2 has issued (8 and
-/// 17 hexadecimal digits).
+/// The refused rows span values outside the id form, the id of another kind of resource, the
+/// null id no mint can issue, and a long-form identifier above every one the account's mint
+/// has issued; the accepted row is the SHORT id form, which carries no identifier to read
+/// against that count (`crate::copy_snapshot_source_id_space` spans the issued/never-issued
+/// bound end to end).
 #[tokio::test]
 async fn a_source_snapshot_this_copy_cannot_read_is_refused_and_a_missing_one_fails_the_copy() {
     let (router, engine) = emulator();
@@ -735,12 +739,19 @@ async fn a_source_snapshot_this_copy_cannot_read_is_refused_and_a_missing_one_fa
     // request named rather than about an empty store.
     let source = seed_source(&router, &engine, "the source", 8, false).await;
 
-    let refused: [(&str, String); 5] = [
+    let refused: [(&str, String); 6] = [
         ("a value that is not a snapshot id at all", "not-a-snapshot".to_string()),
         ("the prefix with no digits", "snap-".to_string()),
         ("an uppercase id", UNKNOWN_SNAPSHOT_ID.to_uppercase()),
         ("the id of another kind of resource", source.volume_id.clone()),
         ("the null id no mint can issue", "snap-00000000000000000".to_string()),
+        (
+            // The account's mint counts the identifiers it has issued, so one above that
+            // count was handed to nothing: it names no snapshot that could ever have
+            // existed here (`crate::copy_snapshot_source_id_space` spans that bound).
+            "a long-form identifier the account was never issued",
+            UNKNOWN_SNAPSHOT_ID.to_string(),
+        ),
     ];
     for (case, source_snapshot_id) in refused {
         let (status, body) = op(
@@ -781,13 +792,14 @@ async fn a_source_snapshot_this_copy_cannot_read_is_refused_and_a_missing_one_fa
         stored_snapshot_ids(&engine)
     );
 
-    // Every value this service CAN read names a snapshot of the Region `SourceRegion` points
-    // at, which this call does not reach: the copy is accepted, and a source that is not
-    // there is reported through the copy's own state rather than as a refusal.
-    let accepted: [(&str, String); 2] = [
-        ("a well-formed long id naming no snapshot", UNKNOWN_SNAPSHOT_ID.to_string()),
-        ("a well-formed short id naming no snapshot", "snap-1a2b3c4d".to_string()),
-    ];
+    // Every value this service CAN read as a snapshot id of this account names a snapshot of
+    // the Region `SourceRegion` points at, which this call does not reach: the copy is
+    // accepted, and a source that is not there is reported through the copy's own state
+    // rather than as a refusal.
+    let accepted: [(&str, String); 1] = [(
+        "a well-formed short id naming no snapshot",
+        "snap-1a2b3c4d".to_string(),
+    )];
     let mut failed_copies: Vec<String> = Vec::new();
     for (case, source_snapshot_id) in accepted {
         let (status, body) = op(

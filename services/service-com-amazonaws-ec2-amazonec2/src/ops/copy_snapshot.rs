@@ -10,9 +10,14 @@
 //! 1. the `SourceSnapshotId` is VALIDATED rather than resolved: the copy's subject lives in
 //!    the Region `SourceRegion` names rather than in the Region this call is made in, so the
 //!    call answers before anything is resolved (the reading `crate::ops::copy_fpga_image`
-//!    gives its own source id). A value this service cannot READ as a snapshot id is refused
-//!    — 400 `InvalidParameterValue` ([`unreadable_source_snapshot_id`]) — and a value it CAN
-//!    read is ACCEPTED: the copy is minted and answered, and a source that is not there
+//!    gives its own source id). A value this service cannot READ as a snapshot id of this
+//!    ACCOUNT is refused — 400 `InvalidParameterValue`
+//!    ([`unreadable_source_snapshot_id`]): one outside the id form, and one whose long-form
+//!    identifier is above every identifier this account's mint has issued
+//!    ([`crate::state::ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`]), which
+//!    names no snapshot the account could ever have held. A value it CAN read is ACCEPTED:
+//!    the copy is minted and answered, and a source that is not there — a snapshot of
+//!    another Region, or one this account held and deleted —
 //!    settles it in `error` with the cause, a span later and asynchronously, where
 //!    `DescribeSnapshots` and the published outcome report it
 //!    ([`crate::state::ComAmazonawsEc2Amazonec2State::insert_snapshot_failing`]).
@@ -212,10 +217,11 @@ const COMPLETION_DURATION_INCREMENT_MINUTES: i32 = 15;
 /// `issues/.../20261023T102725Z-ec2-copysnapshot-stub.md` was answered
 /// `InvalidParameterValue` with exactly this text.
 ///
-/// It covers the FORM question only. A value this service CAN read as a snapshot id names a
-/// snapshot of the Region `SourceRegion` points at, which this call does not resolve before
-/// it answers — so whether a snapshot is really there is not a fact of the request, and the
-/// copy is accepted and FAILS ASYNCHRONOUSLY instead (see rule 1 in this module's docs).
+/// It covers the FORM question and the ACCOUNT's own id space. A value this service can read
+/// as a snapshot id this account could have been ISSUED names a snapshot of the Region
+/// `SourceRegion` points at, which this call does not resolve before it answers — so whether
+/// a snapshot is really there is not a fact of the request, and the copy is accepted and
+/// FAILS ASYNCHRONOUSLY instead (see rule 1 in this module's docs).
 fn unreadable_source_snapshot_id() -> CopySnapshotError {
     crate::scaffolded::Scaffolded::invalid_parameter_value("The specified snapshotId is invalid")
 }
@@ -369,14 +375,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Self::NAME,
         )?;
 
+        // A snapshot the EBS DIRECT APIs hold is a snapshot of this account too — the two
+        // APIs describe one resource — so the id is resolved against that side as well. That
+        // read reaches into the state of the service that OWNS those snapshots and takes its
+        // lock, so it is taken BEFORE this store's guard: a lock of this store is never held
+        // while another service is reached, which is the same invariant the publication at
+        // the end of this handler keeps.
+        let direct_api_source = crate::state::direct_api_snapshot(
+            &*self.engine,
+            &input.source_snapshot_id,
+            ::std::time::SystemTime::now(),
+        );
+
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
 
         // The copy's source is a snapshot of this account, which is keyed by snapshot id
         // alone: a stored snapshot carries no Region member, so nothing about resolving one
-        // depends on a Region (see rule 2 in this module's docs). A snapshot the EBS DIRECT
-        // APIs hold is a snapshot of this account too — the two APIs describe one resource —
-        // so an id this store holds nothing under is resolved against that side as well.
+        // depends on a Region (see rule 2 in this module's docs). This service's own store
+        // answers first, and the direct-API side read above answers for an id it holds
+        // nothing under.
         //
         // An id that resolves to NO snapshot is not a refusal: the copy's subject lives in
         // another Region, which this call does not reach before it answers, so the copy is
@@ -386,13 +404,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .snapshots
             .get(&input.source_snapshot_id)
             .map(|record| record.view.clone())
-            .or_else(|| {
-                crate::state::direct_api_snapshot(
-                    &*self.engine,
-                    &input.source_snapshot_id,
-                    ::std::time::SystemTime::now(),
-                )
-            });
+            .or(direct_api_source);
+
+        // A source that resolved to nothing is accepted only when its id is one this ACCOUNT
+        // could have held: the identifiers the account has been issued are the ones its mint
+        // has counted, so a long-form identifier ABOVE that counter was never handed to
+        // anything and names no snapshot that could ever have existed here — refused for the
+        // same reason a value outside the id form is, under the same sentence. An identifier
+        // at or below it may name a snapshot of another Region or one this account held and
+        // deleted, neither of which this call resolves, so that copy is minted and fails
+        // asynchronously (below).
+        if source.is_none() && store.long_form_id_was_never_issued(&input.source_snapshot_id) {
+            return Err(unreadable_source_snapshot_id());
+        }
 
         // "Copies of encrypted snapshots are encrypted, even if you omit this parameter and
         // encryption by default is not enabled", and "the encryption outcome for the

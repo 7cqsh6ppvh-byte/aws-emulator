@@ -4152,7 +4152,7 @@ pub const COMMAND_EXECUTION_RETENTION_SECONDS: i64 = 6 * 30 * 24 * 60 * 60;
 // `state/command_execution_access.rs`, beside the executions it addresses.
 pub mod command_execution_access;
 pub use command_execution_access::{
-    command_execution_target, CommandExecutionTargetRefusal,
+    command_execution_device, command_execution_target, CommandExecutionTargetRefusal,
     INVALID_COMMAND_EXECUTION_TARGET_MESSAGE, TARGET_NOT_IN_ACCOUNT_MESSAGE,
 };
 /// Index of the COMMAND execution `execution_id` names among `thing_name`'s

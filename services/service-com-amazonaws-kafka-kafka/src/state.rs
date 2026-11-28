@@ -1023,28 +1023,23 @@ pub fn resource_not_found(member: &str) -> crate::ops::types::NotFoundException 
     }
 }
 
-/// The same refusal for a REPLICATOR reference, which the replicator APIs word
-/// as a fault of the PARAMETER that carries it.
+/// The same refusal for a REPLICATOR reference: the resource families of this
+/// service share ONE not-found form, and the replicator family is no exception.
 ///
-/// Recorded behavior: the replicator family of this service is worded unlike its
-/// other resources. Where a cluster, a topic, a channel or a VPC connection this
-/// endpoint resolves nothing for is answered [`RESOURCE_NOT_FOUND_MESSAGE`] as
-/// its whole message, every replicator reference that resolves to nothing — one
-/// this endpoint never minted just as much as one it held and released — is
-/// answered that same sentence behind the `Invalid parameter <member>: ` framing,
-/// with the member at fault in `invalidParameter` as well. Nothing of the request
-/// is in the text: how the segments of a well-formed replicator ARN are spelled,
-/// and whether this endpoint ever held one under it, are not something the
-/// message reports.
+/// `NotFoundException` carries the member at fault in `invalidParameter` and
+/// [`RESOURCE_NOT_FOUND_MESSAGE`] as its whole `message` — the one place the
+/// parameter is named is the member the model declares for naming it, so the
+/// sentence stays the service's single fixed text and reports nothing of the
+/// request: how the segments of a well-formed replicator ARN are spelled, and
+/// whether this endpoint ever held one under it, are not something the message
+/// reports. The `Invalid parameter <member>: ` framing belongs to the
+/// PARAMETER-fault refusals of this service (a stale `currentVersion`, a state
+/// that does not accept the call), not to a reference that resolves to nothing.
 ///
 /// Built here, from one place, so every operation that resolves a replicator by
 /// ARN answers one form for one condition instead of describing its own state.
 pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException {
-    let mut refusal = resource_not_found(REPLICATOR_ARN_MEMBER);
-    refusal.message = Some(format!(
-        "Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND_MESSAGE}"
-    ));
-    refusal
+    resource_not_found(REPLICATOR_ARN_MEMBER)
 }
 
 /// The message Amazon MSK answers a request whose value for `member` is not one

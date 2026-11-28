@@ -216,14 +216,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `targetArn` is "The Amazon Resource Number (ARN) of the target device for
         // which you want to delete command executions": WHICH device it names is read off
-        // the ARN alone ([`crate::state::command_execution_target`]).
+        // the ARN and what this account HOLDS of that device
+        // ([`crate::state::command_execution_device`]).
         // A value that is no ARN at all is the modelled 400; an ARN that can name no device
         // of this account is refused 403 before anything is read or deleted, so a caller
         // naming a target outside the account neither changes this account's state nor
-        // learns what it holds. What the thing registry holds is not asked — a start accepts
-        // a target it does not hold — and whether the named device holds the named execution
-        // is the execution store's answer below.
-        let thing_name = crate::state::command_execution_target(&input.target_arn)
+        // learns what it holds. Whether the named device holds the named execution is the
+        // execution store's answer below.
+        let thing_name = crate::state::command_execution_device(&*self.engine, &input.target_arn)
             .map_err(refused_target)?;
 
         let now = ::service_common::iot_job_executions::now_epoch_seconds();

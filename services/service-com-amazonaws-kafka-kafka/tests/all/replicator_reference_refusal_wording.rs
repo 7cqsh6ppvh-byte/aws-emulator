@@ -4,10 +4,10 @@
 //! to end over the same router the emulator serves from (the shared `kafka_harness`).
 //!
 //! RULE: a replicator reference that resolves to nothing is HTTP 404 `NotFoundException`
-//! whose message is the service's one fixed not-found sentence behind the
-//! `Invalid parameter <member>: ` framing the replicator family of this service puts before
-//! it, with that same input member in `invalidParameter` and nothing of the request in the
-//! text. How a well-formed replicator ARN SPELLS the replicator it names — the name segment,
+//! whose message is the service's one fixed not-found sentence — the same sentence every
+//! other resource family of this service answers — with the input member that carried the
+//! reference in `invalidParameter` and nothing of the request in the text. How a well-formed
+//! replicator ARN SPELLS the replicator it names — the name segment,
 //! the identifier segment, the Region and account it names — is not read, and neither is
 //! whether this endpoint ever HELD a replicator under it: a reference this endpoint resolves
 //! no replicator for is answered the same way whether it was never minted or was created
@@ -51,10 +51,10 @@ fn replicator_arn(region: &str, name: &str, identifier: &str) -> String {
     format!("arn:aws:kafka:{region}:{ACCOUNT}:replicator/{name}/{identifier}")
 }
 
-/// The whole message every one of these refusals carries: the service's fixed sentence
-/// behind the `Invalid parameter <member>: ` framing the replicator family puts before it.
+/// The whole message every one of these refusals carries: the service's one fixed sentence,
+/// with the member at fault carried in `invalidParameter` rather than in the text.
 fn expected_message() -> String {
-    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
+    RESOURCE_NOT_FOUND.to_string()
 }
 
 /// Assert `reply` is the 404 the rule calls for: that one message, the member at fault
@@ -196,7 +196,8 @@ fn rows() -> Vec<Row> {
 }
 
 /// The rule: whatever a well-formed replicator ARN spells, a reference this endpoint resolves
-/// no replicator for is the service's fixed sentence behind the parameter framing.
+/// no replicator for is the service's one fixed sentence, with the member at fault named in
+/// `invalidParameter`.
 #[tokio::test]
 async fn a_replicator_reference_that_resolves_to_nothing_is_one_fixed_sentence() {
     let emulator = Emulator::new();

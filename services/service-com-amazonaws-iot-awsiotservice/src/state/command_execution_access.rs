@@ -14,19 +14,19 @@
 //!   MALFORMED member: the modelled `ValidationException` (HTTP 400) with
 //!   [`INVALID_COMMAND_EXECUTION_TARGET_MESSAGE`].
 //! * A value that IS an ARN but names no device of the CALLER's own account — another
-//!   account's or another partition's ARN, another service's, another IoT resource type's or
-//!   a `thing/` ARN whose name no `/things/{thingName}` request could address — is refused as
+//!   account's or another partition's ARN, another service's, another IoT resource type's, a
+//!   `thing/` ARN whose name no `/things/{thingName}` request could address, or one naming a
+//!   device THIS ACCOUNT HOLDS NOTHING OF ([`command_execution_device`]) — is refused as
 //!   an AUTHORIZATION failure: HTTP 403 with [`TARGET_NOT_IN_ACCOUNT_MESSAGE`], which states
 //!   that one condition. It is not a constraint violation, so a caller can tell a permissions
 //!   problem from a malformed request instead of retrying a "fixed" ARN forever.
 //!
-//! What the target does NOT decide is whether the account's THING REGISTRY holds a device of
-//! that name, nor whether that device HOLDS anything. A command execution is started against
-//! a `targetArn` whatever the registry holds, so the record such a start leaves is addressed
-//! by the very same ARN: whether the named device holds the named execution is the EXECUTION
-//! store's question, answered by the reader as the modelled not-found error rather than as a
-//! permissions problem the caller can never satisfy — nothing ever puts a device the start
-//! never registered into the registry, so a registry-gated refusal would be permanent.
+//! WHAT the account holds of a device is the thing REGISTRY holding a thing of that name, or
+//! the EXECUTION store holding an execution addressed to it: a command execution is started
+//! against a `targetArn` whatever the registry holds, so the record such a start leaves is
+//! addressed by the very same ARN and the device it names is one the account holds something
+//! of. Whether that device holds the named EXECUTION is a different question, answered by the
+//! reader as the modelled not-found error rather than as a permissions problem.
 
 /// How this service refuses a command-execution `targetArn` that is no ARN at all.
 ///
@@ -65,8 +65,8 @@ fn arn_account(value: &str) -> Option<&str> {
     ::service_common::arn::parse(value).map(|arn| arn.account)
 }
 
-/// The device NAME a command-execution request's ARN names, or why the supplied value names
-/// none — the WHOLE question, since the value alone decides it.
+/// The device NAME a command-execution request's ARN names as far as the VALUE decides it, or
+/// why the supplied value names none.
 ///
 /// The ARN is read with [`super::parse_job_target`], the one rule this service reads a
 /// caller-supplied IoT target ARN with, and the ACCOUNT field is then compared with this
@@ -74,10 +74,9 @@ fn arn_account(value: &str) -> Option<&str> {
 /// can name a device of the caller. Everything else is refused, as one of the two classes
 /// [`CommandExecutionTargetRefusal`] names.
 ///
-/// Whether the account's thing REGISTRY holds a device of that name is NOT asked: a start
-/// enqueues an execution against a target the registry does not hold, so requiring membership
-/// here would make the record it left permanently unreadable and undeletable. Whether the
-/// device named here holds the named execution is the execution store's question.
+/// What the account HOLDS of the device this names is the other half of the question, and it
+/// is [`command_execution_device`]'s: this reading is the one every caller of that one starts
+/// from, and the one a reader of the ARN alone (a test of the vocabulary) asks.
 pub fn command_execution_target(
     target_arn: &str,
 ) -> Result<String, CommandExecutionTargetRefusal> {
@@ -94,6 +93,42 @@ pub fn command_execution_target(
     }
 }
 
+/// The device a command-execution request addresses: the name its `targetArn` carries
+/// ([`command_execution_target`]) once this account is shown to HOLD something of that
+/// device, and otherwise why the value addresses none.
+///
+/// A `targetArn` of this account's own form still names no device when the account holds
+/// nothing of it: neither a thing of that name in the REGISTRY, nor an execution addressed to
+/// it in the shared EXECUTION store. That is the one condition
+/// [`TARGET_NOT_IN_ACCOUNT_MESSAGE`] states, and it is what makes the refusal escapable —
+/// registering the thing, or starting an execution against it, is what puts the device in the
+/// account.
+///
+/// The execution store counts because a start is OVER-PERMISSIVE about its target: it
+/// enqueues an execution against a `targetArn` the registry does not hold, and the record it
+/// leaves is addressed by that same ARN, so the reader and the deleter of that record must
+/// resolve it. Requiring registry membership alone would make such a record permanently
+/// unreadable and undeletable.
+///
+/// LOCK ORDER: the service's own store first, the shared execution store second — the order
+/// every writer of both keeps — and neither guard is held while the other is taken.
+pub fn command_execution_device<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    target_arn: &str,
+) -> Result<String, CommandExecutionTargetRefusal> {
+    let thing_name = command_execution_target(target_arn)?;
+    let registered = super::service_state(engine)
+        .is_some_and(|state| state.lock().things.contains_key(&thing_name));
+    let addressed = || {
+        super::job_execution_store(engine)
+            .is_some_and(|store| !store.lock().executions_for(&thing_name).is_empty())
+    };
+    if registered || addressed() {
+        return Ok(thing_name);
+    }
+    Err(CommandExecutionTargetRefusal::NotInAccount)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,7 +139,9 @@ mod tests {
 
     /// RULE: only an IoT `thing/` ARN of this emulator's own account can name a device; a
     /// value that is no ARN is malformed, and every other ARN names no device of the account.
-    /// The VALUE decides the whole question, so the registry is no part of it.
+    /// This is the reading of the VALUE alone, which is where every caller starts; what the
+    /// account HOLDS of the device it names is `command_execution_device`'s question, driven
+    /// end to end in `tests/all/command_execution_read.rs`.
     ///
     /// The rows span what the rule generalises over: the resource type the ARN names, its
     /// service, its partition, its account, its region, whether the thing name is one a
@@ -177,17 +214,18 @@ mod tests {
         }
     }
 
-    /// RULE: what the account's thing registry holds does not enter the reading, so one
-    /// `targetArn` resolves to the same device whether or not the registry holds a thing of
-    /// that name — an ARN naming a thing `CreateThing` made and an ARN naming a name no
-    /// thing has are answered alike.
+    /// RULE: what the account's thing registry holds does not enter the reading of the VALUE,
+    /// so one `targetArn` resolves to the same device name whether or not the registry holds a
+    /// thing of that name — an ARN naming a thing `CreateThing` made and an ARN naming a name
+    /// no thing has carry the same device name.
     ///
     /// The rows span the form of the device name the ARN carries (`ThingName`: len 1..128,
     /// `^[a-zA-Z0-9:_-]+$`), one of them a name no registry of this emulator ever holds, so a
-    /// registry-gated reading could not pass them. That the readers themselves consult no
-    /// registry is driven end to end in `tests/all/command_execution_read.rs`.
+    /// registry-gated reading could not pass them. What the account must HOLD of the device
+    /// for a request to address it is driven end to end in
+    /// `tests/all/command_execution_read.rs`.
     #[test]
-    fn the_registry_does_not_decide_which_device_a_target_names() {
+    fn the_registry_does_not_decide_which_device_a_value_names() {
         let account = ::engine::emulator_account_id();
         let longest = "a".repeat(LONGEST_THING_NAME_LENGTH);
         // (case, the device name the ARN carries)

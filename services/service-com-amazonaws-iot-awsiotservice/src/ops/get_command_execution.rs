@@ -236,12 +236,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `targetArn` is "The Amazon Resource Number (ARN) of the device on which the
         // command execution is being performed": WHICH device it names is read off the ARN
-        // alone ([`crate::state::command_execution_target`]). A value that is no ARN is the
+        // and what this account HOLDS of that device
+        // ([`crate::state::command_execution_device`]). A value that is no ARN is the
         // modelled 400; an ARN that can name no device of this account is the authorization
-        // refusal, answered before any execution is read. What the thing registry holds is
-        // not asked — a start accepts a target it does not hold — and whether the named
-        // device holds the named execution is the execution store's answer below.
-        let thing_name = crate::state::command_execution_target(&input.target_arn)
+        // refusal, answered before any execution is read. A device the account holds
+        // something of — a registered thing, or one a start addressed — is a device of this
+        // account, and whether it holds the named execution is the execution store's answer
+        // below.
+        let thing_name = crate::state::command_execution_device(&*self.engine, &input.target_arn)
             .map_err(refused_target)?;
 
         let region = crate::state::request_region(ctx.parts());

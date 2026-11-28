@@ -10,9 +10,11 @@
 //! another, and the point under test is that the reader addresses the very record the
 //! start left — a single-service test cannot see the hand-off.
 //!
-//! The rule under test: a command-execution `targetArn` names its DEVICE by the ARN alone
-//! — its form, service, partition, account and resource type — so the thing registry
-//! decides nothing about it. A start the registry does not back is accepted, and from then
+//! The rule under test: a command-execution `targetArn` names its DEVICE by the ARN — its
+//! form, service, partition, account and resource type — and by what this account HOLDS of
+//! the device it names: a device the thing registry does not hold is still one the account
+//! holds something of once a start has addressed an execution to it. A start the registry
+//! does not back is accepted, and from then
 //! on every reader of that execution answers from the EXECUTION store: 200 with the record
 //! and the `targetArn` echoed verbatim, the `TIMED_OUT` its armed timer owes
 //! (`StartCommandExecution$executionTimeoutSeconds`: "A timer is started as soon as the
@@ -20,7 +22,8 @@
 //! terminal state before the timer expires, it will automatically update to TIMED_OUT"),
 //! the same record in the listing, the modelled 404 for an `executionId` that device holds
 //! nothing under — and reading or deleting it registers no thing, so `ListThings` never
-//! reports the device.
+//! reports the device. Once the LAST execution of such a device is deleted the account holds
+//! nothing of it at all, and the authorization refusal is what addressing it earns again.
 //!
 //! The rows differ along what the rule generalises over: whether the start arms a timer and
 //! how long for (the modelled minimum of 1 second, none at all, and a span no case waits
@@ -63,6 +66,13 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// spelled out here rather than read from the crate under test.
 const NOT_TERMINAL_MESSAGE: &str =
     "Failed to delete command execution as it hasn't become terminal.";
+
+/// The sentence a command-execution request addressing a device the account holds nothing of
+/// is refused with, and the error code it carries — both spelled out here rather than read
+/// from the crate under test.
+const TARGET_NOT_IN_ACCOUNT_MESSAGE: &str = "targetArn not found in account";
+const ACCESS_DENIED_ERROR_TYPE: &str =
+    "AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/";
 
 /// A SigV4 credential scope naming `signing_name` in [`REGION`] — the signal the router
 /// picks the owning service by.
@@ -379,12 +389,18 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                         "case {label:?}: deleting the execution of an absent target must \
                          answer 200, got {status} with {rendered}"
                     );
-                    let (status, error_code, rendered, _) = read(&execution_id, &target);
+                    let (status, error_code, rendered, refused) = read(&execution_id, &target);
                     assert_eq!(
-                        (status, error_code.as_str()),
-                        (404, "ResourceNotFoundException"),
-                        "case {label:?}: a deleted execution is no longer reported, got \
-                         {status} with {rendered}"
+                        (status, error_code.as_str(), refused["Message"].as_str()),
+                        (
+                            403,
+                            ACCESS_DENIED_ERROR_TYPE,
+                            Some(TARGET_NOT_IN_ACCOUNT_MESSAGE)
+                        ),
+                        "case {label:?}: that delete removed the last execution of a device \
+                         the registry never held, so the account holds nothing of it and \
+                         addressing it is the authorization refusal again, got {status} \
+                         with {rendered}"
                     );
                 } else {
                     assert_eq!(
@@ -407,7 +423,7 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                 let (status, _, rendered, refused) = read(&execution_id, &outside);
                 assert_eq!(
                     (status, refused["Message"].as_str()),
-                    (403, Some("targetArn not found in account")),
+                    (403, Some(TARGET_NOT_IN_ACCOUNT_MESSAGE)),
                     "case {label:?}: another account's ARN must stay the authorization \
                      refusal, got {status} with {rendered}"
                 );

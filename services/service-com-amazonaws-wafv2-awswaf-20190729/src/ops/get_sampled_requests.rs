@@ -8,9 +8,9 @@
 //!
 //! * the WINDOW. A request may only ask about the sampling horizon that ends at the
 //!   call instant — "you can specify any time range in the previous three hours" — so
-//!   a window reaching back past it is REFUSED ([`window_outside_horizon`], recorded
-//!   behaviour) and the window the response reports is the requested one, carried no
-//!   further forward than the call instant ([`SAMPLING_HORIZON`]).
+//!   a window that lies ENTIRELY outside it is REFUSED ([`window_outside_horizon`],
+//!   recorded behaviour) and a window that still reaches into it is reported narrowed
+//!   to it ([`sampled_window`], [`SAMPLING_HORIZON`]).
 //! * the SAMPLE. WAF draws it "from among the first 5,000 requests that your Amazon
 //!   Web Services resource received during the time range", capped at `MaxItems`, and
 //!   `PopulationSize` is the size of the population it drew from. The population is
@@ -177,6 +177,30 @@ fn now_epoch_seconds() -> f64 {
         .map_or(0.0, |since| since.as_secs_f64())
 }
 
+/// The message WAF refuses a `TimeWindow` that lies entirely outside the sampling
+/// horizon with.
+///
+/// Recorded behaviour: the model states only the narrowing outcome for a `TimeWindow`,
+/// so this refusal and its wording come from what the service answers. The sentence is
+/// wholly FIXED text — it interpolates no instant, no member name and no bound from the
+/// request or from state — so nothing of one call appears in it.
+const WINDOW_OUTSIDE_HORIZON_MESSAGE: &str =
+    "Start time and end time must be strictly after current time - 3 hours";
+
+/// Whether the requested window lies ENTIRELY outside the sampling horizon that ends at
+/// `now_secs` — the one shape of `TimeWindow` the service refuses outright.
+///
+/// The horizon is what the service retains samples for ([`SAMPLING_HORIZON`]), and a
+/// window whose END is not strictly after its far edge asks only about requests no
+/// sample can exist for any more: there is nothing left to narrow it to, so it is a
+/// parameter fault rather than a range to clamp. A window that still REACHES into the
+/// horizon — one whose start is older than the horizon but whose end is inside it, the
+/// shape a caller asking for "the last three hours" sends and re-sends as the clock
+/// moves — is the documented narrowing case and is served ([`sampled_window`]).
+fn window_outside_horizon(requested: &TimeWindow, now_secs: f64) -> bool {
+    requested.end_time.as_secs_f64() <= now_secs - SAMPLING_HORIZON.as_secs_f64()
+}
+
 /// The range WAF actually sampled over: the requested range intersected with the
 /// sampling horizon that ends at `now_secs` (seconds since the Unix epoch).
 ///
@@ -190,10 +214,11 @@ fn now_epoch_seconds() -> f64 {
 /// usual case: "GetSampledRequests returns a time range, which is usually the time
 /// range that you specified".
 ///
-/// Narrowing is the WHOLE answer to a window outside the horizon: the member's own
-/// doc states that outcome for exactly that input, so no part of a `TimeWindow` is a
-/// parameter fault — the modelled `WAFInvalidParameterException` stays for the
-/// faults the model names (a malformed ARN, a `Scope` this endpoint does not serve).
+/// Narrowing is the answer to a window that still reaches INTO the horizon: the member's
+/// own doc states that outcome for exactly that input. A window that lies entirely
+/// outside it is refused before this is reached ([`window_outside_horizon`]), and the
+/// modelled `WAFInvalidParameterException` also stays for the faults the model names (a
+/// malformed ARN, a `Scope` this endpoint does not serve).
 fn sampled_window(requested: &TimeWindow, now_secs: f64) -> TimeWindow {
     let horizon_start = now_secs - SAMPLING_HORIZON.as_secs_f64();
     let start = requested
@@ -262,6 +287,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the far end of the horizon samples are retained for and the latest instant a
         // request can have been inspected at ([`sampled_window`]).
         let now_secs = now_epoch_seconds();
+
+        // A window that lies entirely outside that horizon is a parameter fault, and
+        // the service answers it from the request alone — before the web ACL the call
+        // names is resolved, since nothing about the stored resource can change it.
+        if window_outside_horizon(&input.time_window, now_secs) {
+            return Err(GetSampledRequestsErrorModeled::WAFInvalidParameterException(
+                WAFInvalidParameterException {
+                    message: Some(WINDOW_OUTSIDE_HORIZON_MESSAGE.to_string()),
+                    field: None,
+                    parameter: None,
+                    reason: None,
+                },
+            )
+            .into());
+        }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetSampledRequestsErrorModeled::WAFInternalErrorException(
