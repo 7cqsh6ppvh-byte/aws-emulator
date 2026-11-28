@@ -1475,7 +1475,7 @@ async fn deliver_to_queues(
         };
         // Holding the message in the dead-letter queue is where the undelivered
         // notification ENDS, not a second notification: the failure above is what counts.
-        park_in_dead_letter(queues, dead_letter, delivery, waiting).await;
+        park_in_dead_letter(queues, dead_letter, delivery, waiting, counted).await;
     }
 }
 
@@ -1503,7 +1503,7 @@ async fn deliver_to_functions(
         let Some(parked) = delivery.dead_letter_copy() else {
             continue;
         };
-        park_in_dead_letter(queues, &parked.target, &parked, waiting).await;
+        park_in_dead_letter(queues, &parked.target, &parked, waiting, counted).await;
     }
 }
 
@@ -1531,7 +1531,7 @@ async fn deliver_to_streams(
         let Some(parked) = delivery.dead_letter_copy() else {
             continue;
         };
-        park_in_dead_letter(queues, &parked.target, &parked, waiting).await;
+        park_in_dead_letter(queues, &parked.target, &parked, waiting, counted).await;
     }
 }
 
@@ -1564,19 +1564,30 @@ async fn deliver_to_urls(
         let Some(parked) = delivery.dead_letter_copy() else {
             continue;
         };
-        park_in_dead_letter(queues, &parked.target, &parked, waiting).await;
+        park_in_dead_letter(queues, &parked.target, &parked, waiting, counted).await;
     }
 }
 
 /// Hold the message of a delivery that could not be made in `dead_letter`, the queue the
 /// subscription's own `RedrivePolicy` names, and say which of the two it came to.
+///
+/// The move itself is a counted event of the topic ([`state::topic_metrics`]): one per
+/// notification that reached the dead-letter queue, and one per notification that could not
+/// be put there either, so an operator watching for dropped notifications sees them whichever
+/// endpoint kind owed the delivery.
 async fn park_in_dead_letter(
     queues: &mut Queues<'_, '_>,
     dead_letter: &QueueLocation,
     parked: &QueueDelivery,
     waiting: &mut RetryBudget,
+    counted: &mut state::topic_metrics::TopicCounters,
 ) {
     if queues.hand_over(dead_letter, parked, waiting).await.taken() {
+        counted.count(
+            &parked.topic_arn,
+            state::topic_metrics::TopicActivity::NotificationRedrivenToDlq,
+            1,
+        );
         ::tracing::info!(
             subscription = %parked.subscription_arn,
             queue = %dead_letter.queue_url,
@@ -1584,6 +1595,11 @@ async fn park_in_dead_letter(
              subscription's dead-letter queue"
         );
     } else {
+        counted.count(
+            &parked.topic_arn,
+            state::topic_metrics::TopicActivity::NotificationFailedToRedriveToDlq,
+            1,
+        );
         ::tracing::warn!(
             subscription = %parked.subscription_arn,
             queue = %dead_letter.queue_url,

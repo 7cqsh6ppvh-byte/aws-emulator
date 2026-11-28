@@ -20,6 +20,10 @@
 //! withheld: every withholding is counted into the aggregate filtered-out counter and into
 //! the sub-metric of the reason it was withheld for.
 //!
+//! Its THIRD rule, with a table of its own after that one, is what a subscription's REDRIVE
+//! came to: a notification moved to the dead-letter queue the failing subscription names is
+//! counted as redriven, and one that could not be moved there as a failed redrive.
+//!
 //! The table spans what the rule generalises over: how many publishes are made, how they are
 //! made (one at a time or as one batch), how many subscriptions the topic has (none, one,
 //! two), whether each subscription's filter policy admits the message, and WHY a notification
@@ -39,10 +43,12 @@ use serde_json::{json, Value};
 // itself so the suite and the publisher cannot disagree about which series is meant.
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::topic_metrics::{
     COUNT_UNIT, NAMESPACE, NUMBER_OF_MESSAGES_PUBLISHED, NUMBER_OF_NOTIFICATIONS_DELIVERED,
-    NUMBER_OF_NOTIFICATIONS_FAILED, NUMBER_OF_NOTIFICATIONS_FILTERED_OUT,
+    NUMBER_OF_NOTIFICATIONS_FAILED, NUMBER_OF_NOTIFICATIONS_FAILED_TO_REDRIVE_TO_DLQ,
+    NUMBER_OF_NOTIFICATIONS_FILTERED_OUT,
     NUMBER_OF_NOTIFICATIONS_FILTERED_OUT_MESSAGE_ATTRIBUTES,
     NUMBER_OF_NOTIFICATIONS_FILTERED_OUT_MESSAGE_BODY,
-    NUMBER_OF_NOTIFICATIONS_FILTERED_OUT_NO_MESSAGE_ATTRIBUTES, TOPIC_NAME_DIMENSION,
+    NUMBER_OF_NOTIFICATIONS_FILTERED_OUT_NO_MESSAGE_ATTRIBUTES,
+    NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ, TOPIC_NAME_DIMENSION,
 };
 // The non-default `FilterPolicyScope` a row filters a subscription under, read from the
 // service's own definition of it rather than spelled again here.
@@ -99,6 +105,12 @@ fn emulator() -> Emulator {
         service_com_amazonaws_cloudwatch_graniteserviceversion20100801::EmulatedService::new(
             Arc::clone(&engine),
         ),
+    );
+    // Lambda, because one endpoint kind a redrive row's subscription names is a FUNCTION: the
+    // rule is about the subscription rather than about the endpoint kind, so a row delivers
+    // over the other service that answers for an endpoint of its own.
+    router.register_service(
+        service_com_amazonaws_lambda_awsgirapiservice::EmulatedService::new(Arc::clone(&engine)),
     );
     Emulator { router }
 }
@@ -1236,6 +1248,346 @@ async fn a_reason_nothing_was_withheld_for_is_not_a_series_the_topic_reports() {
         indexed, expected,
         "case {:?}: ListMetrics must index the aggregate and the ONE reason the topic withheld \
          under, got {indexed:?}",
+        row.case
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// What a subscription's REDRIVE came to: the dead-letter counters.
+//
+// RULE under test: a notification whose delivery the topic gave up on and which is then moved
+// to the dead-letter queue the failing subscription's own `RedrivePolicy` names is counted
+// ONCE into the `AWS/SNS` series `NumberOfNotificationsRedrivenToDlq` under dimension
+// `TopicName`, and one that could NOT be put there into
+// `NumberOfNotificationsFailedToRedriveToDlq` — whichever endpoint kind owed the delivery,
+// since a redrive is about the subscription. The two are series of their own beside, never
+// instead of, the `NumberOfNotificationsFailed` the failed delivery itself contributed, and a
+// subscription that asks for no redrive has nowhere to move a notification to while a
+// delivery that was taken owes no move at all, so each series a topic moved nothing under
+// carries NO datapoint rather than a zero.
+//
+// The table spans what the rule generalises over: WHY the delivery failed (a queue policy
+// that denies the send, an endpoint naming a queue that is not there, a function that is not
+// there), the endpoint KIND that owed it (a queue, a function), whether the subscription asks
+// for a redrive at all, whether the dead-letter queue takes the copy (it grants the send,
+// denies it, or is not there), how many messages are published, and whether they are
+// published one at a time or as one batch. The case the issue recorded — one undeliverable
+// subscription with a redrive policy and one publish — is ONE row.
+// ---------------------------------------------------------------------------------------
+
+/// What one redrive row's subscription names as its endpoint, which is what decides whether
+/// its notification is taken.
+#[derive(Debug, Clone, Copy)]
+enum Owed {
+    /// A queue endpoint of the kind [`Endpoint`] names.
+    Queue(Endpoint),
+    /// An endpoint ARN naming a Lambda function that does not exist: nothing is there to take
+    /// the event, so the notification is undeliverable exactly as an absent queue's is.
+    AbsentFunction,
+}
+
+/// One redrive row: what the topic has subscribed to it, where that subscription asks
+/// undeliverable notifications to be held, what is published, and what each counter must then
+/// total — `None` where the series must carry NO datapoint.
+struct RedriveRow {
+    case: &'static str,
+    topic: &'static str,
+    endpoint: Owed,
+    /// The kind of queue the subscription's `RedrivePolicy` names, or `None` for a
+    /// subscription that asks for no redrive.
+    dead_letter: Option<Endpoint>,
+    steps: &'static [Step],
+    delivered: Option<f64>,
+    failed: Option<f64>,
+    redriven: Option<f64>,
+    failed_to_redrive: Option<f64>,
+}
+
+fn redrive_rows() -> Vec<RedriveRow> {
+    vec![
+        RedriveRow {
+            case: "a notification the subscribed queue's policy refused is moved to the \
+                   dead-letter queue and counted as redriven",
+            topic: "redrive-denying-endpoint",
+            endpoint: Owed::Queue(Endpoint::Denying),
+            dead_letter: Some(Endpoint::Granting),
+            steps: &[Step::One(ADMITTED)],
+            delivered: None,
+            failed: Some(1.0),
+            redriven: Some(1.0),
+            failed_to_redrive: None,
+        },
+        RedriveRow {
+            case: "every undeliverable notification is moved on its own, once per publish",
+            topic: "redrive-three-publishes",
+            endpoint: Owed::Queue(Endpoint::Denying),
+            dead_letter: Some(Endpoint::Granting),
+            steps: &[
+                Step::One(ADMITTED),
+                Step::One(WITHHELD),
+                Step::One(ADMITTED),
+            ],
+            delivered: None,
+            failed: Some(3.0),
+            redriven: Some(3.0),
+            failed_to_redrive: None,
+        },
+        RedriveRow {
+            case: "an endpoint naming a queue that is not there dead-letters each entry of a \
+                   batched publish",
+            topic: "redrive-absent-endpoint-batch",
+            endpoint: Owed::Queue(Endpoint::Absent),
+            dead_letter: Some(Endpoint::Granting),
+            steps: &[Step::Batch(&[ADMITTED, WITHHELD])],
+            delivered: None,
+            failed: Some(2.0),
+            redriven: Some(2.0),
+            failed_to_redrive: None,
+        },
+        RedriveRow {
+            case: "a subscribed FUNCTION that is not there dead-letters its notification the \
+                   same way a queue endpoint does",
+            topic: "redrive-absent-function",
+            endpoint: Owed::AbsentFunction,
+            dead_letter: Some(Endpoint::Granting),
+            steps: &[Step::One(ADMITTED)],
+            delivered: None,
+            failed: Some(1.0),
+            redriven: Some(1.0),
+            failed_to_redrive: None,
+        },
+        RedriveRow {
+            case: "an undeliverable subscription that asks for no redrive moves nothing, so \
+                   neither redrive series carries a datapoint",
+            topic: "redrive-none-asked-for",
+            endpoint: Owed::Queue(Endpoint::Denying),
+            dead_letter: None,
+            steps: &[Step::One(ADMITTED), Step::One(WITHHELD)],
+            delivered: None,
+            failed: Some(2.0),
+            redriven: None,
+            failed_to_redrive: None,
+        },
+        RedriveRow {
+            case: "a subscriber that TAKES the notification owes no move, redrive policy or \
+                   not",
+            topic: "redrive-healthy-endpoint",
+            endpoint: Owed::Queue(Endpoint::Granting),
+            dead_letter: Some(Endpoint::Granting),
+            steps: &[Step::One(ADMITTED), Step::One(WITHHELD)],
+            delivered: Some(2.0),
+            failed: None,
+            redriven: None,
+            failed_to_redrive: None,
+        },
+        RedriveRow {
+            case: "a dead-letter queue whose policy takes nothing from this service counts \
+                   the move as a failed redrive",
+            topic: "redrive-denying-dead-letter",
+            endpoint: Owed::Queue(Endpoint::Denying),
+            dead_letter: Some(Endpoint::Denying),
+            steps: &[Step::One(ADMITTED)],
+            delivered: None,
+            failed: Some(1.0),
+            redriven: None,
+            failed_to_redrive: Some(1.0),
+        },
+        RedriveRow {
+            case: "a redrive policy naming a dead-letter queue that is not there counts every \
+                   move it could not make",
+            topic: "redrive-absent-dead-letter",
+            endpoint: Owed::Queue(Endpoint::Absent),
+            dead_letter: Some(Endpoint::Absent),
+            steps: &[Step::One(ADMITTED), Step::One(WITHHELD)],
+            delivered: None,
+            failed: Some(2.0),
+            redriven: None,
+            failed_to_redrive: Some(2.0),
+        },
+    ]
+}
+
+/// How many messages a row's steps publish, which is what the topic's publish counter must
+/// then total.
+fn published_messages(steps: &[Step]) -> f64 {
+    let messages: usize = steps
+        .iter()
+        .map(|step| match step {
+            Step::One(_) => 1,
+            Step::Batch(probes) => probes.len(),
+        })
+        .sum();
+    f64::from(u32::try_from(messages).expect("a row publishes a few messages"))
+}
+
+/// Create the redrive row's topic and its one subscription — with the dead-letter queue its
+/// `RedrivePolicy` names, where the row asks for one — and answer the topic's ARN.
+async fn given_redrive_topic(emulator: &Emulator, row: &RedriveRow) -> String {
+    let topic = element(
+        &sns(emulator, "CreateTopic", &[("Name", row.topic)]).await,
+        "TopicArn",
+    );
+    let (protocol, endpoint) = match row.endpoint {
+        // The endpoint queues are the suite's own, so a row's endpoint grants, denies or is
+        // not there by the same definitions the counters' first table uses.
+        Owed::Queue(kind) => (
+            "sqs",
+            given_endpoint(emulator, &topic, row.topic, 0, kind).await,
+        ),
+        Owed::AbsentFunction => (
+            "lambda",
+            format!(
+                "arn:aws:lambda:{}:{}:function:{}-absent",
+                field(&topic, 3),
+                field(&topic, 4),
+                row.topic
+            ),
+        ),
+    };
+    let mut params: Vec<(String, String)> = vec![
+        ("TopicArn".to_string(), topic.clone()),
+        ("Protocol".to_string(), protocol.to_string()),
+        ("Endpoint".to_string(), endpoint),
+        ("ReturnSubscriptionArn".to_string(), "true".to_string()),
+    ];
+    if let Some(kind) = row.dead_letter {
+        let queue = given_endpoint(emulator, &topic, row.topic, 1, kind).await;
+        params.push((
+            "Attributes.entry.1.key".to_string(),
+            "RedrivePolicy".to_string(),
+        ));
+        params.push((
+            "Attributes.entry.1.value".to_string(),
+            json!({"deadLetterTargetArn": queue}).to_string(),
+        ));
+    }
+    let borrowed: Vec<(&str, &str)> = params
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    sns(emulator, "Subscribe", &borrowed).await;
+    topic
+}
+
+#[tokio::test]
+async fn a_notification_moved_to_the_dead_letter_queue_is_counted_as_redriven() {
+    for row in redrive_rows() {
+        // One emulator per row, so each row's totals are its own.
+        let emulator = emulator();
+        let topic = given_redrive_topic(&emulator, &row).await;
+        for step in row.steps {
+            publish(&emulator, &topic, *step).await;
+        }
+
+        for (metric, expected) in [
+            (
+                NUMBER_OF_MESSAGES_PUBLISHED,
+                Some(published_messages(row.steps)),
+            ),
+            (NUMBER_OF_NOTIFICATIONS_DELIVERED, row.delivered),
+            (NUMBER_OF_NOTIFICATIONS_FAILED, row.failed),
+            (NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ, row.redriven),
+            (
+                NUMBER_OF_NOTIFICATIONS_FAILED_TO_REDRIVE_TO_DLQ,
+                row.failed_to_redrive,
+            ),
+        ] {
+            let actual = total(&emulator, row.topic, metric).await;
+            match expected {
+                Some(expected) => assert_eq!(
+                    actual,
+                    Some(expected),
+                    "case {:?}: {metric} for TopicName={} must total {expected}, got {actual:?}",
+                    row.case,
+                    row.topic
+                ),
+                None => assert_eq!(
+                    actual, None,
+                    "case {:?}: {metric} for TopicName={} must carry no datapoint at all, got \
+                     {actual:?}",
+                    row.case, row.topic
+                ),
+            }
+        }
+
+        // The invariant every row is read under: a move follows a FAILED delivery, so what
+        // was moved and what could not be moved together never pass what failed.
+        let failed = total(&emulator, row.topic, NUMBER_OF_NOTIFICATIONS_FAILED)
+            .await
+            .unwrap_or(0.0);
+        let moved = total(&emulator, row.topic, NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ)
+            .await
+            .unwrap_or(0.0)
+            + total(
+                &emulator,
+                row.topic,
+                NUMBER_OF_NOTIFICATIONS_FAILED_TO_REDRIVE_TO_DLQ,
+            )
+            .await
+            .unwrap_or(0.0);
+        assert!(
+            moved <= failed,
+            "case {:?}: the topic moved {moved} notification(s) for TopicName={} while only \
+             {failed} delivery/deliveries failed",
+            row.case,
+            row.topic
+        );
+    }
+}
+
+#[tokio::test]
+async fn each_move_is_one_observation_and_only_the_moves_made_are_indexed() {
+    let emulator = emulator();
+    let row = RedriveRow {
+        case: "one publish to a subscriber whose queue refuses it, held in a dead-letter queue",
+        topic: "redrive-indexed",
+        endpoint: Owed::Queue(Endpoint::Denying),
+        dead_letter: Some(Endpoint::Granting),
+        steps: &[Step::One(ADMITTED)],
+        delivered: None,
+        failed: Some(1.0),
+        redriven: Some(1.0),
+        failed_to_redrive: None,
+    };
+    let topic = given_redrive_topic(&emulator, &row).await;
+    for step in row.steps {
+        publish(&emulator, &topic, *step).await;
+    }
+
+    let points = datapoints(&emulator, row.topic, NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ).await;
+    assert!(
+        !points.is_empty(),
+        "case {:?}: the redriven series must hold a datapoint",
+        row.case
+    );
+    for point in &points {
+        assert_eq!(
+            point.get("Unit").and_then(Value::as_str),
+            Some(COUNT_UNIT),
+            "case {:?}: a moved notification is counted in {COUNT_UNIT}, got {point}",
+            row.case
+        );
+        assert_eq!(
+            point.get("Maximum").and_then(Value::as_f64),
+            Some(1.0),
+            "case {:?}: one move is one observation of 1, got {point}",
+            row.case
+        );
+    }
+
+    // A client discovering what the topic reports finds the move it MADE and nothing about
+    // the move it never had to make.
+    let mut expected = vec![
+        NUMBER_OF_MESSAGES_PUBLISHED.to_string(),
+        NUMBER_OF_NOTIFICATIONS_FAILED.to_string(),
+        NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ.to_string(),
+    ];
+    expected.sort();
+    let indexed = indexed_series(&emulator, row.topic).await;
+    assert_eq!(
+        indexed, expected,
+        "case {:?}: ListMetrics must index the failed delivery and the move it was redriven \
+         by, got {indexed:?}",
         row.case
     );
 }

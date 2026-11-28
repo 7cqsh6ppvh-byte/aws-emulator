@@ -7,9 +7,11 @@
 //!
 //! A publish is not only the `MessageId` the caller is handed: Amazon SNS reports what the
 //! topic did with it as the metrics [`NUMBER_OF_MESSAGES_PUBLISHED`],
-//! [`NUMBER_OF_NOTIFICATIONS_DELIVERED`], [`NUMBER_OF_NOTIFICATIONS_FAILED`] and
-//! [`NUMBER_OF_NOTIFICATIONS_FILTERED_OUT`] — the last of them beside the sub-metrics that
-//! say WHY a notification was withheld ([`FilteredOutUnder`]) — each dimensioned by the topic
+//! [`NUMBER_OF_NOTIFICATIONS_DELIVERED`], [`NUMBER_OF_NOTIFICATIONS_FAILED`],
+//! [`NUMBER_OF_NOTIFICATIONS_FILTERED_OUT`] — beside the sub-metrics that
+//! say WHY a notification was withheld ([`FilteredOutUnder`]) — and
+//! [`NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ`] beside
+//! [`NUMBER_OF_NOTIFICATIONS_FAILED_TO_REDRIVE_TO_DLQ`], each dimensioned by the topic
 //! it is about
 //! ([`TOPIC_NAME_DIMENSION`]). They are what an SNS dashboard plots and what a
 //! delivery-health alarm is evaluated against, and they are INDEPENDENT of one another: a
@@ -41,7 +43,13 @@
 //!   ([`crate::ops::publish`]), so what the counters say and what the subscriber holds
 //!   cannot disagree. A protocol this emulator has no delivery path for resolves no
 //!   outcome, so it is counted in neither: nothing may claim a delivery, or a failure, that
-//!   nothing attempted.
+//!   nothing attempted;
+//! * one per notification that was MOVED to the dead-letter queue the failing
+//!   subscription's own `RedrivePolicy` names, and one per notification that could not be
+//!   moved there — the queue is not there, or it takes nothing from this service. A
+//!   subscription asking for no redrive has nowhere to move one to, so a failure of its own
+//!   is counted in neither: the move is what these count, not the failure that owed it,
+//!   which the failed counter already carries.
 //!
 //! The contributions of ONE request are accumulated as they happen ([`TopicCounters`]) and
 //! published together once that request's fan-out is over, with no store lock held: the
@@ -97,6 +105,16 @@ pub const NUMBER_OF_NOTIFICATIONS_FILTERED_OUT_NO_MESSAGE_ATTRIBUTES: &str =
 /// [`NUMBER_OF_NOTIFICATIONS_FILTERED_OUT`] sub-metric of the `MessageBody` filtering scope.
 pub const NUMBER_OF_NOTIFICATIONS_FILTERED_OUT_MESSAGE_BODY: &str =
     "NumberOfNotificationsFilteredOut-MessageBody";
+
+/// How many notifications SNS MOVED to the dead-letter queue of the subscription whose
+/// delivery it gave up on, which is what an alarm on dropped notifications is evaluated
+/// against.
+pub const NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ: &str = "NumberOfNotificationsRedrivenToDlq";
+
+/// How many it could NOT move there, the subscription having named a dead-letter queue that
+/// did not take the notification either.
+pub const NUMBER_OF_NOTIFICATIONS_FAILED_TO_REDRIVE_TO_DLQ: &str =
+    "NumberOfNotificationsFailedToRedriveToDlq";
 
 /// The unit a count of things is published in: `Count`, the `StandardUnit` value for a
 /// number of things.
@@ -201,6 +219,12 @@ pub enum TopicActivity {
     /// The same withholding as the sub-metric of the reason it was withheld for, which is
     /// what tells a filter that rejected what it read from one that had nothing to read.
     NotificationFilteredOutUnder(FilteredOutUnder),
+    /// A notification that was moved to the dead-letter queue of the subscription whose
+    /// delivery was given up on: [`NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ`].
+    NotificationRedrivenToDlq,
+    /// A notification that could not be moved there:
+    /// [`NUMBER_OF_NOTIFICATIONS_FAILED_TO_REDRIVE_TO_DLQ`].
+    NotificationFailedToRedriveToDlq,
 }
 
 impl TopicActivity {
@@ -213,6 +237,10 @@ impl TopicActivity {
             Self::NotificationFailed => NUMBER_OF_NOTIFICATIONS_FAILED,
             Self::NotificationFilteredOut => NUMBER_OF_NOTIFICATIONS_FILTERED_OUT,
             Self::NotificationFilteredOutUnder(reason) => reason.metric_name(),
+            Self::NotificationRedrivenToDlq => NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ,
+            Self::NotificationFailedToRedriveToDlq => {
+                NUMBER_OF_NOTIFICATIONS_FAILED_TO_REDRIVE_TO_DLQ
+            }
         }
     }
 }
