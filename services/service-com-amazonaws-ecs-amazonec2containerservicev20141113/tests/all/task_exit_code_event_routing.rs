@@ -96,7 +96,7 @@ fn every_move_pattern(cluster_arn: &str) -> Value {
 
 /// The exit statuses the containers of one event's `detail` report, in order. A container
 /// that has produced none carries no `exitCode` member at all, so it contributes nothing.
-fn exit_codes_of(event: &Value) -> Vec<i64> {
+pub(crate) fn exit_codes_of(event: &Value) -> Vec<i64> {
     event["detail"]["containers"]
         .as_array()
         .map(|containers| {
@@ -109,12 +109,12 @@ fn exit_codes_of(event: &Value) -> Vec<i64> {
 }
 
 /// The `detail.version` one event carries; `None` when it carries none.
-fn version_of(event: &Value) -> Option<i64> {
+pub(crate) fn version_of(event: &Value) -> Option<i64> {
     event["detail"]["version"].as_i64()
 }
 
 /// The first collected event reporting `status`.
-fn event_in<'a>(events: &[&'a Value], status: &str) -> Option<&'a Value> {
+pub(crate) fn event_in<'a>(events: &[&'a Value], status: &str) -> Option<&'a Value> {
     events
         .iter()
         .copied()
@@ -371,7 +371,7 @@ const RAN_THEN_EXITED_ROWS: &[RanThenExitedRow] = &[
 ];
 
 /// The exit statuses one task's containers report through `DescribeTasks`.
-fn reported_exit_codes(task: &Value, case: &str) -> Vec<i64> {
+pub(crate) fn reported_exit_codes(task: &Value, case: &str) -> Vec<i64> {
     list(task, "containers", case)
         .iter()
         .filter_map(|container| container["exitCode"].as_i64())
