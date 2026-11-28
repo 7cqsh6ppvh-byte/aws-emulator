@@ -1577,10 +1577,10 @@ async fn a_membership_the_store_does_not_hold_is_reported_as_not_found() {
 /// (`smithy_query(query="doc",shape="CreateGroupRequest",member="DisplayName")`) — both
 /// state that `Administrator` and `AWSAdministrators` are reserved names and can't be
 /// used for users or groups.
-const RESERVED_NAMES: [&str; 2] = ["Administrator", "AWSAdministrators"];
+pub const RESERVED_NAMES: [&str; 2] = ["Administrator", "AWSAdministrators"];
 
 /// The rule a refusal states, as the model words it.
-const RESERVED_NAME_MESSAGE: &str =
+pub const RESERVED_NAME_MESSAGE: &str =
     "Administrator and AWSAdministrators are reserved names and can't be used for \
      users or groups";
 
@@ -1590,13 +1590,13 @@ const INVALID_REQUEST: u16 = 400;
 
 /// A `UniqueAttribute` alternate identifier naming `path` with `value`, the form
 /// `GetGroupId` / `GetUserId` resolve a name with.
-fn by_unique_attribute(path: &str, value: &str) -> Value {
+pub fn by_unique_attribute(path: &str, value: &str) -> Value {
     json!({ "UniqueAttribute": { "AttributePath": path, "AttributeValue": value } })
 }
 
 /// Every spelling of `name` that names the same identity: an identity name is not
 /// case-exact, so a reserved name is reserved however it is cased.
-fn spellings(name: &str) -> [(&'static str, String); 3] {
+pub fn spellings(name: &str) -> [(&'static str, String); 3] {
     [
         ("as the model writes it", name.to_string()),
         ("lower case", name.to_lowercase()),

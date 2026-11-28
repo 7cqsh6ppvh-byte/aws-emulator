@@ -11,8 +11,8 @@
 //! Every suite is a TABLE whose rows differ along what that rule generalises over:
 //! which attribute, set versus remove, how many operations one call carries, their
 //! order, the value's length (at both modelled bounds and past the upper one), its
-//! type, its character class, and the form of the `GroupId` naming the group. The
-//! recorded `description` case is one row.
+//! type, its character class, whether the new name is one this API reserves, and the
+//! form of the `GroupId` naming the group. The recorded `description` case is one row.
 //!
 //! The harness (`emulator`, `ok`, `refused`, `string`) is the one
 //! `identity_store_lifecycle` already owns, so a request here goes through the same
@@ -24,7 +24,9 @@ use crate::harness::{
     emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, PRECONDITION_ROWS,
     STORE,
 };
-use crate::identity_store_lifecycle::assert_resource_arn;
+use crate::identity_store_lifecycle::{
+    assert_resource_arn, by_unique_attribute, spellings, RESERVED_NAMES, RESERVED_NAME_MESSAGE,
+};
 
 /// The upper bound of the `@length` both group text attributes carry: `DisplayName`
 /// targets `GroupDisplayName` and `Description` targets `SensitiveStringType`, each
@@ -871,6 +873,218 @@ async fn an_update_refuses_a_value_the_create_of_the_same_member_refuses() {
             Some(&display_name),
             Some(CREATED_DESCRIPTION),
             case,
+        );
+    }
+}
+
+/// Every request shape a rename to `name` can arrive in, for the group `group_id` that
+/// currently stands at `revision`.
+///
+/// Rows differ along the spelling of the `AttributePath` naming the member (these are
+/// SCIM attribute names, which RFC 7643 § 2.1 defines as case-insensitive), where the
+/// rename sits among the operations one call carries, and whether the call also carries
+/// a `Revision` precondition the group satisfies — so an answer cannot be read as coming
+/// from the path spelling, from the rename's position, or from a precondition that does
+/// not hold.
+fn rename_request_shapes(group_id: &str, name: &str, revision: &str) -> Vec<(String, Value)> {
+    let mut shapes = Vec::new();
+    for path in ["displayName", "DisplayName", "DISPLAYNAME"] {
+        let renaming = json!({ "AttributePath": path, "AttributeValue": name });
+        let beside = json!({
+            "AttributePath": "description",
+            "AttributeValue": "the value carried beside the rename",
+        });
+        shapes.push((
+            format!("the rename alone, named by {path}"),
+            json!({
+                "IdentityStoreId": STORE,
+                "GroupId": group_id,
+                "Operations": [renaming.clone()],
+            }),
+        ));
+        shapes.push((
+            format!("the rename after another operation, named by {path}"),
+            json!({
+                "IdentityStoreId": STORE,
+                "GroupId": group_id,
+                "Operations": [beside.clone(), renaming.clone()],
+            }),
+        ));
+        shapes.push((
+            format!("the rename before another operation, named by {path}"),
+            json!({
+                "IdentityStoreId": STORE,
+                "GroupId": group_id,
+                "Operations": [renaming.clone(), beside],
+            }),
+        ));
+        shapes.push((
+            format!("the rename under the group's own revision, named by {path}"),
+            json!({
+                "IdentityStoreId": STORE,
+                "GroupId": group_id,
+                "Operations": [renaming],
+                "Revision": revision,
+            }),
+        ));
+    }
+    shapes
+}
+
+/// A rename to a name this API RESERVES is refused, and the group keeps everything it
+/// had.
+///
+/// The rule: a name the model reserves may name no user and no group, so a request that
+/// would give an identity one is refused with the modelled `ValidationException` and
+/// writes nothing — the rename door answers such a name exactly as the create door
+/// does, which is why a refusal here leaves the group's name, its other attributes and
+/// its revision as they were and the name resolves to no group.
+///
+/// The catalog and the sentence are [`crate::identity_store_lifecycle::RESERVED_NAMES`]
+/// and [`crate::identity_store_lifecycle::RESERVED_NAME_MESSAGE`], as the model words
+/// them. Rows span both reserved names, every letter case each can be written in (an
+/// identity name is not case-exact) and every request shape
+/// [`rename_request_shapes`] lays out.
+#[tokio::test]
+async fn a_rename_to_a_reserved_name_is_refused_and_changes_nothing() {
+    let router = emulator();
+    for reserved in RESERVED_NAMES {
+        for (spelling, name) in spellings(reserved) {
+            let group_case = format!("{reserved} written in {spelling}");
+            let group_case = group_case.as_str();
+            let display_name = format!("the group offered {reserved} in {spelling}");
+            let group = create(&router, STORE, &display_name, group_case).await;
+
+            for (shape, request) in
+                rename_request_shapes(&group.group_id, &name, &group.revision)
+            {
+                let case = format!("{group_case}, as {shape}");
+                let case = case.as_str();
+                let body = refused(
+                    &router,
+                    "UpdateGroup",
+                    request,
+                    400,
+                    "ValidationException",
+                    case,
+                )
+                .await;
+                let message = error_message(&body);
+                assert_eq!(
+                    message, RESERVED_NAME_MESSAGE,
+                    "case {case:?}: expected the refusal to state the reserved-name rule, \
+                     got {message:?}"
+                );
+
+                // Nothing the request asked for was applied — not even the operation
+                // carried beside the rename: the group holds what it was created with,
+                // at the revision the create reported.
+                let reported = describe(&router, STORE, &group.group_id, case).await;
+                assert_attributes(
+                    &reported,
+                    Some(&display_name),
+                    Some(CREATED_DESCRIPTION),
+                    case,
+                );
+                let revision = string(&reported, "Revision", case);
+                assert_eq!(
+                    revision, group.revision,
+                    "case {case:?}: expected the group to stay at revision {:?}, \
+                     got {revision:?}",
+                    group.revision
+                );
+            }
+
+            // And the refused name names no group: nothing resolves it and no listing
+            // reports it, however it is cased.
+            refused(
+                &router,
+                "GetGroupId",
+                json!({
+                    "IdentityStoreId": STORE,
+                    "AlternateIdentifier": by_unique_attribute("displayName", &name),
+                }),
+                NOT_FOUND,
+                "ResourceNotFoundException",
+                group_case,
+            )
+            .await;
+            let listed = ok(
+                &router,
+                "ListGroups",
+                json!({ "IdentityStoreId": STORE }),
+                group_case,
+            )
+            .await;
+            let holder = listed["Groups"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|group| {
+                    group["DisplayName"]
+                        .as_str()
+                        .is_some_and(|held| held.eq_ignore_ascii_case(&name))
+                });
+            assert!(
+                holder.is_none(),
+                "case {group_case:?}: expected no group named {name:?}, got {listed}"
+            );
+        }
+    }
+}
+
+/// A rename to a name the model does NOT reserve applies, so the rule above refuses the
+/// reserved names and nothing else.
+///
+/// Rows are names a reserved name is a prefix, a suffix, a word or an inner fragment of,
+/// plus each reserved name with one character added or taken away, so the rule cannot be
+/// read as a prefix or a substring match. A group `DisplayName` admits space characters
+/// (`smithy_query(query="shape",shape="GroupDisplayName")`), so rows carry them too.
+#[tokio::test]
+async fn a_rename_to_a_name_the_model_does_not_reserve_applies() {
+    let router = emulator();
+    let rows = [
+        ("the plural of one", "Administrators"),
+        ("the singular of the other", "AWSAdministrator"),
+        ("one as the first word", "Administrator of the realm"),
+        ("one as the last word", "the deputy AWSAdministrators"),
+        ("one with its vendor prefix spaced out", "AWS Administrators"),
+        ("one as an inner fragment", "SubAdministratorGroup"),
+        ("one with a punctuation suffix", "Administrator-2"),
+        ("a prefix of one", "Admin"),
+        ("neither", "engineering"),
+    ];
+
+    for (case, name) in rows {
+        let group = create(&router, STORE, &format!("{name}, before its rename"), case).await;
+        let updated = ok(&router, "UpdateGroup", rename(STORE, &group.group_id, name), case).await;
+        let revision = string(&updated, "Revision", case);
+        assert_ne!(
+            revision, group.revision,
+            "case {case:?}: expected the applied rename to move the revision past {:?}, \
+             got {revision:?}",
+            group.revision
+        );
+
+        let reported = describe(&router, STORE, &group.group_id, case).await;
+        assert_attributes(&reported, Some(name), Some(CREATED_DESCRIPTION), case);
+        // The new name is this group's claim: it resolves to it.
+        let resolved = ok(
+            &router,
+            "GetGroupId",
+            json!({
+                "IdentityStoreId": STORE,
+                "AlternateIdentifier": by_unique_attribute("displayName", name),
+            }),
+            case,
+        )
+        .await;
+        let resolved_id = string(&resolved, "GroupId", case);
+        assert_eq!(
+            resolved_id, group.group_id,
+            "case {case:?}: expected {name:?} to resolve to the renamed group {:?}, \
+             got {resolved_id:?}",
+            group.group_id
         );
     }
 }
