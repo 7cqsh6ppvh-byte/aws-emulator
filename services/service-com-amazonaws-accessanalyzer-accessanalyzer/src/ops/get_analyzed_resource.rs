@@ -17,17 +17,17 @@
 //! * `analyzerArn` must name a stored analyzer (404 otherwise), and that analyzer must be
 //!   an EXTERNAL access analyzer: "This action is supported only for external access
 //!   analyzers", so a request naming an analyzer of the unused-access or internal-access
-//!   family is refused with the service's fixed `ValidationException` for an unsupported
-//!   action rather than answered with a record it does not report.
-//! * A resource the analyzer ANALYZED — one of its own account whose resource-based policy
-//!   this emulator holds — is reported as one `AnalyzedResource`, whether or not that
-//!   policy grants anything outside the zone of trust: `isPublic` when any of its findings
-//!   is public, `actions` every action they report, `sharedVia` how they say the access is
+//!   family is refused with the service's `ValidationException` for an analyzer of the
+//!   wrong type rather than answered with a record it does not report.
+//! * A resource the analyzer ANALYZED — one of its own account, in its own Region, of a
+//!   type this emulator holds — is reported as one `AnalyzedResource`, whether or not it
+//!   holds a resource-based policy and whether or not that policy grants anything outside
+//!   the zone of trust: `isPublic` when any of its findings is public, `actions` every action they report, `sharedVia` how they say the access is
 //!   granted, `status` theirs, and `error` the analysis' own when the policy could not be
 //!   read. A resource granting no external access carries none of those finding members,
 //!   `isPublic` false and the instants of the analysis that looked at it.
-//! * A `resourceArn` the analyzer analyzed NOTHING for — one whose resource-based policy
-//!   this emulator does not hold, or one that belongs to another account — is refused with
+//! * A `resourceArn` the analyzer analyzed NOTHING for — one this emulator holds no resource
+//!   of, or one that belongs to another account or another Region — is refused with
 //!   the modelled `ResourceNotFoundException` (404): there is no analysis of such a resource
 //!   to report, so the call cannot answer a success envelope that leaves out the record it
 //!   was asked for. The refusal carries the fixed text of that error class, the ARN asked
@@ -213,13 +213,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "This action is supported only for external access analyzers" — an analyzer
             // of either configured family reports no external access at all, so the request
             // is refused rather than answered with no record, which would claim the
-            // analyzer found nothing about the resource. The refusal is about the analyzer
-            // the request names rather than about one malformed member, so it carries no
-            // `fieldList` and its message is the service's fixed text for an unsupported
-            // action, the same one `ListFindings` refuses that family with.
+            // analyzer found nothing about the resource. What is wrong is the TYPE of the
+            // analyzer the request names rather than one malformed member, so the refusal
+            // carries no `fieldList` and its message is this service's fixed text for an
+            // analyzer of the wrong family, the same one `StartResourceScan` — the scan
+            // whose result this reads — refuses that family with.
             if analyzer.configured_access().is_some() {
                 return Err(GetAnalyzedResourceErrorModeled::ValidationException(
-                    crate::state::unsupported_action_exception(),
+                    crate::state::invalid_analyzer_type_exception(),
                 )
                 .into());
             }
@@ -233,9 +234,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // none of them held past the read.
         let resources = crate::state::monitored_resources(&*self.engine, &analyzer_arn);
 
-        // The analyzer analyzes a resource of its own account whose resource-based policy
-        // this emulator holds, so an ARN naming no such resource was analyzed by nothing:
-        // there is no analysis of it to report, which is the modelled
+        // The analyzer analyzes the resources of its own account this emulator holds, so an
+        // ARN naming no such resource was analyzed by nothing: there is no analysis of it to
+        // report, which is the modelled
         // `ResourceNotFoundException` (the model documents the SHAPE as "The specified
         // resource could not be found.") and never a success envelope leaving out the record
         // it was asked for. The text the refusal CARRIES is this error class's own fixed

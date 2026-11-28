@@ -21,9 +21,9 @@
 //!
 //! ## What is analyzed
 //!
-//! A resource is monitored when this emulator holds the resource-based policy that decides
-//! who outside the account may reach it, and the account that owns it is the analyzer's
-//! own. Each provider below reads one owning service's store:
+//! A resource is monitored when it is of a type whose resource-based policy — the document
+//! that decides who outside the account may reach it — this emulator holds, and the account
+//! that owns it is the analyzer's own. Each provider below reads one owning service's store:
 //!
 //! * `AWS::IAM::Role` — the role's trust policy, which is the resource-based policy of a
 //!   role (it names the principals that may assume it);
@@ -31,9 +31,13 @@
 //! * `AWS::SQS::Queue` — the queue's access policy, the document its `Policy` attribute
 //!   carries.
 //!
-//! A resource type whose policy no service of this emulator holds yet contributes nothing:
-//! a finding is reported only for a policy that was actually read, never for a resource
-//! type this emulator could merely have one for.
+//! A resource of one of those types that holds NO such document is monitored all the same:
+//! the analyzer looks at every resource of its account, and what it finds for a resource
+//! granting nothing is that it grants nothing — reported as an analyzed resource with no
+//! finding rather than as a resource that was never analyzed. A resource TYPE whose policy
+//! no service of this emulator holds yet contributes nothing: a resource is analyzed only
+//! where the store that owns it is read, never for a type this emulator could merely hold
+//! one for.
 //!
 //! An analyzer is also a REGIONAL resource — one is created in each Region whose resources
 //! are to be monitored — so the walk is scoped to the Region the analyzer's own ARN names
@@ -177,8 +181,14 @@ pub struct MonitoredResource {
     pub resource_type: &'static str,
     /// The account that owns it — the zone of trust its findings are analyzed against.
     pub owner_account: String,
-    /// Its resource-based policy, exactly as the owning service holds it.
-    pub policy: String,
+    /// Its resource-based policy, exactly as the owning service holds it, or `None` when
+    /// the resource carries none.
+    ///
+    /// A resource that holds no resource-based policy is still ANALYZED — the analyzer looks
+    /// at every resource of its account whose type it supports — and what the analysis finds
+    /// for it is that it grants nothing outside the zone of trust, which is why this is an
+    /// absent document rather than a reason to leave the resource out of the walk.
+    pub policy: Option<String>,
     /// When the resource came into being, when the owning service records it. The finding
     /// cannot have been analyzed before the resource existed, which is what this bounds.
     pub created_at: Option<SystemTime>,
@@ -215,8 +225,8 @@ impl MonitoredResource {
 }
 
 /// Every resource the analyzer `analyzer_arn` names monitors — the resources of its own
-/// account, in its own Region, whose resource-based policy this emulator holds — in ARN
-/// order.
+/// account, in its own Region, of the types whose resource-based policy this emulator holds
+/// — in ARN order, each carrying that policy when it holds one.
 ///
 /// The analyzer's ARN is what says which those are: its account segment is the zone of
 /// trust the findings are analyzed against, and its Region segment is the Region whose
@@ -230,8 +240,9 @@ impl MonitoredResource {
 /// refused by [`external_access_findings`] rather than silently dropped here, because a
 /// resource left out of the walk would report no external access while granting some.
 ///
-/// An owning service whose store cannot be reached contributes nothing: a resource whose
-/// policy was not read is not analyzed, rather than reported as granting no access.
+/// An owning service whose store cannot be reached contributes nothing: a resource of a
+/// store that was not read is not analyzed at all, rather than reported as granting no
+/// access.
 pub fn monitored_resources<Eng: Send + Sync + 'static>(
     engine: &Eng,
     analyzer_arn: &str,
@@ -275,11 +286,11 @@ fn in_analyzer_region(resource_arn: &str, analyzer_region: &str) -> bool {
     arn_region(resource_arn).is_none_or(|region| region == analyzer_region)
 }
 
-/// The account's IAM roles, each with its trust policy.
+/// The account's IAM roles, each with its trust policy when it holds one.
 ///
 /// A role's trust policy IS its resource-based policy: it names the principals that may
 /// assume the role, so it is what decides whether a principal outside the account can reach
-/// it. A role that carries none grants no access to analyze.
+/// it. A role that carries none is analyzed all the same and grants no access to report.
 fn iam_roles<Eng: Send + Sync + 'static>(
     engine: &Eng,
     account: &str,
@@ -292,9 +303,6 @@ fn iam_roles<Eng: Send + Sync + 'static>(
     };
     let store = iam.lock();
     for role in store.roles.values() {
-        let Some(document) = role.assume_role_policy_document.as_deref() else {
-            continue;
-        };
         let owner_account = resource_owner_account(&role.arn, None);
         if owner_account != account {
             continue;
@@ -303,13 +311,17 @@ fn iam_roles<Eng: Send + Sync + 'static>(
             arn: role.arn.clone(),
             resource_type: RESOURCE_TYPE_IAM_ROLE,
             owner_account,
-            policy: document.to_string(),
+            policy: role
+                .assume_role_policy_document
+                .as_deref()
+                .map(str::to_string),
             created_at: SystemTime::try_from(role.create_date).ok(),
         });
     }
 }
 
-/// The account's Amazon S3 general purpose buckets, each with its bucket policy.
+/// The account's Amazon S3 general purpose buckets, each with its bucket policy when it
+/// holds one.
 ///
 /// A bucket ARN carries no account segment, so the owner is the account every resource this
 /// emulator serves belongs to ([`resource_owner_account`]); a bucket another service
@@ -325,9 +337,6 @@ fn s3_buckets<Eng: Send + Sync + 'static>(
     };
     let store = s3.lock();
     for (name, bucket) in store.account_buckets() {
-        let Some(document) = bucket.policy.as_deref() else {
-            continue;
-        };
         let arn = ::service_com_amazonaws_s3_amazons3::state::bucket_arn(name);
         let owner_account = resource_owner_account(&arn, None);
         if owner_account != account {
@@ -337,19 +346,19 @@ fn s3_buckets<Eng: Send + Sync + 'static>(
             arn,
             resource_type: RESOURCE_TYPE_S3_BUCKET,
             owner_account,
-            policy: document.to_string(),
+            policy: bucket.policy.as_deref().map(str::to_string),
             created_at: bucket.created_at(),
         });
     }
 }
 
-/// The account's Amazon SQS queues, each with its access policy.
+/// The account's Amazon SQS queues, each with its access policy when it holds one.
 ///
 /// A queue's `Policy` attribute IS its resource-based policy: it is the document that says
 /// which principals may act on the queue, so it is what decides whether a principal outside
-/// the account can reach it, and a queue carrying no such attribute grants nothing to
-/// analyze. A queue ARN names the Region whose namespace holds the queue, so only that
-/// Region's analyzer reports it ([`in_analyzer_region`]).
+/// the account can reach it, and a queue carrying no such attribute is analyzed all the same
+/// and grants nothing to report. A queue ARN names the Region whose namespace holds the
+/// queue, so only that Region's analyzer reports it ([`in_analyzer_region`]).
 fn sqs_queues<Eng: Send + Sync + 'static>(
     engine: &Eng,
     account: &str,
@@ -360,9 +369,6 @@ fn sqs_queues<Eng: Send + Sync + 'static>(
     };
     let store = sqs.lock();
     for queue in store.queues.values() {
-        let Some(document) = queue.policy() else {
-            continue;
-        };
         let owner_account = resource_owner_account(&queue.arn, None);
         if owner_account != account {
             continue;
@@ -371,7 +377,7 @@ fn sqs_queues<Eng: Send + Sync + 'static>(
             arn: queue.arn.clone(),
             resource_type: RESOURCE_TYPE_SQS_QUEUE,
             owner_account,
-            policy: document.to_string(),
+            policy: queue.policy().map(str::to_string),
             created_at: Some(queue.created_at),
         });
     }
@@ -438,7 +444,14 @@ pub fn external_access_findings(
             resource_control_policy_restriction: None,
         };
 
-        let document = readable_policy(&resource.policy);
+        // A resource that holds no resource-based policy grants nothing to a principal
+        // outside the account, so the analysis of it produces no finding — the resource was
+        // still analyzed, which is what the record a reporting operation derives from these
+        // findings says about it ([`analyzed_resource`]).
+        let Some(stored) = resource.policy.as_deref() else {
+            continue;
+        };
+        let document = readable_policy(stored);
         match policy::parse(&document, RESOURCE_MEMBER, policy::Flavor::Resource) {
             Err(error) => {
                 // The analysis of THIS resource failed. Reported as a finding carrying the
@@ -623,12 +636,12 @@ fn analysis_exhausted(ceiling: u64) -> Exhausted {
     }
 }
 
-/// The account holds more resources with a resource-based policy than one call analyzes.
+/// The account holds more analyzable resources than one call analyzes.
 fn too_many_resources(held: usize) -> Exhausted {
     Exhausted {
         member: ANALYZER_ARN_MEMBER,
         detail: format!(
-            "this account holds {held} resources with a resource-based policy, more than the \
+            "this account holds {held} analyzable resources, more than the \
              {MAX_MONITORED_RESOURCES} this emulator analyzes for one call"
         ),
     }

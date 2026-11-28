@@ -11,11 +11,14 @@
 //! the one `GetQueueAttributes` reports, and the findings are only believed as the analyzer
 //! reports them.
 //!
-//! RULE under test: an external access analyzer reports, for every resource of its own
-//! account IN ITS OWN REGION whose resource-based policy this emulator holds — a queue's
-//! access policy among them — one finding per principal OUTSIDE that account that an
-//! `Allow` statement of that policy grants access to, marked `isPublic` when the statement
-//! admits every principal with nothing in its `Condition` binding the caller.
+//! RULE under test: an external access analyzer analyzes every resource of its own
+//! account IN ITS OWN REGION of a type this emulator holds — a queue among them — and
+//! reports for it one finding per principal OUTSIDE that account that an
+//! `Allow` statement of its resource-based policy grants access to, marked `isPublic` when
+//! the statement admits every principal with nothing in its `Condition` binding the caller;
+//! a resource that grants no such access, including one holding no resource-based policy at
+//! all, is an analyzed resource reported with no finding rather than a resource the analyzer
+//! never looked at.
 //!
 //! The table spans what that rule generalises over for a queue: the principal forms the IAM
 //! grammar keys (`AWS` as an account id, as an account root ARN and as a role ARN,
@@ -26,11 +29,26 @@
 //! tests.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::label;
+use crate::harness::{label, wire_reason};
+
+/// How long a case keeps LOOKING for the analyzer's answer about a scanned resource before
+/// giving up — generous, so a loaded or slow host cannot decide the outcome.
+const ANALYSIS_DEADLINE: Duration = Duration::from_secs(30);
+
+/// AWS's fixed `ValidationException` message for a request to an operation "supported only
+/// for external access analyzers" that names an analyzer of another family, as the recorded
+/// responses carry it. Written out here as a literal, so a row cannot be satisfied by
+/// reading the crate's own constant back.
+const INVALID_ANALYZER_TYPE: &str = "Invalid analyzer type";
+
+/// The fixed `message` of the modelled `ResourceNotFoundException` this service refuses an
+/// ARN it analyzed nothing for with, as the recorded responses carry it.
+const NOT_FOUND_MESSAGE: &str = "Resource not found";
 
 /// The Region every call is signed for unless a case names another; it is the Region the
 /// analyzer's ARN carries and the Region whose namespace holds the queues.
@@ -136,12 +154,23 @@ impl Emulator {
 
     /// Create an analyzer in `region` and answer the ARN it reports.
     async fn analyzer(&self, case: &str, region: &str, name: &str) -> String {
+        self.analyzer_of_type(case, region, name, "ACCOUNT").await
+    }
+
+    /// Create an analyzer of `r#type` in `region` and answer the ARN it reports.
+    async fn analyzer_of_type(
+        &self,
+        case: &str,
+        region: &str,
+        name: &str,
+        r#type: &str,
+    ) -> String {
         let reply = self
             .analyzer_call(
                 region,
                 "PUT",
                 "/analyzer",
-                Some(json!({"analyzerName": name, "type": "ACCOUNT"})),
+                Some(json!({"analyzerName": name, "type": r#type})),
             )
             .await;
         assert_eq!(
@@ -191,22 +220,56 @@ impl Emulator {
         resource_arn: &str,
     ) -> Value {
         let reply = self
-            .analyzer_call(
-                region,
-                "GET",
-                &format!(
-                    "/analyzed-resource?analyzerArn={}&resourceArn={}",
-                    label(analyzer_arn),
-                    label(resource_arn)
-                ),
-                None,
-            )
+            .analyzed_resource_reply(region, analyzer_arn, resource_arn)
             .await;
         assert_eq!(
             reply["status"], 200,
             "case {case:?}: GetAnalyzedResource must succeed, got {reply:?}"
         );
         reply["body"]["resource"].clone()
+    }
+
+    /// The whole `GetAnalyzedResource` reply — status and body — so a case can assert on a
+    /// refusal as well as on a record.
+    async fn analyzed_resource_reply(
+        &self,
+        region: &str,
+        analyzer_arn: &str,
+        resource_arn: &str,
+    ) -> Value {
+        self.analyzer_call(
+            region,
+            "GET",
+            &format!(
+                "/analyzed-resource?analyzerArn={}&resourceArn={}",
+                label(analyzer_arn),
+                label(resource_arn)
+            ),
+            None,
+        )
+        .await
+    }
+
+    /// `POST /resource/scan`: the on-demand scan of one resource's policies.
+    async fn start_resource_scan(
+        &self,
+        region: &str,
+        analyzer_arn: &str,
+        resource_arn: &str,
+    ) -> Value {
+        self.analyzer_call(
+            region,
+            "POST",
+            "/resource/scan",
+            Some(json!({"analyzerArn": analyzer_arn, "resourceArn": resource_arn})),
+        )
+        .await
+    }
+
+    /// `GET /analyzer/{analyzerName}`: the analyzer as the service reports it back.
+    async fn get_analyzer(&self, region: &str, name: &str) -> Value {
+        self.analyzer_call(region, "GET", &format!("/analyzer/{name}"), None)
+            .await
     }
 
     /// One Amazon SQS call, signed for `region`.
@@ -734,5 +797,372 @@ async fn an_analyzed_queue_is_reported_through_its_own_record_and_filter() {
     assert!(
         rejected.is_empty(),
         "case {case:?}: expected no finding of another resource type, got {rejected:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The on-demand scan and the read of what it analyzed
+// ---------------------------------------------------------------------------
+
+/// What one row expects of the record `GetAnalyzedResource` reports for the scanned queue.
+#[derive(Debug, PartialEq, Eq)]
+struct Record {
+    is_public: bool,
+    /// Every action the record reports, sorted: WHICH actions it reports is the rule, not
+    /// the order they come in.
+    actions: Vec<String>,
+    /// How the access is shared, which `AnalyzedResource$sharedVia` is "populated for Amazon
+    /// S3 bucket findings": a queue's record reports none.
+    shared_via: Vec<String>,
+    /// "The current status of the finding generated from the analyzed resource"
+    /// (`AnalyzedResource$status`): absent for a resource the analysis found no finding for.
+    status: Option<String>,
+}
+
+impl Record {
+    /// A queue the analyzer analyzed that grants nothing outside the account: reported, with
+    /// none of the members that speak about a finding.
+    fn granting_nothing() -> Self {
+        Self {
+            is_public: false,
+            actions: Vec::new(),
+            shared_via: Vec::new(),
+            status: None,
+        }
+    }
+
+    /// A queue whose policy grants the external access its findings report.
+    fn granting(is_public: bool, actions: &[&str]) -> Self {
+        Self {
+            is_public,
+            actions: actions.iter().map(|action| action.to_string()).collect(),
+            shared_via: Vec::new(),
+            status: Some(STATUS_ACTIVE.to_string()),
+        }
+    }
+}
+
+/// One record off the wire, reduced to the same shape.
+fn reduce_record(record: &Value) -> Record {
+    fn sorted(record: &Value, member: &str) -> Vec<String> {
+        let mut values: Vec<String> = record
+            .get(member)
+            .and_then(Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .map(|value| value.as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        values.sort();
+        values
+    }
+    Record {
+        is_public: record
+            .get("isPublic")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| panic!("isPublic is a required member, got {record:?}")),
+        actions: sorted(record, "actions"),
+        shared_via: sorted(record, "sharedVia"),
+        status: record
+            .get("status")
+            .filter(|status| !status.is_null())
+            .map(|status| status.as_str().unwrap_or_default().to_string()),
+    }
+}
+
+/// Look again until `GetAnalyzedResource` serves the record for `resource_arn`, and answer
+/// it.
+///
+/// The wait is for the CONDITION, not for a span: the loop re-reads until the record is
+/// served or [`ANALYSIS_DEADLINE`] passes, so no case depends on how fast the host runs.
+async fn record_once_served(
+    case: &str,
+    emulator: &Emulator,
+    analyzer_arn: &str,
+    resource_arn: &str,
+) -> Value {
+    let deadline = Instant::now() + ANALYSIS_DEADLINE;
+    loop {
+        let reply = emulator
+            .analyzed_resource_reply(REGION, analyzer_arn, resource_arn)
+            .await;
+        if reply["status"] == 200 {
+            return reply["body"]["resource"].clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the analyzer never reported a record for {resource_arn:?}, last \
+             read {reply:?}"
+        );
+        ::tokio::task::yield_now().await;
+    }
+}
+
+/// RULE: a resource of the analyzer's own account and Region, of a type this emulator
+/// analyzes, is an ANALYZED resource whatever its resource-based policy grants and whether
+/// or not it holds one at all — so a scan of it is observable through
+/// `GetAnalyzedResource`, which reports the resource with `isPublic` false and none of the
+/// members that speak about a finding when it grants nothing outside the account; only an
+/// ARN naming no such resource is refused as not found.
+///
+/// Rows differ along what the policy grants and whether there is a policy at all: no
+/// `Policy` attribute (the recorded case), a grant to a service principal, a grant to the
+/// analyzer's own account, a `Deny` to an external account, a named external account, and
+/// every principal.
+#[tokio::test]
+async fn an_on_demand_scan_of_a_queue_is_observable_whatever_its_policy_grants() {
+    let own = own_account();
+    // (case, the queue's `Policy` attribute, the record expected for it)
+    let cases: Vec<(&str, Option<String>, Record)> = vec![
+        (
+            "a queue carrying no Policy attribute at all",
+            None,
+            Record::granting_nothing(),
+        ),
+        (
+            "a queue granting only a service principal",
+            // A service acting on the account's own behalf is not an entity outside it, so
+            // the analysis found no external access about the queue.
+            Some(policy(
+                "Allow",
+                json!({"Service": "sns.amazonaws.com"}),
+                json!(SEND_MESSAGE),
+                None,
+            )),
+            Record::granting_nothing(),
+        ),
+        (
+            "a queue granting only the analyzer's own account",
+            Some(policy(
+                "Allow",
+                json!({"AWS": format!("arn:aws:iam::{own}:root")}),
+                json!(SEND_MESSAGE),
+                None,
+            )),
+            Record::granting_nothing(),
+        ),
+        (
+            "a queue denying an external account",
+            Some(policy(
+                "Deny",
+                json!({"AWS": EXTERNAL_ACCOUNT}),
+                json!(SEND_MESSAGE),
+                None,
+            )),
+            Record::granting_nothing(),
+        ),
+        (
+            "a queue granting a named external account",
+            Some(policy(
+                "Allow",
+                json!({"AWS": EXTERNAL_ACCOUNT}),
+                json!(SEND_MESSAGE),
+                None,
+            )),
+            Record::granting(false, &[SEND_MESSAGE]),
+        ),
+        (
+            "a queue granting every principal",
+            Some(policy(
+                "Allow",
+                json!("*"),
+                json!([SEND_MESSAGE, RECEIVE_MESSAGE]),
+                None,
+            )),
+            Record::granting(true, &[RECEIVE_MESSAGE, SEND_MESSAGE]),
+        ),
+    ];
+
+    for (index, (case, queue_policy, expected)) in cases.into_iter().enumerate() {
+        let emulator = Emulator::new();
+        let queue_arn = emulator
+            .queue(case, REGION, &format!("scanned-{index}"), queue_policy.as_deref())
+            .await;
+        let analyzer = emulator
+            .analyzer(case, REGION, &format!("scanned-{index}"))
+            .await;
+
+        // The on-demand scan the client asks for: "Immediately starts a scan of the
+        // policies applied to the specified resource."
+        let scan = emulator
+            .start_resource_scan(REGION, &analyzer, &queue_arn)
+            .await;
+        assert_eq!(
+            scan["status"], 200,
+            "case {case:?}: StartResourceScan must be accepted, got {scan:?}"
+        );
+
+        let record = record_once_served(case, &emulator, &analyzer, &queue_arn).await;
+        assert_eq!(
+            reduce_record(&record),
+            expected,
+            "case {case:?}: expected {expected:?}, got {record:?}"
+        );
+        assert_eq!(
+            record.get("resourceArn").and_then(Value::as_str),
+            Some(queue_arn.as_str()),
+            "case {case:?}: the record must name the scanned queue, got {record:?}"
+        );
+        assert_eq!(
+            record.get("resourceType").and_then(Value::as_str),
+            Some(QUEUE_RESOURCE_TYPE),
+            "case {case:?}: expected the queue's resource type, got {record:?}"
+        );
+        assert_eq!(
+            record.get("resourceOwnerAccount").and_then(Value::as_str),
+            Some(own.as_str()),
+            "case {case:?}: the record must name the owning account, got {record:?}"
+        );
+        assert!(
+            record.get("error").is_none_or(Value::is_null),
+            "case {case:?}: an analyzable queue reports no error, got {record:?}"
+        );
+        // The three `@required` instants of `AnalyzedResource`, in the `date-time` form the
+        // model declares for this service's `Timestamp`.
+        for instant in ["createdAt", "analyzedAt", "updatedAt"] {
+            assert!(
+                record
+                    .get(instant)
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.contains('T') && text.ends_with('Z')),
+                "case {case:?}: {instant} must be an RFC 3339 instant, got {record:?}"
+            );
+        }
+
+        // Reading it again reports the same record: nothing of it is minted per call.
+        let again = emulator
+            .analyzed_resource(case, REGION, &analyzer, &queue_arn)
+            .await;
+        assert_eq!(
+            again, record,
+            "case {case:?}: two reads must report the same record, got {again:?}"
+        );
+
+        // The control the rule keeps: an ARN of the same form naming no queue of this
+        // account is still refused as not found.
+        let absent_arn = format!("arn:aws:sqs:{REGION}:{own}:never-created-{index}");
+        let absent = emulator
+            .analyzed_resource_reply(REGION, &analyzer, &absent_arn)
+            .await;
+        assert_eq!(
+            absent["status"], 404,
+            "case {case:?}: an ARN naming no queue is refused as not found, got {absent:?}"
+        );
+        assert_eq!(
+            absent["body"]["message"].as_str(),
+            Some(NOT_FOUND_MESSAGE),
+            "case {case:?}: expected the fixed text {NOT_FOUND_MESSAGE:?}, got {absent:?}"
+        );
+        assert_eq!(
+            absent["body"]["resourceId"].as_str(),
+            Some(absent_arn.as_str()),
+            "case {case:?}: the refusal must carry the ARN asked about, got {absent:?}"
+        );
+    }
+}
+
+/// RULE: the operations this service documents as "supported only for external access
+/// analyzers" — the on-demand scan and the read of what it analyzed — refuse an analyzer of
+/// any other family with `ValidationException` (HTTP 400), the modelled
+/// field-validation reason, no `fieldList` (no single member is at fault) and this refusal
+/// class's own fixed text, which reports the analyzer's TYPE as what is wrong; the refused
+/// analyzer is left exactly as it was.
+///
+/// Rows span every analyzer family that is not an external access analyzer, and both
+/// operations.
+#[tokio::test]
+async fn the_external_access_only_operations_refuse_another_analyzer_family() {
+    let case = "analyzer family";
+    let emulator = Emulator::new();
+    let queue_arn = emulator.queue(case, REGION, "family", None).await;
+
+    // Every `Type` the model declares that configures unused or internal access — the
+    // complement of the external access types (`ACCOUNT`, `ORGANIZATION`).
+    let configured: &[&str] = &[
+        "ACCOUNT_UNUSED_ACCESS",
+        "ORGANIZATION_UNUSED_ACCESS",
+        "ACCOUNT_INTERNAL_ACCESS",
+        "ORGANIZATION_INTERNAL_ACCESS",
+    ];
+
+    for analyzer_type in configured {
+        let name = analyzer_type.to_lowercase();
+        let analyzer = emulator
+            .analyzer_of_type(case, REGION, &name, analyzer_type)
+            .await;
+
+        let scan = emulator
+            .start_resource_scan(REGION, &analyzer, &queue_arn)
+            .await;
+        let read = emulator
+            .analyzed_resource_reply(REGION, &analyzer, &queue_arn)
+            .await;
+        for (operation, reply) in [("StartResourceScan", &scan), ("GetAnalyzedResource", &read)] {
+            let row = format!("{operation} against {analyzer_type}");
+            assert_eq!(
+                reply["status"], 400,
+                "case {row:?}: expected HTTP 400, got {reply:?}"
+            );
+            assert_eq!(
+                reply["body"]["message"].as_str(),
+                Some(INVALID_ANALYZER_TYPE),
+                "case {row:?}: expected the fixed text {INVALID_ANALYZER_TYPE:?}, got {reply:?}"
+            );
+            assert_eq!(
+                reply["body"]["reason"].as_str(),
+                Some(wire_reason("fieldValidationFailed")),
+                "case {row:?}: expected the modelled reason, got {reply:?}"
+            );
+            assert!(
+                reply["body"]["fieldList"].is_null(),
+                "case {row:?}: no single member is at fault, so there is no fieldList, got \
+                 {reply:?}"
+            );
+            // The text is about the analyzer's type, not about this request: neither the
+            // operation, nor the analyzer, nor the type it turned out to be is in it.
+            let message = reply["body"]["message"].as_str().unwrap_or_default();
+            for leaked in [operation, name.as_str(), *analyzer_type] {
+                assert!(
+                    !message.contains(leaked),
+                    "case {row:?}: the text must carry no request content, but {message:?} \
+                     contains {leaked:?}"
+                );
+            }
+        }
+
+        // The refusals changed nothing: the analyzer still reports the family it was
+        // created with, and is still active.
+        let read_back = emulator.get_analyzer(REGION, &name).await;
+        assert_eq!(
+            read_back["body"]["analyzer"]["type"].as_str(),
+            Some(*analyzer_type),
+            "case {analyzer_type:?}: a refused call leaves the analyzer's type alone, got \
+             {read_back:?}"
+        );
+        assert_eq!(
+            read_back["body"]["analyzer"]["status"].as_str(),
+            Some(STATUS_ACTIVE),
+            "case {analyzer_type:?}: a refused call leaves the analyzer active, got \
+             {read_back:?}"
+        );
+    }
+
+    // The positive control: an EXTERNAL access analyzer serves both operations for the same
+    // policy-less queue.
+    let external = emulator.analyzer(case, REGION, "external").await;
+    let scan = emulator
+        .start_resource_scan(REGION, &external, &queue_arn)
+        .await;
+    assert_eq!(
+        scan["status"], 200,
+        "case {case:?}: an external access analyzer scans the queue, got {scan:?}"
+    );
+    let record = record_once_served(case, &emulator, &external, &queue_arn).await;
+    assert_eq!(
+        reduce_record(&record),
+        Record::granting_nothing(),
+        "case {case:?}: the policy-less queue is analyzed and grants nothing, got {record:?}"
     );
 }

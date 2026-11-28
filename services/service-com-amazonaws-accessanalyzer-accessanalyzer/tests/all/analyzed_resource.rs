@@ -11,16 +11,18 @@
 //! only believed as `GetAnalyzedResource` reports it.
 //!
 //! RULE under test: `GetAnalyzedResource` reports what an external access analyzer found
-//! about ONE resource of its own account whose resource-based policy this emulator holds —
+//! about ONE resource of its own account of a type this emulator analyzes —
 //! the resource itself, with its external-access findings aggregated into one record whose
 //! access is public when any of them is, whose `actions` are every action they report and
 //! whose `sharedVia` is how they say the access is granted — carrying none of those finding
-//! members when the policy grants nothing outside the account, and refusing a resource the
+//! members when the resource grants nothing outside the account (including when it holds no
+//! resource-based policy at all), and refusing a resource the
 //! analyzer analyzed nothing for with the modelled `ResourceNotFoundException` rather than
 //! answering a success that leaves the record out.
 //!
 //! The table spans the classes that rule generalises over: both resource types whose policy
-//! this emulator holds (an IAM role's trust policy, an S3 bucket's bucket policy), the
+//! this emulator holds (an IAM role's trust policy, an S3 bucket's bucket policy), a
+//! resource holding no policy at all, the
 //! principal forms the IAM grammar keys (an account root, an account id, a role ARN, a
 //! service principal, a federated provider, the `*` wildcard), `Allow` against `Deny`, an
 //! unscoped wildcard against a scoped one, one statement against several, and a principal
@@ -67,6 +69,13 @@ const NOT_FOUND_MESSAGE: &str = "Resource not found";
 
 /// The `resourceType` that refusal reports: the kind of record the lookup addressed.
 const NOT_FOUND_RESOURCE_TYPE: &str = "analyzed-resource";
+
+/// AWS's fixed `ValidationException` message for a request to this operation — "supported
+/// only for external access analyzers" — naming an analyzer of another family: the whole
+/// string is fixed text, naming neither the operation, nor the analyzer, nor its type.
+/// Written out here as a literal, so the row cannot be satisfied by reading the crate's own
+/// constant back.
+const INVALID_ANALYZER_TYPE: &str = "Invalid analyzer type";
 
 /// The account every analyzer and every resource here belongs to: the emulator's own, which
 /// is the zone of trust an account external access analyzer monitors.
@@ -396,6 +405,9 @@ enum Resource {
     Role(String),
     /// An S3 general purpose bucket, whose bucket policy is the document.
     Bucket(String),
+    /// An S3 general purpose bucket carrying NO bucket policy: a resource of a type this
+    /// emulator analyzes that holds no resource-based policy at all.
+    BucketWithoutPolicy,
 }
 
 /// What one expected record is asserted on: whether the access it reports is public, the
@@ -686,6 +698,13 @@ async fn an_analyzed_resource_is_the_external_access_its_policy_grants() {
             )),
             Expected::analyzed_bucket(),
         ),
+        (
+            "a bucket carrying no bucket policy at all",
+            // An absent resource-based policy grants nothing, so the bucket is analyzed and
+            // reported as granting nothing — not left out of the analysis.
+            Resource::BucketWithoutPolicy,
+            Expected::analyzed_bucket(),
+        ),
     ];
 
     for (case, resource, expected) in cases {
@@ -700,6 +719,11 @@ async fn an_analyzed_resource_is_the_external_access_its_policy_grants() {
             Resource::Bucket(document) => {
                 emulator
                     .create_bucket(case, "analyzed-bucket", document)
+                    .await
+            }
+            Resource::BucketWithoutPolicy => {
+                emulator
+                    .create_bucket_without_policy(case, "analyzed-bucket")
                     .await
             }
         };
@@ -733,10 +757,9 @@ async fn an_analyzed_resource_is_the_external_access_its_policy_grants() {
 /// envelope that leaves out the record it was asked for.
 ///
 /// Rows differ along WHY nothing was analyzed: a role of this account that was never
-/// created, a bucket that was never created, a resource of another account, a resource type
-/// whose policy no service of this emulator holds, and a bucket that exists but carries no
-/// bucket policy — so the rule is asserted over an absent resource AND over a present one
-/// the analyzer has nothing to report about. The account holds a reported resource
+/// created, a bucket that was never created, a resource of another account, and a queue of
+/// this account that was never created — every row an ARN that names no resource this
+/// emulator holds. The account holds a reported resource
 /// throughout, so what is asserted is that the answer is about the resource asked for.
 #[tokio::test]
 async fn a_resource_the_analyzer_never_analyzed_is_refused_as_not_found() {
@@ -750,10 +773,6 @@ async fn a_resource_the_analyzer_never_analyzed_is_refused_as_not_found() {
             &trust(json!({"AWS": EXTERNAL_ACCOUNT})),
         )
         .await;
-    // A bucket with no bucket policy at all: S3 holds the bucket, so the ARN names a
-    // resource that exists, and there is no resource-based policy for the analyzer to have
-    // analyzed.
-    let unpolicied = emulator.create_bucket_without_policy("nothing", "unpolicied").await;
 
     // The analyzer does report the account's one analyzable resource, so a refusal below is
     // about the resource asked for and not about an analyzer reporting nothing.
@@ -777,10 +796,9 @@ async fn a_resource_the_analyzer_never_analyzed_is_refused_as_not_found() {
             format!("arn:aws:iam::{EXTERNAL_ACCOUNT}:role/peer"),
         ),
         (
-            "a resource type no service of this emulator holds a policy for",
+            "a queue of this account that was never created",
             format!("arn:aws:sqs:{REGION}:{own}:never-created"),
         ),
-        ("a bucket carrying no bucket policy", unpolicied),
     ] {
         let reply = emulator.get_analyzed_resource(&analyzer, &resource_arn).await;
         assert_eq!(
@@ -1002,8 +1020,8 @@ async fn refusals_name_what_the_caller_has_to_change() {
     }
 
     // The analyzer this account never created is reported with the service's fixed text for
-    // a missing analyzer, and the unsupported family with its fixed text for an action the
-    // resource does not support: neither names the operation.
+    // a missing analyzer, and an analyzer of a family this action is not supported for with
+    // the fixed text for an analyzer of the wrong type: neither names the operation.
     let absent = emulator.get_analyzed_resource(&missing, &role).await;
     assert_eq!(
         absent.message(),
@@ -1014,8 +1032,8 @@ async fn refusals_name_what_the_caller_has_to_change() {
     let refused = emulator.get_analyzed_resource(&unused, &role).await;
     assert_eq!(
         refused.message(),
-        "Unsupported operation",
-        "case \"an unused access analyzer\": expected the fixed unsupported-action text, got \
-         {refused:?}"
+        INVALID_ANALYZER_TYPE,
+        "case \"an unused access analyzer\": expected the fixed text \
+         {INVALID_ANALYZER_TYPE:?}, got {refused:?}"
     );
 }

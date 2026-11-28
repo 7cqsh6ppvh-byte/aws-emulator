@@ -225,16 +225,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "This action is supported only for external access analyzers" — an analyzer of
         // the unused-access or internal-access family does not scan a resource's
-        // policies, so the request is refused rather than recorded against it. The
-        // refusal is about the analyzer the request names rather than about one malformed
-        // member, so it carries no `fieldList` and its message is the service's fixed
-        // text for an unsupported action (it names neither the operation nor the
-        // analyzer's type); see [`crate::state::unsupported_action_exception`], and
-        // `UpdateAnalyzer`, which refuses the complementary family the same way.
+        // policies, so the request is refused rather than recorded against it. What is
+        // wrong is the TYPE of the analyzer the request names rather than one malformed
+        // member, so the refusal carries no `fieldList` and its message is this service's
+        // fixed text for an analyzer of the wrong family (it names neither the operation,
+        // nor the analyzer, nor the type it turned out to be); see
+        // [`crate::state::invalid_analyzer_type_exception`], which `GetAnalyzedResource`,
+        // the read of what such a scan analyzed, refuses the same family with.
         if analyzer.configured_access().is_some() {
             crate::state::audit(Self::NAME, ctx, crate::state::AuditOutcome::ValidationRefused);
             return Err(StartResourceScanErrorModeled::ValidationException(
-                crate::state::unsupported_action_exception(),
+                crate::state::invalid_analyzer_type_exception(),
             )
             .into());
         }

@@ -309,9 +309,9 @@ pub fn finding_not_found(finding_id: &str) -> ResourceNotFoundException {
 }
 
 /// The fixed `message` of a `ResourceNotFoundException` for a resource the analyzer named
-/// analyzed NOTHING for — one whose resource-based policy this emulator does not hold, one
-/// that belongs to another account and one of a kind no service of this emulator holds a
-/// policy for are the same refusal, so they carry the same text. This is the recorded
+/// analyzed NOTHING for — one this emulator holds no resource of at all, one that belongs to
+/// another account and one of a kind no service of this emulator holds are the same refusal,
+/// so they carry the same text. This is the recorded
 /// service's own wording for the refusal, reproduced verbatim, and it names no resource:
 /// the ARN asked about travels in `resourceId`.
 pub const ANALYZED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found";
@@ -1685,6 +1685,34 @@ pub const UNSUPPORTED_OPERATION_MESSAGE: &str = "Unsupported operation";
 pub fn unsupported_action_exception() -> ValidationException {
     ValidationException {
         message: UNSUPPORTED_OPERATION_MESSAGE.to_string(),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
+}
+
+/// The fixed `message` of the `ValidationException` that refuses an operation only an
+/// EXTERNAL access analyzer serves, asked for an analyzer of another family.
+///
+/// What is wrong with such a request is the analyzer's TYPE, and this is how AWS words that:
+/// the whole string is fixed text, carrying neither the operation, nor the analyzer's ARN,
+/// nor the type it turned out to be, so it is the same string in every account and Region.
+///
+/// Distinct from [`UNSUPPORTED_OPERATION_MESSAGE`], which answers a request the resource it
+/// names does not support for any reason of its own (an external access analyzer handed a
+/// configuration to update, say).
+pub const INVALID_ANALYZER_TYPE_MESSAGE: &str = "Invalid analyzer type";
+
+/// A `ValidationException` for a request to an operation the model notes is "supported only
+/// for external access analyzers" that names an analyzer of another family.
+///
+/// Shaped exactly like [`unsupported_action_exception`] — HTTP 400, no `fieldList` (no single
+/// member is at fault: the analyzer the request names is of the wrong family) and the
+/// field-validation discriminator the recorded refusals of this service carry — and
+/// differing from it only in saying WHAT was wrong, which for this class is the analyzer's
+/// type ([`INVALID_ANALYZER_TYPE_MESSAGE`]).
+pub fn invalid_analyzer_type_exception() -> ValidationException {
+    ValidationException {
+        message: INVALID_ANALYZER_TYPE_MESSAGE.to_string(),
         reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: None,
     }

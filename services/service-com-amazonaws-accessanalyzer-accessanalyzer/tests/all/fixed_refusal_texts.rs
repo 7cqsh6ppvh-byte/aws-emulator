@@ -18,8 +18,10 @@
 //!    at-least-one-of rule on the `access` object,
 //! 3. `CreateServiceLinkedAnalyzer`'s refusal of a direct customer invocation — which
 //!    names no caller, so it is the same string for every credential — and
-//! 4. `UpdateAnalyzer`'s and `StartResourceScan`'s refusal of an analyzer whose type the
-//!    action does not act on.
+//! 4. `UpdateAnalyzer`'s refusal of an analyzer whose type the action does not act on,
+//!    and — a refusal class of its own, with its own text — `StartResourceScan`'s refusal
+//!    of an analyzer that is not an external access analyzer, which reports the analyzer's
+//!    TYPE as what is wrong.
 //!
 //! Each expected string is AWS's own constant, written out here as a literal (the crate's
 //! copy is what it is asserted against, so a test row cannot be satisfied by reading the
@@ -47,6 +49,12 @@ const SERVICE_LINKED_DENIED: &str = "The caller does not have sufficient permiss
 /// AWS's fixed `ValidationException` message for a well-formed request asking for
 /// something the resource it names does not support, as the recorded responses carry it.
 const UNSUPPORTED_OPERATION: &str = "Unsupported operation";
+
+/// AWS's fixed `ValidationException` message for a request to an operation "supported only
+/// for external access analyzers" that names an analyzer of another family, as the recorded
+/// responses carry it: what is wrong is the analyzer's TYPE, and the text says so without
+/// naming the operation, the analyzer or the type it turned out to be.
+const INVALID_ANALYZER_TYPE: &str = "Invalid analyzer type";
 
 /// The error code the ARN-addressed tagging path answers a resource it cannot resolve
 /// with. NOT a shape this service's model declares — the model gives the tagging
@@ -517,8 +525,10 @@ async fn the_service_linked_denial_carries_the_fixed_text_for_every_caller() {
 
 /// RULE 4: a request asking for something the resource it names does not support is
 /// refused with the service's fixed text for an unsupported action — the same string for
-/// `UpdateAnalyzer` against an analyzer whose type has no configuration, for
-/// `StartResourceScan` against one that does, and whatever the request carried.
+/// `UpdateAnalyzer` against an analyzer whose type has no configuration whatever the
+/// request carried — while `StartResourceScan` against an analyzer that is not an external
+/// access analyzer is a refusal about the analyzer's TYPE and carries that class's own
+/// fixed text.
 #[tokio::test]
 async fn an_unsupported_action_carries_the_fixed_text() {
     let emulator = Emulator::new();
@@ -589,9 +599,10 @@ async fn an_unsupported_action_carries_the_fixed_text() {
         }
     }
 
-    // The same rule on the OTHER operation that raises an unsupported-action refusal:
-    // `StartResourceScan` is supported only for the external-access types, so it refuses
-    // the complementary family with the identical text.
+    // The OTHER family refusal of this service, which is a DIFFERENT class and so carries
+    // its own text: `StartResourceScan` is "supported only for external access analyzers",
+    // so what is wrong with a request naming an analyzer of another family is the
+    // analyzer's TYPE, and the refusal says so.
     for analyzer_type in ["ACCOUNT_UNUSED_ACCESS", "ORGANIZATION_INTERNAL_ACCESS"] {
         let name = format!("scan_{}", analyzer_type.to_lowercase());
         let created = emulator
@@ -620,8 +631,8 @@ async fn an_unsupported_action_carries_the_fixed_text() {
         );
         assert_eq!(
             message(&reply),
-            UNSUPPORTED_OPERATION,
-            "case {case:?}: expected the fixed text {UNSUPPORTED_OPERATION:?}, got {:?}",
+            INVALID_ANALYZER_TYPE,
+            "case {case:?}: expected the fixed text {INVALID_ANALYZER_TYPE:?}, got {:?}",
             message(&reply)
         );
         for leaked in ["StartResourceScan", name.as_str(), analyzer_type] {
