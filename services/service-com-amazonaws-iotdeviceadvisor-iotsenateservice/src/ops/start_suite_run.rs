@@ -40,13 +40,21 @@
 //! Advisor endpoint at ([`crate::state::announced_endpoint`]), which names a socket of this
 //! process rather than a region.
 //!
-//! ## An unknown definition is a `ValidationException`, not a `ResourceNotFoundException`
+//! ## A definition version that resolves to nothing is the service's not-found refusal
 //!
-//! `smithy_query(query="operation",operation="StartSuiteRun")` declares exactly three
-//! errors for this operation — `ConflictException` (400), `InternalServerException` (500)
-//! and `ValidationException` (400) — and no `ResourceNotFoundException`, so a request
-//! naming a `suiteDefinitionId` (or a `suiteDefinitionVersion`) the store does not hold is
-//! refused with the modelled client-input error this operation actually declares.
+//! A start runs ONE resource: the definition its path names, at the version the request
+//! pinned (its `latestVersion` when the request pins none), so the pair
+//! (`suiteDefinitionId`, `suiteDefinitionVersion`) is resolved as a single lookup. A pair
+//! this store does not hold — an id it never minted, or a label that definition never
+//! handed out — is a MISSING resource rather than a malformed request, so it is refused
+//! with this service's not-found error: `ResourceNotFoundException`, HTTP 404 as the
+//! shape's own `httpError` binds it, widened in below with `extra_errors` because
+//! `smithy_query(query="operation",operation="StartSuiteRun")` advertises only
+//! `ConflictException` (400), `ValidationException` (400) and `InternalServerException`
+//! (500). The refusal names the DEFINITION the request asked to run
+//! ([`crate::state::suite_definition_not_found_message`]) and no version label, which is a
+//! pointer into a definition's history rather than a resource of its own. No run is minted
+//! on that path, so a following `ListSuiteRuns` of the definition is unchanged.
 //!
 //! ## Shape of an operation
 //!
@@ -112,6 +120,10 @@
 //! * `ConflictException` (HTTP 400) — Sends a Conflict Exception.
 //! * `InternalServerException` (HTTP 500) — Sends an Internal Failure exception.
 //! * `ValidationException` (HTTP 400) — Sends a validation exception.
+//!
+//! `ResourceNotFoundException` (HTTP 404, as the shape's own `httpError` binds it) is not
+//! in that list, but it is what Device Advisor answers for a suite definition version this
+//! start cannot resolve — so it is widened in below with `extra_errors`.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -127,11 +139,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotdeviceadvisor-iotsen
 // here — hence the `StartSuiteRunError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.iotdeviceadvisor#StartSuiteRun")]
+// `ResourceNotFoundException` is widened in through `extra_errors`: this SERVICE models it
+// (with `httpError` 404, as `GetSuiteDefinition` binds it) and it is what AWS answers when
+// the suite definition version a start names resolves to nothing, even though this
+// operation's own error list advertises only the three below.
+#[smithy_macros::operation_error(
+    "com.amazonaws.iotdeviceadvisor#StartSuiteRun",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum StartSuiteRunErrorModeled {
     ConflictException(ConflictException),
     InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
 }
 
@@ -246,11 +266,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
+        // The ONE resource this start runs: the definition the path names, at the version
+        // the request pinned. Neither half resolving is a missing resource, so both are
+        // refused with the service's not-found error, worded on the definition id the
+        // caller sent.
         let Some(definition) = store.definitions.get(&input.suite_definition_id) else {
             return Err(trail.refused(
-                StartSuiteRunErrorModeled::ValidationException(ValidationException {
-                    message: Some(crate::state::not_found_message(
-                        "suiteDefinitionId",
+                StartSuiteRunErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: Some(crate::state::suite_definition_not_found_message(
                         &input.suite_definition_id,
                     )),
                 })
@@ -267,10 +290,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_else(|| definition.latest_version.clone());
         if !definition.holds_version(&version) {
             return Err(trail.refused(
-                StartSuiteRunErrorModeled::ValidationException(ValidationException {
-                    message: Some(crate::state::not_found_message(
-                        "suiteDefinitionVersion",
-                        &version,
+                StartSuiteRunErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: Some(crate::state::suite_definition_not_found_message(
+                        &input.suite_definition_id,
                     )),
                 })
                 .into(),

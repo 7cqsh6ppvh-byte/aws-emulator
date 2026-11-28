@@ -901,10 +901,10 @@ async fn a_missing_resource_is_refused_with_the_aws_not_found_template() {
         );
     }
 
-    // The same rule holds where the operation models no not-found error: `StartSuiteRun`
-    // declares only `ValidationException` (`smithy_query` lists no
-    // `ResourceNotFoundException` for it), so the code is that one — and the message is
-    // still built from the request the same way.
+    // `StartSuiteRun` resolves the definition version it runs as ONE resource, so a pair
+    // it cannot resolve is the same missing-resource refusal — keyed on the DEFINITION id
+    // from the path, in the type-style casing Device Advisor words a suite run's
+    // not-found with.
     let start = emulator
         .call(
             "POST",
@@ -917,15 +917,15 @@ async fn a_missing_resource_is_refused_with_the_aws_not_found_template() {
         .await;
     assert_eq!(
         (start.status, start.error_code.as_deref()),
-        (400, Some("ValidationException")),
-        "case \"start on an unknown definition\": expected the modelled client-input \
-         error, got {} {}",
+        (404, Some("ResourceNotFoundException")),
+        "case \"start on an unknown definition\": expected the service's not-found error, \
+         got {} {}",
         start.status,
         start.body
     );
     assert_eq!(
         start.member("message").as_str(),
-        Some(format!("Unable to find resource with suiteDefinitionId: {never_created}").as_str()),
+        Some(format!("Unable to find resource with SuiteDefinitionId: {never_created}").as_str()),
         "case \"start on an unknown definition\": expected the AWS not-found template, \
          got {}",
         start.body

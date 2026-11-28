@@ -1052,6 +1052,19 @@ pub fn not_found_message(member: &str, value: &str) -> String {
     ))
 }
 
+/// The message a suite-RUN operation's refusal carries when the suite definition version
+/// its request asked to run cannot be resolved.
+///
+/// A run is started against ONE resource — the definition the request path names, at the
+/// version the request pinned — so a pair that resolves to nothing is reported as that
+/// DEFINITION being missing: the [`not_found_message`] template keyed on the definition id
+/// the caller sent, in the type-style casing Device Advisor words a suite run's not-found
+/// with, and naming no version label, which is a pointer into a definition's history
+/// rather than a resource of its own.
+pub fn suite_definition_not_found_message(suite_definition_id: &str) -> String {
+    not_found_message("SuiteDefinitionId", suite_definition_id)
+}
+
 /// The message a request for the qualification report of a run of a suite definition that
 /// is NOT intended for qualification is refused with.
 ///

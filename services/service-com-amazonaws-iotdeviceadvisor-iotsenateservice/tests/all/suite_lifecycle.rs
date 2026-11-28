@@ -1323,44 +1323,17 @@ async fn stopping_a_run_is_observable_and_never_resurrects_a_terminal_run() {
     );
 }
 
-/// Starting a run on a definition the store does not hold is refused with the modelled
-/// client-input error this operation declares (`smithy_query` lists no
-/// `ResourceNotFoundException` for `StartSuiteRun`).
+/// A start runs ONE resource — the definition its path names, at the version the request
+/// pinned — so a pair the store cannot resolve is a MISSING resource: 404
+/// `ResourceNotFoundException` carrying the service's not-found template keyed on the
+/// definition id taken from the request path, whichever half of the pair failed to
+/// resolve, and naming no version label. Nothing is minted on that path, and the pairs
+/// that DO resolve are accepted.
 #[tokio::test]
-async fn starting_a_run_on_an_unknown_definition_is_refused() {
+async fn a_start_whose_definition_version_does_not_resolve_is_a_not_found() {
     let emulator = Emulator::new();
     let configuration = run_configuration(&thing_arn(4), None, None);
 
-    let rows: Vec<(&str, String)> = vec![
-        (
-            "unknown definition",
-            "/suiteDefinitions/11111111-2222-3333-4444-555555555555/suiteRuns".to_string(),
-        ),
-        (
-            "unknown definition at the shortest legal id length",
-            "/suiteDefinitions/abcdefghijkl/suiteRuns".to_string(),
-        ),
-    ];
-
-    for (case, path) in rows {
-        let answer = emulator
-            .call(
-                "POST",
-                &path,
-                "us-east-1",
-                Some(json!({ "suiteRunConfiguration": configuration })),
-            )
-            .await;
-        assert_eq!(
-            (answer.status, answer.error_code.as_deref()),
-            (400, Some("ValidationException")),
-            "case {case:?}: expected a 400 ValidationException, got {} {}",
-            answer.status,
-            answer.body
-        );
-    }
-
-    // A version the definition never had is refused the same way.
     let definition = emulator
         .create_definition(
             &json!({
@@ -1371,24 +1344,155 @@ async fn starting_a_run_on_an_unknown_definition_is_refused() {
             "us-east-1",
         )
         .await;
-    let definition_id = definition.string("suiteDefinitionId");
-    let answer = emulator
+    let known = definition.string("suiteDefinitionId");
+
+    // `UUID` is `len 12..36`, so a 36-character id and one at the shortest legal length;
+    // `SuiteDefinitionVersion` is `len 2..255`, so a label at each bound as well as one of
+    // the ordinary `v<n>` form. (Source: the `UUID` and `SuiteDefinitionVersion` shapes,
+    // `smithy_query(query="shape",shape="UUID,SuiteDefinitionVersion")`.)
+    let never_created = "11111111-2222-3333-4444-555555555555";
+    let shortest_id = "abcdefghijkl";
+    let longest_version = format!("v{}", "9".repeat(254));
+
+    // (case, the id in the path, the version the request pins)
+    let rows: Vec<(String, String, Option<String>)> = vec![
+        (
+            "unknown definition, no version pinned".to_string(),
+            never_created.to_string(),
+            None,
+        ),
+        (
+            "unknown definition at the shortest legal id length".to_string(),
+            shortest_id.to_string(),
+            None,
+        ),
+        (
+            "unknown definition and an unknown version".to_string(),
+            never_created.to_string(),
+            Some("v7".to_string()),
+        ),
+        (
+            "known definition, a version it never handed out".to_string(),
+            known.clone(),
+            Some("v7".to_string()),
+        ),
+        (
+            "known definition, the next ordinal it has not reached".to_string(),
+            known.clone(),
+            Some("v2".to_string()),
+        ),
+        (
+            "known definition, a version label at the shortest legal length".to_string(),
+            known.clone(),
+            Some("v0".to_string()),
+        ),
+        (
+            "known definition, a version label at the longest legal length".to_string(),
+            known.clone(),
+            Some(longest_version),
+        ),
+        (
+            "known definition, the live label in another casing".to_string(),
+            known.clone(),
+            Some("V1".to_string()),
+        ),
+    ];
+
+    for (case, path_id, version) in rows {
+        let mut body = json!({ "suiteRunConfiguration": configuration });
+        if let Some(version) = &version {
+            body["suiteDefinitionVersion"] = json!(version);
+        }
+        let answer = emulator
+            .call(
+                "POST",
+                &format!("/suiteDefinitions/{path_id}/suiteRuns"),
+                "us-east-1",
+                Some(body),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code.as_deref()),
+            (404, Some("ResourceNotFoundException")),
+            "case {case:?}: expected a 404 ResourceNotFoundException, got {} {:?} {}",
+            answer.status,
+            answer.error_code,
+            answer.body
+        );
+        assert_eq!(
+            answer.member("message").as_str(),
+            Some(format!("Unable to find resource with SuiteDefinitionId: {path_id}").as_str()),
+            "case {case:?}: expected the not-found template keyed on the definition id, got {}",
+            answer.body
+        );
+    }
+
+    // None of those refusals minted a run, so the definition's listing is still empty.
+    let listed = emulator
+        .call(
+            "GET",
+            &format!("/suiteRuns?suiteDefinitionId={known}"),
+            "us-east-1",
+            None,
+        )
+        .await;
+    assert_eq!(
+        (
+            listed.status,
+            listed.member("suiteRunsList").as_array().map(Vec::len)
+        ),
+        (200, Some(0)),
+        "case \"listing after the refusals\": expected an empty suiteRunsList, got {} {}",
+        listed.status,
+        listed.body
+    );
+
+    // The pair that DOES resolve is accepted: the definition's own latest label, and — on
+    // a second definition, so no run of the first holds it — a request that pins none.
+    let accepted = emulator
         .call(
             "POST",
-            &format!("/suiteDefinitions/{definition_id}/suiteRuns"),
+            &format!("/suiteDefinitions/{known}/suiteRuns"),
             "us-east-1",
             Some(json!({
                 "suiteRunConfiguration": configuration,
-                "suiteDefinitionVersion": "v7",
+                "suiteDefinitionVersion": "v1",
             })),
         )
         .await;
     assert_eq!(
-        (answer.status, answer.error_code.as_deref()),
-        (400, Some("ValidationException")),
-        "case \"unknown suiteDefinitionVersion\": expected a 400 ValidationException, got {} {}",
-        answer.status,
-        answer.body
+        (accepted.status, accepted.member("suiteRunId").is_string()),
+        (200, true),
+        "case \"known definition at its latest version\": expected a started run, got {} {}",
+        accepted.status,
+        accepted.body
+    );
+
+    let other = emulator
+        .create_definition(
+            &json!({
+                "suiteDefinitionName": "version-suite-2",
+                "rootGroup": "g",
+                "devicePermissionRoleArn": ROLE_ARN,
+            }),
+            "us-east-1",
+        )
+        .await;
+    let other_id = other.string("suiteDefinitionId");
+    let defaulted = emulator
+        .call(
+            "POST",
+            &format!("/suiteDefinitions/{other_id}/suiteRuns"),
+            "us-east-1",
+            Some(json!({ "suiteRunConfiguration": configuration })),
+        )
+        .await;
+    assert_eq!(
+        (defaulted.status, defaulted.member("suiteRunId").is_string()),
+        (200, true),
+        "case \"no version pinned\": expected a started run, got {} {}",
+        defaulted.status,
+        defaulted.body
     );
 }
 
