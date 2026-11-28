@@ -25,11 +25,27 @@
 //! `tests/all/workspace_properties_local_members.rs` pins the member on the wire
 //! and the snapshot's own member list, which this declaration must cover in
 //! full.
+//!
+//! This is also why the `@generated` `shared_types.rs` beside this module declares
+//! the shape no longer: a model refresh renders it there from the snapshot and this
+//! overlay together, with a member the module's own model does not declare. See
+//! `smithy-model/LOCAL-ADDITIONS.md`.
 #![allow(unused_imports)]
 
 use super::*;
 
 smithy_macros::smithy_model!("smithy-model/local-additions.json");
+
+/// The overlay, read again here so cargo knows this module depends on it.
+///
+/// `smithy_model!` reads that file during macro expansion, and a file a proc macro reads is
+/// invisible to cargo's change detection: without this, an edit to the overlay would leave
+/// the already-compiled declaration — and the value sets it validates against — in place.
+/// `include_str!` is the read cargo does see.
+const _OVERLAY_MODEL: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/smithy-model/local-additions.json"
+));
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#WorkspaceProperties")]
 #[derive(Debug, Clone, Default)]

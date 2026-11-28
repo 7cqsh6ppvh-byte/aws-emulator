@@ -251,6 +251,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             self_service_enabled: input.enable_self_service,
             tags: input.tags.clone().unwrap_or_default(),
         };
+        // `WorkspaceOsUserMode`, which the refreshed model declares on this input and on
+        // the `WorkspaceDirectory` shape, is not among them: the operation that would report
+        // it (`DescribeWorkspaceDirectories`) is still a scaffold, so there is nowhere to
+        // read it back from. It is stored with that operation, not before.
 
         let record = state.register_directory(&requested).map_err(|refusal| {
             let message = Some(refusal.message().to_string());

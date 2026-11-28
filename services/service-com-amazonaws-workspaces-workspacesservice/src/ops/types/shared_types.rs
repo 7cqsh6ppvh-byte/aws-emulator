@@ -187,12 +187,11 @@ pub struct OperatingSystem {
     pub r#type: Option<String>,
 }
 
-// `WorkspaceProperties` is NOT declared here, although `Workspace`,
-// `WorkspaceRequest` and `ModifyWorkspacePropertiesRequest` all reach it: AWS
-// answers with a member the published snapshot does not declare, so the shape is
-// declared in `workspace_properties_types` from the local overlay model instead
-// (see `smithy-model/LOCAL-ADDITIONS.md`). `types/mod.rs` re-exports it, so
-// `use super::types::*` resolves it from here as it does any other shape.
+// `WorkspaceProperties` is declared in `workspace_properties_types`, against the
+// local model extension that also declares the member AWS reports and the shipped
+// snapshot does not. `types/mod.rs` re-exports that module too, so `use
+// super::types::*` resolves the shape from here exactly as before. That module and
+// `smithy-model/LOCAL-ADDITIONS.md` say why it is declared there.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#GlobalAcceleratorForWorkSpace")]
 #[derive(Debug, Clone, Default)]
@@ -403,6 +402,8 @@ pub struct SelfservicePermissions {
     pub change_compute_type: Option<String>,
     pub switch_running_mode: Option<String>,
     pub rebuild_workspace: Option<String>,
+    pub nested_virtualization: Option<String>,
+    pub enable_end_user_advisor: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#SamlProperties")]
@@ -652,7 +653,7 @@ pub const O_S_VERSION_VALUES: &[&str] = &["Windows_10", "Windows_11"];
 
 
 /// The values `OperatingSystemName` accepts on the wire.
-pub const OPERATING_SYSTEM_NAME_VALUES: &[&str] = &["AMAZON_LINUX_2", "RHEL_8", "ROCKY_8", "UBUNTU_18_04", "UBUNTU_20_04", "UBUNTU_22_04", "UNKNOWN", "WINDOWS_10", "WINDOWS_11", "WINDOWS_7", "WINDOWS_SERVER_2016", "WINDOWS_SERVER_2019", "WINDOWS_SERVER_2022", "WINDOWS_SERVER_2025"];
+pub const OPERATING_SYSTEM_NAME_VALUES: &[&str] = &["AMAZON_LINUX_2", "RHEL_10", "RHEL_8", "RHEL_9", "ROCKY_10", "ROCKY_8", "ROCKY_9", "UBUNTU_18_04", "UBUNTU_20_04", "UBUNTU_22_04", "UBUNTU_24_04", "UBUNTU_26_04", "UNKNOWN", "WINDOWS_10", "WINDOWS_11", "WINDOWS_7", "WINDOWS_SERVER_2016", "WINDOWS_SERVER_2019", "WINDOWS_SERVER_2022", "WINDOWS_SERVER_2025"];
 
 
 /// The values `OperatingSystemType` accepts on the wire.
@@ -761,6 +762,10 @@ pub const WORKSPACE_IMAGE_REQUIRED_TENANCY_VALUES: &[&str] = &["DEDICATED", "DEF
 
 /// The values `WorkspaceImageState` accepts on the wire.
 pub const WORKSPACE_IMAGE_STATE_VALUES: &[&str] = &["AVAILABLE", "ERROR", "PENDING"];
+
+
+/// The values `WorkspaceOSUserMode` accepts on the wire.
+pub const WORKSPACE_O_S_USER_MODE_VALUES: &[&str] = &["DOMAIN_JOIN", "ENTRA_JOIN", "LOCAL_USER", "SELF_MANAGED"];
 
 
 /// The values `WorkspaceState` accepts on the wire.

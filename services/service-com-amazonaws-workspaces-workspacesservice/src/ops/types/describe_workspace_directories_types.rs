@@ -66,6 +66,7 @@ pub struct WorkspaceDirectory {
     pub idc_config: Option<IDCConfig>,
     pub active_directory_config: Option<ActiveDirectoryConfig>,
     pub streaming_properties: Option<StreamingProperties>,
+    pub workspace_os_user_mode: Option<String>,
     pub error_message: Option<String>,
 }
 

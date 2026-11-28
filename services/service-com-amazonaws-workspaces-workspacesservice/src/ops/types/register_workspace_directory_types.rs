@@ -22,6 +22,7 @@ pub struct RegisterWorkspaceDirectoryInput {
     pub workspace_directory_name: Option<String>,
     pub workspace_directory_description: Option<String>,
     pub user_identity_type: Option<String>,
+    pub workspace_os_user_mode: Option<String>,
     pub idc_instance_arn: Option<String>,
     pub microsoft_entra_config: Option<MicrosoftEntraConfig>,
     pub workspace_type: Option<String>,
