@@ -31,12 +31,11 @@ use crate::validation_message_rules::refused;
 
 /// The value set this service STATES for `SearchFacetType`: the nine values the recorded
 /// refusal listed — among them `CERTIFICATES`, which the model did not declare when that
-/// refusal was recorded — in its own order, then the four values the model has gained since,
-/// in the model's declaration order. Fixed text of the refusal.
+/// refusal was recorded — in its own order, and none of the four values the model has gained
+/// since, which are served without being listed. Fixed text of the refusal.
 const STATED_SEARCH_FACET_TYPES: &str = "FULFILLMENT_OPTION_TYPE, PRICING_MODEL, \
      NUMBER_OF_PRODUCTS, DEPLOYED_ON_AWS, CERTIFICATES, PUBLISHER, AVERAGE_CUSTOMER_RATING, \
-     PRICING_UNIT, CATEGORY, SELLER_ENGAGEMENT, SPECIALIZATION, SPECIALIZATION_CATEGORY, \
-     TRUST_CENTER";
+     PRICING_UNIT, CATEGORY";
 
 /// The value set this service STATES for `PurchaseOptionFilterType`: the five values the
 /// model declares, in this service's own order.

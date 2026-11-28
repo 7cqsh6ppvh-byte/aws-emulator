@@ -16,10 +16,11 @@
 //! [ … ]` sentence, stated at the map member.
 //! It states nothing the emulator computed
 //! about the request: not the element count, not a byte total, not the operation
-//! that refused it. The members a WRITE states its actions in are quoted BESIDE
-//! that — the object rendering this service states a refused structure value in,
-//! built from the request itself — which is what the batched write's own map and
-//! the transactional write's action list carry here. At the bound the request is
+//! that refused it, and nothing of the collection the request carried either: a list of
+//! STRUCTURES has no scalar rendering, so the two transactional action lists and the
+//! batched read's key list state the member and the bound alone. The batched WRITE's own
+//! request map is quoted BESIDE that — the object rendering this service states a refused
+//! structure value in, built from the request itself. At the bound the request is
 //! not refused as a constraint violation at all.
 //!
 //! The rows differ along what the rule generalises over: the operation
@@ -91,49 +92,6 @@ fn map_value_set(max: usize, min: usize) -> String {
         at_most(max),
         at_least(min)
     )
-}
-
-/// The fields of the attribute-value object this service's own request validator renders a
-/// value with, in the order it states them — written out here rather than read off the crate
-/// under test, so the RENDERING is what these rows are held to.
-const CORAL_FIELDS: [&str; 16] = [
-    "s", "n", "b", "iNT", "dECIMAL", "dOUBLE", "sS", "nS", "bS", "iNTSET", "dECIMALSET",
-    "dOUBLESET", "m", "l", "nULL", "bOOL",
-];
-
-/// One value in that frame: the field it carries filled from the request, every other field
-/// rendered unset.
-fn attribute_value(field: &str, value: &str) -> String {
-    let fields: Vec<String> = CORAL_FIELDS
-        .iter()
-        .map(|declared| {
-            if *declared == field {
-                format!("{declared}={value}")
-            } else {
-                format!("{declared}=null")
-            }
-        })
-        .collect();
-    format!("AttributeValue({})", fields.join(", "))
-}
-
-/// How a refused `TransactWriteItems` list of `count` puts is quoted: one element per action,
-/// every member of the action structures spelled out and every member the request left out
-/// rendered unset.
-fn quoted_transact_puts(count: usize) -> String {
-    let elements: Vec<String> = (0..count)
-        .map(|index| {
-            format!(
-                "TransactWriteItem(conditionCheck=null, put=Put(item={{Artist={}}}, \
-                 tableName={TABLE}, conditionExpression=null, expressionAttributeNames=null, \
-                 expressionAttributeValues=null, \
-                 returnValuesOnConditionCheckFailure=null, workloadProfileName=null), \
-                 delete=null, update=null)",
-                attribute_value("s", &format!("a{index}"))
-            )
-        })
-        .collect();
-    format!("[{}]", elements.join(", "))
 }
 
 /// `count` `TransactGetItems` entries, each a `Get` of a distinct primary key.
@@ -220,11 +178,7 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": transact_puts(101)}),
-            quoting_report(
-                "TransactItems",
-                &quoted_transact_puts(101),
-                &at_most(100),
-            ),
+            report("TransactItems", &at_most(100)),
         ),
         (
             "an empty transactional read, one below the same member's minimum",

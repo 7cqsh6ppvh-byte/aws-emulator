@@ -14,7 +14,9 @@
 //!
 //! The rows differ along what the rule generalises over: which enumerated member is broken,
 //! which operation carries it, which member path it is reported under, and the FORM of the
-//! rejected value (the right value in the wrong case, a misspelling).
+//! rejected value (the right value in the wrong case, a misspelling). The ENVELOPE a row's
+//! clause carries follows the operation and the member, which the split
+//! `enum_value_set_order` states is read for ([`envelope_for`]).
 
 use serde_json::{json, Value};
 
@@ -85,7 +87,7 @@ async fn the_admissible_set_is_stated_in_one_order_whichever_request_carried_the
         let expected = format!(
             "{}Value '{value}' at '{path}' failed to satisfy \
              constraint: Member must satisfy enum value set: [{}]",
-            envelope_for(path),
+            envelope_for(operation, path),
             set.join(", ")
         );
         let stated = message(&answered);

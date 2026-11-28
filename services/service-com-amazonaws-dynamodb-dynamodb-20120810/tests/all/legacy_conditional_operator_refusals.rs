@@ -7,9 +7,9 @@
 //! Three rules are pinned here, each over a TABLE spanning what it generalises over
 //! rather than one recorded request:
 //!
-//! * a value outside `ConditionalOperator`'s set is refused with the clause naming the
-//!   member path and the rejected value, over the set the service publishes for this
-//!   member — which is its own and not the model's. The rows vary the rejected value's
+//! * a value outside `ConditionalOperator`'s set is refused with the clause this service's
+//!   own check states for that member, over the set the service publishes for it — which is
+//!   its own and not the model's. The rows vary the rejected value's
 //!   form and the operation that carried it, and one row sends a second defect in the
 //!   same request to show which one is reported;
 //! * `ConditionalOperator` combines the ENTRIES of the legacy map beside it, so the
@@ -20,9 +20,12 @@
 //!   order the operation declares the expression members those asks are stated through,
 //!   which the rows vary by carrying different subsets of both sides on both readers.
 //!
-//! Which FORM a refusal takes follows the member: the clause about `ConditionalOperator` is
-//! stated BARE whichever operation carried it, while the operand-count sentence a write
-//! earns about the map beside it carries the `<N> validation error(s) detected: ` envelope.
+//! Which FORM a refusal takes follows the OPERATION that carried the member: the two READS
+//! and the single-item DELETE state the clause about `ConditionalOperator` BARE — outside
+//! the `<N> validation error(s) detected: ` envelope — while the other two single-item
+//! writes count it in that envelope, and the DELETE is also the one operation whose clause
+//! names the member path and the rejected value where the rest state the requirement alone.
+//! The operand-count sentence a write earns about the map beside it carries the envelope.
 //! Everything is driven over the wire, so nothing is asserted that a client could not
 //! observe.
 
@@ -44,13 +47,22 @@ const ENVELOPE: &str = "1 validation error detected: ";
 /// while the refusal states `ALL` for the value `AND` spells.
 const CONDITIONAL_OPERATOR_SET: &str = "[ALL, OR]";
 
-/// The clause a value outside that set earns: the member path and the value the request
-/// carried, so a caller can read out of the message which value of which member was
-/// refused.
+/// The clause the single-item DELETE's refusal of that member states: the member path and
+/// the value the request carried, so a caller can read out of the message which value of
+/// which member was refused.
 fn requirement_clause(value: &str) -> String {
     format!(
         "Value '{value}' at 'conditionalOperator' failed to satisfy constraint: Member must \
          satisfy enum value set: {CONDITIONAL_OPERATOR_SET}"
+    )
+}
+
+/// The clause every other operation's refusal of that member states: the requirement over
+/// the published set, with neither the member path nor the rejected value.
+fn requirement_alone() -> String {
+    format!(
+        "Failed to satisfy constraint: Member must satisfy enum value set: \
+         {CONDITIONAL_OPERATOR_SET}"
     )
 }
 
@@ -87,9 +99,28 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
     router
 }
 
-/// One surface the member arrives on: the operation and a request carrying the operator the
-/// row rejects. The clause this member earns is stated BARE whichever operation carried it.
-type Surface = (&'static str, fn(&str) -> Value);
+/// One surface the member arrives on: the operation, a request carrying the operator the
+/// row rejects, and the WHOLE message that operation's refusal of it states.
+type Surface = (&'static str, fn(&str) -> Value, Refusal);
+
+/// How one operation's refusal of the member reads, built from the value the request sent.
+type Refusal = fn(&str) -> String;
+
+/// The message the two READS state: the requirement alone, bare.
+fn read_refusal(_value: &str) -> String {
+    requirement_alone()
+}
+
+/// The message the single-item DELETE states: the member path and the value, bare.
+fn delete_refusal(value: &str) -> String {
+    requirement_clause(value)
+}
+
+/// The message the other two single-item writes state: the requirement alone, counted in
+/// the envelope.
+fn write_refusal(_value: &str) -> String {
+    format!("{ENVELOPE}{}", requirement_alone())
+}
 
 #[tokio::test]
 async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value() {
@@ -98,7 +129,8 @@ async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value()
     // The rows vary the FORM of the rejected value (a misspelling, a declared value in
     // the wrong case, the empty string, a value of another enum, and the value the
     // published set spells that the model does not declare) and the operation that
-    // carried it — the clause is the same for all of them, stated bare.
+    // carried it — the clause is the same for every value of one operation, in the form
+    // that operation states it.
     let values = ["XOR", "and", "", "ALL_OLD", "ALL"];
     let surfaces: [Surface; 5] = [
         (
@@ -113,6 +145,7 @@ async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value()
                     },
                 })
             },
+            read_refusal,
         ),
         (
             "Query",
@@ -129,6 +162,7 @@ async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value()
                     },
                 })
             },
+            read_refusal,
         ),
         (
             "PutItem",
@@ -143,6 +177,7 @@ async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value()
                     },
                 })
             },
+            write_refusal,
         ),
         (
             "DeleteItem",
@@ -157,6 +192,7 @@ async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value()
                     },
                 })
             },
+            delete_refusal,
         ),
         (
             "UpdateItem",
@@ -172,14 +208,15 @@ async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value()
                     },
                 })
             },
+            write_refusal,
         ),
     ];
 
-    for (operation, request) in surfaces {
+    for (operation, request, refusal) in surfaces {
         for value in values {
             let case = format!("{operation} carrying the operator {value:?}");
             let (status, answered) = call(&router, operation, request(value)).await;
-            let expected = requirement_clause(value);
+            let expected = refusal(value);
             assert_eq!(
                 (status, error_code(&answered).as_str(), message(&answered)),
                 (400, "ValidationException", expected.clone()),
@@ -199,7 +236,7 @@ async fn the_conditional_operator_defect_is_reported_before_the_handler_reads_th
     // map. The rows differ in the operation and in which map carries the second defect;
     // the operator is reported either way, because a defect of the request's own members
     // precedes every rule about what those members mean.
-    let both_defects: [(&str, &str, Value, &str); 2] = [
+    let both_defects: [(&str, &str, Value, Refusal); 2] = [
         (
             "a Scan whose ScanFilter also miscounts its operands",
             "Scan",
@@ -211,7 +248,7 @@ async fn the_conditional_operator_defect_is_reported_before_the_handler_reads_th
                     "b": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "y"}]},
                 },
             }),
-            "",
+            read_refusal,
         ),
         (
             "a PutItem whose Expected also miscounts its operands",
@@ -225,12 +262,12 @@ async fn the_conditional_operator_defect_is_reported_before_the_handler_reads_th
                     "b": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "y"}]},
                 },
             }),
-            ENVELOPE,
+            write_refusal,
         ),
     ];
 
-    for (case, operation, request, _envelope) in both_defects {
-        let expected = requirement_clause("XOR");
+    for (case, operation, request, refusal) in both_defects {
+        let expected = refusal("XOR");
         let (status, answered) = call(&router, operation, request).await;
         assert_eq!(
             (status, error_code(&answered).as_str(), message(&answered)),

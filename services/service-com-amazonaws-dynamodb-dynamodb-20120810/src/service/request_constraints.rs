@@ -144,15 +144,17 @@ fn transact_items_clauses(document: &Value) -> Vec<String> {
 // `tests/all/transact_items_cap_refusal.rs` drives the maximum over the two transaction
 // operations).
 //
-// The recorded refusals of the two lists a WRITE states its actions in state the REJECTED
-// LIST instead: the PartiQL transaction's `TransactStatements`, quoted as
-// `Value '[ParameterizedStatement(statement=…, …)]' at 'transactStatements' …`, and the
-// transactional write's `TransactItems`, quoted as
-// `Value '[TransactWriteItem(conditionCheck=null, put=Put(item={…}, …), delete=null,
-// update=null), …]' at 'TransactItems' …` — the same object rendering a refused
-// `BatchWriteItem` request map is quoted in. The walk hands
+// The recorded refusal of the PartiQL transaction's own statement list states the REJECTED
+// LIST instead: `TransactStatements`, quoted as
+// `Value '[ParameterizedStatement(statement=…, …)]' at 'transactStatements' …` — the same
+// object rendering a refused `BatchWriteItem` request map is quoted in. The walk hands
 // [`super::EmulatedService::override_refusal`] its own summary of the collection (`<n>
 // items`) rather than the collection, so there is nothing there to render from.
+//
+// The two TRANSACTIONAL action lists are not quoted that way: the recorded refusal of either
+// `TransactItems` member past the 100-action cap states the member path and the bound with
+// nothing echoed, exactly as the same member's EMPTY case and the batched read's key list
+// do.
 //
 // That list is therefore read HERE, where the request still is: decoded by the framework's
 // OWN deserializer for the served operation's input — the same protocol, the same input
@@ -211,22 +213,9 @@ pub fn capped_list_clause(
                 requirement,
             )
         }
-        // The transactional WRITE's own action list, quoted the same way: the service's
-        // object rendering of the actions the request carried
-        // ([`crate::state::rendered_transact_write_items`]), under the path the walk reports
-        // that member of this operation under — which is the one the served operation states
-        // its members by ([`super::CLAUSE_FORMS`] gives this surface the wire spelling).
-        TRANSACT_WRITE_ITEMS => {
-            let schema = crate::ops::types::TRANSACT_WRITE_ITEMS_INPUT_SCHEMA;
-            let input: crate::ops::types::TransactWriteItemsInput = decoded(protocol, req, schema)?;
-            let requirement =
-                past_declared_maximum(schema, TRANSACT_ITEMS_MEMBER, input.transact_items.len())?;
-            (
-                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
-                crate::state::rendered_transact_write_items(&input.transact_items),
-                requirement,
-            )
-        }
+        // The transactional action lists are NOT read here: the clause either
+        // `TransactItems` member past its cap earns echoes nothing, so the walk's own clause
+        // about that member stands.
         _ => return None,
     };
     // The member is NAMED the way the served operation names its members

@@ -8,9 +8,10 @@
 //! * a value outside an enumerated member's set is refused `ValidationException` with the
 //!   clause naming the member path and the rejected value, and the clause is stated BARE —
 //!   outside the `<N> validation error(s) detected: ` counting envelope — for the members an
-//!   operation reads inside a declaration it was handed (the comparator of a legacy
-//!   condition entry, the projection type of an index declaration, a vector index's distance
-//!   function), while a member of the input ITSELF is counted in that envelope;
+//!   operation reads inside a declaration it was handed (the projection type of an index
+//!   declaration, a vector index's distance function, and the comparator of a legacy
+//!   condition entry on the two READS that narrow their result with one), while a member of
+//!   the input ITSELF is counted in that envelope;
 //! * the admissible set the clause ends with is stated in the order THIS SERVICE states it
 //!   in, which is a property of the enum and not of its declaration order.
 //!

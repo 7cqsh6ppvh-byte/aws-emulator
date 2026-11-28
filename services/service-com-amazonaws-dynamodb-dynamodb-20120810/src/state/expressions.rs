@@ -2086,49 +2086,51 @@ fn appends_lists(member: &str) -> bool {
 }
 
 /// The data type an operand-type refusal names, in the vocabulary that family of
-/// messages spells types with: the `AttributeValue` member's own type as the union spells
-/// it, one capitalised word per part of the documented type name — "An attribute of type
-/// String Set" (`AttributeValue$SS`) is `StringSet`, `B` is `Binary`, `L` is `List` —
-/// rather than the union member TAG a type-mismatch clause reports
-/// ([`crate::state::attribute_value_type`]).
+/// messages spells types with: the documented name of the `AttributeValue` type, UPPER
+/// CASE, one word per part of that name — "An attribute of type String Set"
+/// (`AttributeValue$SS`) is `STRING_SET`, `B` is `BINARY`, `L` is `LIST` — which is the
+/// vocabulary the recorded refusals of this family spell a type with, beside the type-set
+/// name they state next to it. It is NOT the union member tag a type-mismatch clause
+/// reports ([`crate::state::attribute_value_type`]), which spells the same types `S`, `SS`
+/// and `L`.
 fn operand_type_name(value: &AttributeValue) -> &'static str {
     match value {
-        AttributeValue::S(_) => "String",
-        AttributeValue::N(_) => "Number",
-        AttributeValue::B(_) => "Binary",
-        AttributeValue::Ss(_) => "StringSet",
-        AttributeValue::Ns(_) => "NumberSet",
-        AttributeValue::Bs(_) => "BinarySet",
-        AttributeValue::M(_) => "Map",
-        AttributeValue::L(_) => "List",
-        AttributeValue::Null(_) => "Null",
-        AttributeValue::Bool(_) => "Boolean",
+        AttributeValue::S(_) => "STRING",
+        AttributeValue::N(_) => "NUMBER",
+        AttributeValue::B(_) => "BINARY",
+        AttributeValue::Ss(_) => "STRING_SET",
+        AttributeValue::Ns(_) => "NUMBER_SET",
+        AttributeValue::Bs(_) => "BINARY_SET",
+        AttributeValue::M(_) => "MAP",
+        AttributeValue::L(_) => "LIST",
+        AttributeValue::Null(_) => "NULL",
+        AttributeValue::Bool(_) => "BOOL",
     }
 }
 
 /// What ONE update operator may be given as its value operand: the operator keyword a
-/// refusal names, the NAME of the domain that operator admits, and which values are in it.
+/// refusal names, and which values are in the domain that operator admits.
 ///
 /// The domain is a property of the OPERATOR, not of the item: an operand outside it
-/// cannot be applied whatever the attribute holds, so it is refused naming the operator
-/// and that operator's own type set ([`ValueOperand::check`]), while an operand INSIDE the
-/// domain that does not match the type the item holds is the class refusal
-/// ([`INCORRECT_UPDATE_OPERAND_TYPE_MESSAGE`]) the two set walkers raise.
+/// cannot be applied whatever the attribute holds, so it is refused naming the operator,
+/// the operand's type and the value-operand type set ([`ValueOperand::check`]), while an
+/// operand INSIDE the domain that does not match the type the item holds is the class
+/// refusal ([`INCORRECT_UPDATE_OPERAND_TYPE_MESSAGE`]) the two set walkers raise.
 ///
-/// The type set is a FIELD and not one constant for both operators: the two actions admit
-/// different types — "The ADD action only supports Number and set data types" and "The
-/// DELETE action only supports set data types" (`UpdateItem$UpdateExpression`) — so each
-/// names the domain it holds its operand to, and a refusal cannot point a caller at the
-/// other operator's rule.
+/// The two actions admit different types — "The ADD action only supports Number and set
+/// data types" and "The DELETE action only supports set data types"
+/// (`UpdateItem$UpdateExpression`) — so each holds its operand to its own domain. The NAME
+/// the refusal gives that domain is nevertheless the same for both
+/// ([`VALUE_OPERAND_TYPE_SET`]), which is what the recorded refusals of either action
+/// state, so it is not a field of this type.
 struct ValueOperand {
     operator: &'static str,
-    type_set: &'static str,
     takes: fn(&AttributeValue) -> bool,
 }
 
 impl ValueOperand {
-    /// Hold one operand to this operator's domain, refusing it with the operator, its
-    /// own type and this operator's type set when it is outside it.
+    /// Hold one operand to this operator's domain, refusing it with the operator, the
+    /// operand's own type and the value-operand type set when it is outside it.
     fn check(&self, member: &str, value: &AttributeValue) -> Result<(), RequestError> {
         if (self.takes)(value) {
             return Ok(());
@@ -2136,17 +2138,21 @@ impl ValueOperand {
         Err(incorrect_update_operand_type_for(
             member,
             self.operator,
-            self.type_set,
             value,
         ))
     }
 }
 
+/// The NAME an operand-type refusal gives the domain it held the operand to, whichever of
+/// the two value-operand actions refused it: the recorded refusals of `ADD` and of `DELETE`
+/// alike state this one name, so a refusal states the name DynamoDB publishes for that
+/// domain rather than one derived per operator.
+const VALUE_OPERAND_TYPE_SET: &str = "ALLOWED_FOR_ADD_OPERAND";
+
 /// `ADD`'s operand domain: "The ADD action only supports Number and set data types"
 /// (`UpdateItem$UpdateExpression`), so a number or one of the three set types.
 const ADD_OPERAND: ValueOperand = ValueOperand {
     operator: "ADD",
-    type_set: "ALLOWED_FOR_ADD_OPERAND",
     takes: |value| {
         matches!(
             value,
@@ -2162,7 +2168,6 @@ const ADD_OPERAND: ValueOperand = ValueOperand {
 /// doc), so one of the three set types and nothing else.
 const DELETE_OPERAND: ValueOperand = ValueOperand {
     operator: "DELETE",
-    type_set: "ALLOWED_FOR_DELETE_OPERAND",
     takes: |value| {
         matches!(
             value,
@@ -2186,8 +2191,8 @@ fn writes_an_operator(member: &str) -> bool {
 
 /// The refusal for an update operand of a type its operator cannot take at all: AWS
 /// names the OPERATOR the expression wrote, the offending operand's own type name and
-/// the name of the type set that operator allows, each read off the request, behind the
-/// expression member that carried them.
+/// the name of the value-operand type set ([`VALUE_OPERAND_TYPE_SET`]), each read off the
+/// request, behind the expression member that carried them.
 ///
 /// Stated that way for a member that writes an operator ([`writes_an_operator`]). The
 /// LEGACY per-attribute map writes no operator inside a text — it names its action per
@@ -2197,7 +2202,6 @@ fn writes_an_operator(member: &str) -> bool {
 fn incorrect_update_operand_type_for(
     member: &str,
     operator: &str,
-    type_set: &str,
     value: &AttributeValue,
 ) -> RequestError {
     if !writes_an_operator(member) {
@@ -2207,7 +2211,7 @@ fn incorrect_update_operand_type_for(
         member,
         &format!(
             "Incorrect operand type for operator or function; operator: {operator}, operand \
-             type: {}, typeSet: {type_set}",
+             type: {}, typeSet: {VALUE_OPERAND_TYPE_SET}",
             operand_type_name(value)
         ),
     )

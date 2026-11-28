@@ -15,6 +15,13 @@
 //! updates settle on exactly one winner's options instead of a merge of both. Once
 //! nothing is in flight the refused request succeeds unchanged.
 //!
+//! The endpoint the call ADDRESSES is resolved before any member of the change it asks for
+//! is judged: an id no endpoint of the account is held under names nothing to change, so
+//! such a call is the modelled `ResourceNotFoundException` whatever else its input says —
+//! the order every other change to a resource of this service is judged in
+//! ([`crate::ops::update_domain_config`] resolves its domain before the placement a change
+//! names).
+//!
 //! What a change cannot do is move the endpoint into another VPC: `VpcOptions` names
 //! subnets, and the VPC an endpoint reports (`VPCDerivedInfo$VPCId`) is derived from the
 //! subnets it was CREATED in, with no member any call sets. So a subnet the account's
@@ -188,6 +195,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state =
             crate::state::service_state(&*self.engine).ok_or_else(crate::state::state_unavailable)?;
 
+        // The endpoint this call ADDRESSES is resolved first, before any member of the
+        // change it asks for is judged: an id the store holds no endpoint under names
+        // nothing to change, so the call is the modelled missing-resource refusal whatever
+        // else its input says — a caller that names no endpoint is told that and not which
+        // of its subnets or groups would also have been wrong. Whatever the clock already
+        // owed the endpoints is materialised first, so the lookup is made on the store as
+        // it stands now.
+        {
+            let settled_at = ::std::time::SystemTime::now();
+            let mut store = state.lock();
+            store.settle_vpc_endpoints(settled_at);
+            if !store.vpc_endpoints.contains_key(&input.vpc_endpoint_id) {
+                return Err(UpdateVpcEndpointErrorModeled::ResourceNotFoundException(
+                    vpc_endpoint_not_found(),
+                )
+                .into());
+            }
+        }
+
         // The network the subnets this change names belong to, resolved against the
         // service that OWNS subnets before the store is touched: an async hop cannot be
         // made while the store is held, and the answer decides a refusal rather than
@@ -252,15 +278,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
-        // Whatever the clock already owed the endpoints is materialised first, so this
-        // call decides on the state of the store at `now`: an endpoint whose last
-        // change has landed is no longer in flight and can take another one.
+        // Whatever the clock owes the endpoints is materialised again on the store as it
+        // stands now — nothing of this call ran under the lock in between — so this call
+        // decides on the state of the store at `now`: an endpoint whose last change has
+        // landed is no longer in flight and can take another one.
         store.settle_vpc_endpoints(now);
 
         // The endpoint is addressed by its own id, so an id the store holds none under
         // is the modelled missing-resource refusal rather than a change applied to
         // nothing — the same refusal the call that RELEASES one endpoint answers such an
-        // id with.
+        // id with, and the one this call already answered above before it judged the
+        // change.
         let endpoint = store
             .vpc_endpoints
             .get_mut(&input.vpc_endpoint_id)

@@ -243,10 +243,11 @@ struct StatedValueSet {
 /// The `modelled` side is the model-derived constant generated from that enum, so a row
 /// cannot fall behind the model; the `stated` side is fixed text of this service's refusals.
 ///
-/// Where a recorded refusal predates a value the model has since gained, the recorded order
-/// is kept for the values it covered and the values it did not follow them in the model's own
-/// declaration order — so every value the clause has to list is listed, and no recorded
-/// position is moved to make room for one.
+/// Where a recorded refusal predates a value the model has since gained, the SET the clause
+/// states is the recorded one: it is fixed text of the refusal — what a caller matching the
+/// message reads — and not a rendering of what the service accepts, so a value the model has
+/// gained is served without being listed here. A set a recorded refusal does list in full
+/// keeps every value it listed, in the order it listed them.
 const STATED_VALUE_SETS: &[StatedValueSet] = &[
     // `SearchFilterType`: the nine values the recorded refusal listed, in the order it listed
     // them — the model declares `MIN_AVERAGE_CUSTOMER_RATING` before
@@ -284,7 +285,10 @@ const STATED_VALUE_SETS: &[StatedValueSet] = &[
     },
     // `SearchFacetType`: the nine values the recorded refusal listed, in an order of its own
     // — one of them, `CERTIFICATES`, a facet type the model did not declare when that
-    // refusal was recorded and does now — followed by the four the model has gained since.
+    // refusal was recorded and does now, and the clause lists NEITHER the values the model
+    // has gained since: the set is fixed text of the refusal, which is what a caller matching
+    // it reads, rather than a rendering of what the service accepts (every modelled facet
+    // type is served whether or not this set names it).
     StatedValueSet {
         modelled: crate::ops::types::SEARCH_FACET_TYPE_VALUES,
         stated: &[
@@ -297,10 +301,6 @@ const STATED_VALUE_SETS: &[StatedValueSet] = &[
             "AVERAGE_CUSTOMER_RATING",
             "PRICING_UNIT",
             "CATEGORY",
-            "SELLER_ENGAGEMENT",
-            "SPECIALIZATION",
-            "SPECIALIZATION_CATEGORY",
-            "TRUST_CENTER",
         ],
     },
 ];
@@ -366,24 +366,26 @@ fn entity_escaped(value: &str) -> String {
 mod tests {
     use super::*;
 
-    /// RULE: every stated value set holds exactly the membership its row's model-derived
-    /// constant does, EXCEPT where recorded behaviour states a value the model does not
-    /// declare — so a row cannot silently drop a modelled value from a clause.
+    /// RULE: a stated value set is FIXED TEXT of a refusal, so it may list FEWER values than
+    /// the model declares — a value the model has gained since the refusal was recorded is
+    /// served without being listed — but every value it does list is one the model declares,
+    /// spelled as the model spells it, so a typo or a value of another enum cannot reach a
+    /// clause. A value recorded behaviour states that the model does not declare at all is a
+    /// row's own documented exception.
     #[test]
-    fn a_stated_value_set_states_every_modelled_value() {
+    fn a_stated_value_set_lists_only_values_the_model_declares() {
         for row in STATED_VALUE_SETS {
-            for value in row.modelled {
+            for value in row.stated {
                 assert!(
-                    row.stated.contains(value),
-                    "case {:?}: the stated set must carry every modelled value, got {:?}",
-                    row.modelled,
-                    row.stated
+                    row.modelled.contains(value),
+                    "case {:?}: the stated set may only list values the model declares, got \
+                     {value:?}",
+                    row.modelled
                 );
             }
             assert!(
-                row.stated.len() >= row.modelled.len(),
-                "case {:?}: the stated set may add a value the model does not declare but \
-                 never hold fewer, got {:?}",
+                !row.stated.is_empty(),
+                "case {:?}: a stated set lists at least one value, got {:?}",
                 row.modelled,
                 row.stated
             );

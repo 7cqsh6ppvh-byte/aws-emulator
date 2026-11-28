@@ -13,13 +13,13 @@
 //! (`smithy_query(query="doc", shape="com.amazonaws.dynamodb#UpdateItemInput",
 //! member="UpdateExpression")`): "The ADD action only supports Number and set data
 //! types" and "The DELETE action only supports set data types". The type names the
-//! message spells are the `AttributeValue` members' own type names, one capitalised word
+//! message spells are the documented `AttributeValue` type names in UPPER CASE, one word
 //! per part of the documented type
 //! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")`: "An
-//! attribute of type String Set" for `SS` is `StringSet`, `B` is `Binary`, `L` is
-//! `List`). The TYPE SET the message names is the domain of the OPERATOR that refused the
-//! operand, so a caller is pointed at the rule it broke rather than at the other
-//! operator's.
+//! attribute of type String Set" for `SS` is `STRING_SET`, `B` is `BINARY`, `L` is
+//! `LIST`). The TYPE SET the message names is the one name the recorded refusals of either
+//! action state, so the sentence points a caller at the value-operand domain whichever of
+//! the two actions refused the operand.
 //!
 //! Driven as a TABLE over the operators, every `AttributeValue` type (including the ones
 //! each operator DOES take, which must be served or refused for the stored type
@@ -71,27 +71,31 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 /// beside the type NAME the operand-type refusal spells it with.
 fn every_attribute_type() -> Vec<(&'static str, Value)> {
     vec![
-        ("String", json!({"S": "text"})),
-        ("Number", json!({"N": "1"})),
-        ("Binary", json!({"B": "AQI="})),
-        ("StringSet", json!({"SS": ["c"]})),
-        ("NumberSet", json!({"NS": ["3"]})),
-        ("BinarySet", json!({"BS": ["AwQ="]})),
-        ("Map", json!({"M": {"inner": {"S": "v"}}})),
-        ("List", json!({"L": [{"S": "v"}]})),
-        ("Null", json!({"NULL": true})),
-        ("Boolean", json!({"BOOL": true})),
+        ("STRING", json!({"S": "text"})),
+        ("NUMBER", json!({"N": "1"})),
+        ("BINARY", json!({"B": "AQI="})),
+        ("STRING_SET", json!({"SS": ["c"]})),
+        ("NUMBER_SET", json!({"NS": ["3"]})),
+        ("BINARY_SET", json!({"BS": ["AwQ="]})),
+        ("MAP", json!({"M": {"inner": {"S": "v"}}})),
+        ("LIST", json!({"L": [{"S": "v"}]})),
+        ("NULL", json!({"NULL": true})),
+        ("BOOL", json!({"BOOL": true})),
     ]
 }
 
 /// The whole message AWS states for an operand outside an operator's domain.
-fn expected_message(operator: &str, operand_type: &str, type_set: &str) -> String {
+fn expected_message(operator: &str, operand_type: &str) -> String {
     format!(
         "1 validation error detected: Invalid UpdateExpression: Incorrect operand type for \
          operator or function; operator: {operator}, operand type: {operand_type}, typeSet: \
-         {type_set}"
+         {TYPE_SET}"
     )
 }
+
+/// The NAME the message gives the value-operand domain, whichever of the two actions
+/// refused the operand: the recorded refusals of `ADD` and of `DELETE` state this one name.
+const TYPE_SET: &str = "ALLOWED_FOR_ADD_OPERAND";
 
 /// AWS's fixed sentence for the OTHER operand defect: an operand of a type the operator
 /// takes that the type the item holds cannot be combined with. It names neither operand,
@@ -116,28 +120,23 @@ async fn refusal(
     message(&body)
 }
 
-/// One operator that takes a value operand: its keyword, the NAME of the domain its
-/// refusal states, and the type names it accepts.
+/// One operator that takes a value operand: its keyword and the type names it accepts.
 struct Operator {
     keyword: &'static str,
-    type_set: &'static str,
     accepts: &'static [&'static str],
 }
 
 /// The two update operators whose operand is a value, with the domains the model's
-/// `UpdateExpression` doc states for them and the name each one's refusal gives its own
-/// domain.
+/// `UpdateExpression` doc states for them.
 fn operators() -> Vec<Operator> {
     vec![
         Operator {
             keyword: "ADD",
-            type_set: "ALLOWED_FOR_ADD_OPERAND",
-            accepts: &["Number", "StringSet", "NumberSet", "BinarySet"],
+            accepts: &["NUMBER", "STRING_SET", "NUMBER_SET", "BINARY_SET"],
         },
         Operator {
             keyword: "DELETE",
-            type_set: "ALLOWED_FOR_DELETE_OPERAND",
-            accepts: &["StringSet", "NumberSet", "BinarySet"],
+            accepts: &["STRING_SET", "NUMBER_SET", "BINARY_SET"],
         },
     ]
 }
@@ -151,7 +150,7 @@ async fn an_operand_outside_its_operator_type_set_names_the_operator_and_the_set
             // The path is one the operator COULD be applied to — the seeded number for
             // `ADD`, the seeded string set for both — so a row that is refused is
             // refused for its operand's type and for nothing else.
-            let path = if operator.keyword == "ADD" && type_name == "Number" {
+            let path = if operator.keyword == "ADD" && type_name == "NUMBER" {
                 "n"
             } else {
                 "ss"
@@ -179,7 +178,7 @@ async fn an_operand_outside_its_operator_type_set_names_the_operator_and_the_set
             let stated = refusal(&router, &case, "UpdateItem", request).await;
             assert_eq!(
                 stated,
-                expected_message(operator.keyword, type_name, operator.type_set),
+                expected_message(operator.keyword, type_name),
                 "case {case:?}: expected AWS's operand-type message, got {stated:?}"
             );
         }
@@ -195,7 +194,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
     // message is the same whether the path holds a number, a set, nothing at all, or
     // sits behind a key no item is stored under — and the same whichever operation read
     // the expression.
-    let add_string = expected_message("ADD", "String", "ALLOWED_FOR_ADD_OPERAND");
+    let add_string = expected_message("ADD", "STRING");
     let rows: Vec<(&str, Value)> = vec![
         (
             "UpdateItem over a stored number",
@@ -263,7 +262,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
     assert!(
         stated.contains(
             "Incorrect operand type for operator or function; operator: ADD, operand type: \
-             String, typeSet: ALLOWED_FOR_ADD_OPERAND"
+             STRING, typeSet: ALLOWED_FOR_ADD_OPERAND"
         ),
         "case a transactional ADD of a string: expected AWS's operand-type clause, got {stated:?}"
     );

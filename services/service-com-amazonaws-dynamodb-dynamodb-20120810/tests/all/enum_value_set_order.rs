@@ -58,17 +58,33 @@ const BARE: &str = "";
 
 /// The members whose enum refusal DynamoDB states bare, each named by the member the clause
 /// names it with (the last segment of the path), so the same member is matched wherever the
-/// input nests it.
-const BARE_MEMBERS: &[&str] = &["comparisonOperator", "distanceFunction", "projectionType"];
+/// input nests it, beside the operations that state it that way.
+///
+/// The comparator of a legacy condition entry is stated bare by the two READS that narrow
+/// their result with one and counted in the envelope by the single-item WRITES that state
+/// their intent through one; an empty operation list is a member stated bare whichever
+/// operation carried it.
+const BARE_MEMBERS: &[(&str, &[&str])] = &[
+    ("comparisonOperator", &["Query", "Scan"]),
+    ("distanceFunction", &[]),
+    ("projectionType", &[]),
+];
 
-/// The envelope the refusal of the member at `path` carries.
+/// The envelope the refusal of the member at `path` carries on `operation`.
 ///
 /// `pub(crate)` so the suite that reads the same sets back over other carriers
 /// (`crate::scratch_enum_order`) states the split from here rather than from a second copy.
-pub(crate) fn envelope_for(path: &str) -> &'static str {
-    match path.rsplit('.').next() {
-        Some(member) if BARE_MEMBERS.contains(&member) => BARE,
-        _ => ENVELOPE,
+pub(crate) fn envelope_for(operation: &str, path: &str) -> &'static str {
+    let member = path.rsplit('.').next().unwrap_or(path);
+    let bare = BARE_MEMBERS
+        .iter()
+        .any(|(named, operations)| {
+            *named == member && (operations.is_empty() || operations.contains(&operation))
+        });
+    if bare {
+        BARE
+    } else {
+        ENVELOPE
     }
 }
 
@@ -423,7 +439,12 @@ async fn an_enum_refusal_states_the_admissible_set_in_the_order_the_service_stat
             "case {case:?} ({}): expected ValidationException, got {refused}",
             row.operation
         );
-        let expected = expected_clause(row.value, row.path, row.set, envelope_for(row.path));
+        let expected = expected_clause(
+            row.value,
+            row.path,
+            row.set,
+            envelope_for(row.operation, row.path),
+        );
         let stated = message(&refused);
         assert_eq!(
             stated, expected,

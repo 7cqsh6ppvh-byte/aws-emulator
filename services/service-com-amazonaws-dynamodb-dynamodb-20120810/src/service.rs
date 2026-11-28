@@ -362,17 +362,83 @@ const SERVICE_CHECKED_ENUMS: &[(&str, &[&str], CheckedEnumClause)] = &[
     (
         "conditionalOperator",
         &["ALL", "OR"],
-        CheckedEnumClause::PathAndValue,
+        CheckedEnumClause::RequirementAlone,
     ),
 ];
+
+/// Where ONE operation states a clause about a member this service checks itself in another
+/// form than [`SERVICE_CHECKED_ENUMS`] records for that member: the operation, the member,
+/// and the form that operation's clause about it takes.
+///
+/// The form follows the OPERATION, exactly as the form of a clause about a declared bound
+/// does ([`CLAUSE_FORMS`]): the legacy combining member of a single-item DELETE is recorded
+/// naming the member path and the rejected value, while the same member of a write that
+/// states its intent through it, and of the two reads that narrow their result with it, is
+/// recorded as the requirement alone. Nothing in the model distinguishes them — one member,
+/// one trait, two sentences — so this is the only place the difference is recorded, and an
+/// operation later observed to state another form is a row here.
+/// `tests/all/legacy_conditional_operator_refusals.rs` and
+/// `tests/all/enum_refusal_envelope.rs` read the forms back side by side.
+const CHECKED_ENUM_CLAUSE_OVERRIDES: &[(&str, &str, CheckedEnumClause)] =
+    &[(
+        "DeleteItem",
+        "conditionalOperator",
+        CheckedEnumClause::PathAndValue,
+    )];
+
+/// The overrides the clauses of `operation` take ([`CHECKED_ENUM_CLAUSE_OVERRIDES`]), as the
+/// members-and-forms the refusal of that operation reads them off.
+fn checked_enum_overrides(operation: &str) -> Vec<(&'static str, CheckedEnumClause)> {
+    CHECKED_ENUM_CLAUSE_OVERRIDES
+        .iter()
+        .filter(|(named, _, _)| *named == operation)
+        .map(|(_, member, form)| (*member, *form))
+        .collect()
+}
+
+/// How the served operation states a clause about an ENUMERATED member: which of the members
+/// stated bare ([`BARE_ENUM_MEMBERS`]) it states bare, and the forms it states a member this
+/// service checks itself in ([`CHECKED_ENUM_CLAUSE_OVERRIDES`]).
+///
+/// Both are read off the OPERATION being served, exactly as the form of a clause about a
+/// declared bound is ([`ClauseForms`]), so they are settled once when that operation's run is
+/// entered and read back by the refusal seam.
+#[derive(Debug, Clone, Default)]
+struct EnumClauses {
+    /// The members this operation states bare.
+    bare: Vec<&'static str>,
+    /// The forms this operation states a member the service checks itself in, where they are
+    /// not the ones recorded beside that member.
+    checked: Vec<(&'static str, CheckedEnumClause)>,
+}
+
+impl EnumClauses {
+    /// The form a clause about the member at `path` takes, given the form recorded beside
+    /// that member.
+    fn form(&self, path: &str, recorded: CheckedEnumClause) -> CheckedEnumClause {
+        self.checked
+            .iter()
+            .find(|(member, _)| *member == path)
+            .map_or(recorded, |(_, form)| *form)
+    }
+}
+
+/// How `operation` states those clauses.
+fn enum_clauses(operation: &str) -> EnumClauses {
+    EnumClauses {
+        bare: bare_enum_members(operation),
+        checked: checked_enum_overrides(operation),
+    }
+}
 
 /// Whether such a check's clause NAMES the member and the value it refused.
 ///
 /// A clause of this service's own check states the requirement alone for one of the two
 /// members above and names the member path and the rejected value for the other, so the
-/// form is recorded per member beside the set: a caller reading the message of a member
-/// stated the second way can see WHICH value of WHICH member was refused, exactly as the
-/// generic walk's clause lets it.
+/// form is recorded per member beside the set — and, where one operation states a member in
+/// the other form, per operation beside it ([`CHECKED_ENUM_CLAUSE_OVERRIDES`]): a caller
+/// reading the message of a member stated the second way can see WHICH value of WHICH
+/// member was refused, exactly as the generic walk's clause lets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CheckedEnumClause {
     /// The requirement with neither the member path nor the rejected value.
@@ -450,9 +516,9 @@ fn states_sentence_in_the_envelope(operation: &str) -> bool {
 }
 
 /// The ENUMERATED members whose refusal is stated BARE — the clause alone, outside the
-/// `<N> validation error(s) detected: ` envelope — whichever operation carried them, each
-/// named by the member the validating walk reports it under (the LAST segment of the path,
-/// so the same member is matched wherever the input nests it).
+/// `<N> validation error(s) detected: ` envelope — each named by the member the validating
+/// walk reports it under (the LAST segment of the path, so the same member is matched
+/// wherever the input nests it), beside the operations that state it that way.
 ///
 /// These are the members an operation reads INSIDE a declaration it was handed rather than
 /// off its own input: the comparator of a legacy condition entry, the projection type of an
@@ -461,32 +527,54 @@ fn states_sentence_in_the_envelope(operation: &str) -> bool {
 /// input ITSELF (`select`, `returnConsumedCapacity`, `billingMode`, …) is counted in the
 /// envelope like every other.
 ///
-/// Nothing about the model distinguishes the two groups — the same trait, the same clause,
+/// WHICH operations state a member bare is recorded beside it, because the two legacy
+/// condition members are recorded both ways: the comparator of a legacy filter entry is
+/// stated bare by the two READS that narrow their result with one and inside the envelope by
+/// the single-item WRITES that state their intent through one, which is the same split this
+/// service states everywhere else about the two generations of condition members
+/// ([`ENVELOPED_SENTENCE_OPERATIONS`], [`BARE_CLAUSE_OPERATIONS`]). An empty operation list
+/// is a member stated bare whichever operation carried it.
+///
+/// Nothing about the model distinguishes the groups — the same trait, the same clause,
 /// a different envelope — so this is the only place the difference is recorded, and a
-/// member later found to be stated bare needs its own entry here.
+/// member (or an operation) later found to be stated bare needs its own entry here.
 /// `tests/all/enum_refusal_envelope.rs` reads both groups back side by side, so the
 /// difference is visible rather than silent.
-const BARE_ENUM_MEMBERS: &[&str] = &[
-    "comparisonOperator",
-    "conditionalOperator",
-    "distanceFunction",
-    "projectionType",
+const BARE_ENUM_MEMBERS: &[(&str, &[&str])] = &[
+    ("comparisonOperator", &["Query", "Scan"]),
+    ("conditionalOperator", &["DeleteItem", "Query", "Scan"]),
+    ("distanceFunction", EVERY_OPERATION),
+    ("projectionType", EVERY_OPERATION),
 ];
 
-/// Whether a clause about the member at `path` is one of those.
-fn states_enum_clause_bare(path: &str) -> bool {
-    path.rsplit('.')
-        .next()
-        .is_some_and(|member| BARE_ENUM_MEMBERS.contains(&member))
+/// The operation list of a member stated bare whichever operation carried it.
+const EVERY_OPERATION: &[&str] = &[];
+
+/// The members `operation` states bare ([`BARE_ENUM_MEMBERS`]).
+fn bare_enum_members(operation: &str) -> Vec<&'static str> {
+    BARE_ENUM_MEMBERS
+        .iter()
+        .filter(|(_, operations)| {
+            operations.is_empty() || operations.contains(&operation)
+        })
+        .map(|(member, _)| *member)
+        .collect()
 }
 
-/// Whether every violation this refusal reports is one of those members being outside its
-/// set — the refusals stated bare whichever operation was served.
-fn all_bare_enum_members(violations: &[Violation]) -> bool {
+/// Whether a clause about the member at `path` is one the served operation states bare.
+fn states_enum_clause_bare(path: &str, bare: &[&str]) -> bool {
+    path.rsplit('.')
+        .next()
+        .is_some_and(|member| bare.contains(&member))
+}
+
+/// Whether every violation this refusal reports is one of the members the served operation
+/// states bare being outside its set.
+fn all_bare_enum_members(violations: &[Violation], bare: &[&str]) -> bool {
     !violations.is_empty()
         && violations.iter().all(|violation| {
             matches!(violation.kind, ViolationKind::EnumValue(_))
-                && states_enum_clause_bare(&violation.path)
+                && states_enum_clause_bare(&violation.path, bare)
         })
 }
 
@@ -942,6 +1030,10 @@ tokio::task_local! {
     /// BARE ([`BARE_CLAUSE_OPERATIONS`]), set and read back the same way.
     static SERVED_BARE_CLAUSE: bool;
 
+    /// How that operation states a clause about an ENUMERATED member ([`EnumClauses`]), set
+    /// and read back the same way.
+    static SERVED_ENUM_CLAUSES: EnumClauses;
+
     /// Whether that operation states the sentence of a member this service resolves itself
     /// INSIDE the counting envelope ([`ENVELOPED_SENTENCE_OPERATIONS`]), set and read back
     /// the same way.
@@ -1012,6 +1104,18 @@ fn served_clause_form() -> ClauseForms {
 /// envelope every other refusal of this service carries.
 fn served_states_clause_bare() -> bool {
     SERVED_BARE_CLAUSE.try_with(|bare| *bare).unwrap_or(false)
+}
+
+/// How the operation this task is serving states a clause about an enumerated member.
+///
+/// Absent altogether means the refusal happened outside an operation's run, where there is
+/// no served operation to read those off: the members stated bare whichever operation
+/// carried them are stated bare there too, and every member the service checks itself keeps
+/// the form recorded beside it.
+fn served_enum_clauses() -> EnumClauses {
+    SERVED_ENUM_CLAUSES
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| enum_clauses(""))
 }
 
 /// Whether the operation this task is serving states the sentence of a member this service
@@ -1253,6 +1357,8 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             let answered = SERVED_CLAUSE_FORM
                 .scope(
                     clause_forms(operation),
+                    SERVED_ENUM_CLAUSES.scope(
+                        enum_clauses(operation),
                     SERVED_BARE_CLAUSE.scope(
                         states_service_checked_clause_bare(operation),
                         SERVED_NULL_CLAUSE.scope(
@@ -1293,6 +1399,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                                 ),
                             ),
                         ),
+                    ),
                     ),
                 )
                 .await;
@@ -1370,6 +1477,7 @@ fn body_violation_refusal(
     violations: &[Violation],
 ) -> Option<String> {
     SERVED_CLAUSE_FORM.sync_scope(clause_forms(operation), || {
+        SERVED_ENUM_CLAUSES.sync_scope(enum_clauses(operation), || {
         SERVED_BARE_CLAUSE.sync_scope(states_service_checked_clause_bare(operation), || {
             SERVED_NULL_CLAUSE.sync_scope(states_absent_member_as_clause(operation), || {
                 SERVED_MEMBER_CHECK.sync_scope(checks_its_own_members(operation), || {
@@ -1389,6 +1497,7 @@ fn body_violation_refusal(
                     )
                 })
             })
+        })
         })
     })
 }
@@ -1490,7 +1599,12 @@ fn region_refusal<Eng: Send + Sync + 'static>(
 /// no-value form this function builds, so a clause raised here states what it has: the member
 /// and the bound it broke. `tests/all/collection_cap_constraint_reports.rs` pins that over the
 /// capped collections of the batched and transactional operations.
-fn violation_clause(violation: &Violation, forms: ClauseForms, alone: bool) -> Option<String> {
+fn violation_clause(
+    violation: &Violation,
+    forms: ClauseForms,
+    enums: &EnumClauses,
+    alone: bool,
+) -> Option<String> {
     match &violation.kind {
         // A member the service checks itself: the requirement with nothing echoed, over
         // the set that check states. Only where the refusal is about that member alone —
@@ -1498,8 +1612,8 @@ fn violation_clause(violation: &Violation, forms: ClauseForms, alone: bool) -> O
         // validator before any check of the service's own reads it, so every clause of
         // such a refusal is the validator's.
         ViolationKind::EnumValue(_) if alone && service_checked_enum(&violation.path).is_some() => {
-            let (stated, form) = service_checked_enum(&violation.path)?;
-            match form {
+            let (stated, recorded) = service_checked_enum(&violation.path)?;
+            match enums.form(&violation.path, recorded) {
                 CheckedEnumClause::RequirementAlone => Some(format!(
                     "Failed to satisfy constraint: {}",
                     crate::state::enum_value_requirement(stated)
@@ -1842,10 +1956,12 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
         return crate::state::validation_message([clause]);
     }
     // A violated idempotency token is stated alone ([`MASKING_MEMBERS`]).
+    let enums = served_enum_clauses();
     if let Some(masking) = masking_violation(violations) {
         return crate::state::validation_message([violation_clause(
             masking,
             served_clause_form(),
+            &enums,
             true,
         )?]);
     }
@@ -1889,7 +2005,7 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
         .into_iter()
         .map(|violation| match capped_list.as_ref() {
             Some(capped) if violation.path == capped.path => Some(capped.clause.clone()),
-            _ => violation_clause(violation, served_clause_form(), alone),
+            _ => violation_clause(violation, served_clause_form(), &enums, alone),
         })
         .collect::<Option<Vec<_>>>()?;
     // The violations this service found by READING the request are violations of the same
@@ -1909,7 +2025,7 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // whichever operation was served.
     if let [clause] = clauses.as_slice() {
         if (all_service_checked_enums(violations) && served_states_clause_bare())
-            || all_bare_enum_members(violations)
+            || all_bare_enum_members(violations, &enums.bare)
         {
             return Some(clause.clone());
         }
