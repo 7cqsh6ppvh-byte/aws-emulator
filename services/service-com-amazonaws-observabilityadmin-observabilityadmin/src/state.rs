@@ -45,16 +45,24 @@
 //! stored ([`ONE_INTEGRATION_PER_ACCOUNT_MESSAGE`]) and a delete is what frees the
 //! slot.
 //!
+//! The service's other account-level integration is the **dataset integration**, held
+//! in [`dataset_integrations`] and keyed the same way for the same reason: the caller
+//! names no identifier, so the service mints the id, and the ARN that id goes into is
+//! the only handle a read or an update takes. It is a singleton per account too, and the
+//! conflict a second create is refused with is what bounds its map.
+//!
 //! The one fact in here that this service does NOT hold is the telemetry configuration of
 //! the account's own resources, which the telemetry-config audit reports: a resource belongs
 //! to the service that owns it, so [`resource_telemetry`] reads each one's configuration
 //! where its owner holds it instead of this module keeping a copy that could disagree.
 
 pub mod connectors;
+pub mod dataset_integrations;
 pub mod resource_telemetry;
 pub mod third_party_enrichments;
 
 pub use connectors::*;
+pub use dataset_integrations::*;
 pub use third_party_enrichments::*;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1366,6 +1374,13 @@ pub struct ComAmazonawsObservabilityadminObservabilityadminState {
     /// caller on an integration (`GetS3TableIntegration$Arn`,
     /// `DeleteS3TableIntegration$Arn`), so this is how a request resolves one.
     pub s3_table_integration_arn_index: BTreeMap<String, S3TableIntegrationKey>,
+    /// Every stored dataset integration, keyed by `(region, id)`. Ordering by region
+    /// then id is what gives `ListDatasetIntegrations` a stable page sequence.
+    pub dataset_integrations: BTreeMap<DatasetIntegrationKey, StoredDatasetIntegration>,
+    /// Dataset integration ARN -> store key. The ARN is the ONLY handle the model gives
+    /// a caller on one (`GetDatasetIntegration$Arn`, `UpdateDatasetIntegration$Arn`,
+    /// `DeleteDatasetIntegration$Arn`), so this is how a request resolves one.
+    pub dataset_integration_arn_index: BTreeMap<String, DatasetIntegrationKey>,
     /// The account's telemetry-config feature, keyed by region: the region a
     /// `StartTelemetryEvaluation` was signed for, plus every spoke region its
     /// multi-region scope named.

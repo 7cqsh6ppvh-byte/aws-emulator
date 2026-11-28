@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDatasetIntegrations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDatasetIntegrations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports a summary of every dataset integration [`crate::state`] holds
+//! in the region the request was signed for, one `@paginated` page at a time. A pure
+//! read: it writes nothing, so a listing leaves every record exactly as the caller
+//! before it saw it.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDatasetIntegrations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Each summary comes from the one record the create stored and an update last moved —
+//! its ARN, which is the only handle a caller ever has on an integration, the role it
+//! carries and its two instants — so a listing and a `GetDatasetIntegration` of the same
+//! integration cannot disagree.
 //!
 //! ## Shape of an operation
 //!
@@ -115,6 +115,51 @@ impl From<ListDatasetIntegrationsErrorModeled> for ListDatasetIntegrationsError 
     }
 }
 
+/// The largest page this operation will ever build, and the page size applied when
+/// the request omits `MaxResults`.
+///
+/// It is the maximum of the modelled `ListDatasetIntegrationsMaxResults` range
+/// (1..100), which the centralized walk already refuses values outside of — but this
+/// handler does not depend on that: the size is clamped to this constant here, so the
+/// page it allocates is decided by the server, never by the request.
+const MAX_PAGE_SIZE: usize = 100;
+
+/// A page token naming the integration id the NEXT page starts at.
+///
+/// `NextToken` is modelled opaque, so the id is hex-encoded rather than handed back in
+/// the clear — this makes the token opaque to a caller, not secret: hex is trivially
+/// reversible and the token carries nothing beyond an integration id.
+fn encode_page_token(id: &str) -> String {
+    hex::encode(id)
+}
+
+/// The integration id a page token names, or a 400 refusal when the token carries
+/// nothing this operation could have issued.
+///
+/// What it can decide is the FORM: every token this operation hands out carries an id
+/// this service minted, so a token decoding to anything else
+/// (`crate::state::is_minted_resource_id`, which lives beside the generator) is one
+/// this operation never issued and is refused rather than read as a position. A
+/// well-formed id the store no longer holds is NOT refused: it names the first record
+/// a page did not return, and the next page resumes AT it, which is what lets a walk
+/// survive the integration its last page ended on being deleted between the two calls.
+fn decode_page_token(token: &str) -> Result<String, ListDatasetIntegrationsError> {
+    hex::decode(token)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .filter(|id| crate::state::is_minted_resource_id(id))
+        .ok_or_else(|| {
+            ListDatasetIntegrationsErrorModeled::ValidationException(ValidationException {
+                message: Some(
+                    "NextToken is not a pagination token issued by ListDatasetIntegrations"
+                        .to_string(),
+                ),
+                ..Default::default()
+            })
+            .into()
+        })
+}
+
 /// The `ListDatasetIntegrations` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -151,18 +196,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDatasetIntegrations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDatasetIntegrationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDatasetIntegrations"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListDatasetIntegrationsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the dataset integration store is unavailable".to_string()),
+                    ..Default::default()
+                },
+            )
+        })?;
+
+        // The page size is the server's own decision: clamped into 1..=MAX_PAGE_SIZE
+        // whatever the request asked for, so no allocation below is sized by input.
+        let page_size = input.max_results.map_or(MAX_PAGE_SIZE, |requested| {
+            requested.clamp(1, MAX_PAGE_SIZE as i32) as usize
+        });
+        let start = input
+            .next_token
+            .as_deref()
+            .map(decode_page_token)
+            .transpose()?;
+
+        let region = crate::state::request_region(ctx.parts());
+
+        let store = state.lock();
+        // The store is keyed by (region, id), so one region's integrations are one
+        // contiguous, id-ordered run: the page starts at the id the token named and
+        // stops at the first key of another region. That order is the store's own, so
+        // the pages of one sequence neither repeat nor skip an integration.
+        let page_start = start.unwrap_or_default();
+        let remaining = store
+            .dataset_integrations
+            .range((region.clone(), page_start)..)
+            .take_while(|((integration_region, _), _)| *integration_region == region);
+
+        // Reserve no more than the store can actually yield.
+        let mut dataset_integration_summaries =
+            Vec::with_capacity(page_size.min(store.dataset_integrations.len()));
+        let mut next_token = None;
+        for ((_, id), record) in remaining {
+            // The first integration that does not fit becomes the next page's start,
+            // and only then is a `NextToken` emitted — the last page carries none.
+            if dataset_integration_summaries.len() == page_size {
+                next_token = Some(encode_page_token(id));
+                break;
+            }
+            dataset_integration_summaries.push(record.summary());
+        }
+
+        Ok(ListDatasetIntegrationsOutput {
+            dataset_integration_summaries,
+            next_token,
+        })
     }
 }

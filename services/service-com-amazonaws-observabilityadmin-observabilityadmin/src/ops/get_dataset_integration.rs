@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDatasetIntegration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDatasetIntegration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the one dataset integration record [`crate::state`] holds
+//! under the `Arn` the request names, in the region the request was signed for. A pure
+//! read: it writes nothing, so a read leaves the record exactly as the caller before it
+//! saw it, and two reads of one integration answer identically.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDatasetIntegration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Every member reported comes from the record the create stored and an update last
+//! moved, so a read, a listing and the create of the same integration cannot disagree.
+//! An `Arn` no record in the caller's region answers is the modelled 404.
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +157,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDatasetIntegration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDatasetIntegrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDatasetIntegration"))
+        // `Arn`'s presence, its 1..1011 length and its `^arn:aws…` pattern are
+        // modelled, so the centralized walk has already refused anything outside them
+        // before this body runs. Nothing here writes: every member reported comes from
+        // the one record the create stored.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetDatasetIntegrationErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the dataset integration store is unavailable".to_string()),
+                ..Default::default()
+            })
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+
+        let store = state.lock();
+        let Some(record) = store.dataset_integration(&region, &input.arn) else {
+            // The refusal is the service's own fixed sentence: the requested ARN is
+            // reported as `ResourceId`, the member modelled for it, and not spliced
+            // into the message.
+            return Err(GetDatasetIntegrationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(
+                        crate::state::DATASET_INTEGRATION_NOT_FOUND_MESSAGE.to_string(),
+                    ),
+                    resource_id: Some(input.arn),
+                    resource_type: Some(
+                        crate::state::DATASET_INTEGRATION_RESOURCE_TYPE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        Ok(GetDatasetIntegrationOutput {
+            arn: Some(record.arn.clone()),
+            role_arn: Some(record.role_arn.clone()),
+            created_at: Some(record.created_at()),
+            updated_at: Some(record.updated_at()),
+        })
     }
 }

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDatasetIntegration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDatasetIntegration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: stores ONE dataset integration record in [`crate::state`] for the
+//! region the request was signed for, mints the id the integration is held by (the
+//! operation carries no caller-supplied identifier) and answers the ARN that id goes
+//! into, beside the role it was given and the two instants the record now carries.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDatasetIntegration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The integration is the account's ONE at that regional endpoint, so a create while a
+//! record is already there is refused with the modelled `ConflictException` and stores
+//! nothing; a `GetDatasetIntegration` or a `ListDatasetIntegrations` afterwards reports
+//! this same record, so the create and the reads cannot disagree.
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +168,111 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDatasetIntegration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDatasetIntegrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // `RoleArn`'s presence with `ResourceArn`'s 1..1011 length and `^arn:aws…`
+        // pattern, and the `Tags` map's 1..50 length with its key and value
+        // constraints, are modelled, so the centralized request walk has already
+        // refused anything outside them with a 400 `ValidationException` before this
+        // body runs. What is left is this operation's own rule: the integration is the
+        // account's ONE at the regional endpoint it calls.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDatasetIntegration"))
+        // `RoleArn` is stored verbatim and reported back: this operation RESOLVES no
+        // role, so there is nothing here that could tell a role this emulator would
+        // assume from one it would not — the same boundary the sibling integration's
+        // create sits behind.
+        //
+        // `AccessDeniedException` has no raiser here either: this emulator verifies the
+        // request signature centrally and models no IAM, so there is no policy
+        // evaluation in this handler.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateDatasetIntegrationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the dataset integration store is unavailable".to_string()),
+                    ..Default::default()
+                },
+            )
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        // The presented access-key id is an identifier, never a secret: it is what the
+        // audit record below attributes this state-changing call to.
+        let principal = ::emulator_server::extract_akid(&ctx.parts().headers);
+
+        let mut store = state.lock();
+
+        // "If a dataset integration already exists for the account, this operation fails
+        // with a ConflictException": the occupied slot is a conflict with the resource's
+        // current state, not a quota, and the integration already there is what the
+        // refusal names. Nothing is minted and nothing is stored.
+        let occupant = store
+            .dataset_integrations
+            .range((region.clone(), String::new())..)
+            .take_while(|((integration_region, _), _)| *integration_region == region)
+            .map(|(_, record)| record.arn.clone())
+            .next();
+        if let Some(existing) = occupant {
+            drop(store);
+            ::tracing::info!(
+                target: "audit",
+                operation = Self::NAME,
+                outcome = "rejected-already-exists",
+                principal = %principal,
+                region = %region,
+                resource_arn = %existing,
+                "refused a dataset integration create"
+            );
+            return Err(CreateDatasetIntegrationErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(
+                        crate::state::ONE_DATASET_INTEGRATION_PER_ACCOUNT_MESSAGE.to_string(),
+                    ),
+                    resource_id: Some(existing),
+                    resource_type: Some(
+                        crate::state::DATASET_INTEGRATION_RESOURCE_TYPE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // Nothing is minted until the refusal above is past, so a refused create
+        // consumes no id. `CreatedAt` and `UpdatedAt` are the one instant this create
+        // happened at; an update is what moves the second one.
+        let created_at_ms = crate::state::now_epoch_millis();
+        let id = crate::state::new_dataset_integration_id();
+        let arn = crate::state::dataset_integration_arn(&region, &id);
+
+        let record = crate::state::StoredDatasetIntegration {
+            id,
+            region: region.clone(),
+            arn: arn.clone(),
+            role_arn: input.role_arn,
+            created_at_ms,
+            updated_at_ms: created_at_ms,
+            tags: input.tags.unwrap_or_default().into_iter().collect(),
+        };
+        // Every member the response carries is read off the record that is about to be
+        // stored, so the create answers exactly what a later read will.
+        let output = CreateDatasetIntegrationOutput {
+            arn: record.arn.clone(),
+            role_arn: record.role_arn.clone(),
+            created_at: record.created_at(),
+            updated_at: record.updated_at(),
+        };
+        store.insert_dataset_integration(record);
+        drop(store);
+
+        // Audit record for a state-changing call: who asked, what changed, and how it
+        // ended. The role is deliberately not in it.
+        ::tracing::info!(
+            target: "audit",
+            operation = Self::NAME,
+            outcome = "created",
+            principal = %principal,
+            region = %region,
+            resource_arn = %arn,
+            "created a dataset integration"
+        );
+
+        Ok(output)
     }
 }
