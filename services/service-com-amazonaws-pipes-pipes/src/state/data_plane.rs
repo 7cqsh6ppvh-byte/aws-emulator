@@ -1143,6 +1143,16 @@ async fn move_one_batch(
     run: &RunningPipe,
     attempts: &mut BatchAttempts,
 ) -> Batch {
+    // The run gate, read immediately BEFORE the source is read for the first time, exactly
+    // as it is read before every FURTHER read of it ([`LiveRecord::runs_now`]): the pass
+    // this batch belongs to was decided under the store's lock a moment ago, and a call that
+    // has moved the pipe out of RUNNING since then is one a CLIENT can already observe — so
+    // a record sent once the pipe reads STOPPED is left on the source rather than taken by a
+    // poll that was authorised by the older reading. Nothing has been polled yet, so this
+    // pass simply found the source untouched.
+    if !record.runs_now() {
+        return Batch::Idle;
+    }
     let polled = match collect_batch(callback, clients, record, run, positions).await {
         Ok(polled) => polled,
         Err(detail) => {
@@ -2177,11 +2187,11 @@ async fn collect_batch(
                 });
             }
             let deadline = Instant::now() + run.batching_window;
-            // The run gate, re-read before every FURTHER read of this source (the first
-            // one is the decision this pass was taken under, made moments ago while the
-            // store was locked): a pipe moved out of RUNNING while the batch was being
-            // collected receives nothing more, so the records sent to the queue after
-            // that move stay on it, visible and counted.
+            // The run gate, re-read before every FURTHER read of this source; the first one
+            // is held to the same gate by the caller, immediately before this poll begins
+            // ([`move_one_batch`]). A pipe moved out of RUNNING while the batch was being
+            // collected receives nothing more, so the records sent to the queue after that
+            // move stay on it, visible and counted.
             while collected.len() < run.batch_size
                 && Instant::now() < deadline
                 && record.runs_now()

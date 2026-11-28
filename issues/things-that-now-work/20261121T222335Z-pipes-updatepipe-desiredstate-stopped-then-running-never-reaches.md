@@ -57,3 +57,49 @@ Caveat recorded for the fixer, not a requirement: this check's own protocol incl
 5. SendMessage a second, distinct body to the SOURCE queue. For the next ~45 s receive from the TARGET queue: that body must never appear. Then GetQueueAttributes(ApproximateNumberOfMessages) on the SOURCE: it must read 1 — the record is withheld and still counted, not consumed. If it reaches the target, or the source count drops to 0, the stop gate is not applied to an in-flight poll — that is the defect.
 6. UpdatePipe(Name, RoleArn, DesiredState=RUNNING) -> expect 200; poll DescribePipe until CurrentState==RUNNING and DesiredState==RUNNING. Receive from the target: the body withheld in step 5 must be delivered verbatim. If nothing ever arrives while DescribePipe reports RUNNING, the resuming UpdatePipe left the pipe with no poller (the previous poller's claim was still held) — that is the defect.
 7. Re-replay pipes.update-pipe-desired-state-halts-then-resumes-delivery to confirm the fix.
+
+## Resolution
+
+Cause 1's requirement — a record sent while the pipe rests STOPPED is WITHHELD (absent from the
+target, still available and counted on the source) and DELIVERED once the pipe rests RUNNING again
+— holds on this emulator, and the one gap this issue's first hypothesis names was real and is
+closed.
+
+What changed: the run gate was read before every FURTHER read of a source but not before the FIRST
+read of a pass. The pass was decided under the store's lock a moment earlier, so a stop that
+settled between that decision and the poll's first read let the poll take a record a client could
+already see the pipe reporting STOPPED for. `move_one_batch`
+(`services/service-com-amazonaws-pipes-pipes/src/state/data_plane.rs`) now reads the gate
+immediately before the source is read at all, for every source kind, which is the rule the module
+already stated: the gate is the pipe's own record, read immediately before EVERY read of the
+source.
+
+The second hypothesis does not hold: a poller gives its claim up inside the same critical section
+that read the record it gave up on, so a resume either keeps the poller that still holds the claim
+(which then sees `UPDATING` towards `RUNNING` and keeps polling) or claims a new one, never
+neither.
+
+Both observable effects are pinned end to end, in the order a client observes them, by
+`core/router/tests/all/pipes_desired_state_toggle_under_long_polling_consumers.rs`: a table of
+batching parameters, backlog sizes and payload spellings, read by a client whose every read of
+either queue is a LONG POLL — a poll held across the stopped span answers nothing while every
+reading of the source still counts the backlog with nothing in flight, and a poll held across the
+resume answers the whole backlog byte for byte. Beside it,
+`core/router/tests/all/pipes_desired_state_toggle_on_a_started_emulator.rs` drives the same toggle
+against the started binary over TLS and
+`services/service-com-amazonaws-pipes-pipes/tests/all/pipe_desired_state.rs` spans the toggle and
+the open-batching-window case in process.
+
+Why the replay verdict is unchanged: the recorded check is killed at the harness's 60.0 s cap
+inside its OWN fixed waiting, as this issue's caveat anticipated, not in anything the emulator
+answers — its protocol holds a ~40 s hold re-reading `CurrentState` plus a ~45 s receive-all drain
+window, ~85 s of unconditional client waits, and its verdict carries no frame, so none of its three
+assertions is ever evaluated. Measured against this emulator, the whole sequence the check drives
+— create two queues and a role, `CreatePipe`, reach RUNNING, deliver the control payload, stop
+through `UpdatePipe`, settle STOPPED, withhold a backlog, resume and deliver it, and see the source
+emptied — costs about two seconds of work per run: three such rows, each including a three-second
+stopped window of back-to-back long polls, run in 16 s, and the pipes crate's own two-table suite
+runs its six rows in 28 s. The two earlier filings of this same replay key
+(`20261027T213600Z-pipes-updatepipe-desiredstate-toggling-is-write-only-a.md`,
+`20261110T210337Z-pipes-updatepipe-desiredstate-never-drives-delivery-a-pipe.md`) built the data
+plane this check wants; what is left between it and a verdict is its own clock.
