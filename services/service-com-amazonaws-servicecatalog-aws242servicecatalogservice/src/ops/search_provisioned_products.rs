@@ -167,11 +167,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|filter| filter.value.as_deref())
             .filter(|value| !value.is_empty())
         {
-            if value != ACCESS_LEVEL_FILTER_SELF {
-                return Err(invalid_parameters(format!(
-                    "Invalid AccessLevelFilter value {value}: the only supported value is \
-                     {ACCESS_LEVEL_FILTER_SELF}."
-                )));
+            if value != crate::state::ACCESS_LEVEL_FILTER_SELF {
+                return Err(invalid_parameters(
+                    crate::state::invalid_access_level_value_message(value),
+                ));
             }
         }
 
@@ -306,10 +305,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The only `ProvisionedProductViewFilterBy` value, and so the only `Filters` key a
 /// search accepts.
 const FILTER_BY_SEARCH_QUERY: &str = "SearchQuery";
-
-/// The only `AccessLevelFilter$Value` the model supports: "The user to which the
-/// access level applies. The only supported value is `self`."
-const ACCESS_LEVEL_FILTER_SELF: &str = "self";
 
 /// `SortOrder`'s descending value (`smithy_query query="shape" shape="SortOrder"`:
 /// `ASCENDING` | `DESCENDING`).

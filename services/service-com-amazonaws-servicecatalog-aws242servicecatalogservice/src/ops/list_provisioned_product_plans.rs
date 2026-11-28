@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListProvisionedProductPlans
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListProvisionedProductPlans`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListProvisionedProductPlans::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -151,18 +141,130 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListProvisionedProductPlans` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListProvisionedProductPlansErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListProvisionedProductPlans"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        // A pure read: this operation reports the plans `CreateProvisionedProductPlan`
+        // stored and writes nothing, page tokens included — a token is derived from the
+        // id it resumes at, so handing one back records nothing.
+        let state = state.lock();
+        let now = std::time::SystemTime::now();
+
+        // "The access level to use to obtain results. The default is User", and of its
+        // `Value` the model says "The only supported value is `self`". Every plan this
+        // store holds belongs to the one emulated account, and the `Role` and `User`
+        // levels narrow results to the federated role or user that created them — which
+        // a stored plan does not record, so an access level selects this account's set
+        // and only a `Value` the model does not support is refused, exactly as the
+        // searches over provisioned products refuse it
+        // (`crate::state::invalid_access_level_value_message`).
+        if let Some(value) = input
+            .access_level_filter
+            .as_ref()
+            .and_then(|filter| filter.value.as_deref())
+            .filter(|value| !value.is_empty())
+        {
+            if value != crate::state::ACCESS_LEVEL_FILTER_SELF {
+                return Err(invalid_parameters(
+                    crate::state::invalid_access_level_value_message(value),
+                ));
+            }
+        }
+
+        // "Lists the plans for the specified provisioned product or all plans to which
+        // the user has access": a request that names a provisioned product reports only
+        // that product's plans, and one naming a provisioned product this account does
+        // not hold addresses a resource that is not there — including one whose
+        // termination the clock has settled, which no longer exists.
+        let provision_product_id = input
+            .provision_product_id
+            .as_deref()
+            .filter(|id| !id.is_empty());
+        if let Some(id) = provision_product_id {
+            if state.provisioned_product(id, now).is_none() {
+                return Err(ListProvisionedProductPlansErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::not_found_message(
+                            crate::state::KIND_PROVISIONED_PRODUCT,
+                            id,
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // A page token is this service's own opaque cursor: the plan id the next page
+        // resumes AT. Anything that is not one of ours is a bad parameter — the same
+        // refusal every paged read in this service answers.
+        let resume_at = match input.page_token.as_deref().filter(|token| !token.is_empty()) {
+            Some(token) => match crate::state::decode_page_cursor(token) {
+                Some(id) => Some(id),
+                None => {
+                    return Err(invalid_parameters(
+                        "PageToken is not a valid page token.".to_string(),
+                    ))
+                }
+            },
+            None => None,
+        };
+
+        // `PageSize` is modelled `0..20` with a default of 0, and 0 asks for no
+        // caller-imposed bound: the whole remaining set is reported, which the account's
+        // provisioned-product quota already bounds — there is at most one plan per
+        // provisioned product — so one small request cannot ask for an unbounded
+        // response.
+        let page_size = if input.page_size > 0 {
+            input.page_size as usize
+        } else {
+            crate::state::MAX_PROVISIONED_PRODUCTS
+        };
+
+        // The cursor is a map RANGE, not a scan: resuming costs the page, not the store
+        // — which is why the plans live in an ordered map, keyed by plan id.
+        let lower = match &resume_at {
+            Some(start) => ::std::ops::Bound::Included(start.clone()),
+            None => ::std::ops::Bound::Unbounded,
+        };
+        let page = state
+            .provisioned_product_plans
+            .range((lower, ::std::ops::Bound::Unbounded));
+        let mut provisioned_product_plans = Vec::new();
+        let mut next_page_token = None;
+        for (id, plan) in page {
+            // A plan whose provisioned product no longer exists plans the change of a
+            // resource that is gone, so it is no longer one of this account's plans —
+            // the same reading every other read of a plan makes of it.
+            if state
+                .provisioned_product(&plan.provisioned_product_id, now)
+                .is_none()
+            {
+                continue;
+            }
+            if provision_product_id.is_some_and(|wanted| plan.provisioned_product_id != wanted) {
+                continue;
+            }
+            if provisioned_product_plans.len() == page_size {
+                // More remain: hand back a cursor that resumes at this plan's id.
+                next_page_token = Some(crate::state::encode_page_cursor(id));
+                break;
+            }
+            provisioned_product_plans.push(state.provisioned_product_plan_summary(plan));
+        }
+
+        Ok(ListProvisionedProductPlansOutput {
+            provisioned_product_plans: Some(provisioned_product_plans),
+            next_page_token,
+        })
     }
+}
+
+/// This operation's parameter error, carrying `message`.
+fn invalid_parameters(message: String) -> ListProvisionedProductPlansError {
+    ListProvisionedProductPlansErrorModeled::InvalidParametersException(
+        InvalidParametersException {
+            message: Some(message),
+        },
+    )
+    .into()
 }

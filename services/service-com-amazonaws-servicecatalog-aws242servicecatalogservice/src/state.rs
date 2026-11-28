@@ -33,7 +33,8 @@ pub use service_principal_call::{ServicePrincipalCall, SERVICE_CATALOG_SERVICE_P
 use crate::ops::types::{
     BudgetDetail, ConstraintDetail, ConstraintSummary, PortfolioDetail, ProductViewDetail,
     ProductViewSummary, ProvisionedProductAttribute, ProvisionedProductDetail,
-    ProvisionedProductPlanDetails, ProvisioningArtifact as ModelledProvisioningArtifact,
+    ProvisionedProductPlanDetails, ProvisionedProductPlanSummary,
+    ProvisioningArtifact as ModelledProvisioningArtifact,
     ProvisioningArtifactDetail, ProvisioningArtifactSummary, RecordDetail, RecordError, RecordTag,
     ResourceDetail, ServiceActionDetail, ServiceActionSummary, SourceConnectionDetail, Tag,
     TagOptionDetail, UpdateProvisioningParameter,
@@ -382,6 +383,21 @@ pub const PATH_REQUIRED: &str = "Either Path Id or Path Name needs to be specifi
 /// than a resource the caller may wait for.
 pub fn invalid_path_message(member: &str, identifier: &str) -> String {
     format!("Invalid {member}: {identifier}")
+}
+
+/// The only `AccessLevelFilter$Value` the model supports: "The user to which the access
+/// level applies. The only supported value is `self`."
+pub const ACCESS_LEVEL_FILTER_SELF: &str = "self";
+
+/// The sentence every operation that takes an `AccessLevelFilter` refuses an
+/// unsupported `Value` with: the value the request carried — the one variable part — and
+/// the one value the model supports. Shared, so two reads cannot refuse the same filter
+/// two ways.
+pub fn invalid_access_level_value_message(value: &str) -> String {
+    format!(
+        "Invalid AccessLevelFilter value {value}: the only supported value is \
+         {ACCESS_LEVEL_FILTER_SELF}."
+    )
 }
 
 /// A persisted constraint — the record `CreateConstraint` mints and
@@ -1897,6 +1913,27 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
             provisioning_parameters: Some(plan.provisioning_parameters.clone()),
             tags: Some(plan.tag_list()),
             status_message: None,
+        }
+    }
+
+    /// `plan` as the modelled `ProvisionedProductPlanSummary` — "summary information
+    /// about a plan", every member of which is one the plan's own details report, read
+    /// from the same stored plan so a list and a describe of one plan cannot report it
+    /// two ways.
+    ///
+    /// The summary carries no status: the status of a plan is the status of the change
+    /// set it is, and the modelled summary has no member for it.
+    pub fn provisioned_product_plan_summary(
+        &self,
+        plan: &ProvisionedProductPlan,
+    ) -> ProvisionedProductPlanSummary {
+        ProvisionedProductPlanSummary {
+            plan_name: Some(plan.name.clone()),
+            plan_id: Some(plan.id.clone()),
+            provision_product_id: Some(plan.provisioned_product_id.clone()),
+            provision_product_name: self.planned_provisioned_product_name(plan),
+            plan_type: Some(plan.plan_type.clone()),
+            provisioning_artifact_id: Some(plan.provisioning_artifact_id.clone()),
         }
     }
 
