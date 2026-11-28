@@ -2899,7 +2899,15 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         if execution.pending.is_some() {
             self.pending_executions.push(execution.arn.clone());
         }
+        let arn = execution.arn.clone();
         self.executions.insert(execution.arn.clone(), execution);
+        // A child is an execution in its own right, so it publishes that it STARTED
+        // exactly as every other execution does — into the series of the Map Run that
+        // started it, which is the reference a child is associated with
+        // ([`super::observability::MAP_RUN_ARN_DIMENSION`]). Queued here, in the one
+        // place a child enters the store, so the Map Run's starts and the outcomes its
+        // items reach are counted off the same records.
+        self.observe_execution_started(&arn);
     }
 
     /// Drop every child workflow execution of the Map Run `map_run_arn` names, so no

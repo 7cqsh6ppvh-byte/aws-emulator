@@ -20,7 +20,11 @@
 //!     QUALIFIED ARN is associated with the alias that routed it ([`ALIAS_DIMENSION`])
 //!     and the version it ran ([`VERSION_DIMENSION`]) as well, so it is counted under
 //!     each of them ([`execution_series`]) — which is what makes a weighted alias's
-//!     traffic split, and the traffic one version served, visible. An EXPRESS workflow is
+//!     traffic split, and the traffic one version served, visible. A CHILD workflow
+//!     execution a Distributed Map state started is associated with the MAP RUN that
+//!     started it instead ([`MAP_RUN_ARN_DIMENSION`]), and with nothing of the parent's,
+//!     so a state machine's own counters stay about the runs a client started on it. An
+//!     EXPRESS workflow is
 //!     billed per run, so it also publishes the two billed series, whose values are the
 //!     very figures `StartSyncExecution` reports as `billingDetails` — summing a window
 //!     of either series therefore gives the summed billing details of the runs in it, at
@@ -115,6 +119,18 @@ pub const ALIAS_DIMENSION: &str = "Alias";
 /// reported per, beside that state machine's own: the version, named by its NUMBER — the
 /// qualifier of its ARN — for the same reason an alias is named by its name.
 pub const VERSION_DIMENSION: &str = "Version";
+
+/// The dimension the series of the child workflow executions ONE Map Run started are
+/// reported per: that Map Run, named by its own ARN.
+///
+/// A Distributed Map state's children are executions in their own right, started by the
+/// Map Run rather than by a client calling this service on the state machine, so they are
+/// counted for the Map Run and for no reference of the parent's. That is what keeps a
+/// state machine's own execution counters about the runs that were started ON it — the
+/// outcomes summed over a window equal the starts summed over it, however many items the
+/// definition's Map states fan out over — and gives the fan-out a series of its own,
+/// which is the only place a client can see how the items themselves turned out.
+pub const MAP_RUN_ARN_DIMENSION: &str = "MapRunArn";
 
 /// The series counting the executions that were STARTED.
 pub const EXECUTIONS_STARTED_METRIC: &str = "ExecutionsStarted";
@@ -1304,7 +1320,17 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
 /// reference inside it ([`ALIAS_DIMENSION`], [`VERSION_DIMENSION`]) — an alias and a
 /// version are named within their state machine, as their own ARNs are — so a reader
 /// asking for the state machine is answered all of its traffic and never one alias'.
+///
+/// A CHILD workflow execution of a Distributed Map state is associated with its MAP RUN
+/// alone ([`MAP_RUN_ARN_DIMENSION`]): the Map Run started it, no caller did, so none of
+/// the parent's references — neither its state machine nor the alias or version it ran
+/// under — counts it. A state machine's own series therefore counts one start and one
+/// outcome per run started on it, whatever its Map states fan out over, and the items'
+/// own outcomes are read off the Map Run's series.
 fn execution_series(execution: &super::Execution) -> Vec<BTreeMap<String, String>> {
+    if let Some(map_run_arn) = execution.map_run_arn.as_deref() {
+        return vec![map_run_dimensions(map_run_arn)];
+    }
     let machine_arn = execution.state_machine_arn.as_str();
     let mut series = vec![state_machine_dimensions(machine_arn)];
     let qualifier = |arn: &Option<String>| {
@@ -1828,6 +1854,14 @@ pub fn state_machine_version_dimensions(
     let mut dimensions = state_machine_dimensions(state_machine_arn);
     dimensions.insert(VERSION_DIMENSION.to_string(), version.to_string());
     dimensions
+}
+
+/// The dimension set the series of the child workflow executions the MAP RUN
+/// `map_run_arn` started are identified by ([`MAP_RUN_ARN_DIMENSION`]), for the same
+/// reason [`state_machine_dimensions`] is `pub`.
+#[must_use]
+pub fn map_run_dimensions(map_run_arn: &str) -> BTreeMap<String, String> {
+    one_dimension(MAP_RUN_ARN_DIMENSION, map_run_arn)
 }
 
 /// The dimension set the series of a `Task` state's work on a LAMBDA FUNCTION are
