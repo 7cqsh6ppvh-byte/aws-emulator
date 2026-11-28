@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyVpnTunnelOptions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyVpnTunnelOptions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: modifies the tunnel of the named Site-to-Site VPN connection that the given
+//! outside IP address names — applying exactly the tunnel-option members the request carries,
+//! leaving every member it omits as the tunnel is already running it, holding the resulting
+//! tunnel to every bound its members publish, and rebuilding the customer gateway
+//! configuration document out of it; it reports the connection as it was stored, which is what
+//! `DescribeVpnConnections` then reports.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyVpnTunnelOptions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +147,160 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyVpnTunnelOptions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyVpnTunnelOptionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The engine is reachable from `&self` (constructor-injected); `ctx` carries request
+        // metadata, which this operation reads nothing from.
+        let _ = ctx;
+        use crate::state;
+
+        // Both id members are modelled `@required` AND `@clientOptional`, so an EMPTY value
+        // reaches this handler rather than being refused at the boundary. A parameter with no
+        // value is a parameter the request did not give, which is EC2's `MissingParameter` — a
+        // different claim from "no such connection" or "no tunnel at that address".
+        for (parameter, value) in [
+            ("vpnConnectionId", input.vpn_connection_id.as_str()),
+            (
+                "vpnTunnelOutsideIpAddress",
+                input.vpn_tunnel_outside_ip_address.as_str(),
+            ),
+        ] {
+            if value.is_empty() {
+                return Err(state::missing_parameter(format!(
+                    "The request must contain the parameter {parameter}"
+                )));
+            }
+        }
+
+        // "Specifies the storage mode for the pre-shared key (PSK). Valid values are
+        // `Standard` (stored in Site-to-Site VPN service) or `SecretsManager` (stored in
+        // Amazon Web Services Secrets Manager)" (`PreSharedKeyStorage`). The keys this service
+        // holds are on the connection's own tunnel options, which IS the `Standard` mode; it
+        // holds no Secrets Manager secret to name in `VpnConnection$PreSharedKeyArn`, so a
+        // request asking for the other mode is refused rather than answered with a tunnel
+        // whose key is not where it asked for it — the refusal `CreateVpnConnection` answers.
+        if let Some(storage) = input.pre_shared_key_storage.as_deref() {
+            if storage != state::PRE_SHARED_KEY_STORAGE_STANDARD {
+                return Err(state::invalid_vpn_option_value(
+                    "preSharedKeyStorage",
+                    &storage,
+                    state::PRE_SHARED_KEY_STORAGE_STANDARD,
+                ));
+            }
+        }
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response" (`DryRun`): a question about the
+        // CALLER, answered once the request's own form has been read and before anything is
+        // resolved or written; every caller of this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // A move the clock already owed a record of this store fell due whether or not anybody
+        // called, so those moves are applied before this call reads it.
+        store.materialize_due_transitions();
+
+        // "The ID of the Amazon Web Services Site-to-Site VPN connection" (`VpnConnectionId`):
+        // an id this account holds no connection for names no tunnel to modify.
+        let Some(record) = store.vpn_connection(&input.vpn_connection_id) else {
+            return Err(state::invalid_vpn_connection_id_on_tunnel_surface(
+                &input.vpn_connection_id,
+            ));
+        };
+        // A connection whose tunnels are being, or have been, torn down holds no tunnel whose
+        // options this call could put into force, which is what EC2's `IncorrectState` says.
+        if !matches!(
+            record.state(),
+            state::VPN_STATE_PENDING | state::VPN_STATE_AVAILABLE
+        ) {
+            return Err(state::incorrect_state(format!(
+                "The VPN connection '{vpn_connection_id}' is in state '{connection_state}', \
+                 which is not a state in which a tunnel's options can be modified",
+                vpn_connection_id = input.vpn_connection_id,
+                connection_state = record.state(),
+            )));
+        }
+
+        // "The external IP address of the VPN tunnel" (`VpnTunnelOutsideIpAddress`): the
+        // address identifies the ONE tunnel of that connection this request modifies — "you
+        // can only modify one tunnel at a time" — and a value naming none of its tunnels is
+        // refused rather than applied to one.
+        let Some(held) = record.tunnel(&input.vpn_tunnel_outside_ip_address) else {
+            return Err(state::invalid_vpn_tunnel_outside_ip_address(
+                &input.vpn_connection_id,
+                &input.vpn_tunnel_outside_ip_address,
+            ));
+        };
+
+        // "The tunnel options to modify" (`TunnelOptions`), merged onto the options that
+        // tunnel is already running with: each member the request names replaces the held one,
+        // each member it leaves out stays, and the tunnel that results is held to every bound
+        // its members publish. Which of the two inside blocks a tunnel carries is the
+        // CONNECTION's `TunnelInsideIpVersion`, which no modify of a tunnel changes.
+        let ipv6_tunnels = record
+            .view
+            .options
+            .as_ref()
+            .and_then(|options| options.tunnel_inside_ip_version.as_deref())
+            == Some(state::TUNNEL_INSIDE_IP_VERSION_IPV6);
+        let refund = state::vpn_tunnel_payload_bytes(held);
+        let modified = state::modified_tunnel_option(held, &input.tunnel_options, ipv6_tunnels)?;
+        let charge = state::vpn_tunnel_payload_bytes(&modified);
+
+        // "Any specified CIDR blocks must be unique across all VPN connections that use the
+        // same virtual private gateway" (`TunnelInsideCidr`): a block another tunnel of the
+        // account is already running on is refused rather than given to a second tunnel. The
+        // tunnel being modified keeps its own blocks, so they are not in the way of itself.
+        let in_use = store.tunnel_inside_blocks_in_use_except(Some((
+            &input.vpn_connection_id,
+            &input.vpn_tunnel_outside_ip_address,
+        )));
+        for (parameter, block) in [
+            ("tunnelInsideCidr", modified.tunnel_inside_cidr.as_deref()),
+            (
+                "tunnelInsideIpv6Cidr",
+                modified.tunnel_inside_ipv6_cidr.as_deref(),
+            ),
+        ] {
+            let Some(block) = block else { continue };
+            if in_use.contains(block) {
+                return Err(state::tunnel_inside_cidr_in_use(parameter, block));
+            }
+        }
+
+        // The caller-chosen bytes this modify would leave in the store, charged against the
+        // crate's one byte budget as a REPLACEMENT: a modify stores no further record, so what
+        // the budget has to be asked about is the difference between the tunnel stored and the
+        // one it replaces.
+        if store.would_exceed_stored_bytes_after_refund(charge, refund) {
+            return Err(crate::scaffolded::Scaffolded::tag_limit_exceeded(format!(
+                "This emulator holds {held} of at most {max} bytes of caller-supplied data, \
+                 so it cannot store {charge} more",
+                held = store.stored_bytes(),
+                max = state::MAX_STORED_BYTES,
+            )));
+        }
+
+        // The write itself, through the one path that stores a modified tunnel: it moves the
+        // store's byte account by the difference and rebuilds the configuration document out
+        // of the connection as it now stands.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyVpnTunnelOptions"))
+        // "Choose whether or not to trigger immediate tunnel replacement"
+        // (`SkipTunnelReplacement`) chooses WHEN the tunnel endpoint carrying these options is
+        // replaced. A replacement leaves every member of the connection a caller can read as
+        // it is — the tunnel keeps the outside address it is named by, and its telemetry
+        // already reports the IPSec session down — so there is nothing for the flag to record.
+        let Some(record) = store.put_modified_vpn_tunnel(&input.vpn_connection_id, modified)
+        else {
+            return Err(state::internal_error(
+                "the VPN tunnel just modified could not be read back",
+            ));
+        };
+        // The answer is the record as it was stored, so `ModifyVpnTunnelOptions` and
+        // `DescribeVpnConnections` cannot drift apart.
+        Ok(ModifyVpnTunnelOptionsOutput {
+            vpn_connection: Some(record.view.clone()),
+        })
     }
 }

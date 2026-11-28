@@ -3153,6 +3153,13 @@ mod vpn_connection_creation;
 /// declares is re-exported below, so a handler reaches it as
 /// `crate::state::active_vpn_tunnel_status` like any helper of this module.
 mod vpn_tunnel_status;
+/// What MODIFYING the options of ONE tunnel of a Site-to-Site VPN connection consists of — the
+/// merge of the members a request names with the ones the tunnel is already running with, the
+/// bounds the resulting tunnel is held to, and the one write path that stores it and rebuilds
+/// the connection's configuration document — in a file of its own rather than as more lines
+/// beside the creation of a tunnel. Everything it declares is re-exported below, so a handler
+/// reaches it as `crate::state::modified_tunnel_option` like any helper of this module.
+mod vpn_tunnel_modification;
 mod spot_fleets;
 /// The EVENT HISTORY one Spot Fleet request has been through: the stored event, the modelled
 /// `HistoryRecord` it is reported as, and the position a report of it pages over — in a file of
@@ -3475,6 +3482,7 @@ pub use nat_gateways_and_vpn_connections::*;
 pub use nat_gateway_metrics::*;
 pub use vpn_connection_creation::*;
 pub use vpn_tunnel_status::*;
+pub use vpn_tunnel_modification::*;
 pub use network_insights::*;
 pub use fleets::*;
 pub use fleet_placements::*;

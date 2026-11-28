@@ -393,21 +393,12 @@ pub fn vpn_connection_payload_bytes(spec: &VpnConnectionSpec) -> usize {
         .saturating_add(text(&options.remote_ipv6_network_cidr))
         .saturating_add(text(&options.transport_transit_gateway_attachment_id));
     for tunnel in &spec.tunnels {
-        bytes = bytes
-            .saturating_add(text(&tunnel.tunnel_inside_cidr))
-            .saturating_add(text(&tunnel.tunnel_inside_ipv6_cidr))
-            .saturating_add(tunnel.pre_shared_key.as_deref().map_or(
-                GENERATED_PRE_SHARED_KEY_CHARS,
-                str::len,
-            ));
-        if let Some(log_options) = tunnel
-            .log_options
-            .as_ref()
-            .and_then(|options| options.cloud_watch_log_options.as_ref())
-        {
-            bytes = bytes
-                .saturating_add(text(&log_options.log_group_arn))
-                .saturating_add(text(&log_options.bgp_log_group_arn));
+        // The per-tunnel part is defined once, by the reader every tunnel's bytes go through
+        // ([`vpn_tunnel_payload_bytes`]); a key the request named none for is not on the
+        // tunnel yet, so the one this create will mint is charged for here instead.
+        bytes = bytes.saturating_add(vpn_tunnel_payload_bytes(tunnel));
+        if tunnel.pre_shared_key.is_none() {
+            bytes = bytes.saturating_add(GENERATED_PRE_SHARED_KEY_CHARS);
         }
     }
     bytes
@@ -839,7 +830,15 @@ fn tunnel_log_options(requested: &VpnTunnelOptionsSpecification) -> CloudWatchLo
 
 /// Refuse a number outside the range its member publishes: the one wording for every such
 /// bound of this slice.
-fn bounded_value<E>(parameter: &str, value: i32, minimum: i32, maximum: i32) -> Scaffolded<E> {
+///
+/// Raised to the state module so the path that MODIFIES one tunnel's options holds the
+/// request to the same published bounds, in the same words, as the path that creates them.
+pub(super) fn bounded_value<E>(
+    parameter: &str,
+    value: i32,
+    minimum: i32,
+    maximum: i32,
+) -> Scaffolded<E> {
     invalid_vpn_option_value(
         parameter,
         &value,
@@ -848,8 +847,8 @@ fn bounded_value<E>(parameter: &str, value: i32, minimum: i32, maximum: i32) -> 
 }
 
 /// Refuse a value outside the set its member publishes: the one wording for every such set of
-/// this slice.
-fn one_of_value<E>(parameter: &str, value: &str, permitted: &[&str]) -> Scaffolded<E> {
+/// this slice, read by the create and the modify paths alike.
+pub(super) fn one_of_value<E>(parameter: &str, value: &str, permitted: &[&str]) -> Scaffolded<E> {
     invalid_vpn_option_value(
         parameter,
         &value,
@@ -861,7 +860,7 @@ fn one_of_value<E>(parameter: &str, value: &str, permitted: &[&str]) -> Scaffold
 /// each held to the published set, or the whole published set when the request named none —
 /// "one or more encryption algorithms that are permitted for the VPN tunnel" is a permission
 /// list, so naming none permits everything the tunnel supports.
-fn permitted_text<E>(
+pub(super) fn permitted_text<E>(
     parameter: &str,
     requested: Option<Vec<Option<String>>>,
     published: &[&str],
@@ -886,7 +885,7 @@ fn permitted_text<E>(
 }
 
 /// [`permitted_text`] for the two lists whose values are Diffie-Hellman group NUMBERS.
-fn permitted_numbers<E>(
+pub(super) fn permitted_numbers<E>(
     parameter: &str,
     requested: Option<Vec<Option<i32>>>,
     published: &[i32],
@@ -990,21 +989,14 @@ pub fn tunnel_inside_cidr_in_use<E>(parameter: &str, value: &str) -> Scaffolded<
     )
 }
 
-/// Every text member of a stored tunnel, for the scans below: the two inside blocks.
-fn tunnel_inside_blocks(record: &VpnConnectionRecord) -> impl Iterator<Item = &str> {
-    record
-        .view
-        .options
-        .iter()
-        .flat_map(|options| options.tunnel_options.iter())
-        .flatten()
-        .flat_map(|tunnel| {
-            tunnel
-                .tunnel_inside_cidr
-                .as_deref()
-                .into_iter()
-                .chain(tunnel.tunnel_inside_ipv6_cidr.as_deref())
-        })
+/// The inside blocks ONE stored tunnel carries, of either family — the two inside-block
+/// members a tunnel has.
+pub(super) fn tunnel_inside_blocks_of(tunnel: &TunnelOption) -> impl Iterator<Item = &str> {
+    tunnel
+        .tunnel_inside_cidr
+        .as_deref()
+        .into_iter()
+        .chain(tunnel.tunnel_inside_ipv6_cidr.as_deref())
 }
 
 impl ComAmazonawsEc2Amazonec2State {
@@ -1013,9 +1005,33 @@ impl ComAmazonawsEc2Amazonec2State {
     /// Read off the stored connections themselves rather than from a second index, so an
     /// inside block is in use exactly while a connection reports it.
     pub fn tunnel_inside_blocks_in_use(&self) -> BTreeSet<String> {
+        self.tunnel_inside_blocks_in_use_except(None)
+    }
+
+    /// The same scan with ONE tunnel left out of it, named by its connection's id and its own
+    /// outside address.
+    ///
+    /// What a MODIFY of a tunnel has to stay clear of: a tunnel keeping, or re-stating, the
+    /// block it is already running on takes no block from anybody, so its own blocks are not
+    /// part of what is in use against it. `None` leaves nothing out, which is
+    /// [`Self::tunnel_inside_blocks_in_use`] — the question a CREATE asks, since the tunnels it
+    /// is about are not stored yet.
+    pub fn tunnel_inside_blocks_in_use_except(
+        &self,
+        except: Option<(&str, &str)>,
+    ) -> BTreeSet<String> {
         self.vpn_connections
-            .values()
-            .flat_map(tunnel_inside_blocks)
+            .iter()
+            .flat_map(|(vpn_connection_id, record)| {
+                record.tunnels().iter().filter(move |tunnel| {
+                    except
+                        != Some((
+                            vpn_connection_id.as_str(),
+                            tunnel.outside_ip_address.as_deref().unwrap_or_default(),
+                        ))
+                })
+            })
+            .flat_map(tunnel_inside_blocks_of)
             .map(str::to_string)
             .collect()
     }
@@ -1212,7 +1228,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// so the document describes the tunnels the store holds rather than a template. The
     /// first usable address of a tunnel's inside block is the Amazon side's and the second is
     /// the customer gateway's.
-    fn customer_gateway_configuration(&self, view: &VpnConnection) -> String {
+    pub(super) fn customer_gateway_configuration(&self, view: &VpnConnection) -> String {
         let customer_gateway = view
             .customer_gateway_id
             .as_deref()
