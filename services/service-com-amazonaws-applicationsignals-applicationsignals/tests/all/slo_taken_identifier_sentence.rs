@@ -3,11 +3,11 @@
 //! ONE sentence for every way a create reaches this service's name-uniqueness guard.
 //!
 //! RULE: a create refused because the identifier it sent already names a resource this
-//! service holds answers 409 `ConflictException` with that error class's own sentence, which
-//! is FIXED text carrying no identifier at all — not the name the request sent, not the ARN
-//! of the record it collided with, not the account or the region either. `ConflictException`
-//! models a single `Message` member, so that prose is the whole detail a client branches on,
-//! and it must read the same however the refusal was reached.
+//! service holds answers 409 `ConflictException` with that error class's own sentence, whose
+//! only variable part is the ARN of the objective that holds the name — so two refusals on
+//! one name read byte-identically however the guard was reached, and nothing of the request
+//! that was refused is in either. `ConflictException` models a single `Message` member, so
+//! that prose is the whole detail a client branches on.
 //!
 //! Where [`crate::refusal_prose`] owns the WORDING and [`crate::slo_conflict_invariance`] the
 //! invariance over the refused BODY, this suite spans the ENTRY PATHS into the one guard: a
@@ -24,19 +24,15 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::refusal_prose::SAME_IDENTIFIER_ALREADY_EXISTS;
+use crate::refusal_prose::objective_already_exists;
 use crate::resource_tags::slo_arn;
 use crate::slo_evaluation_kind::request_based_sli_config;
-use crate::slo_lifecycle::{
-    call, create, name_path_segment, router, sli_config, ACCOUNT, REGION,
-};
+use crate::slo_lifecycle::{call, create, name_path_segment, router, sli_config};
 
 /// The name forms the rule is asserted over: the character classes the modelled
 /// `ServiceLevelObjectiveName` pattern `^[0-9A-Za-z][-._0-9A-Za-z ]{0,126}[0-9A-Za-z]$`
 /// admits (`smithy_query(query="operation",operation="CreateServiceLevelObjective")`),
-/// including the shortest name it admits and one of its maximum length. None of them is a
-/// substring of the sentence under test, so "the sentence names no identifier" is checkable
-/// on each.
+/// including the shortest name it admits and one of its maximum length.
 fn names() -> Vec<String> {
     vec![
         "taken-identifier-slo".to_string(),
@@ -48,20 +44,19 @@ fn names() -> Vec<String> {
     ]
 }
 
-/// Assert `message` is the taken-identifier sentence and carries no identifier of any kind:
-/// not the name the request sent, not the ARN that addresses the record it collided with,
-/// and nothing of the account or region that ARN would name.
-fn assert_identifier_free(case: &str, name: &str, message: &str) {
+/// Assert `message` is the conflict class's sentence about the objective `name` addresses:
+/// the ARN that addresses it, and nothing of the request that was refused.
+fn assert_names_the_objective(case: &str, name: &str, message: &str) {
+    let expected = objective_already_exists(name);
     assert_eq!(
-        message, SAME_IDENTIFIER_ALREADY_EXISTS,
-        "case {case}: expected {SAME_IDENTIFIER_ALREADY_EXISTS:?}, got {message:?}"
+        message, expected,
+        "case {case}: expected {expected:?}, got {message:?}"
     );
-    for withheld in [name, &slo_arn(name), "arn:", ACCOUNT, REGION] {
-        assert!(
-            !message.contains(withheld),
-            "case {case}: expected a sentence carrying no {withheld:?}, got {message:?}"
-        );
-    }
+    let arn = slo_arn(name);
+    assert!(
+        message.contains(&arn),
+        "case {case}: expected a sentence naming {arn:?}, got {message:?}"
+    );
 }
 
 /// Read the refusal of one create: its status, its error code and its message.
@@ -80,12 +75,11 @@ fn refusal(case: &str, status: u16, answer: &Value) -> String {
 
 /// RULE: every SEQUENTIAL entry into the guard — the same request again, the other service
 /// level indicator under the same name, and a name re-taken after a delete freed it — reads
-/// the one identifier-free sentence.
+/// the one sentence about the objective that holds the name.
 #[tokio::test]
-async fn every_sequential_conflict_reads_one_identifier_free_sentence() {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-
+async fn every_sequential_conflict_reads_one_sentence_about_the_stored_objective() {
     for name in names() {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         let router = router();
         let (status, created) = create(
             &router,
@@ -119,7 +113,7 @@ async fn every_sequential_conflict_reads_one_identifier_free_sentence() {
             let case = format!("{name:?} / {why}");
             let (status, answer) = create(&router, body).await;
             let message = refusal(&case, status, &answer);
-            assert_identifier_free(&case, &name, &message);
+            assert_names_the_objective(&case, &name, &message);
             seen.insert(message);
         }
 
@@ -152,7 +146,7 @@ async fn every_sequential_conflict_reads_one_identifier_free_sentence() {
         )
         .await;
         let message = refusal(&case, status, &answer);
-        assert_identifier_free(&case, &name, &message);
+        assert_names_the_objective(&case, &name, &message);
         seen.insert(message);
 
         // Round trip: the refused creates wrote nothing, so the record under that name is
@@ -167,32 +161,33 @@ async fn every_sequential_conflict_reads_one_identifier_free_sentence() {
             "case {name:?}: expected a refused create to leave the record untouched, got {:?}",
             fetched["Slo"]
         );
-    }
 
-    assert_eq!(
-        seen.len(),
-        1,
-        "expected one sentence for every sequential conflict, got {seen:?}"
-    );
+        // Every entry into the guard on this name read ONE sentence, byte for byte — the
+        // second record it collided with is addressed by the same ARN as the first.
+        assert_eq!(
+            seen.len(),
+            1,
+            "case {name:?}: expected one sentence for every sequential conflict, got {seen:?}"
+        );
+    }
 }
 
 /// RULE, the CONCURRENT entry into the same guard: of N creates arriving together on one
-/// name exactly one is admitted, and each loser reads the SAME identifier-free sentence a
-/// sequential duplicate reads.
+/// name exactly one is admitted, and each loser reads the SAME sentence a sequential
+/// duplicate reads — the one about the objective that was admitted.
 ///
 /// The rows differ along how many callers race (two, and a pool large enough that losers are
 /// refused from several threads) and along the name's form, and each racer sends a DIFFERENT
 /// body, so nothing but the identifier can be what the refusal is about.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn every_racing_loser_reads_the_same_identifier_free_sentence() {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-
+async fn every_racing_loser_reads_the_same_sentence_about_the_admitted_objective() {
     for (racers, name) in [
         (2usize, "raced-identifier-slo"),
         (8, "raced identifier slo"),
         (8, "8k"),
     ] {
         let case = format!("{racers} racers on {name:?}");
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         let router = Arc::new(router());
 
         let mut tasks = Vec::new();
@@ -233,7 +228,7 @@ async fn every_racing_loser_reads_the_same_identifier_free_sentence() {
         for (index, (status, answer)) in losers.iter().enumerate() {
             let label = format!("{case} / loser {index}");
             let message = refusal(&label, *status, answer);
-            assert_identifier_free(&label, name, &message);
+            assert_names_the_objective(&label, name, &message);
             assert!(
                 !message.contains("racer"),
                 "case {label}: expected a sentence carrying nothing of the refused body, got \
@@ -241,6 +236,19 @@ async fn every_racing_loser_reads_the_same_identifier_free_sentence() {
             );
             seen.insert(message);
         }
+
+        // Every loser read the one sentence a sequential duplicate on this name reads.
+        assert_eq!(
+            seen.len(),
+            1,
+            "case {case}: expected one sentence for every racing loser, got {seen:?}"
+        );
+        assert_eq!(
+            seen.iter().next().map(String::as_str),
+            Some(objective_already_exists(name).as_str()),
+            "case {case}: expected the racing losers to read the sentence a sequential \
+             duplicate reads, got {seen:?}"
+        );
 
         // One winner means one stored record, and it is the one the admitted create answered.
         let (status, fetched) = call(
@@ -261,16 +269,4 @@ async fn every_racing_loser_reads_the_same_identifier_free_sentence() {
             fetched["Slo"]
         );
     }
-
-    assert_eq!(
-        seen.len(),
-        1,
-        "expected one sentence for every racing loser, got {seen:?}"
-    );
-    assert_eq!(
-        seen.iter().next().map(String::as_str),
-        Some(SAME_IDENTIFIER_ALREADY_EXISTS),
-        "expected the racing losers to read the sentence a sequential duplicate reads, got \
-         {seen:?}"
-    );
 }

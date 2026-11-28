@@ -979,29 +979,29 @@ pub fn tagged_resource_type(resource_arn: &str) -> &'static str {
     }
 }
 
-/// The sentence a create of this service is refused with when the identifier it sent is
-/// already taken by a resource the store holds.
-///
-/// It is FIXED text with NO variable part — not the identifier the request sent, not the
-/// resource type, not the ARN of the record the identifier collided with — and it is closed
-/// by no period. A conflict is a statement that the identifier is taken; the caller already
-/// knows which identifier it sent, and the record it collided with is one it never named.
-/// So this is the whole sentence, identical for every refused create, which is what lets a
-/// client tell "this identifier is taken" from the other conflicts a 409 covers by comparing
-/// the one member `ConflictException` carries.
-pub const SAME_IDENTIFIER_ALREADY_EXISTS: &str = "A resource with the same identifier already exists";
+/// The predicate [`slo_arn_sentence`] states about an SLO this service ALREADY HOLDS, which
+/// is why a create naming it is refused.
+const SLO_ALREADY_EXISTS: &str = "already exists";
 
-/// The modelled `ConflictException` a create is refused with when the identifier it sent
-/// already names a stored SLO.
+/// The modelled `ConflictException` a create is refused with when the `Name` it sent already
+/// names a stored SLO.
 ///
-/// Worded in this service's taken-identifier sentence ([`SAME_IDENTIFIER_ALREADY_EXISTS`]),
-/// which states nothing of either resource: unlike a refusal ABOUT ONE PARTICULAR objective
-/// the caller addressed ([`slo_arn_sentence`], which a read of an id nothing holds answers),
-/// a conflict is about an identifier, so it discloses no ARN of the stored record and reads
-/// the same however the refused create was spelled.
-pub fn slo_already_exists() -> ConflictException {
+/// A conflict is a refusal ABOUT ONE PARTICULAR objective — the one that HOLDS the name — so
+/// it is worded in the SAME sentence every such refusal of this service is worded in
+/// ([`slo_arn_sentence`], which a read of an id nothing holds also answers): the resource's
+/// capitalised type name, the ARN that addresses it in single quotes, and the predicate
+/// saying what is wrong with it. Only the predicate differs between the two classes — the
+/// objective is already there rather than not there — so a client comparing the one member
+/// `ConflictException` carries learns which objective the collision was on, exactly as a 404
+/// tells it which objective it failed to resolve.
+///
+/// `stored_arn` is the ARN the STORED record carries, read off that record rather than
+/// rendered from the refused request: the sentence is about the objective that is already
+/// there, so nothing of the request that was refused — its credential scope included — reaches
+/// it, and two duplicate creates of one name read one sentence however each was addressed.
+pub fn slo_already_exists(stored_arn: &str) -> ConflictException {
     ConflictException {
-        message: SAME_IDENTIFIER_ALREADY_EXISTS.to_string(),
+        message: slo_arn_sentence(stored_arn, SLO_ALREADY_EXISTS),
     }
 }
 

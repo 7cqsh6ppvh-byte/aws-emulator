@@ -7,10 +7,11 @@
 //! 1. An error about a service level objective that cannot be RESOLVED identifies it by its
 //!    ARN, and reports the resource's capitalised type name — never the bare name the
 //!    request happened to send and never the lower-case segment an ARN spells.
-//! 2. A create refused because the name it sent is already stored reads the FIXED sentence
-//!    of that error class, naming neither the resource nor the identifier: it is the same
-//!    sentence whatever the refused request looks like and wherever it was signed. The
-//!    record it conflicts with stays addressable by the ARN the create that won returned.
+//! 2. A create refused because the name it sent is already stored reads the sentence of that
+//!    error class about the objective that HOLDS the name, addressing it by the ARN that
+//!    objective carries: the same sentence whatever the refused request looks like and
+//!    wherever it was signed. The record it conflicts with stays addressable by the ARN the
+//!    create that won returned.
 //! 3. A constraint-violation message states the member path and the requirement it
 //!    violated, in AWS's `N validation error(s) detected: ` envelope, with no echo of the
 //!    rejected value and with a `@pattern` requirement rendered without the `^`/`$` anchors
@@ -155,15 +156,15 @@ async fn a_missing_slo_is_identified_by_its_arn_on_every_read_write_and_delete()
     }
 }
 
-/// Rule 2: a create under a name already stored is refused with the fixed sentence of that
-/// error class, which identifies no record at all — the stored record stays addressable by
-/// the ARN the create that won returned, which is where a caller reads it.
+/// Rule 2: a create under a name already stored is refused with that error class's sentence
+/// about the objective that holds the name, which identifies it by the ARN that objective
+/// carries — the ARN the create that won returned, where a caller reads the record itself.
 ///
 /// The rows differ along the name's form and along the rest of the repeated request, which
 /// the wording must not depend on: a different description, the other (mutually
 /// exclusive) SLI config, a goal and burn rates the stored record does not carry.
 #[tokio::test]
-async fn a_repeated_create_conflicts_without_identifying_the_stored_slo() {
+async fn a_repeated_create_conflicts_about_the_stored_slo() {
     // Name forms drawn from the modelled `ServiceLevelObjectiveName` pattern
     // `^[0-9A-Za-z][-._0-9A-Za-z ]{0,126}[0-9A-Za-z]$`, including its shortest spelling and
     // one of its maximum length.
@@ -222,7 +223,7 @@ async fn a_repeated_create_conflicts_without_identifying_the_stored_slo() {
 
         // The ARN the winning create returned addresses the record the store really holds: a
         // Get by that ARN answers the SLO under this name, so the identifier the refusal
-        // withheld is the resource's own and the caller can still read it.
+        // stated is the resource's own and the caller can read it there.
         let (status, fetched) =
             call(&router, "GET", &format!("/slo/{}", arn_path_segment(name)), None).await;
         assert_eq!(
@@ -276,8 +277,8 @@ async fn create_signed_in(
 }
 
 /// Rule 2, the other half: the sentence does not depend on the refused request at all — a
-/// duplicate create signed in another region reads the identical fixed sentence, so nothing
-/// of the refused request's credential scope reaches it.
+/// duplicate create signed in another region reads the identical sentence about the STORED
+/// objective, so nothing of the refused request's credential scope reaches it.
 ///
 /// The rows differ along the region the duplicate create is signed in, including the region
 /// the stored record itself carries, and along the name's form.
@@ -321,12 +322,12 @@ async fn a_conflict_sentence_does_not_depend_on_the_refused_request() {
             );
             let message = error["Message"].as_str().unwrap_or_default();
             assert_name_already_taken(&label, name, message);
-            // The sentence is fixed text, so no region this request happened to be signed
-            // in reaches it.
+            // The ARN in the sentence is the STORED objective's, so no region this request
+            // happened to be signed in reaches it.
             if region != REGION {
                 assert!(
                     !message.contains(region),
-                    "case {label}: expected the fixed taken-identifier sentence, \
+                    "case {label}: expected the sentence about the stored objective, \
                      which carries no {region:?}, got {message:?}"
                 );
             }

@@ -4,15 +4,13 @@
 //! wrong.
 //!
 //! The rule under test: the two ways a name can be wrong are worded by two DIFFERENT error
-//! classes, and each states its own class's sentence:
+//! classes, and each states its own class's sentence — one sentence form, two predicates:
 //!
-//! * a create under a name the store ALREADY HOLDS states the fixed sentence for an
-//!   identifier that is already taken, naming neither the objective that name addresses nor
-//!   the name itself;
-//! * a read of a name the store does NOT hold states the sentence this service words every
-//!   refusal about ONE PARTICULAR objective with — the capitalised type name, the ARN that
-//!   addresses the objective in single quotes and the predicate for a resource that is not
-//!   there, closed by a period.
+//! * a create under a name the store ALREADY HOLDS states the ARN of the objective that name
+//!   addresses and the predicate that it is already there;
+//! * a read of a name the store does NOT hold states the same form — the capitalised type
+//!   name, the ARN that addresses the objective in single quotes — under the predicate for a
+//!   resource that is not there, closed by a period.
 //!
 //! The refused create writes nothing, which the round trip below checks by reading the stored
 //! record back unchanged through the ARN the admitted create returned.
@@ -26,7 +24,7 @@
 
 use serde_json::{json, Value};
 
-use crate::refusal_prose::SAME_IDENTIFIER_ALREADY_EXISTS;
+use crate::refusal_prose::objective_already_exists;
 use crate::resource_tags::{slo_arn, SLO_RESOURCE_TYPE};
 use crate::slo_evaluation_kind::request_based_sli_config;
 use crate::slo_lifecycle::{call, create, name_path_segment, router, sli_config};
@@ -91,13 +89,14 @@ fn rows() -> Vec<Row> {
 /// The sentence a read of an SLO this service does NOT hold is refused with: the type name, the
 /// ARN in single quotes and the predicate for a resource that is not there — the sentence this
 /// service words every refusal ABOUT ONE PARTICULAR objective with, which the conflict class
-/// does not share ([`crate::refusal_prose::SAME_IDENTIFIER_ALREADY_EXISTS`]).
+/// shares but for its own predicate
+/// ([`crate::refusal_prose::objective_already_exists`]).
 fn name_not_held(arn: &str) -> String {
     format!("{SLO_RESOURCE_TYPE} with arn '{arn}' does not exist.")
 }
 
-/// RULE: the conflict a taken name earns states its own error class's fixed sentence, which
-/// addresses neither the objective that name already names nor the name itself.
+/// RULE: the conflict a taken name earns states its own error class's sentence, which
+/// addresses the objective that name already names by its ARN.
 #[tokio::test]
 async fn a_taken_name_is_refused_with_the_taken_identifier_sentence() {
     for row in rows() {
@@ -136,23 +135,25 @@ async fn a_taken_name_is_refused_with_the_taken_identifier_sentence() {
             row.case
         );
         let message = answer["Message"].as_str().unwrap_or_default().to_string();
+        let expected = objective_already_exists(&row.name);
         assert_eq!(
-            message, SAME_IDENTIFIER_ALREADY_EXISTS,
-            "case {}: expected {SAME_IDENTIFIER_ALREADY_EXISTS:?}, got {message:?}",
+            message, expected,
+            "case {}: expected {expected:?}, got {message:?}",
             row.case
         );
 
-        // The two classes are what tell the two refusals apart: the conflict states no
-        // objective, while the read of a name nothing holds states the one it addressed.
+        // The PREDICATE is what tells the two refusals apart: both address the objective by
+        // the same ARN, and only one of them says it is not there.
         assert_ne!(
             message,
             name_not_held(&stored_arn),
-            "case {}: expected the taken-identifier sentence, got {message:?}",
+            "case {}: expected the predicate for an objective that is already there, got \
+             {message:?}",
             row.case
         );
         assert!(
-            !message.contains(&stored_arn),
-            "case {}: expected a sentence naming no ARN, got {message:?} naming {stored_arn:?}",
+            message.contains(&stored_arn),
+            "case {}: expected a sentence naming {stored_arn:?}, got {message:?}",
             row.case
         );
 
@@ -220,7 +221,8 @@ async fn a_name_the_store_does_not_hold_is_refused_about_that_objective() {
             row.case
         );
         assert_ne!(
-            message, SAME_IDENTIFIER_ALREADY_EXISTS,
+            message,
+            objective_already_exists(&row.name),
             "case {}: expected the sentence for a resource that is not there, got {message:?}",
             row.case
         );
