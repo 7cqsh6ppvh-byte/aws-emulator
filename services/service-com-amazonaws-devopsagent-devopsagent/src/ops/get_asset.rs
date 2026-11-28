@@ -170,15 +170,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `assetVersion` asks for one specific revision; omitted, the latest is
         // reported. A version the asset never had names no revision, so it is reported
-        // as missing rather than answered with a different one.
+        // as missing rather than answered with a different one — as the ASSET being
+        // missing, worded exactly as the arm above words it: what the request asked for
+        // is an asset at that revision, and no such asset exists. The refusal therefore
+        // names the asset by the identifier the request carried and states no version,
+        // which is also what keeps one operation's not-found refusal one sentence.
         if let Some(asset_version) = input.asset_version {
             if asset_version != asset.version {
                 return Err(GetAssetErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::asset_version_not_found_message(
-                            &input.asset_id,
-                            asset_version,
-                        ),
+                        message: crate::state::asset_not_found_message(&input.asset_id),
                     },
                 )
                 .into());
