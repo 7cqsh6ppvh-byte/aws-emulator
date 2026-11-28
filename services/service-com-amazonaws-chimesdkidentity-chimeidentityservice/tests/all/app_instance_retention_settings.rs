@@ -18,6 +18,7 @@
 use serde_json::{json, Value};
 
 use crate::app_instance_lifecycle::{uri_encode, Emulator};
+use crate::token_reuse_and_deleted_refusals::FORBIDDEN_MESSAGE;
 
 /// The published bounds of `RetentionDays`.
 ///
@@ -551,4 +552,195 @@ async fn retention_settings_are_per_app_instance() {
             "case instance {index}: expected {expected:?}, got {status} {body:?}"
         );
     }
+}
+
+/// The header a REST+JSON client reads the error CLASS off, and the two shape names the
+/// retention pair's refusals carry.
+///
+/// Source: `smithy_query(query="operation",operation="GetAppInstanceRetentionSettings")`
+/// — the operation models `ForbiddenException` (403) and `BadRequestException` (400) and
+/// no absence shape at all; the body's `Code` is this service's narrower enum
+/// (`smithy_query(query="shape",shape="ErrorCode")`: `Forbidden`, `NotFound`, …), so the
+/// class a caller branches on is not assertable from `Code` alone.
+const ERROR_SHAPE_HEADER: &str = "x-amzn-errortype";
+const FORBIDDEN_SHAPE: &str = "ForbiddenException";
+const BAD_REQUEST_SHAPE: &str = "BadRequestException";
+
+/// What a refusal says on the wire: its status, the error class the header names, and the
+/// body's `Code` and `Message`.
+type Refusal = (u16, Option<String>, Option<String>, Option<String>);
+
+/// Make one call and read its refusal off the wire.
+async fn refusal_of(
+    emulator: &Emulator,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Refusal {
+    let (status, headers, answer) = emulator.call_with_headers(method, path, body).await;
+    let shape = headers.get(ERROR_SHAPE_HEADER).map(|value| {
+        value
+            .to_str()
+            .expect("the error-shape header is a shape name")
+            .to_string()
+    });
+    (
+        status,
+        shape,
+        answer["Code"].as_str().map(str::to_string),
+        answer["Message"].as_str().map(str::to_string),
+    )
+}
+
+/// The refusal both retention routes and the instance read answer for `arn`, in the order
+/// `get`, `put`, `DescribeAppInstance` — the last being the sibling whose rule for an ARN
+/// that resolves to no live instance the pair follows.
+async fn refusals_for(emulator: &Emulator, arn: &str) -> [(&'static str, Refusal); 3] {
+    let retention_route = format!("/app-instances/{}/retention-settings", uri_encode(arn));
+    [
+        (
+            "GetAppInstanceRetentionSettings",
+            refusal_of(emulator, "GET", &retention_route, None).await,
+        ),
+        (
+            "PutAppInstanceRetentionSettings",
+            refusal_of(
+                emulator,
+                "PUT",
+                &retention_route,
+                Some(json!({ "AppInstanceRetentionSettings": settings(30) })),
+            )
+            .await,
+        ),
+        (
+            "DescribeAppInstance",
+            refusal_of(
+                emulator,
+                "GET",
+                &format!("/app-instances/{}", uri_encode(arn)),
+                None,
+            )
+            .await,
+        ),
+    ]
+}
+
+/// RULE: an ARN the retention pair resolves to no live `AppInstance` earns one of two
+/// refusals, and the same one every other operation of this service addressed to that ARN
+/// earns — the modelled `ForbiddenException` (403, `Forbidden`, the fixed forbidden
+/// sentence) when the ARN is, or hangs under, an `AppInstance` this store has DELETED, and
+/// the unknown-ARN `BadRequestException` (400, `NotFound`) for an ARN no deleted instance
+/// covers.
+///
+/// The rows span both halves over every way an ARN reaches the pair without naming a live
+/// instance: the deleted instance's own ARN, the ARN of a child the delete cascaded away,
+/// a deeper ARN and a sibling service's resource kind under the deleted instance, versus an
+/// instance ARN nothing ever minted, children of that ARN, and a live resource that is no
+/// `AppInstance`.
+#[tokio::test]
+async fn an_arn_under_a_deleted_app_instance_is_refused_the_way_the_sibling_read_refuses_it() {
+    let emulator = Emulator::new();
+
+    // A live instance with a live user, left alone: the control the second half of the
+    // table is built over, and the one resource the refusals must leave as it was.
+    let live = emulator.app_instance("retention-live", "tok-ret-live").await;
+    let live_user = emulator.user(&live, "retention-live-user", "tok-ret-live-user").await;
+
+    // An instance with a child, both of which the DELETE takes away.
+    let doomed = emulator
+        .app_instance("retention-doomed", "tok-ret-doomed")
+        .await;
+    let cascaded_user = emulator
+        .user(&doomed, "retention-cascade-user", "tok-ret-cascade-user")
+        .await;
+    // Retention settings in effect when the instance dies, so the rows below are refused
+    // rather than answering the settings the dead instance still held.
+    let (status, body) = put_retention(&emulator, &doomed, settings(30)).await;
+    assert_eq!(
+        status, 200,
+        "expected the put on the live instance to answer 200, got {status} {body:?}"
+    );
+    let (status, body) = emulator
+        .call("DELETE", &format!("/app-instances/{}", uri_encode(&doomed)), None)
+        .await;
+    assert_eq!(status, 204, "DeleteAppInstance answered: {status} {body:?}");
+
+    let forbidden: Vec<(&str, String)> = vec![
+        ("the deleted instance's own ARN", doomed.clone()),
+        (
+            "the ARN of a user the delete cascaded away",
+            cascaded_user.clone(),
+        ),
+        (
+            "a user ARN the deleted instance never minted",
+            format!("{doomed}/user/never-minted"),
+        ),
+        (
+            "a bot ARN under the deleted instance",
+            format!("{doomed}/bot/never-minted"),
+        ),
+        (
+            "an endpoint ARN under the cascaded user",
+            format!("{cascaded_user}/endpoint/never-registered"),
+        ),
+        (
+            "a sibling service's resource kind under the deleted instance",
+            format!("{doomed}/channel/never-created"),
+        ),
+    ];
+
+    let never_existed: Vec<(&str, String)> = vec![
+        ("an instance ARN nothing ever minted", format!("{live}x")),
+        (
+            "a user ARN under an instance nothing ever minted",
+            format!("{live}x/user/nobody"),
+        ),
+        (
+            "a user ARN the live instance never minted",
+            format!("{live}/user/nobody"),
+        ),
+        ("the ARN of a live user, which is no instance", live_user.clone()),
+    ];
+
+    for (label, arn) in &forbidden {
+        let expected: Refusal = (
+            403,
+            Some(FORBIDDEN_SHAPE.to_string()),
+            Some("Forbidden".to_string()),
+            Some(FORBIDDEN_MESSAGE.to_string()),
+        );
+        for (operation, answer) in refusals_for(&emulator, arn).await {
+            assert_eq!(
+                answer, expected,
+                "case {label:?} / {operation}: expected the forbidden refusal for \
+                 {arn:?}, got {answer:?}"
+            );
+        }
+    }
+
+    for (label, arn) in &never_existed {
+        let expected: Refusal = (
+            400,
+            Some(BAD_REQUEST_SHAPE.to_string()),
+            Some("NotFound".to_string()),
+            Some(format!("AppInstance {arn} does not exist")),
+        );
+        for (operation, answer) in refusals_for(&emulator, arn).await {
+            assert_eq!(
+                answer, expected,
+                "case {label:?} / {operation}: expected the unknown-ARN refusal for \
+                 {arn:?}, got {answer:?}"
+            );
+        }
+    }
+
+    // The live instance the refusals never named still carries no settings of its own, so
+    // neither refused route wrote anything.
+    let (status, body) = get_retention(&emulator, &live).await;
+    assert_eq!(
+        (status, reported_settings(&body)),
+        (200, Value::Null),
+        "expected the refusals to write nothing to the live instance, got {status} \
+         {body:?}"
+    );
 }
