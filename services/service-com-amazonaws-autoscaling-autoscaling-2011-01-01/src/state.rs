@@ -137,6 +137,7 @@ pub mod lifecycle_hooks;
 
 pub use lifecycle_hooks::{
     absent_lifecycle_hook_message, heartbeat_timeout_violation_message, put_lifecycle_hook,
+    role_required_for_notification_target_message, standing_notification_target, standing_role_arn,
     too_many_hooks_message, transition_missing_message, unknown_lifecycle_action_result_message,
     unknown_result_message, unknown_transition_message, unsupported_notification_target_message,
     validate_lifecycle_hook_members, LifecycleHookPut, LifecycleHookRefusal, LifecycleHooks,

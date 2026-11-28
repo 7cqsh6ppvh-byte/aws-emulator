@@ -21,6 +21,19 @@
 //! the empty notification target (clear the stored one). The documented defaults are
 //! applied ON CREATE only, so an update that names one member cannot silently reset
 //! another to its default.
+//!
+//! # The notification pair
+//!
+//! A hook's notification target and its role are ONE configuration, not two independent
+//! members: the role is "the ARN of the IAM role that allows the Auto Scaling group to
+//! publish to the specified notification target"
+//! (`smithy_query(query="doc",shape="PutLifecycleHookType",member="RoleARN")`), so a hook
+//! holding a target with no role could never publish a notification to it. A write that
+//! would leave the hook STANDING with a target and no role is therefore refused
+//! ([`LifecycleHookRefusal::RoleMissingForNotificationTarget`]) rather than stored, and the
+//! pair is read the way every other member is read — the request's value where it carries
+//! one, the stored hook's otherwise — which is what makes the role "optional when updating
+//! existing hooks" for a hook that already carries one.
 
 use std::collections::BTreeMap;
 
@@ -151,6 +164,9 @@ pub enum LifecycleHookRefusal {
     /// refusal states the member and both documented bounds, so what the request named is
     /// not carried.
     HeartbeatOutOfRange,
+    /// The write would leave the hook standing with a notification target and no role to
+    /// publish to it under: see this module's own documentation.
+    RoleMissingForNotificationTarget,
     /// The group already holds [`MAX_LIFECYCLE_HOOKS_PER_GROUP`] hooks and this request
     /// would create one more.
     LimitExceeded,
@@ -173,6 +189,9 @@ impl LifecycleHookRefusal {
                 unsupported_notification_target_message(vendor)
             }
             Self::HeartbeatOutOfRange => heartbeat_timeout_violation_message(),
+            Self::RoleMissingForNotificationTarget => {
+                role_required_for_notification_target_message()
+            }
             Self::LimitExceeded => too_many_hooks_message(),
         }
     }
@@ -218,6 +237,16 @@ pub fn put_lifecycle_hook(
     put: &LifecycleHookPut,
 ) -> Result<(), LifecycleHookRefusal> {
     validate_lifecycle_hook_members(put)?;
+
+    // The pair the hook would STAND with once this write landed: a target with no role to
+    // publish under is a hook that could never deliver a notification, so it is refused
+    // before the first member is written (see this module's own documentation).
+    let stored = hooks.get(name);
+    if standing_notification_target(stored, put).is_some()
+        && standing_role_arn(stored, put).is_none()
+    {
+        return Err(LifecycleHookRefusal::RoleMissingForNotificationTarget);
+    }
 
     match hooks.get_mut(name) {
         // An UPDATE: every member the request omits keeps the value the hook already
@@ -312,6 +341,39 @@ pub fn validate_lifecycle_hook_members(
         }
     }
     Ok(())
+}
+
+/// The `NotificationTargetARN` the hook would stand with once `put` landed on `stored`:
+/// the value the request carries where it carries one, the stored hook's otherwise — and
+/// `None` for a hook that would hold no target at all, which is what the empty value a
+/// request CLEARS a target with leaves behind.
+///
+/// THE ONE reading of that member for every reader of the standing pair: the rule that
+/// refuses an unpublishable pair and the operation that proves the pair with a test message
+/// ask the same two functions, so they cannot read the same request differently.
+#[must_use]
+pub fn standing_notification_target(
+    stored: Option<&StoredLifecycleHook>,
+    put: &LifecycleHookPut,
+) -> Option<String> {
+    match put.notification_target_arn.as_deref() {
+        Some(named) => (!named.is_empty()).then(|| named.to_string()),
+        None => stored.and_then(|hook| hook.notification_target_arn.clone()),
+    }
+}
+
+/// The `RoleARN` the hook would stand with once `put` landed on `stored`, read the same
+/// way: the request's role where it carries one, the stored hook's otherwise. The member
+/// carries no empty value to clear a role with — the model lengths it `1..255` — so nothing
+/// here reads one.
+#[must_use]
+pub fn standing_role_arn(
+    stored: Option<&StoredLifecycleHook>,
+    put: &LifecycleHookPut,
+) -> Option<String> {
+    put.role_arn
+        .clone()
+        .or_else(|| stored.and_then(|hook| hook.role_arn.clone()))
 }
 
 /// The vendor of `target` when it is a resource of a vendor this service cannot notify,
@@ -417,6 +479,14 @@ pub fn heartbeat_timeout_violation_message() -> String {
 /// same sentence answers every request that would take the group past the ceiling.
 pub fn too_many_hooks_message() -> String {
     format!("You cannot have more than {MAX_LIFECYCLE_HOOKS_PER_GROUP} hooks per Auto Scaling group")
+}
+
+/// The message a write that would leave a hook standing with a notification target and no
+/// role to publish under is refused with: the two members it is about, as the model names
+/// them, and nothing else — the sentence states the pairing rule, which is the same whatever
+/// the request carried.
+pub fn role_required_for_notification_target_message() -> String {
+    "'RoleARN' parameter required when 'NotificationTargetARN' parameter is specified".to_string()
 }
 
 /// The message a request that creates a hook without naming a transition is refused

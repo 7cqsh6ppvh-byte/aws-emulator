@@ -41,7 +41,8 @@ use crate::delete_notification_configuration::{
 };
 use crate::lifecycle_hooks::{
     absent_hook_message, create_group, delete_hook, describe_result, described_hook,
-    described_hooks, heartbeat_range_message, outside_value_set, put_hook, RESULTS, TRANSITIONS,
+    described_hooks, heartbeat_range_message, outside_value_set, put_hook, role_arn, RESULTS,
+    TRANSITIONS,
 };
 use crate::support::{borrowed, new_engine, p, query, router_with, tag_value, tag_values};
 
@@ -206,6 +207,13 @@ fn target_rows() -> Vec<TargetRow> {
 
 /// Every target row, through `PutLifecycleHook`: a supported vendor is stored and read
 /// back, an unsupported one is refused naming its vendor and stores nothing.
+///
+/// Every row carries a `RoleARN` beside the target, because the two are one configuration:
+/// the role is what "allows the Auto Scaling group to publish to the specified notification
+/// target" (`smithy_query(query="doc",shape="PutLifecycleHookType",member="RoleARN")`), so a
+/// target named without one is refused on that pairing instead of on its vendor. The pairing
+/// rule has a suite of its own beside this one
+/// (`lifecycle_hook_notification_role_pairing.rs`).
 #[tokio::test]
 async fn a_hook_target_must_name_a_vendor_the_service_can_notify() {
     let router = router_with(new_engine());
@@ -220,6 +228,7 @@ async fn a_hook_target_must_name_a_vendor_the_service_can_notify() {
             &[
                 p("LifecycleTransition", TRANSITIONS[0]),
                 p("NotificationTargetARN", row.target.clone()),
+                p("RoleARN", role_arn("target-vendor")),
             ],
         )
         .await;

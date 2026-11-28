@@ -21,6 +21,11 @@
 //! heartbeat timeout against its documented range — are checked before the group the
 //! request names is resolved.
 //!
+//! The target and the role are ONE configuration: a write that would leave the hook standing
+//! with a notification target and no role to publish under is refused with `ValidationError`
+//! and stores no hook, whichever of the two members the request carried
+//! ([`crate::state::put_lifecycle_hook`]).
+//!
 //! A request that names either half of a hook's notification pair is proved against it
 //! before anything is written: the call publishes an `autoscaling:TEST_NOTIFICATION` message
 //! to the target the hook would stand with, under the role it would stand with, so a role IAM
@@ -245,7 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A hook belongs to a group, so a name no group answers to is refused in the
         // detail form this operation serves: the detail states that no such group
         // exists, naming the one the request asked for.
-        let (stored_target, stored_role) = {
+        let (standing_target, standing_role) = {
             let mut state = state.lock();
             state.materialize_due(&*self.engine, now);
             let Some(group) = state.groups.get(&group_name) else {
@@ -253,19 +258,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::absent_group_message_as_no_such_group(&group_name),
                 ));
             };
-            match group.lifecycle_hook(&hook_name) {
-                Some(hook) => (
-                    hook.notification_target_arn.clone(),
-                    hook.role_arn.clone(),
-                ),
-                None => (None, None),
-            }
+            let stored = group.lifecycle_hook(&hook_name);
+            (
+                crate::state::standing_notification_target(stored, &put),
+                crate::state::standing_role_arn(stored, &put),
+            )
         };
-        let standing_target = match put.notification_target_arn.as_deref() {
-            Some(named) => (!named.is_empty()).then(|| named.to_string()),
-            None => stored_target,
-        };
-        let standing_role = put.role_arn.clone().or(stored_role);
 
         // The pair this call PROVES, if any: a call that names either member of it publishes
         // the test message to the standing target under the standing role — specifying a
