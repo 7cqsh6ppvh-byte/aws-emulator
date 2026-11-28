@@ -242,6 +242,10 @@ emulator-core-build-support = { workspace = true }
 # `tests/all/<name>.rs`, so a new suite is a new file and nothing lists it.
 automod = { workspace = true }
 sha2 = { workspace = true }
+# `flate2`: one row of the agent-configuration carrier suite launches a host whose user data
+# arrives GZIP-COMPRESSED, as cloud-init accepts it, so the test builds that gzip member with
+# the one deflate implementation this workspace already locks.
+flate2 = "1"
 # The client half of the data-channel suite: a case dials the announced session socket over TCP
 # (`tokio/net`) in this process, as a Session Manager client handed that address does, and
 # frames every agent message with the same maintained WebSocket implementation.
