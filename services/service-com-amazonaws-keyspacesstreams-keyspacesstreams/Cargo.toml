@@ -30,6 +30,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # resource, so every service that enforces authorization decides alike. `iam_role` reads
 # which IAM entity a principal ARN names.
 service-common = { path = "../common" }
+# The Murmur3 hash: Cassandra's partitioner takes a row's token from it, and a stream's
+# shards partition that token space — which is what decides the shard a change is
+# captured in (`state::capturing_shard`).
+murmur3 = "0.5"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

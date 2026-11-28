@@ -209,22 +209,42 @@ fn given_user_policy(engine: &Arc<engine::InMemoryEngine>, document: Option<&Val
     }
 }
 
-/// One captured change to a row, as the table's write path records it.
+/// The row every change this fixture captures belongs to: one partition, so every change
+/// is captured by the one shard that owns its token.
+const FIXTURE_ROW: &str = "fixture_row";
+
+/// One captured change to [`FIXTURE_ROW`], at clustering key `key`, as the table's write
+/// path records it.
 fn change(key: &str) -> ChangeRecord {
-    let mut partition_keys = BTreeMap::new();
-    partition_keys.insert(
-        "id".to_string(),
+    let mut clustering_keys = BTreeMap::new();
+    clustering_keys.insert(
+        "seq".to_string(),
         ::service_com_amazonaws_keyspacesstreams_keyspacesstreams::ops::types::KeyspacesCellValue::textT(
             key.to_string(),
         ),
     );
     ChangeRecord {
         origin: "USER".to_string(),
-        partition_keys,
-        clustering_keys: BTreeMap::new(),
+        partition_keys: fixture_partition_keys(),
+        clustering_keys,
         new_image: None,
         old_image: None,
     }
+}
+
+/// The partition key of [`FIXTURE_ROW`], as a captured change carries it.
+fn fixture_partition_keys() -> BTreeMap<
+    String,
+    ::service_com_amazonaws_keyspacesstreams_keyspacesstreams::ops::types::KeyspacesCellValue,
+> {
+    let mut partition_keys = BTreeMap::new();
+    partition_keys.insert(
+        "id".to_string(),
+        ::service_com_amazonaws_keyspacesstreams_keyspacesstreams::ops::types::KeyspacesCellValue::textT(
+            FIXTURE_ROW.to_string(),
+        ),
+    );
+    partition_keys
 }
 
 /// How many records the seeded stream captured, so a served read can be told from an
@@ -260,11 +280,8 @@ fn given_stream(engine: &Arc<engine::InMemoryEngine>, table_name: &str) -> Addre
         );
     }
     let shard_id = state
-        .stream(&stream_arn)
-        .expect("the stream just enabled")
-        .shards
-        .first()
-        .expect("a freshly enabled stream has one shard")
+        .capturing_shard(&stream_arn, &fixture_partition_keys())
+        .expect("a live stream captures the fixture's partition")
         .shard_id
         .clone();
     let iterator = state.mint_shard_iterator(&stream_arn, &shard_id, 0);

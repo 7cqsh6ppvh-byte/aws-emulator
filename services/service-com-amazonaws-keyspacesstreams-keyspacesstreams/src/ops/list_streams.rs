@@ -219,9 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = store.lock();
         let resume_after = match state.resolve_page_token(input.next_token.as_deref(), &scope) {
             Ok(resume_after) => resume_after,
-            Err(PageTokenError::NotIssued | PageTokenError::WrongQuery) => {
-                return Err(invalid_next_token())
-            }
+            Err(PageTokenError::NotIssued) => return Err(invalid_next_token()),
+            // The token IS one this service issued, for another filtering of this
+            // enumeration: `keyspaceName` or `tableName` added, dropped or changed, or a
+            // token of another operation's listing. The caller is told the filtering
+            // changed, because re-sending the page under the filters the first page
+            // carried still resumes it — only `maxResults` may differ between pages.
+            Err(PageTokenError::WrongQuery) => return Err(filter_changed()),
             Err(PageTokenError::Expired) => {
                 return Err(validation(
                     "nextToken is no longer valid; start the enumeration again",
@@ -309,6 +313,20 @@ fn page_size(max_results: Option<i32>) -> usize {
 /// The modelled 400 for a `nextToken` this operation cannot resume the query with.
 fn invalid_next_token() -> ListStreamsError {
     validation(crate::service::refusals::INVALID_NEXT_TOKEN, "InvalidFormat")
+}
+
+/// The modelled 400 for a `nextToken` this service issued for a DIFFERENT filtering of
+/// this enumeration than the request presenting it.
+///
+/// `InvalidFormat` is the `ValidationExceptionType` of a request the caller has to change
+/// to be served: the model declares no value for a changed filtering, and the other three
+/// (`TrimmedDataAccess`, `ExpiredIterator`, `ExpiredNextToken`) each say a lifetime ran
+/// out, which is not what happened — this token is still inside its own.
+fn filter_changed() -> ListStreamsError {
+    validation(
+        crate::service::refusals::FILTER_CHANGED_BETWEEN_PAGES,
+        "InvalidFormat",
+    )
 }
 
 /// The modelled 400 for a request whose parameter values this operation does not accept.

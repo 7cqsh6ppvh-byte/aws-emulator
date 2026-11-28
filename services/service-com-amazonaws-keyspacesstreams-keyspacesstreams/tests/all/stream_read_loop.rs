@@ -9,7 +9,8 @@
 //! this service binds no operation that creates one.
 //!
 //! The tables below span the classes the rules generalise over (record count and page
-//! size, every `StreamViewType`, every `ShardIteratorType`, every refusal), rather than
+//! size, every `StreamViewType`, every `ShardIteratorType`, the partition keys a stream's
+//! shards are a partitioning of, every refusal of a pagination token), rather than
 //! pinning one recorded request.
 
 use std::collections::{BTreeMap, HashMap};
@@ -21,9 +22,9 @@ use service_com_amazonaws_keyspacesstreams_keyspacesstreams::ops::types::{
     KeyspacesCell, KeyspacesCellValue, KeyspacesRow,
 };
 use service_com_amazonaws_keyspacesstreams_keyspacesstreams::state::{
-    service_state, ChangeRecord, PageCursor, PageScope, MAX_TRACKED_ITERATORS,
-    MAX_TRACKED_PAGE_TOKENS, PAGE_TOKEN_LIFETIME, SHARD_ITERATOR_LIFETIME,
-    STATUS_TRANSITION_DELAY,
+    service_state, ChangeRecord, PageCursor, PageScope, INITIAL_SHARD_COUNT,
+    MAX_TRACKED_ITERATORS, MAX_TRACKED_PAGE_TOKENS, PAGE_TOKEN_LIFETIME,
+    SHARD_ITERATOR_LIFETIME, STATUS_TRANSITION_DELAY,
 };
 use service_com_amazonaws_keyspacesstreams_keyspacesstreams::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -102,19 +103,24 @@ fn row(marker: &str) -> KeyspacesRow {
     }
 }
 
-/// One captured change to the row `key`, carrying both images.
-fn change(key: &str) -> ChangeRecord {
+/// The row every change these fixtures capture belongs to.
+///
+/// A stream's shards partition the token ring and which shard a partition key lands in is
+/// not derivable from the API, so a fixture that wants ONE shard to read from keeps to one
+/// partition: every change below is a change to this row, captured by the shard that owns
+/// its token, in capture order.
+const FIXTURE_ROW: &str = "fixture_row";
+
+/// The partition key of [`FIXTURE_ROW`], as a captured change carries it.
+fn fixture_partition_keys() -> BTreeMap<String, KeyspacesCellValue> {
     let mut partition_keys = BTreeMap::new();
-    partition_keys.insert("id".to_string(), text_cell(key));
-    let mut clustering_keys = BTreeMap::new();
-    clustering_keys.insert("seq".to_string(), text_cell(key));
-    ChangeRecord {
-        origin: "USER".to_string(),
-        partition_keys,
-        clustering_keys,
-        new_image: Some(row(&format!("{key}-after"))),
-        old_image: Some(row(&format!("{key}-before"))),
-    }
+    partition_keys.insert("id".to_string(), text_cell(FIXTURE_ROW));
+    partition_keys
+}
+
+/// One captured change to [`FIXTURE_ROW`], at clustering key `key`, carrying both images.
+fn change(key: &str) -> ChangeRecord {
+    change_to(FIXTURE_ROW, key)
 }
 
 /// Enable CDC for one table and capture `records` changes on it, as Keyspaces does
@@ -144,21 +150,38 @@ fn seed_stream(
     stream_arn
 }
 
-/// The one shard of a freshly enabled stream, read back through `GetStream`.
-async fn only_shard_id(router: &MultiServiceRouter, stream_arn: &str) -> String {
+/// The shard of `stream_arn` the fixture's changes are captured in, confirmed to be one
+/// of the shards `GetStream` reports.
+async fn fixture_shard_id(
+    engine: &engine::InMemoryEngine,
+    router: &MultiServiceRouter,
+    stream_arn: &str,
+) -> String {
+    let shard_id = {
+        let state = service_state(engine).expect("the shared engine holds this service's state");
+        let guard = state.lock();
+        guard
+            .capturing_shard(stream_arn, &fixture_partition_keys())
+            .unwrap_or_else(|| panic!("a live stream must capture {FIXTURE_ROW}"))
+            .shard_id
+            .clone()
+    };
     let stream = ok(router, "GetStream", &json!({ "streamArn": stream_arn })).await;
-    let shards = stream["shards"]
+    let reported: Vec<&str> = stream["shards"]
         .as_array()
-        .unwrap_or_else(|| panic!("GetStream must report shards, got {stream}"));
-    assert_eq!(
-        shards.len(),
-        1,
-        "a freshly enabled stream has one shard, got {stream}"
+        .unwrap_or_else(|| panic!("GetStream must report shards, got {stream}"))
+        .iter()
+        .map(|shard| shard["shardId"].as_str().unwrap_or_default())
+        .collect();
+    assert!(
+        reported.len() > 1,
+        "a freshly enabled stream is partitioned over several shards, got {stream}"
     );
-    shards[0]["shardId"]
-        .as_str()
-        .unwrap_or_else(|| panic!("a shard must carry its shardId, got {stream}"))
-        .to_string()
+    assert!(
+        reported.contains(&shard_id.as_str()),
+        "GetStream must report the shard the fixture's changes are captured in, got {stream}"
+    );
+    shard_id
 }
 
 /// A `TRIM_HORIZON` iterator on a shard.
@@ -222,7 +245,7 @@ async fn polling_delivers_every_record_once_in_sequence_order() {
             "NEW_AND_OLD_IMAGES",
             captured,
         );
-        let shard_id = only_shard_id(&router, &stream_arn).await;
+        let shard_id = fixture_shard_id(&engine, &router, &stream_arn).await;
         let mut iterator = trim_horizon(&router, &stream_arn, &shard_id).await;
 
         let mut delivered: Vec<String> = Vec::new();
@@ -304,7 +327,7 @@ async fn polling_delivers_every_record_once_in_sequence_order() {
 async fn re_reading_with_the_same_iterator_returns_the_same_records() {
     let (engine, router) = emulator();
     let stream_arn = seed_stream(&engine, "eu-west-1", "ks", "tbl", "NEW_IMAGE", 4);
-    let shard_id = only_shard_id(&router, &stream_arn).await;
+    let shard_id = fixture_shard_id(&engine, &router, &stream_arn).await;
     let iterator = trim_horizon(&router, &stream_arn, &shard_id).await;
 
     let request = json!({ "shardIterator": iterator, "maxResults": 2 });
@@ -327,7 +350,7 @@ async fn re_reading_with_the_same_iterator_returns_the_same_records() {
 async fn every_shard_iterator_type_starts_where_it_says() {
     let (engine, router) = emulator();
     let stream_arn = seed_stream(&engine, "us-west-2", "ks", "tbl", "KEYS_ONLY", 5);
-    let shard_id = only_shard_id(&router, &stream_arn).await;
+    let shard_id = fixture_shard_id(&engine, &router, &stream_arn).await;
     let all = sequence_numbers(
         &ok(
             &router,
@@ -386,7 +409,7 @@ async fn every_shard_iterator_type_starts_where_it_says() {
 async fn latest_delivers_records_captured_after_it_was_minted() {
     let (engine, router) = emulator();
     let stream_arn = seed_stream(&engine, "ap-south-1", "ks", "tbl", "OLD_IMAGE", 2);
-    let shard_id = only_shard_id(&router, &stream_arn).await;
+    let shard_id = fixture_shard_id(&engine, &router, &stream_arn).await;
     let minted = ok(
         &router,
         "GetShardIterator",
@@ -457,7 +480,7 @@ async fn records_carry_the_images_the_view_type_publishes() {
             "case {case}: GetStream must report the stored table, got {stream}"
         );
 
-        let shard_id = only_shard_id(&router, &stream_arn).await;
+        let shard_id = fixture_shard_id(&engine, &router, &stream_arn).await;
         let iterator = trim_horizon(&router, &stream_arn, &shard_id).await;
         let page = ok(&router, "GetRecords", &json!({ "shardIterator": iterator })).await;
         let record = &page["changeRecords"][0];
@@ -472,7 +495,11 @@ async fn records_carry_the_images_the_view_type_publishes() {
             "case {case}: oldImage presence must follow the view type, got {record}"
         );
         assert_eq!(
-            record["partitionKeys"]["id"]["textT"], "r0",
+            record["partitionKeys"]["id"]["textT"], FIXTURE_ROW,
+            "case {case}: the keys of the changed row are always reported, got {record}"
+        );
+        assert_eq!(
+            record["clusteringKeys"]["seq"]["textT"], "r0",
             "case {case}: the keys of the changed row are always reported, got {record}"
         );
         assert_eq!(
@@ -689,16 +716,21 @@ async fn list_streams_filters_and_pages_over_what_state_holds() {
 async fn get_stream_pages_shards_and_selects_children() {
     let (engine, router) = emulator();
     let stream_arn = seed_stream(&engine, "us-east-1", "ks", "tbl", "NEW_IMAGE", 2);
-    let parent_id = only_shard_id(&router, &stream_arn).await;
+    let parent_id = fixture_shard_id(&engine, &router, &stream_arn).await;
 
     // Reshard twice: parent -> child -> grandchild, so a child selection has both a
-    // match and a non-match to tell apart.
+    // match and a non-match to tell apart. The child inherits the parent's token range,
+    // so a further change to the fixture's row is captured by the child.
     let (child_id, grandchild_id) = {
         let state = service_state(&*engine).expect("state");
         let mut guard = state.lock();
-        let child = guard.split_shard(&stream_arn).expect("the parent splits");
+        let child = guard
+            .split_shard(&stream_arn, &parent_id)
+            .expect("the parent splits");
         guard.append_change_record(&stream_arn, change("c0"));
-        let grandchild = guard.split_shard(&stream_arn).expect("the child splits");
+        let grandchild = guard
+            .split_shard(&stream_arn, &child)
+            .expect("the child splits");
         (child, grandchild)
     };
 
@@ -709,17 +741,34 @@ async fn get_stream_pages_shards_and_selects_children() {
         .iter()
         .map(|shard| shard["shardId"].as_str().unwrap_or_default())
         .collect();
+    // Every shard the stream was partitioned into, plus the two the resharding opened,
+    // each reported once, with a shard's children after it.
     assert_eq!(
-        shard_ids,
-        vec![parent_id.as_str(), child_id.as_str(), grandchild_id.as_str()],
-        "case all shards: every shard is reported, oldest first, got {all}"
+        shard_ids.len(),
+        INITIAL_SHARD_COUNT + 2,
+        "case all shards: every shard is reported once, got {all}"
+    );
+    let position_of = |wanted: &str| {
+        shard_ids
+            .iter()
+            .position(|shard_id| *shard_id == wanted)
+            .unwrap_or_else(|| panic!("case all shards: {wanted} must be reported, got {all}"))
+    };
+    let (parent_at, child_at, grandchild_at) = (
+        position_of(&parent_id),
+        position_of(&child_id),
+        position_of(&grandchild_id),
     );
     assert!(
-        all["shards"][0]["sequenceNumberRange"]["endingSequenceNumber"].is_string(),
+        parent_at < child_at && child_at < grandchild_at,
+        "case all shards: a shard's children follow it, got {shard_ids:?}"
+    );
+    assert!(
+        all["shards"][parent_at]["sequenceNumberRange"]["endingSequenceNumber"].is_string(),
         "case closed parent: a closed shard's range has an end, got {all}"
     );
     assert!(
-        all["shards"][2]["sequenceNumberRange"]["endingSequenceNumber"].is_null(),
+        all["shards"][grandchild_at]["sequenceNumberRange"]["endingSequenceNumber"].is_null(),
         "case open shard: an open shard's range has no end, got {all}"
     );
 
@@ -804,7 +853,7 @@ async fn get_stream_pages_shards_and_selects_children() {
 async fn refusals_use_the_modelled_errors() {
     let (engine, router) = emulator();
     let stream_arn = seed_stream(&engine, "us-east-1", "ks", "tbl", "NEW_IMAGE", 2);
-    let shard_id = only_shard_id(&router, &stream_arn).await;
+    let shard_id = fixture_shard_id(&engine, &router, &stream_arn).await;
     let known_sequence = sequence_numbers(
         &ok(
             &router,
@@ -1076,7 +1125,7 @@ async fn the_registries_a_request_mints_into_are_bounded() {
             .stream_arn
             .clone()
     };
-    let shard_id = only_shard_id(&router, &stream_arn).await;
+    let shard_id = fixture_shard_id(&engine, &router, &stream_arn).await;
 
     // A pagination cursor issued now, then the cap minted on top of it.
     let page = ok(
@@ -1380,7 +1429,7 @@ async fn an_issued_token_stops_working_once_it_is_older_than_its_lifetime() {
             .stream_arn
             .clone()
     };
-    let shard_id = only_shard_id(&router, &stream_arn).await;
+    let shard_id = fixture_shard_id(&engine, &router, &stream_arn).await;
     let iterator = trim_horizon(&router, &stream_arn, &shard_id).await;
     let page = ok(
         &router,
@@ -1453,4 +1502,512 @@ async fn an_issued_token_stops_working_once_it_is_older_than_its_lifetime() {
         2,
         "case renewed iterator: a fresh iterator serves the shard again, got {read}"
     );
+}
+
+/// Whether `shard_id` is shaped the way Amazon Keyspaces shapes a shard id:
+/// `shardId-<digits>-<hex>`, inside `ShardId`'s modelled 28..65 length
+/// (`smithy_query(query="shape", shape="ShardId")`).
+fn names_a_shard(shard_id: &str) -> bool {
+    let Some(rest) = shard_id.strip_prefix("shardId-") else {
+        return false;
+    };
+    let Some((instant, suffix)) = rest.split_once('-') else {
+        return false;
+    };
+    (28..=65).contains(&shard_id.len())
+        && !instant.is_empty()
+        && instant.bytes().all(|byte| byte.is_ascii_digit())
+        && !suffix.is_empty()
+        && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Every shard `GetStream` reports for `stream_arn`, in the order it reports them, walked
+/// in pages of `max_results` (one unpaged request when it is `None`).
+///
+/// The pagination invariants hold on every page: no page is longer than `maxResults`, a
+/// token is inside the modelled 80..3000 bound, and the walk ends when a page offers no
+/// token.
+async fn shard_ids_in_pages(
+    router: &MultiServiceRouter,
+    stream_arn: &str,
+    max_results: Option<i32>,
+    case: &str,
+) -> Vec<String> {
+    let page_limit = max_results.unwrap_or(100).unsigned_abs() as usize;
+    let mut seen: Vec<String> = Vec::new();
+    let mut next_token: Option<String> = None;
+    loop {
+        let mut request = json!({ "streamArn": stream_arn });
+        if let Some(limit) = max_results {
+            request["maxResults"] = json!(limit);
+        }
+        if let Some(token) = &next_token {
+            request["nextToken"] = json!(token);
+        }
+        let page = ok(router, "GetStream", &request).await;
+        let ids: Vec<String> = page["shards"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case}: GetStream must report shards, got {page}"))
+            .iter()
+            .map(|shard| shard["shardId"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(
+            ids.len() <= page_limit,
+            "case {case}: a page must not exceed maxResults, got {} shards",
+            ids.len()
+        );
+        seen.extend(ids);
+        match page["nextToken"].as_str() {
+            Some(token) => {
+                assert!(
+                    (80..=3000).contains(&token.len()),
+                    "case {case}: a nextToken must be within the modelled 80..3000 bound, \
+                     got {} characters",
+                    token.len()
+                );
+                next_token = Some(token.to_string());
+            }
+            None => break,
+        }
+        assert!(
+            seen.len() <= 4 * INITIAL_SHARD_COUNT,
+            "case {case}: the walk must terminate, got {seen:?}"
+        );
+    }
+    seen
+}
+
+/// RULE: a stream Amazon Keyspaces enables is partitioned by token into SEVERAL shards
+/// at creation, each with an id of the form `shardId-<digits>-<hex>` and none shared with
+/// another stream, so `GetStream` reports them all on an unpaged answer (with no
+/// `nextToken`) and pages them by `maxResults`, listing every shard exactly once.
+#[tokio::test]
+async fn a_new_stream_is_partitioned_into_several_shards_that_page() {
+    // (region, keyspace, table, view type) — the identity and the view type a stream is
+    // created with, none of which has any say in how its token range is partitioned.
+    let seeded: &[(&str, &str, &str, &str)] = &[
+        ("us-east-1", "shop", "orders", "NEW_AND_OLD_IMAGES"),
+        ("us-east-1", "shop", "customers", "KEYS_ONLY"),
+        ("eu-west-1", "analytics", "events_2026", "NEW_IMAGE"),
+        ("ap-south-1", "a", "b", "OLD_IMAGE"),
+    ];
+
+    let (engine, router) = emulator();
+    let mut ids_of_every_stream: Vec<String> = Vec::new();
+    for &(region, keyspace_name, table_name, view_type) in seeded {
+        let case = format!("{region} {keyspace_name}.{table_name} ({view_type})");
+        let stream_arn = seed_stream(&engine, region, keyspace_name, table_name, view_type, 0);
+
+        let unpaged = ok(&router, "GetStream", &json!({ "streamArn": stream_arn })).await;
+        let shard_ids: Vec<String> = unpaged["shards"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case}: GetStream must report shards, got {unpaged}"))
+            .iter()
+            .map(|shard| shard["shardId"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(
+            shard_ids.len() > 1,
+            "case {case}: a new stream is partitioned over several shards, got {shard_ids:?}"
+        );
+        assert!(
+            unpaged["nextToken"].is_null(),
+            "case {case}: an unpaged answer that reported every shard carries no nextToken, \
+             got {unpaged}"
+        );
+        for shard_id in &shard_ids {
+            assert!(
+                names_a_shard(shard_id),
+                "case {case}: a shard id must be shaped shardId-<digits>-<hex>, got {shard_id}"
+            );
+        }
+        let mut unique = shard_ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            shard_ids.len(),
+            "case {case}: a stream's shards are distinct, got {shard_ids:?}"
+        );
+
+        // Page sizes around the shard count: one at a time, a size that does not divide
+        // it, exactly the count, and more than the count.
+        for max_results in [
+            Some(1),
+            Some(3),
+            Some(i32::try_from(INITIAL_SHARD_COUNT).unwrap_or(1)),
+            Some(100),
+            None,
+        ] {
+            let paged_case = format!("{case}, maxResults {max_results:?}");
+            let paged = shard_ids_in_pages(&router, &stream_arn, max_results, &paged_case).await;
+            assert_eq!(
+                paged, shard_ids,
+                "case {paged_case}: paging must list every shard exactly once, in the order \
+                 the unpaged answer reports them"
+            );
+        }
+
+        ids_of_every_stream.extend(shard_ids);
+    }
+
+    // No shard id is shared between two streams: a shard belongs to the one stream whose
+    // records it holds, so an iterator minted on one can never read another's.
+    let mut across_streams = ids_of_every_stream.clone();
+    across_streams.sort();
+    across_streams.dedup();
+    assert_eq!(
+        across_streams.len(),
+        ids_of_every_stream.len(),
+        "case every stream: shard ids are disjoint across streams, got {ids_of_every_stream:?}"
+    );
+}
+
+/// One captured change to the row whose partition key is `partition`, at clustering key
+/// `key`, carrying both images.
+fn change_to(partition: &str, key: &str) -> ChangeRecord {
+    let mut partition_keys = BTreeMap::new();
+    partition_keys.insert("id".to_string(), text_cell(partition));
+    let mut clustering_keys = BTreeMap::new();
+    clustering_keys.insert("seq".to_string(), text_cell(key));
+    ChangeRecord {
+        origin: "USER".to_string(),
+        partition_keys,
+        clustering_keys,
+        new_image: Some(row(&format!("{key}-after"))),
+        old_image: Some(row(&format!("{key}-before"))),
+    }
+}
+
+/// Every record a shard holds, drained through the read loop: the `sequenceNumber` and
+/// the partition key of the row the record is a change to.
+async fn drain_shard(
+    router: &MultiServiceRouter,
+    stream_arn: &str,
+    shard_id: &str,
+) -> Vec<(String, String)> {
+    let mut iterator = trim_horizon(router, stream_arn, shard_id).await;
+    let mut drained: Vec<(String, String)> = Vec::new();
+    loop {
+        let page = ok(router, "GetRecords", &json!({ "shardIterator": iterator })).await;
+        let records: Vec<Value> = page["changeRecords"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for record in &records {
+            drained.push((
+                record["sequenceNumber"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                record["partitionKeys"]["id"]["textT"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            ));
+        }
+        // An empty page is the tip: there is nothing further to drain from this shard.
+        match page["nextShardIterator"].as_str() {
+            Some(next) if !records.is_empty() => iterator = next.to_string(),
+            _ => return drained,
+        }
+    }
+}
+
+/// RULE: the shards of a stream partition its table by token — the changes to one row are
+/// captured by exactly ONE shard, in capture order — so a consumer reads every record of
+/// the stream only by reading every shard, and no record is served twice.
+#[tokio::test]
+async fn every_row_is_captured_by_one_shard_and_the_shards_hold_the_whole_stream() {
+    let (engine, router) = emulator();
+    let stream_arn = seed_stream(&engine, "us-east-1", "shop", "orders", "NEW_IMAGE", 0);
+
+    // Rows whose partition keys differ in value, length and shape, so the fixture does
+    // not depend on any one key's token, and several changes per row, so the ordering
+    // inside a row is observable.
+    let rows: &[&str] = &[
+        "a",
+        "b",
+        "customer_0001",
+        "customer_0002",
+        "customer_0003",
+        "order-9999",
+        "ORDER-9999",
+        "  spaced  ",
+        "a_very_long_partition_key_value_for_one_row",
+        "42",
+    ];
+    let changes_per_row = 3_usize;
+
+    let appended: Vec<String> = {
+        let state = service_state(&*engine).expect("the shared engine holds this service's state");
+        let mut guard = state.lock();
+        let mut appended = Vec::new();
+        for row in rows {
+            for index in 0..changes_per_row {
+                let sequence_number = guard
+                    .append_change_record(&stream_arn, change_to(row, &format!("c{index}")))
+                    .unwrap_or_else(|| panic!("row {row}: change {index} must be captured"));
+                appended.push(sequence_number);
+            }
+        }
+        appended
+    };
+
+    // Read the stream the only way its API allows: enumerate its shards and drain each.
+    let shard_ids = shard_ids_in_pages(&router, &stream_arn, Some(1), "fan-out").await;
+    let mut delivered: Vec<String> = Vec::new();
+    let mut shards_of_row: HashMap<String, Vec<String>> = HashMap::new();
+    let mut shards_holding_records = 0_usize;
+    for shard_id in &shard_ids {
+        let records = drain_shard(&router, &stream_arn, shard_id).await;
+        if !records.is_empty() {
+            shards_holding_records += 1;
+        }
+        let sequences: Vec<String> = records.iter().map(|(sequence, _)| sequence.clone()).collect();
+        let mut sorted = sequences.clone();
+        sorted.sort();
+        assert_eq!(
+            sequences, sorted,
+            "shard {shard_id}: a shard serves its records in capture order, got {sequences:?}"
+        );
+        for (sequence, row) in records {
+            delivered.push(sequence);
+            shards_of_row
+                .entry(row)
+                .or_default()
+                .push(shard_id.clone());
+        }
+    }
+
+    let mut delivered_once = delivered.clone();
+    delivered_once.sort();
+    delivered_once.dedup();
+    assert_eq!(
+        delivered_once.len(),
+        delivered.len(),
+        "case fan-out: no record may be served by two shards, got {delivered:?}"
+    );
+    let mut expected = appended.clone();
+    expected.sort();
+    assert_eq!(
+        delivered_once, expected,
+        "case fan-out: reading every shard must deliver every captured record, got \
+         {delivered_once:?}"
+    );
+
+    for row in rows {
+        let holders = shards_of_row
+            .get(*row)
+            .unwrap_or_else(|| panic!("row {row}: its changes must be captured somewhere"));
+        let mut distinct = holders.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            1,
+            "row {row}: every change to one row is captured by one shard, got {distinct:?}"
+        );
+        assert_eq!(
+            holders.len(),
+            changes_per_row,
+            "row {row}: that shard holds all of its changes, got {holders:?}"
+        );
+    }
+
+    assert!(
+        shards_holding_records > 1,
+        "case fan-out: the rows must spread over the stream's shards, but only \
+         {shards_holding_records} shard of {} holds records",
+        shard_ids.len()
+    );
+}
+
+/// Amazon Keyspaces's fixed sentence for a `nextToken` it never issued.
+const INVALID_NEXT_TOKEN: &str = "Invalid nextToken.";
+
+/// Amazon Keyspaces's fixed sentence for a `nextToken` replayed under different
+/// filtering parameters than the page that issued it. Entirely fixed text: it names
+/// neither the member that changed nor any value of the request.
+const FILTER_CHANGED: &str = "The same filtering request parameters used in the initial \
+                              pagination request are required to all subsequent pagination \
+                              requests except for maxResults.";
+
+/// RULE: a `nextToken` this service issued but replayed under different filtering
+/// parameters is refused as a CHANGED FILTERING — a distinct `ValidationException`
+/// sentence from the one for a token that was never issued — while the same filtering
+/// with any `maxResults` goes on resuming the enumeration.
+#[tokio::test]
+async fn a_token_replayed_under_changed_filtering_is_told_the_filtering_changed() {
+    let (engine, router) = emulator();
+    let mut stream_arns: Vec<String> = Vec::new();
+    for (keyspace_name, table_name) in [
+        ("shop", "orders"),
+        ("shop", "customers"),
+        ("analytics", "events"),
+    ] {
+        stream_arns.push(seed_stream(
+            &engine,
+            "us-east-1",
+            keyspace_name,
+            table_name,
+            "NEW_IMAGE",
+            0,
+        ));
+    }
+    let (first_stream, other_stream) = (stream_arns[0].clone(), stream_arns[2].clone());
+    let shard_id = fixture_shard_id(&engine, &router, &first_stream).await;
+
+    // A token each paginated operation really issued, for a filtering of its own.
+    let listed = ok(
+        &router,
+        "ListStreams",
+        &json!({ "keyspaceName": "shop", "maxResults": 1 }),
+    )
+    .await;
+    let list_token = listed["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("two streams of one keyspace offer a token, got {listed}"))
+        .to_string();
+    let unfiltered = ok(&router, "ListStreams", &json!({ "maxResults": 1 })).await;
+    let unfiltered_token = unfiltered["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("three streams offer a token, got {unfiltered}"))
+        .to_string();
+    let shards = ok(
+        &router,
+        "GetStream",
+        &json!({ "streamArn": first_stream, "maxResults": 1 }),
+    )
+    .await;
+    let shard_token = shards["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a partitioned stream offers a shard token, got {shards}"))
+        .to_string();
+
+    // (case, operation, the request replaying the token, the sentence it is refused
+    // with) — every way a filtering can differ from the one the token was issued for,
+    // beside the tokens no filtering can resume at all.
+    let cases: Vec<(&str, &str, Value, &str)> = vec![
+        (
+            "a filter member added",
+            "ListStreams",
+            json!({ "keyspaceName": "shop", "tableName": "orders", "nextToken": list_token }),
+            FILTER_CHANGED,
+        ),
+        (
+            "a filter member dropped",
+            "ListStreams",
+            json!({ "nextToken": list_token }),
+            FILTER_CHANGED,
+        ),
+        (
+            "a filter member changed",
+            "ListStreams",
+            json!({ "keyspaceName": "analytics", "nextToken": list_token }),
+            FILTER_CHANGED,
+        ),
+        (
+            "a filter added to an unfiltered enumeration",
+            "ListStreams",
+            json!({ "keyspaceName": "shop", "nextToken": unfiltered_token }),
+            FILTER_CHANGED,
+        ),
+        (
+            "a shard token replayed against another stream",
+            "GetStream",
+            json!({ "streamArn": other_stream, "nextToken": shard_token }),
+            FILTER_CHANGED,
+        ),
+        (
+            "a shard token replayed with a shard filter added",
+            "GetStream",
+            json!({
+                "streamArn": first_stream,
+                "shardFilter": { "type": "CHILD_SHARDS", "shardId": shard_id },
+                "nextToken": shard_token,
+            }),
+            FILTER_CHANGED,
+        ),
+        (
+            "a stream token presented to the shard listing",
+            "GetStream",
+            json!({ "streamArn": first_stream, "nextToken": list_token }),
+            FILTER_CHANGED,
+        ),
+        (
+            "a shard token presented to the stream listing",
+            "ListStreams",
+            json!({ "keyspaceName": "shop", "nextToken": shard_token }),
+            FILTER_CHANGED,
+        ),
+        (
+            "a token of this service's own shape that was never issued",
+            "ListStreams",
+            json!({ "keyspaceName": "shop", "nextToken": format!("ksstreams-page-{}", "0".repeat(80)) }),
+            INVALID_NEXT_TOKEN,
+        ),
+        (
+            "the shortest value the model admits, never issued",
+            "GetStream",
+            json!({ "streamArn": first_stream, "nextToken": "z".repeat(80) }),
+            INVALID_NEXT_TOKEN,
+        ),
+        (
+            "the longest value the model admits, never issued",
+            "ListStreams",
+            json!({ "nextToken": "z".repeat(3000) }),
+            INVALID_NEXT_TOKEN,
+        ),
+    ];
+
+    assert_ne!(
+        FILTER_CHANGED, INVALID_NEXT_TOKEN,
+        "the two refusals must be told apart by their message: that is all a client has"
+    );
+    for (case, operation, request, expected_message) in cases {
+        let (status, body) = call(&router, operation, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: {operation} must refuse the token, got {status} {body}"
+        );
+        assert_eq!(
+            body["__type"], "ValidationException",
+            "case {case}: the refusal is a ValidationException, got {body}"
+        );
+        assert_eq!(
+            body["errorCode"], "InvalidFormat",
+            "case {case}: the refusal carries the modelled errorCode, got {body}"
+        );
+        assert_eq!(
+            body["message"], expected_message,
+            "case {case}: the sentence must say which refusal this is, got {body}"
+        );
+    }
+
+    // Only `maxResults` may differ: the same filtering resumes the listing whatever page
+    // size the caller asks for next, and the enumeration completes.
+    for max_results in [None, Some(1), Some(5)] {
+        let case = format!("the same filtering with maxResults {max_results:?}");
+        let mut request = json!({ "keyspaceName": "shop", "nextToken": list_token });
+        if let Some(limit) = max_results {
+            request["maxResults"] = json!(limit);
+        }
+        let resumed = ok(&router, "ListStreams", &request).await;
+        let arns: Vec<&str> = resumed["streams"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case}: streams is a list, got {resumed}"))
+            .iter()
+            .map(|stream| stream["streamArn"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            arns.len(),
+            1,
+            "case {case}: the listing resumes with the keyspace's remaining stream, got \
+             {resumed}"
+        );
+        assert!(
+            resumed["nextToken"].is_null(),
+            "case {case}: the last page of the listing carries no token, got {resumed}"
+        );
+    }
 }

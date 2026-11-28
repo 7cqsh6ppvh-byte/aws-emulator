@@ -245,9 +245,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let resume_after = match state.resolve_page_token(input.next_token.as_deref(), &scope) {
             Ok(resume_after) => resume_after,
-            Err(PageTokenError::NotIssued | PageTokenError::WrongQuery) => {
-                return Err(invalid_next_token())
-            }
+            Err(PageTokenError::NotIssued) => return Err(invalid_next_token()),
+            // The token IS one this service issued, for another filtering of this
+            // enumeration: a different stream's shard listing, a different shard
+            // filter, or another operation's listing altogether. The caller is told the
+            // filtering changed, because re-sending the page under the filters the first
+            // page carried still resumes it.
+            Err(PageTokenError::WrongQuery) => return Err(filter_changed()),
             Err(PageTokenError::Expired) => {
                 return Err(validation(
                     "nextToken is no longer valid; start the enumeration again",
@@ -397,6 +401,20 @@ fn invalid_stream_arn() -> GetStreamError {
 /// The modelled 400 for a `nextToken` this operation cannot resume the query with.
 fn invalid_next_token() -> GetStreamError {
     validation(crate::service::refusals::INVALID_NEXT_TOKEN, "InvalidFormat")
+}
+
+/// The modelled 400 for a `nextToken` this service issued for a DIFFERENT filtering of
+/// this enumeration than the request presenting it.
+///
+/// `InvalidFormat` is the `ValidationExceptionType` of a request the caller has to change
+/// to be served: the model declares no value for a changed filtering, and the other three
+/// (`TrimmedDataAccess`, `ExpiredIterator`, `ExpiredNextToken`) each say a lifetime ran
+/// out, which is not what happened — this token is still inside its own.
+fn filter_changed() -> GetStreamError {
+    validation(
+        crate::service::refusals::FILTER_CHANGED_BETWEEN_PAGES,
+        "InvalidFormat",
+    )
 }
 
 /// The modelled 400 for a request whose parameter values this operation does not accept.

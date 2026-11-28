@@ -40,9 +40,25 @@ pub const INVALID_SHARD_ITERATOR: &str = "Invalid ShardIterator";
 pub const INVALID_STREAM_ARN: &str = "Invalid stream ARN.";
 
 /// `ValidationException`: the `nextToken` presented is not one this service can resume the
-/// query with — it issued no such token, or issued it for another query. Which it was is not
-/// disclosed, and the token is not echoed: a pagination token is opaque, so the only thing a
-/// caller can do with either answer is start the enumeration again. A token this service DID
-/// issue and that has since lapsed is `ExpiredNextToken`, which is the signal to re-read
-/// from the start rather than a permanent format failure.
+/// query with — it issued no such token. Which it was is not disclosed, and the token is not
+/// echoed: a pagination token is opaque, so the only thing a caller can do with this answer
+/// is start the enumeration again. A token this service DID issue and that has since lapsed
+/// is `ExpiredNextToken`, which is the signal to re-read from the start rather than a
+/// permanent format failure; a token it issued for ANOTHER filtering of the same enumeration
+/// is [`FILTER_CHANGED_BETWEEN_PAGES`], which is still resumable under the filtering it was
+/// issued for.
 pub const INVALID_NEXT_TOKEN: &str = "Invalid nextToken.";
+
+/// `ValidationException`: the `nextToken` presented WAS issued by this service, but for a
+/// different filtering of the enumeration than the request presenting it — a filter member
+/// added, dropped or changed, or the token of one resource's listing presented against
+/// another's.
+///
+/// A distinct class from [`INVALID_NEXT_TOKEN`], and the two have different remedies: this
+/// token is still good, and re-issuing the page with the filters the first page carried
+/// resumes the listing, whereas a token this service never issued can only be thrown away.
+/// Only `maxResults` may differ between two pages of one enumeration, which is what the
+/// sentence ends by saying.
+pub const FILTER_CHANGED_BETWEEN_PAGES: &str =
+    "The same filtering request parameters used in the initial pagination request are \
+     required to all subsequent pagination requests except for maxResults.";

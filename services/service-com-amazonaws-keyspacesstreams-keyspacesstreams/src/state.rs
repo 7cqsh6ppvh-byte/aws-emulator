@@ -76,6 +76,19 @@ pub const MAX_TRACKED_ITERATORS: usize = 4096;
 /// the same way: a caller mints one per page it asks for.
 pub const MAX_TRACKED_PAGE_TOKENS: usize = 4096;
 
+/// How many shards a stream's token range is partitioned into when change data capture
+/// is enabled for its table.
+///
+/// A Keyspaces stream is partitioned by TOKEN when it is created, the way the table it
+/// follows is: the partition key of a row fixes which shard captures that row's changes,
+/// and the API publishes neither a row's token nor a shard's range, so the only way to
+/// consume a whole stream is to enumerate its shards and read every one of them.
+///
+/// The COUNT is CHOSEN — AWS documents none: several, so a consumer has to fan out over
+/// the shards and so `GetStream`'s shard list really pages, and far below the 100 shards
+/// `maxResults` admits, so an unpaged `GetStream` still reports every shard at once.
+pub const INITIAL_SHARD_COUNT: usize = 4;
+
 /// The most streams this service keeps for ONE table: its live stream, plus the
 /// disabled ones it had before.
 ///
@@ -143,11 +156,82 @@ pub struct RecordEntry {
     pub old_image: Option<KeyspacesRow>,
 }
 
+/// The slice of the token ring one shard captures: the changes to every row whose
+/// partition key hashes into `first..=last` are captured by that shard.
+///
+/// Internal to this store — the model's `Shard` has no member for a range of tokens, so
+/// no response reports one — and inherited unchanged by a shard's children, so the
+/// changes to a row go on being captured by whichever shard the one that held them rolled
+/// over into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenRange {
+    /// The lowest token this shard captures.
+    pub first: i64,
+    /// The highest token this shard captures.
+    pub last: i64,
+}
+
+impl TokenRange {
+    /// Whether `token` falls in this shard's slice of the ring.
+    #[must_use]
+    pub fn covers(&self, token: i64) -> bool {
+        (self.first..=self.last).contains(&token)
+    }
+}
+
+/// `count` contiguous, disjoint slices covering the WHOLE token ring, lowest first.
+///
+/// Every token lies in exactly one of them, so a change can never be captured twice and
+/// never fall through: that is what makes the shards of a stream a partitioning of its
+/// table rather than an arbitrary list.
+fn token_ranges(count: usize) -> Vec<TokenRange> {
+    let count = i128::from(u32::try_from(count.max(1)).unwrap_or(u32::MAX));
+    let lowest = i128::from(i64::MIN);
+    let span = i128::from(i64::MAX) - lowest + 1;
+    (0..count)
+        .map(|index| {
+            let first = lowest + span * index / count;
+            let last = lowest + span * (index + 1) / count - 1;
+            TokenRange {
+                first: i64::try_from(first).unwrap_or(i64::MIN),
+                last: i64::try_from(last).unwrap_or(i64::MAX),
+            }
+        })
+        .collect()
+}
+
+/// The token of a row's partition key: the value the ring is indexed by, taken from the
+/// Murmur3 hash Cassandra's partitioner takes a token from (its low 64 bits, read as the
+/// signed token the ring spans).
+///
+/// What is hashed is the key's column names and values in column order (the map is
+/// ordered), so two changes to the SAME row always yield the same token — and so are
+/// captured by the same shard, in capture order — while two different rows spread over
+/// the ring. The serialised form is this store's own: nothing outside it can observe a
+/// token, because no response carries one.
+fn partition_key_token(partition_keys: &BTreeMap<String, KeyspacesCellValue>) -> i64 {
+    let mut serialised: Vec<u8> = Vec::new();
+    for (column, value) in partition_keys {
+        serialised.extend_from_slice(column.as_bytes());
+        serialised.push(0);
+        // A `KeyspacesCellValue` has no byte form of its own; its rendering names the CQL
+        // type and the value, which is exactly what has to tell two keys apart.
+        serialised.extend_from_slice(format!("{value:?}").as_bytes());
+        serialised.push(0);
+    }
+    // Reading an in-memory buffer cannot fail, so this is always the real hash.
+    let hash =
+        ::murmur3::murmur3_x64_128(&mut ::std::io::Cursor::new(&serialised), 0).unwrap_or_default();
+    u64::try_from(hash & u128::from(u64::MAX)).unwrap_or_default() as i64
+}
+
 /// One shard of a stream: a contiguous run of records, open (still accepting them) or
 /// closed (its range has an end).
 #[derive(Debug, Clone)]
 pub struct ShardEntry {
     pub shard_id: String,
+    /// The slice of the token ring whose rows this shard captures.
+    pub token_range: TokenRange,
     /// The shards this one evolved from, when it was created by resharding.
     pub parent_shard_ids: Vec<String>,
     /// The shard's position in the stream, minted when the shard opens. It precedes
@@ -469,8 +553,13 @@ impl ComAmazonawsKeyspacesstreamsKeyspacesstreamsState {
     // ---------------------------------------------------------------- write side
 
     /// Enable change data capture for a table: mint the stream Amazon Keyspaces
-    /// creates when a table is created or altered with a CDC specification, with one
-    /// open shard and no records yet, and return its ARN.
+    /// creates when a table is created or altered with a CDC specification, with its
+    /// token ring partitioned into [`INITIAL_SHARD_COUNT`] open shards and no records
+    /// yet, and return its ARN.
+    ///
+    /// The shard set is a PARTITIONING, not a single shard: the changes to a row are
+    /// captured by the one shard whose token range covers that row's partition key, so a
+    /// consumer has to read every shard of the stream to see every change.
     ///
     /// Idempotent per region/keyspace/table while the table's stream is LIVE
     /// ([`StreamEntry::is_live`]), the way re-asserting a table's CDC specification is:
@@ -520,7 +609,10 @@ impl ComAmazonawsKeyspacesstreamsKeyspacesstreamsState {
             }
             created += Duration::from_millis(1);
         };
-        let shard = self.new_shard(created, Vec::new());
+        let shards: Vec<ShardEntry> = token_ranges(INITIAL_SHARD_COUNT)
+            .into_iter()
+            .map(|token_range| self.new_shard(created, token_range, Vec::new()))
+            .collect();
         self.streams.insert(
             stream_arn.clone(),
             StreamEntry {
@@ -539,7 +631,7 @@ impl ComAmazonawsKeyspacesstreamsKeyspacesstreamsState {
                     due: created + STATUS_TRANSITION_DELAY,
                     status: STREAM_STATUS_ENABLED.to_string(),
                 }),
-                shards: vec![shard],
+                shards,
             },
         );
         // This table now holds one more stream than before, and one call adds at most
@@ -696,24 +788,28 @@ impl ComAmazonawsKeyspacesstreamsKeyspacesstreamsState {
     /// Capture one change to a row of the table `stream_arn`'s stream follows, as a
     /// write to that table does, and return the sequence number the stream assigned.
     ///
+    /// The change is captured by the ONE shard whose token range covers the changed
+    /// row's partition key ([`Self::capturing_shard`]), so every change to a row is
+    /// captured by one shard and in capture order, and the shards of a stream hold
+    /// disjoint subsets of its records.
+    ///
     /// The images are projected by the stream's `streamViewType`, so a `KEYS_ONLY`
     /// stream stores no image and a `NEW_IMAGE` stream stores only the new one.
-    /// `None` when no stream has that ARN, or when it has no open shard.
+    /// `None` when no stream has that ARN, or when no open shard of it covers the row's
+    /// token (a stream whose capture has stopped has no open shard at all).
     pub fn append_change_record(
         &mut self,
         stream_arn: &str,
         change: ChangeRecord,
     ) -> Option<String> {
         // Resolve the target BEFORE minting, so a call naming no stream (or a stream
-        // with no open shard) leaves no gap in the minted sequence space.
-        if !self.has_open_shard(stream_arn) {
-            return None;
-        }
+        // with no open shard for the row) leaves no gap in the minted sequence space.
+        let shard_index = self.capturing_shard_index(stream_arn, &change.partition_keys)?;
         let created = SystemTime::now();
         let sequence_number = self.mint_sequence_number();
         let stream = self.streams.get_mut(stream_arn)?;
         let (new_image, old_image) = project_images(&stream.stream_view_type, &change);
-        let shard = stream.shards.iter_mut().rev().find(|s| s.is_open())?;
+        let shard = stream.shards.get_mut(shard_index)?;
         shard.records.push(RecordEntry {
             sequence_number: sequence_number.clone(),
             event_version: RECORD_FORMAT_VERSION.to_string(),
@@ -727,26 +823,33 @@ impl ComAmazonawsKeyspacesstreamsKeyspacesstreamsState {
         Some(sequence_number)
     }
 
-    /// Reshard a stream: close its newest open shard and open a child of it, the way
-    /// Keyspaces rolls a shard over. Returns the new shard's id, or `None` when no
-    /// stream has that ARN or it has no open shard.
-    pub fn split_shard(&mut self, stream_arn: &str) -> Option<String> {
+    /// Reshard a stream: close the shard `shard_id` names and open a child of it over
+    /// the same token range, the way Keyspaces rolls a shard over. Returns the new
+    /// shard's id, or `None` when no stream has that ARN, it holds no such shard, or
+    /// that shard is already closed.
+    ///
+    /// The child inherits the parent's token range, so the rows the parent captured go
+    /// on being captured — by the child from here on.
+    pub fn split_shard(&mut self, stream_arn: &str, shard_id: &str) -> Option<String> {
         // Resolve the shard that is rolling over BEFORE minting its child, so a call
-        // naming no stream (or no open shard) leaves no gap in the minted id space and
-        // the child can be built with its parent already named.
-        let parent_id = self
+        // naming no open shard leaves no gap in the minted id space and the child can be
+        // built with its parent already named.
+        let parent = self
             .streams
             .get(stream_arn)?
             .shards
             .iter()
-            .rev()
-            .find(|shard| shard.is_open())?
-            .shard_id
-            .clone();
-        let child = self.new_shard(SystemTime::now(), vec![parent_id]);
+            .find(|shard| shard.shard_id == shard_id)
+            .filter(|shard| shard.is_open())?;
+        let token_range = parent.token_range;
+        let parent_id = parent.shard_id.clone();
+        let child = self.new_shard(SystemTime::now(), token_range, vec![parent_id.clone()]);
         let child_id = child.shard_id.clone();
         let stream = self.streams.get_mut(stream_arn)?;
-        let parent = stream.shards.iter_mut().rev().find(|s| s.is_open())?;
+        let parent = stream
+            .shards
+            .iter_mut()
+            .find(|shard| shard.shard_id == parent_id)?;
         parent.ending_sequence_number = Some(
             parent
                 .records
@@ -869,11 +972,38 @@ impl ComAmazonawsKeyspacesstreamsKeyspacesstreamsState {
             .filter(|stream| stream.is_live())
     }
 
-    /// Whether a stream with this ARN exists and still accepts records.
-    fn has_open_shard(&self, stream_arn: &str) -> bool {
-        self.streams
-            .get(stream_arn)
-            .is_some_and(|stream| stream.shards.iter().any(ShardEntry::is_open))
+    /// The shard of `stream_arn` that captures the changes to the row these partition
+    /// keys name: the open shard whose token range covers that key's token.
+    ///
+    /// This is the ONE routing rule of the store — the write side captures through it
+    /// ([`Self::append_change_record`]) and a caller that needs to know which shard a
+    /// row's changes land in reads it here, so the two can never disagree. `None` when no
+    /// stream has that ARN, or when no open shard of it covers the row (every shard of a
+    /// stream that has stopped capturing is closed).
+    pub fn capturing_shard(
+        &self,
+        stream_arn: &str,
+        partition_keys: &BTreeMap<String, KeyspacesCellValue>,
+    ) -> Option<&ShardEntry> {
+        let index = self.capturing_shard_index(stream_arn, partition_keys)?;
+        self.streams.get(stream_arn)?.shards.get(index)
+    }
+
+    /// Where [`Self::capturing_shard`]'s answer sits in the stream's shard list.
+    ///
+    /// A shard that rolled over is closed and its child covers the same range, so the
+    /// NEWEST covering open shard is the one that captures: the search runs from the
+    /// youngest shard back.
+    fn capturing_shard_index(
+        &self,
+        stream_arn: &str,
+        partition_keys: &BTreeMap<String, KeyspacesCellValue>,
+    ) -> Option<usize> {
+        let token = partition_key_token(partition_keys);
+        let shards = &self.streams.get(stream_arn)?.shards;
+        shards
+            .iter()
+            .rposition(|shard| shard.is_open() && shard.token_range.covers(token))
     }
 
     /// The iterator a `shardIterator` token names, expired or not.
@@ -962,10 +1092,17 @@ impl ComAmazonawsKeyspacesstreamsKeyspacesstreamsState {
 
     // ------------------------------------------------------------------ internals
 
-    /// An open shard with no records, positioned after every shard minted so far.
-    fn new_shard(&mut self, created: SystemTime, parent_shard_ids: Vec<String>) -> ShardEntry {
+    /// An open shard over `token_range` with no records, positioned after every shard
+    /// minted so far.
+    fn new_shard(
+        &mut self,
+        created: SystemTime,
+        token_range: TokenRange,
+        parent_shard_ids: Vec<String>,
+    ) -> ShardEntry {
         ShardEntry {
             shard_id: self.mint_shard_id(created),
+            token_range,
             parent_shard_ids,
             starting_sequence_number: self.mint_sequence_number(),
             ending_sequence_number: None,

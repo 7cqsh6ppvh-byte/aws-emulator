@@ -15,8 +15,10 @@
 //!   `InvalidFormat` — and never the resource-missing bucket;
 //! * a `streamArn` that is not an ARN naming a stream of a Keyspaces table is the same
 //!   input-FORMAT failure, with Amazon Keyspaces's fixed invalid-ARN sentence;
-//! * a `nextToken` this service cannot resume a query with is that failure too, with the
-//!   fixed invalid-token sentence;
+//! * a `nextToken` this service never issued is that failure too, with the fixed
+//!   invalid-token sentence, while a token it DID issue, replayed under different filtering
+//!   parameters, is refused with the fixed filtering-changed sentence instead: the two have
+//!   different remedies, and the sentence is all that tells them apart;
 //! * a stream or shard this service holds no record of is `ResourceNotFoundException` with
 //!   Amazon Keyspaces's fixed not-found sentence;
 //! * a parameter value, or a combination of them, the operation does not accept is
@@ -55,8 +57,15 @@ const INVALID_SHARD_ITERATOR: &str = "Invalid ShardIterator";
 /// Amazon Keyspaces's fixed sentence for a `streamArn` that is not a stream's ARN.
 const INVALID_STREAM_ARN: &str = "Invalid stream ARN.";
 
-/// Amazon Keyspaces's fixed sentence for a `nextToken` it cannot resume a query with.
+/// Amazon Keyspaces's fixed sentence for a `nextToken` it never issued.
 const INVALID_NEXT_TOKEN: &str = "Invalid nextToken.";
+
+/// Amazon Keyspaces's fixed sentence for a `nextToken` it DID issue, replayed under
+/// different filtering parameters than the page that issued it. Fixed text like the
+/// others: only `maxResults` may differ between two pages of one enumeration.
+const FILTER_CHANGED: &str = "The same filtering request parameters used in the initial \
+                              pagination request are required to all subsequent pagination \
+                              requests except for maxResults.";
 
 /// The status every client fault of this service is answered at: the class of the failure
 /// travels in the body, not in the status line.
@@ -90,20 +99,37 @@ async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u1
     (status, parsed)
 }
 
-/// One captured change to a row, as the table's write path records it.
+/// The row every change these fixtures capture belongs to: one partition, so every
+/// change is captured by the one shard that owns its token.
+const FIXTURE_ROW: &str = "fixture_row";
+
+/// One captured change to [`FIXTURE_ROW`], at clustering key `key`, as the table's write
+/// path records it.
 fn change(key: &str) -> ChangeRecord {
     let mut partition_keys = BTreeMap::new();
     partition_keys.insert(
         "id".to_string(),
-        KeyspacesCellValue::textT(key.to_string()),
+        KeyspacesCellValue::textT(FIXTURE_ROW.to_string()),
     );
+    let mut clustering_keys = BTreeMap::new();
+    clustering_keys.insert("seq".to_string(), KeyspacesCellValue::textT(key.to_string()));
     ChangeRecord {
         origin: "USER".to_string(),
         partition_keys,
-        clustering_keys: BTreeMap::new(),
+        clustering_keys,
         new_image: None,
         old_image: None,
     }
+}
+
+/// The partition key of [`FIXTURE_ROW`], as a captured change carries it.
+fn fixture_partition_keys() -> BTreeMap<String, KeyspacesCellValue> {
+    let mut partition_keys = BTreeMap::new();
+    partition_keys.insert(
+        "id".to_string(),
+        KeyspacesCellValue::textT(FIXTURE_ROW.to_string()),
+    );
+    partition_keys
 }
 
 /// One seeded stream: its ARN, its shard, a sequence number it really holds, and an
@@ -138,11 +164,8 @@ fn given_stream(
         );
     }
     let shard = state
-        .stream(&stream_arn)
-        .expect("the stream just enabled")
-        .shards
-        .first()
-        .expect("a freshly enabled stream has one shard")
+        .capturing_shard(&stream_arn, &fixture_partition_keys())
+        .expect("a live stream captures the fixture's partition")
         .clone();
     let iterator = state.mint_shard_iterator(&stream_arn, &shard.shard_id, 0);
     Seeded {
@@ -207,13 +230,24 @@ impl Expected {
         }
     }
 
-    /// The input-format refusal of a `nextToken` no query of this service can resume.
+    /// The input-format refusal of a `nextToken` this service never issued.
     fn invalid_next_token() -> Self {
         Self {
             status: CLIENT_FAULT_STATUS,
             code: "ValidationException",
             error_code: Some("InvalidFormat"),
             message: INVALID_NEXT_TOKEN,
+        }
+    }
+
+    /// The refusal of a `nextToken` this service issued for a different filtering of the
+    /// enumeration than the request presenting it.
+    fn filter_changed() -> Self {
+        Self {
+            status: CLIENT_FAULT_STATUS,
+            code: "ValidationException",
+            error_code: Some("InvalidFormat"),
+            message: FILTER_CHANGED,
         }
     }
 
@@ -818,10 +852,11 @@ async fn a_stream_arn_that_names_no_stream_is_an_input_format_failure() {
     }
 }
 
-/// RULE: a `nextToken` this service cannot resume the query with — one it never issued, or
-/// one it issued for another query — is an input-FORMAT failure with Amazon Keyspaces's
-/// fixed invalid-token sentence, on every paginated operation, while the token it issued
-/// for THIS query still resumes it.
+/// RULE: a `nextToken` this service never issued is an input-FORMAT failure with Amazon
+/// Keyspaces's fixed invalid-token sentence, on every paginated operation, while a token it
+/// DID issue for another filtering of the enumeration is refused with the filtering-changed
+/// sentence instead — and the token issued for THIS query still resumes it. Both sentences
+/// are fixed text that names nothing of the request.
 #[tokio::test]
 async fn a_next_token_no_query_can_resume_is_an_input_format_failure() {
     let (engine, router) = emulator();
@@ -841,21 +876,34 @@ async fn a_next_token_no_query_can_resume_is_an_input_format_failure() {
         .unwrap_or_else(|| panic!("a partial enumeration carries a nextToken, got {page}"))
         .to_string();
 
-    // The class spans the ways a token cannot resume a query: the shortest and the longest
-    // value `StreamArnToken`'s 80..3000 bound admits, a value shaped like this service's
-    // own tokens that was never minted, and a token this service DID issue presented to
-    // another query.
-    let unresumable: Vec<(&str, String)> = vec![
-        ("the shortest value the model admits", "z".repeat(80)),
-        ("the longest value the model admits", "z".repeat(3000)),
+    // The class spans the ways a token cannot resume a query, with the refusal each one
+    // earns: the shortest and the longest value `StreamArnToken`'s 80..3000 bound admits
+    // and a value shaped like this service's own tokens, none of them ever minted, against
+    // a token this service DID issue presented under another filtering.
+    let unresumable: Vec<(&str, String, Expected)> = vec![
+        (
+            "the shortest value the model admits",
+            "z".repeat(80),
+            Expected::invalid_next_token(),
+        ),
+        (
+            "the longest value the model admits",
+            "z".repeat(3000),
+            Expected::invalid_next_token(),
+        ),
         (
             "this service's own token shape, never minted",
             format!("ksstreams-page-{}", "0".repeat(80)),
+            Expected::invalid_next_token(),
         ),
-        ("a token issued for another query", issued.clone()),
+        (
+            "a token issued under another filtering",
+            issued.clone(),
+            Expected::filter_changed(),
+        ),
     ];
 
-    for (case, next_token) in unresumable {
+    for (case, next_token, expected) in unresumable {
         for (operation, request) in [
             (
                 "ListStreams",
@@ -871,7 +919,7 @@ async fn a_next_token_no_query_can_resume_is_an_input_format_failure() {
                 &format!("{operation} with {case}"),
                 status,
                 &body,
-                Expected::invalid_next_token(),
+                expected,
                 &values,
             );
         }
