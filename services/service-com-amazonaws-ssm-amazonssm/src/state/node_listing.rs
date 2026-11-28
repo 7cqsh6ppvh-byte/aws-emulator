@@ -111,6 +111,47 @@ pub fn page_size(max_results: Option<i32>) -> Result<usize, String> {
     super::page_size(max_results, MIN_PAGE_SIZE, MAX_PAGE_SIZE)
 }
 
+/// Why a node read cannot be served at all, as
+/// [`ComAmazonawsSsmAmazonssmState::resolve_node_read_sync`] decides it — the ONE place the
+/// two conditions and their order live, so every node read answers them alike.
+///
+/// The two are DISTINCT: a sync that does not exist is something one request asked for, and
+/// an account without the integrated experience is something no request of that account can
+/// run. Each therefore keeps the error class it is modelled as, and the one about the request
+/// is decided first, so the caller is told WHICH sync was missing rather than that the whole
+/// node-management surface is unavailable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeReadRefusal {
+    /// The request named a sync no node read can read, reported as
+    /// `ResourceDataSyncNotFoundException`: the name it asked for and the type the read
+    /// looked the sync up under, which that shape carries beside its message.
+    SyncNotFound {
+        /// The `SyncName` the request named, echoed back on the refusal.
+        sync_name: String,
+        /// The sync type a node read's sync is of ([`super::resource_data_syncs::SYNC_TYPE_FROM_SOURCE`]).
+        sync_type: &'static str,
+    },
+    /// The account has not enabled the Systems Manager integrated experience at this
+    /// Region's endpoint, reported as `UnsupportedOperationException`.
+    NotEnabled,
+}
+
+impl NodeReadRefusal {
+    /// The message the refusal is reported with, worded as the error class it is reported
+    /// as words it: the sync-not-found sentence over the name and type the read looked for
+    /// ([`super::resource_data_syncs::sync_not_found_message`]), or the wholly fixed
+    /// not-enabled sentence ([`NOT_ENABLED_MESSAGE`]).
+    pub fn message(&self) -> String {
+        match self {
+            Self::SyncNotFound {
+                sync_name,
+                sync_type,
+            } => super::resource_data_syncs::sync_not_found_message(sync_name, sync_type),
+            Self::NotEnabled => NOT_ENABLED_MESSAGE.to_string(),
+        }
+    }
+}
+
 /// The `NextToken` a page hands out to resume at the node `node_id` names in `region`.
 ///
 /// A listing walks `(region, node id)` pairs in ascending order, so the position it resumes
@@ -278,6 +319,35 @@ impl ComAmazonawsSsmAmazonssmState {
     pub fn has_integrated_experience(&self, region: &str) -> bool {
         self.resource_data_sync(region, MANAGED_NODE_SYNC_NAME)
             .is_some()
+    }
+
+    /// The Regions whose nodes a node read called at `region` and naming `named_sync` reports
+    /// ([`Self::node_listing_regions`]), or why it cannot be served at all
+    /// ([`NodeReadRefusal`]).
+    ///
+    /// Both node reads resolve their sync here, so `ListNodes` and `ListNodesSummary` answer
+    /// one request the same way: "the name of the supported resource data sync is
+    /// AWS-QuickSetup-ManagedNode" (`ListNodesRequest$SyncName`, and the same text on
+    /// `ListNodesSummaryRequest$SyncName`), so a request naming ANY other sync names one no
+    /// node read can read and is refused as a sync that does not exist — a fact of the
+    /// request, decided before the account's configuration is read. A request that names no
+    /// sync, or names the supported one, then needs the account to have the integrated
+    /// experience at this Region's endpoint ([`Self::has_integrated_experience`]).
+    pub fn resolve_node_read_sync(
+        &self,
+        region: &str,
+        named_sync: Option<&str>,
+    ) -> Result<Vec<String>, NodeReadRefusal> {
+        if let Some(named) = named_sync.filter(|named| *named != MANAGED_NODE_SYNC_NAME) {
+            return Err(NodeReadRefusal::SyncNotFound {
+                sync_name: named.to_string(),
+                sync_type: super::resource_data_syncs::SYNC_TYPE_FROM_SOURCE,
+            });
+        }
+        if !self.has_integrated_experience(region) {
+            return Err(NodeReadRefusal::NotEnabled);
+        }
+        Ok(self.node_listing_regions(region, named_sync.is_some()))
     }
 
     /// The Regions whose nodes one node listing reports, in ascending order, without

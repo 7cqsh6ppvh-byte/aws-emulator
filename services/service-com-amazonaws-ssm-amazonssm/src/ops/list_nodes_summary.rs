@@ -204,7 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::parameter_pagination::already_served;
-        use crate::state::resource_data_syncs::{sync_not_found_message, SYNC_TYPE_FROM_SOURCE};
+        use crate::state::node_listing::NodeReadRefusal;
         use crate::state::{node_listing, node_summary};
         use crate::state::{non_empty, request_region, INVALID_NEXT_TOKEN};
 
@@ -233,44 +233,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // signed for.
         let region = request_region(ctx.parts());
         let named_sync = non_empty(input.sync_name.as_deref());
+        // Which sync a node read can read, and whether this account can run one at all, are
+        // decided in ONE place for both node reads
+        // ([`crate::state::node_listing::ComAmazonawsSsmAmazonssmState::resolve_node_read_sync`]),
+        // so a sync that does not exist and an operation this account cannot run stay the
+        // DISTINCT refusals they are modelled as and the sibling `ListNodes` cannot disagree
+        // with this summary about either.
         let (regions, page_key) = {
             let store = state.lock();
-            // "The name of the supported resource data sync is AWS-QuickSetup-ManagedNode":
-            // any other name names no sync whose nodes this summary could count, so it is
-            // reported as a sync that does not exist — the sync a node summary reads
-            // aggregates data from its source, which is the `SyncFromSource` type. A sync
-            // that does not exist and an operation this account cannot run are DISTINCT
-            // conditions, so the sync the request NAMES is resolved first — the reading the
-            // sibling `ListNodes` takes.
-            if let Some(named) =
-                named_sync.filter(|named| *named != node_listing::MANAGED_NODE_SYNC_NAME)
-            {
-                return Err(
-                    ListNodesSummaryErrorModeled::ResourceDataSyncNotFoundException(
-                        ResourceDataSyncNotFoundException {
-                            message: Some(sync_not_found_message(named, SYNC_TYPE_FROM_SOURCE)),
-                            sync_name: Some(named.to_string()),
-                            sync_type: Some(SYNC_TYPE_FROM_SOURCE.to_string()),
-                        },
-                    )
-                    .into(),
-                );
+            match store.resolve_node_read_sync(&region, named_sync) {
+                Ok(regions) => (regions, store.page_token_key()),
+                Err(refusal) => {
+                    let message = Some(refusal.message());
+                    return Err(match refusal {
+                        NodeReadRefusal::SyncNotFound {
+                            sync_name,
+                            sync_type,
+                        } => ListNodesSummaryErrorModeled::ResourceDataSyncNotFoundException(
+                            ResourceDataSyncNotFoundException {
+                                message,
+                                sync_name: Some(sync_name),
+                                sync_type: Some(sync_type.to_string()),
+                            },
+                        ),
+                        NodeReadRefusal::NotEnabled => {
+                            ListNodesSummaryErrorModeled::UnsupportedOperationException(
+                                UnsupportedOperationException { message },
+                            )
+                        }
+                    }
+                    .into());
+                }
             }
-            // An account that has not enabled the integrated experience has no node summary
-            // at all, which is answered before anything else the request names is looked at
-            // — the refusal the sibling `ListNodes` answers such an account with.
-            if !store.has_integrated_experience(&region) {
-                return Err(ListNodesSummaryErrorModeled::UnsupportedOperationException(
-                    UnsupportedOperationException {
-                        message: Some(node_listing::NOT_ENABLED_MESSAGE.to_string()),
-                    },
-                )
-                .into());
-            }
-            (
-                store.node_listing_regions(&region, named_sync.is_some()),
-                store.page_token_key(),
-            )
         };
 
         let page_size = node_listing::page_size(input.max_results)
