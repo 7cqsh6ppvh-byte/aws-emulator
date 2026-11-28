@@ -1980,6 +1980,313 @@ async fn a_cursor_at_an_identifier_too_long_for_a_token_still_names_its_record()
     }
 }
 
+/// One `ListRecords` page that states `IncludeSoftDeletedRecords` explicitly: the
+/// identifiers it carried and the `NextToken` it emitted.
+async fn list_one_page_of(
+    emulator: &Emulator,
+    group: &str,
+    max_results: u64,
+    token: Option<&str>,
+    include_soft_deleted: bool,
+    case: &str,
+) -> (Vec<String>, Option<String>) {
+    let mut request = json!({
+        "MaxResults": max_results,
+        "IncludeSoftDeletedRecords": include_soft_deleted
+    });
+    if let Some(token) = token {
+        request["NextToken"] = json!(token);
+    }
+    let (status, body) = emulator.list_records(group, request).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected ListRecords 200, got {status} with {body}"
+    );
+    let page: Vec<String> = body["RecordIdentifiers"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: RecordIdentifiers is required, got {body}"))
+        .iter()
+        .map(|identifier| identifier.as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert!(
+        page.len() as u64 <= max_results,
+        "case {case:?}: expected at most {max_results} identifiers in a page, got {}",
+        page.len()
+    );
+    let next = body
+        .get("NextToken")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    (page, next)
+}
+
+/// The last three characters of each identifier: the identifiers these rows write share
+/// everything but their last three characters, and are far too long to print, so a failure
+/// names them by what distinguishes them.
+fn tails(identifiers: &[String]) -> Vec<String> {
+    identifiers
+        .iter()
+        .map(|identifier| identifier[identifier.len().saturating_sub(3)..].to_owned())
+        .collect()
+}
+
+/// Whether a listing still serves the record at `at` once `removals` have been made: a
+/// hard-deleted record is gone from the group, and a soft-deleted one is served only when
+/// the caller asks for soft-deleted records.
+fn served_after(at: usize, removals: &[(usize, &str)], include_soft_deleted: bool) -> bool {
+    removals
+        .iter()
+        .all(|(removed, mode)| *removed != at || (*mode == "SoftDelete" && include_soft_deleted))
+}
+
+/// One listing interrupted by removals: write `written` to a fresh feature group, take a
+/// first page of ONE identifier, delete the records `removals` names — each the index of a
+/// written identifier and the `DeletionMode` it is deleted under — and then page through
+/// the rest from the `NextToken` that first page handed back, one identifier at a time.
+///
+/// Returns the identifiers the first page served and the identifiers the resumed pages
+/// served, so a row asserts what the whole listing did and did not reach.
+async fn listing_interrupted_by_removals(
+    written: &[String],
+    removals: &[(usize, &str)],
+    include_soft_deleted: bool,
+    case: &str,
+) -> (Vec<String>, Vec<String>) {
+    let emulator = Emulator::new();
+    let group = "resumedlisting";
+    emulator.create_feature_group(group, "customer_id", "event_time", true);
+    for identifier in written {
+        let (status, body) = emulator
+            .put_record(
+                group,
+                json!({ "Record": [
+                    feature("customer_id", identifier),
+                    feature("event_time", "2024-01-01T00:00:00Z")
+                ] }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected PutRecord 200, got {status} with {body}"
+        );
+    }
+
+    let (first, token) =
+        list_one_page_of(&emulator, group, 1, None, include_soft_deleted, case).await;
+    let token = token
+        .unwrap_or_else(|| panic!("case {case:?}: a truncated page must hand back a NextToken"));
+
+    for (at, mode) in removals {
+        let (status, body) = emulator
+            .delete_record(
+                group,
+                &format!(
+                    "RecordIdentifierValueAsString={}&EventTime=2024-01-02T00:00:00Z\
+                     &DeletionMode={mode}",
+                    written[*at]
+                ),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DeleteRecord 200, got {status} with {body}"
+        );
+    }
+
+    let mut rest: Vec<String> = Vec::new();
+    let mut resume = Some(token);
+    // A bound on the number of requests, not on time: each page carries one identifier.
+    for _ in 0..64 {
+        let Some(current) = resume else {
+            return (first, rest);
+        };
+        let (page, next) = list_one_page_of(
+            &emulator,
+            group,
+            1,
+            Some(&current),
+            include_soft_deleted,
+            case,
+        )
+        .await;
+        if next.is_some() {
+            assert!(
+                !page.is_empty(),
+                "case {case:?}: a page that hands back a NextToken must not be empty"
+            );
+        }
+        if let (Some(last), Some(head)) = (rest.last(), page.first()) {
+            assert!(
+                last < head,
+                "case {case:?}: pages must advance in ascending identifier order, got the \
+                 identifier ending {:?} then the one ending {:?}",
+                &last[last.len().saturating_sub(3)..],
+                &head[head.len().saturating_sub(3)..]
+            );
+        }
+        rest.extend(page);
+        resume = next;
+    }
+    panic!("case {case:?}: pagination did not terminate")
+}
+
+/// Over EVERY combination of removals the four written records admit, under each deletion
+/// mode and with soft-deleted records asked for and not: a listing of one-identifier pages
+/// interrupted by those removals serves, from its cursor on, exactly the records the group
+/// still holds and the listing had not already served — in ascending order, each once.
+async fn every_removal_resumes_at_the_records_not_served_yet(written: &[String]) {
+    for removed in 0..(1u32 << written.len()) {
+        for mode in ["HardDelete", "SoftDelete"] {
+            for include_soft_deleted in [false, true] {
+                let removals: Vec<(usize, &str)> = (0..written.len())
+                    .filter(|at| ((removed >> at) & 1) == 1)
+                    .map(|at| (at, mode))
+                    .collect();
+                let gone: Vec<String> = removals
+                    .iter()
+                    .map(|(at, _)| written[*at].clone())
+                    .collect();
+                let case = format!(
+                    "{}-character identifiers, {mode} of {:?}, soft-deleted records {}",
+                    written[0].len(),
+                    tails(&gone),
+                    if include_soft_deleted {
+                        "included"
+                    } else {
+                        "excluded"
+                    }
+                );
+
+                let (first, rest) =
+                    listing_interrupted_by_removals(written, &removals, include_soft_deleted, &case)
+                        .await;
+                assert!(
+                    first == written[..1],
+                    "case {case:?}: expected the first identifier alone on the first page, got \
+                     the identifiers ending {:?}",
+                    tails(&first)
+                );
+                // Every record the group still serves, except the one the first page
+                // already returned: a cursor names records, so nothing the listing had not
+                // reached is stepped over and nothing it had reached comes back.
+                let expected: Vec<String> = written
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .filter(|(at, _)| served_after(*at, &removals, include_soft_deleted))
+                    .map(|(_, identifier)| identifier.clone())
+                    .collect();
+                assert!(
+                    rest == expected,
+                    "case {case:?}: expected the {} identifiers ending {:?} from the cursor on, \
+                     got {} ending {:?}",
+                    expected.len(),
+                    tails(&expected),
+                    rest.len(),
+                    tails(&rest)
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_resumed_listing_serves_every_record_it_had_not_reached_whatever_was_removed() {
+    // The identifiers share every character a token has room for, so the cursor cannot
+    // carry the identifier it resumes at and names its record another way. Whatever that
+    // other way is, it must name RECORDS and not a position in the order: the rows are
+    // every combination of removals that can happen between two pages — of the record the
+    // first page returned, of the record the cursor resumes at, of both, of the records
+    // above them — and a resumed listing serves exactly the records the group still holds
+    // and the listing had not already served.
+    every_removal_resumes_at_the_records_not_served_yet(&identifiers_sharing_a_prefix(5_000, 4))
+        .await;
+}
+
+#[tokio::test]
+async fn a_cursor_a_token_carries_whole_resumes_the_same_way_whatever_was_removed() {
+    // The same rows against identifiers short enough for a token to carry whole, where the
+    // cursor IS the identifier: the two forms of a cursor answer a listing interrupted by
+    // removals identically, which is what makes the bounded form of a token an encoding
+    // and not a weaker guarantee.
+    every_removal_resumes_at_the_records_not_served_yet(&identifiers_sharing_a_prefix(16, 4)).await;
+}
+
+/// One row of [`a_cursor_whose_record_and_the_record_before_it_are_both_gone_serves_the_rest`]:
+/// the case name, the removals it makes between two pages (each the index of a written
+/// identifier and the `DeletionMode` it is deleted under), whether the resumed listing asks
+/// for soft-deleted records, and the indices of the identifiers it must then serve.
+type ResumeRow = (
+    &'static str,
+    Vec<(usize, &'static str)>,
+    bool,
+    Vec<usize>,
+);
+
+#[tokio::test]
+async fn a_cursor_whose_record_and_the_record_before_it_are_both_gone_serves_the_rest() {
+    // The combinations a single-removal row cannot reach: the record the cursor resumes at
+    // AND the record the page returned before it are both gone from the listing, each in
+    // its own way — removed outright, or soft-deleted and so not served unless the caller
+    // asks for it. Neither of the records the cursor names is there to resume at, and the
+    // listing still serves every record above them, exactly once.
+    let written = identifiers_sharing_a_prefix(5_000, 4);
+    let cases: Vec<ResumeRow> = vec![
+        (
+            "the returned record and the cursor's own record both hard-deleted",
+            vec![(0, "HardDelete"), (1, "HardDelete")],
+            false,
+            vec![2, 3],
+        ),
+        (
+            "the returned record hard-deleted, the cursor's own record soft-deleted",
+            vec![(0, "HardDelete"), (1, "SoftDelete")],
+            false,
+            vec![2, 3],
+        ),
+        (
+            "the returned record hard-deleted, the cursor's own record soft-deleted and \
+             asked for",
+            vec![(0, "HardDelete"), (1, "SoftDelete")],
+            true,
+            vec![1, 2, 3],
+        ),
+        (
+            "the returned record soft-deleted, the cursor's own record hard-deleted",
+            vec![(0, "SoftDelete"), (1, "HardDelete")],
+            false,
+            vec![2, 3],
+        ),
+        (
+            "every record of the listing but the last two gone",
+            vec![(0, "HardDelete"), (1, "HardDelete"), (2, "SoftDelete")],
+            false,
+            vec![3],
+        ),
+    ];
+
+    for (case, removals, include_soft_deleted, expected) in &cases {
+        let (first, rest) =
+            listing_interrupted_by_removals(&written, removals, *include_soft_deleted, case).await;
+        assert!(
+            first == written[..1],
+            "case {case:?}: expected the first identifier alone on the first page, got the \
+             identifiers ending {:?}",
+            tails(&first)
+        );
+        let expected: Vec<String> = expected.iter().map(|at| written[*at].clone()).collect();
+        assert!(
+            rest == expected,
+            "case {case:?}: expected the {} identifiers ending {:?} from the cursor on, got {} \
+             ending {:?}",
+            expected.len(),
+            tails(&expected),
+            rest.len(),
+            tails(&rest)
+        );
+    }
+}
+
 /// `Record` and `ExpiresAt` are INDEPENDENT members of `GetRecordResponse`
 /// (`smithy_query(query="shape", shape="GetRecordResponse")`: neither is required, and
 /// only `Record` is the `len 1..` list), and `FeatureNames` is "List of names of

@@ -14,11 +14,17 @@
 //! So a cursor is encoded in a form whose length is bounded no matter how long the
 //! identifier it resumes at. An identifier short enough to fit travels WHOLE, which is
 //! what makes a cursor name an identifier and not a position. A longer one travels as its
-//! leading characters plus the digest of the whole identifier and how many records of that
-//! prefix the page had already passed: the resumed walk starts at the prefix, recognises
-//! the record the digest names wherever it now sits among the records sharing that prefix,
-//! and falls back on the count when that record is gone — so the page boundary survives
-//! records being added or removed between calls just as the whole form does.
+//! leading characters plus two digests, each of which names one whole identifier: the
+//! record the page resumes AT — the first record it did not return — and the last record
+//! it DID return. No field of either form is a count of records, so nothing in a cursor
+//! moves with the records a caller adds or removes between two pages: the resumed walk
+//! starts at the record the first digest names wherever it now sits among the records
+//! sharing the prefix, continues just past the record the second digest names when the
+//! first record is gone, and starts at the first record carrying the prefix when the group
+//! holds neither any more. That last fallback can only repeat identifiers the listing has
+//! already served — never step over one it has not — which is the guarantee the whole form
+//! gives as well: a cursor naming a record the group no longer holds resumes at the
+//! records above it.
 
 use ::sha2::{Digest, Sha256};
 
@@ -41,9 +47,6 @@ const KEY_LENGTH: usize = 16;
 /// The characters a digest takes in a payload (SHA-256 as hex).
 const DIGEST_LENGTH: usize = 64;
 
-/// The most characters a skipped count can take: `usize::MAX` in decimal.
-const MAX_SKIPPED_LENGTH: usize = 20;
-
 /// The field marking a payload that carries the resume identifier WHOLE.
 const WHOLE_FORM: &str = "w";
 
@@ -55,9 +58,10 @@ const TRUNCATED_FORM: &str = "t";
 const MAX_WHOLE_IDENTIFIER_BYTES: usize = MAX_PAYLOAD_BYTES - KEY_LENGTH - 3;
 
 /// The longest prefix a truncated cursor carries: the payload is
-/// `<key>:t:<skipped>:<digest>:<prefix>`, whose other fields are each bounded above.
-const MAX_PREFIX_BYTES: usize =
-    MAX_PAYLOAD_BYTES - KEY_LENGTH - 5 - MAX_SKIPPED_LENGTH - DIGEST_LENGTH;
+/// `<key>:t:<returned>:<digest>:<prefix>`, whose other fields are each bounded above — at
+/// most two digests, one naming the record the page resumes at and one naming the last
+/// record it returned.
+const MAX_PREFIX_BYTES: usize = MAX_PAYLOAD_BYTES - KEY_LENGTH - 5 - 2 * DIGEST_LENGTH;
 
 /// The arithmetic above, checked where it cannot go stale: whichever form a cursor takes,
 /// every field of its payload fits one payload's worth of bytes, so the hex of that
@@ -65,8 +69,7 @@ const MAX_PREFIX_BYTES: usize =
 /// check on the request path.
 const _: () = assert!(
     KEY_LENGTH + 3 + MAX_WHOLE_IDENTIFIER_BYTES <= MAX_PAYLOAD_BYTES
-        && KEY_LENGTH + 5 + MAX_SKIPPED_LENGTH + DIGEST_LENGTH + MAX_PREFIX_BYTES
-            <= MAX_PAYLOAD_BYTES
+        && KEY_LENGTH + 5 + 2 * DIGEST_LENGTH + MAX_PREFIX_BYTES <= MAX_PAYLOAD_BYTES
 );
 
 /// Where a page of record identifiers resumes.
@@ -83,15 +86,20 @@ pub struct PageCursor {
     truncated: Option<TruncatedIdentifier>,
 }
 
-/// The bounded stand-in for an identifier a token cannot carry whole.
+/// The bounded stand-in for an identifier a token cannot carry whole: two digests, each
+/// naming one whole record identifier that shares the prefix the cursor carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TruncatedIdentifier {
-    /// The digest of the WHOLE identifier, so the resumed walk recognises the record the
-    /// cursor names wherever it sorts among the records that share the prefix.
+    /// The digest of the WHOLE identifier the page resumes at, so the resumed walk
+    /// recognises the record the cursor names wherever it sorts among the records that
+    /// share the prefix.
     digest: String,
-    /// How many listable records of that prefix the page had already passed: where the
-    /// walk resumes when the record the digest names is no longer there.
-    skipped: usize,
+    /// The digest of the whole identifier of the LAST record the page RETURNED, when that
+    /// record shares the prefix too: where the resumed walk continues from — just past
+    /// that record — when the record [`Self::digest`] names is no longer in the group.
+    /// `None` when the page returned no record carrying the prefix, in which case the
+    /// records of the prefix have none of them been returned yet.
+    returned: Option<String>,
 }
 
 impl PageCursor {
@@ -112,7 +120,9 @@ impl PageCursor {
             None => format!("{key:016x}:{WHOLE_FORM}:{}", self.resume_at),
             Some(truncated) => format!(
                 "{key:016x}:{TRUNCATED_FORM}:{}:{}:{}",
-                truncated.skipped, truncated.digest, self.resume_at
+                truncated.returned.as_deref().unwrap_or_default(),
+                truncated.digest,
+                self.resume_at
             ),
         };
         ::hex::encode(payload.as_bytes())
@@ -133,17 +143,16 @@ impl PageCursor {
             (TRUNCATED_FORM, rest) => {
                 // The prefix is the LAST field, so a prefix holding the separator itself
                 // still arrives whole.
-                let (skipped, rest) = rest.split_once(':')?;
+                let (returned, rest) = rest.split_once(':')?;
                 let (digest, prefix) = rest.split_once(':')?;
-                let skipped: usize = skipped.parse().ok()?;
-                let well_formed = digest.len() == DIGEST_LENGTH
-                    && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                let well_formed = is_digest(digest)
+                    && (returned.is_empty() || is_digest(returned))
                     && !prefix.is_empty();
                 well_formed.then(|| Self {
                     resume_at: prefix.to_owned(),
                     truncated: Some(TruncatedIdentifier {
                         digest: digest.to_owned(),
-                        skipped,
+                        returned: (!returned.is_empty()).then(|| returned.to_owned()),
                     }),
                 })
             }
@@ -157,8 +166,10 @@ impl FeatureGroupStore {
     /// `cursor` on, and the cursor the NEXT page resumes at when the group holds more.
     ///
     /// Soft-deleted records are listed only when the caller asks for them, and the cursor
-    /// handed back names the first record this page did NOT return, so the pages of a
-    /// listing are the group's records in ascending identifier order, each once.
+    /// handed back names the first record this page did NOT return beside the last record
+    /// it did, so the pages of a listing are the group's records in ascending identifier
+    /// order, each once — and, when the group stops holding the records a cursor names
+    /// mid-listing, still every record the listing had not reached.
     pub fn page_identifiers(
         &self,
         cursor: Option<&PageCursor>,
@@ -176,47 +187,26 @@ impl FeatureGroupStore {
             .map(|record| record.identifier.clone())
             .collect();
         let next = remaining.next().map(|record| record.identifier.clone());
-        (
-            page,
-            next.map(|identifier| self.cursor_at(&identifier, include_soft_deleted)),
-        )
-    }
-
-    /// The cursor for the identifier a page stopped at.
-    ///
-    /// An identifier a token can carry whole becomes the resume point itself; a longer one
-    /// is named by its prefix, its digest and how many listable records of that prefix
-    /// sort before it. Only the records sharing the prefix are counted: every identifier at
-    /// or after the prefix and below this one CARRIES that prefix, so the count is not
-    /// linear in the store.
-    fn cursor_at(&self, identifier: &str, include_soft_deleted: bool) -> PageCursor {
-        if identifier.len() <= MAX_WHOLE_IDENTIFIER_BYTES {
-            return PageCursor {
-                resume_at: identifier.to_owned(),
-                truncated: None,
-            };
-        }
-        let prefix = leading_characters(identifier, MAX_PREFIX_BYTES);
-        let skipped = self
-            .records_from(Some(prefix))
-            .take_while(|record| record.identifier.as_str() < identifier)
-            .filter(|record| listable(record, include_soft_deleted))
-            .count();
-        PageCursor {
-            resume_at: prefix.to_owned(),
-            truncated: Some(TruncatedIdentifier {
-                digest: identifier_digest(identifier),
-                skipped,
-            }),
-        }
+        let next_cursor =
+            next.map(|identifier| cursor_at(&identifier, page.last().map(String::as_str)));
+        (page, next_cursor)
     }
 
     /// How many records a resumed walk steps over before the record `cursor` names.
     ///
     /// None for a cursor carrying its identifier whole: the walk simply starts there. For
-    /// a truncated one, the record the digest names wherever it now sorts among the
-    /// records sharing the prefix — and the count the cursor carries when that record is
-    /// no longer there, which is where the page stopped.
+    /// a truncated one, the records of the prefix ordered before the record the cursor
+    /// names, wherever that record now sorts among the records sharing the prefix — found
+    /// among ALL of them, whether or not this listing serves them, so a record soft-deleted
+    /// since the page that named it is still the record the walk resumes at.
+    ///
+    /// When the group no longer holds that record at all, the walk resumes just past the
+    /// last record the page RETURNED, which the cursor names the same way: every listable
+    /// record of the prefix up to and including that one has been served, and every record
+    /// above it has not. When the group holds neither record, nothing the cursor names is
+    /// left to resume at and the walk starts at the first record of the prefix: a listing
+    /// that repeats an identifier it already served is wrong in a way a caller can see and
+    /// resume from, while one that steps over an identifier it never served is not.
     ///
     /// The search reaches only the records that CARRY the prefix, of which one group holds
     /// at most [`super::MAX_RECORDS_PER_GROUP`], and only for a cursor whose identifier a
@@ -226,11 +216,64 @@ impl FeatureGroupStore {
         let Some(truncated) = &cursor.truncated else {
             return 0;
         };
-        self.records_from(Some(&cursor.resume_at))
-            .take_while(|record| record.identifier.starts_with(&cursor.resume_at))
-            .filter(|record| listable(record, include_soft_deleted))
-            .position(|record| identifier_digest(&record.identifier) == truncated.digest)
-            .unwrap_or(truncated.skipped)
+        // How many records of the prefix this listing serves and the walk has already
+        // passed, and — once the walk meets the last record the page returned — how many
+        // of them the resumed page starts after.
+        let mut passed = 0;
+        let mut past_last_returned = None;
+        for record in self.prefix_records(&cursor.resume_at) {
+            let digest = identifier_digest(&record.identifier);
+            if digest == truncated.digest {
+                return passed;
+            }
+            let served = usize::from(listable(record, include_soft_deleted));
+            if truncated.returned.as_deref() == Some(digest.as_str()) {
+                past_last_returned = Some(passed + served);
+            }
+            passed += served;
+        }
+        past_last_returned.unwrap_or(0)
+    }
+
+    /// Every record whose identifier CARRIES `prefix`, in ascending identifier order.
+    ///
+    /// The ordered store is resumed at the prefix itself and left as soon as an identifier
+    /// stops carrying it, so this reaches neither the records ordered before the prefix nor
+    /// the records above the ones sharing it.
+    fn prefix_records<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> impl Iterator<Item = &'a StoredRecord> + 'a {
+        self.records_from(Some(prefix))
+            .take_while(move |record| record.identifier.starts_with(prefix))
+    }
+}
+
+/// The cursor for the identifier a page stopped at — the first record it did not return —
+/// beside `last_returned`, the last identifier the page DID return.
+///
+/// An identifier a token can carry whole becomes the resume point itself; a longer one is
+/// named by its leading characters and the digest of the whole identifier, plus the digest
+/// of the last identifier the page returned whenever that identifier carries the same
+/// leading characters. Only a record of the SAME prefix is named: a last-returned record
+/// ordered before the prefix needs no naming, because the records of the prefix have then
+/// none of them been returned and the resumed walk starts at the first of them.
+fn cursor_at(identifier: &str, last_returned: Option<&str>) -> PageCursor {
+    if identifier.len() <= MAX_WHOLE_IDENTIFIER_BYTES {
+        return PageCursor {
+            resume_at: identifier.to_owned(),
+            truncated: None,
+        };
+    }
+    let prefix = leading_characters(identifier, MAX_PREFIX_BYTES);
+    PageCursor {
+        resume_at: prefix.to_owned(),
+        truncated: Some(TruncatedIdentifier {
+            digest: identifier_digest(identifier),
+            returned: last_returned
+                .filter(|returned| returned.starts_with(prefix))
+                .map(identifier_digest),
+        }),
     }
 }
 
@@ -259,6 +302,11 @@ fn leading_characters(identifier: &str, max_bytes: usize) -> &str {
 /// maintained SHA-256 implementation.
 fn identifier_digest(identifier: &str) -> String {
     ::hex::encode(Sha256::digest(identifier.as_bytes()))
+}
+
+/// Whether one field of a decoded payload is a digest this module could have written.
+fn is_digest(field: &str) -> bool {
+    field.len() == DIGEST_LENGTH && field.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The per-process key every page token this service issues carries.
