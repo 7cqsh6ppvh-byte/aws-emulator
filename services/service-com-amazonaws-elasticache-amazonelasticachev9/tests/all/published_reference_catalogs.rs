@@ -83,7 +83,7 @@ const PUBLISHED_ROWS: [(&str, &str, &str, &str, &str); 6] = [
         "no",
         "string",
         "yes,no",
-        "Enabled active defragmentation",
+        "Enabled active memory defragmentation",
     ),
     (
         "active-defrag-cycle-max",
@@ -113,12 +113,13 @@ const PUBLISHED_ROWS: [(&str, &str, &str, &str, &str); 6] = [
 ///
 /// Source: the order a parameter read answers in — the words of the name decide
 /// it, not the hyphens between them, so `acllog-max-len` comes before
-/// `acl-pubsub-default` and `activedefrag` before `active-defrag-cycle-max`,
-/// both of which comparing the raw names would reverse.
+/// `acl-pubsub-default`, `activedefrag` before `active-defrag-cycle-max` and
+/// `activedefrag` before `active-expire-effort`, all of which comparing the raw
+/// names would reverse.
 const PUBLISHED_ORDER_PAIRS: [(&str, &str); 3] = [
     ("acllog-max-len", "acl-pubsub-default"),
     ("activedefrag", "active-defrag-cycle-max"),
-    ("activedefrag", "activerehashing"),
+    ("activedefrag", "active-expire-effort"),
 ];
 
 /// The published capacity of a cache node type, as `(node type, maxmemory in

@@ -49,13 +49,10 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
     /// cannot disagree.
     ///
     /// The catalog is keyed by [`ParameterRecord::page_key`], so the name is
-    /// resolved through that key (under either of `EngineDefaults`' two lists)
-    /// rather than by scanning the catalog.
+    /// resolved through that key rather than by scanning the catalog.
     pub fn family_parameter(&self, family: &str, name: &str) -> Option<&ParameterRecord> {
-        let parameters = self.engine_defaults(family)?;
-        [false, true]
-            .into_iter()
-            .find_map(|specific| parameters.get(&parameter_page_key(name, specific)))
+        self.engine_defaults(family)?
+            .get(&parameter_page_key(name))
     }
 
     /// Record, on every cluster the parameter group `group` is associated with,

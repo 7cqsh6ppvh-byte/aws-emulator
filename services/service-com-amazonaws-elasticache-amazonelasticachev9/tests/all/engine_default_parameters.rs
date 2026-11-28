@@ -10,10 +10,10 @@
 //! change type; a parameter whose value depends on the cache node type is
 //! reported among the cache-node-type-specific parameters with one value per
 //! node type the service publishes; the answer is paged at the `MaxRecords`
-//! window the member documents with a resumable `Marker` — over
-//! `EngineDefaults.Parameters`, which are this operation's paginated items,
-//! while the cache-node-type-specific list comes whole with every page; and a
-//! family name the service publishes no catalog for is refused with
+//! window the member documents with a resumable `Marker` — over the RECORDS of
+//! both lists, which are the family's catalog rows in its one published order
+//! split by the kind of each row, the marker naming the record a page ended at;
+//! and a family name the service publishes no catalog for is refused with
 //! `InvalidParameterValue`.
 //!
 //! Every assertion goes over the wire through the same router the production
@@ -33,7 +33,9 @@ use crate::harness::{params, Emulator, Reply};
 /// The published families of each engine catalog, in version order
 /// (`state::FAMILY_LINES`). A later family's line covers every version an
 /// earlier one on the same chain does, which is the invariant
-/// [`a_later_family_carries_every_parameter_an_earlier_one_does`] asserts.
+/// [`a_later_family_carries_every_parameter_an_earlier_one_does`] asserts, apart
+/// from the settings an engine release withdrew along the way
+/// (`state::WITHDRAWN_PARAMETERS`).
 const FAMILY_CHAINS: [&[&str]; 2] = [
     &["memcached1.4", "memcached1.5", "memcached1.6"],
     &[
@@ -86,11 +88,8 @@ fn reported_names(reply: &Reply) -> Vec<String> {
         .collect()
 }
 
-/// The names of `family`'s parameters that the `MaxRecords` window PAGES: the
-/// plain ones, which are the operation's paginated items
-/// (`smithy_query(query="operation",
-/// operation="DescribeEngineDefaultParameters")`: `items
-/// EngineDefaults.Parameters`).
+/// The names of `family`'s parameters that a reply reports among the plain
+/// `EngineDefaults.Parameters`.
 fn paged_catalog(family: &str) -> BTreeSet<String> {
     state::family_default_parameters(family)
         .expect("a published family has a catalog")
@@ -100,8 +99,11 @@ fn paged_catalog(family: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The names of `family`'s parameters that the window does NOT page: the
-/// cache-node-type-specific ones, which every page reports in full.
+/// The names of `family`'s parameters a reply reports among the
+/// cache-node-type-specific ones. They are records of the same paged sequence as
+/// the plain parameters — `MaxRecords` is "the maximum number of records to
+/// include in the response", and both lists are that one sequence of records
+/// split by the kind of each row.
 fn unpaged_catalog(family: &str) -> Vec<String> {
     state::family_default_parameters(family)
         .expect("a published family has a catalog")
@@ -132,12 +134,15 @@ fn plain_field<'a>(reply: &'a Reply, name: &str, field: &str) -> Option<&'a str>
         .map(|(_, text)| text.as_str())
 }
 
-/// The PAGED parameters of `family`, walked page by page at `page_size`.
+/// The parameters of `family`, walked page by page at `page_size`, as (the
+/// plain ones, the cache-node-type-specific ones).
 ///
-/// Every page is also held to the rule that the cache-node-type-specific list
-/// is not paged: it is reported whole beside each window of plain parameters.
-async fn walk(emulator: &Emulator, family: &str, page_size: &str) -> Vec<String> {
-    let mut seen: Vec<String> = Vec::new();
+/// Every page is also held to the rule that a page carrying a marker is full in
+/// RECORDS across both lists.
+async fn walk(emulator: &Emulator, family: &str, page_size: &str) -> (Vec<String>, Vec<String>) {
+    let window: usize = page_size.parse().expect("a page size");
+    let mut plain: Vec<String> = Vec::new();
+    let mut specific: Vec<String> = Vec::new();
     let mut marker: Option<String> = None;
     let mut pages = 0;
     loop {
@@ -151,14 +156,17 @@ async fn walk(emulator: &Emulator, family: &str, page_size: &str) -> Vec<String>
             "case {family} page {pages}: must succeed, got {} {}",
             reply.status, reply.body
         );
-        assert_eq!(
-            node_type_specific_names(&reply),
-            unpaged_catalog(family),
-            "case {family}@{page_size} page {pages}: every page reports the whole \
-             cache-node-type-specific list, got {}",
-            reply.body
-        );
-        seen.extend(plain_names(&reply).into_iter().map(str::to_string));
+        let records = reported_names(&reply);
+        if reply.marker().is_some() {
+            assert_eq!(
+                records.len(),
+                window,
+                "case {family}@{page_size} page {pages}: a page that carries a marker is full \
+                 in records, got {records:?}"
+            );
+        }
+        plain.extend(plain_names(&reply).into_iter().map(str::to_string));
+        specific.extend(node_type_specific_names(&reply).into_iter().map(str::to_string));
         pages += 1;
         assert!(
             pages <= 20,
@@ -170,7 +178,7 @@ async fn walk(emulator: &Emulator, family: &str, page_size: &str) -> Vec<String>
             None => break,
         }
     }
-    seen
+    (plain, specific)
 }
 
 #[tokio::test]
@@ -433,8 +441,9 @@ async fn a_later_family_carries_every_parameter_an_earlier_one_does() {
 
     // The invariant: a family's parameters are its engine's catalog up to the
     // version its line covers, so along one engine's chain the sets only grow —
-    // and a parameter a later version introduced is absent from the earlier
-    // families.
+    // apart from a setting a later engine release WITHDREW from the published
+    // catalog — and a parameter a later version introduced is absent from the
+    // earlier families.
     for chain in FAMILY_CHAINS {
         let mut previous: Option<(&str, BTreeSet<String>)> = None;
         let mut first: Option<BTreeSet<String>> = None;
@@ -448,10 +457,13 @@ async fn a_later_family_carries_every_parameter_an_earlier_one_does() {
             );
             let names: BTreeSet<String> = reported_names(&reply).into_iter().collect();
             if let Some((earlier_family, earlier)) = previous.as_ref() {
+                let dropped: Vec<&String> = earlier.difference(&names).collect();
                 assert!(
-                    earlier.is_subset(&names),
-                    "case {family}: must carry every parameter {earlier_family} does, missing {:?}",
-                    earlier.difference(&names).collect::<Vec<_>>()
+                    dropped.iter().all(|name| state::WITHDRAWN_PARAMETERS
+                        .iter()
+                        .any(|(parameter, _)| parameter == name)),
+                    "case {family}: must carry every parameter {earlier_family} does apart from \
+                     the settings a later engine release withdrew, missing {dropped:?}"
                 );
             }
             first.get_or_insert_with(|| names.clone());
@@ -626,11 +638,11 @@ async fn pages_are_bounded_resumable_and_cover_the_whole_catalog() {
     let emulator = Emulator::new();
 
     // `redis7` carries more parameters than the smallest page this service
-    // serves, so it is the family the page window shows on. The window pages
-    // the PLAIN parameters only — they are this operation's paginated items —
-    // so the total it is held against is their count.
+    // serves, so it is the family the page window shows on. The window pages the
+    // RECORDS of both lists — "the maximum number of records to include in the
+    // response" — so the total it is held against is every row of the catalog.
     let family = "redis7";
-    let total = paged_catalog(family).len();
+    let total = paged_catalog(family).len() + unpaged_catalog(family).len();
     assert!(
         total > 20,
         "case {family}: this suite needs a catalog larger than the smallest page, got {total}"
@@ -655,20 +667,11 @@ async fn pages_are_bounded_resumable_and_cover_the_whole_catalog() {
                     "case MaxRecords={max_records}: must be accepted, got {} {}",
                     reply.status, reply.body
                 );
-                let page = plain_names(&reply);
+                let page = reported_names(&reply);
                 assert_eq!(
                     page.len(),
                     expected,
-                    "case MaxRecords={max_records}: expected {expected} parameters, got {page:?}"
-                );
-                // The cache-node-type-specific list is not paged: whatever the
-                // window is, it comes whole.
-                assert_eq!(
-                    node_type_specific_names(&reply),
-                    unpaged_catalog(family),
-                    "case MaxRecords={max_records}: the cache-node-type-specific list is not \
-                     paged, got {}",
-                    reply.body
+                    "case MaxRecords={max_records}: expected {expected} records, got {page:?}"
                 );
                 assert_eq!(
                     reply.marker().is_some(),
@@ -709,15 +712,16 @@ async fn pages_are_bounded_resumable_and_cover_the_whole_catalog() {
         bogus.body
     );
 
-    // A marker is only meaningful inside the family it was minted for: carried
-    // to another family it names a page of a catalog it does not belong to, and
-    // is refused rather than resolving to an arbitrary offset into it.
+    // A marker names the RECORD a page ended at, so one carried to a family that
+    // publishes no such record resumes nothing and is refused; one carried to a
+    // family that does publish it resumes at that record, because the token
+    // carries nothing but the record's name.
     let first = describe_defaults(&emulator, family, &[("MaxRecords", "20")]).await;
     let token = first
         .marker()
         .expect("a bounded first page of a larger catalog carries a marker")
         .to_string();
-    for other in ["memcached1.6", "redis2.6", "valkey9"] {
+    for other in ["memcached1.6", "redis2.6"] {
         let crossed = describe_defaults(&emulator, other, &[("Marker", &token)]).await;
         assert_eq!(
             crossed.status, 400,
@@ -728,6 +732,20 @@ async fn pages_are_bounded_resumable_and_cover_the_whole_catalog() {
             crossed.error_code(),
             "InvalidParameterValue",
             "case marker of {family} against {other}: expected InvalidParameterValue, got {}",
+            crossed.body
+        );
+    }
+    for other in ["valkey9"] {
+        let crossed = describe_defaults(&emulator, other, &[("Marker", &token)]).await;
+        assert_eq!(
+            crossed.status, 200,
+            "case marker of {family} against {other}: a record {other} publishes too must \
+             resume, got {} {}",
+            crossed.status, crossed.body
+        );
+        assert!(
+            !reported_names(&crossed).is_empty(),
+            "case marker of {family} against {other}: the resumed page carries records, got {}",
             crossed.body
         );
     }
@@ -744,10 +762,10 @@ async fn pages_are_bounded_resumable_and_cover_the_whole_catalog() {
         resumed.body
     );
 
-    // Walking the pages of a family visits every PAGED parameter of its catalog
-    // exactly once, whatever the page size, while the node-type-specific list —
-    // which the `Marker` does not page — comes whole with every page (asserted
-    // inside the walk).
+    // Walking the pages of a family visits every record of its catalog exactly
+    // once, whatever the page size — the plain parameters and the
+    // node-type-specific ones alike, because the window pages them as one
+    // sequence of records.
     for (family, page_size) in [
         ("redis7", "20"),
         ("redis7", "21"),
@@ -755,7 +773,7 @@ async fn pages_are_bounded_resumable_and_cover_the_whole_catalog() {
         ("valkey9", "20"),
     ] {
         let expected = paged_catalog(family);
-        let seen = walk(&emulator, family, page_size).await;
+        let (seen, specific) = walk(&emulator, family, page_size).await;
         let unique: BTreeSet<String> = seen.iter().cloned().collect();
         assert_eq!(
             unique.len(),
@@ -765,6 +783,12 @@ async fn pages_are_bounded_resumable_and_cover_the_whole_catalog() {
         assert_eq!(
             unique, expected,
             "case {family}@{page_size}: expected the whole catalog, got {unique:?}"
+        );
+        assert_eq!(
+            specific,
+            unpaged_catalog(family),
+            "case {family}@{page_size}: expected the whole node-type-specific list, exactly \
+             once, got {specific:?}"
         );
     }
 }

@@ -594,9 +594,14 @@ fn node_types(reply: &Reply) -> BTreeSet<&str> {
         .collect()
 }
 
-/// Assert `reply` reports the whole node-type-specific list of `family`, with a
-/// value per published cache node type for each of its parameters.
-fn assert_node_type_specific_is_whole(case: &str, family: &str, reply: &Reply) {
+/// Assert the cache-node-type-specific rows `reply` reports are `family`'s, with
+/// a value per published cache node type on each — and, when the page covers the
+/// whole catalog (`whole`), that the list is reported in full.
+///
+/// The rows are RECORDS of the same paged sequence as the plain parameters, so a
+/// page smaller than the catalog carries the ones inside its window and no
+/// others.
+fn assert_node_type_specific_rows(case: &str, family: &str, reply: &Reply, whole: bool) {
     let expected: Vec<String> = state::family_default_parameters(family)
         .unwrap_or_else(|| panic!("case {case}: a published family has a catalog"))
         .values()
@@ -607,12 +612,26 @@ fn assert_node_type_specific_is_whole(case: &str, family: &str, reply: &Reply) {
         !expected.is_empty(),
         "case {case}: {family} must publish node-type-specific parameters for this rule to bite"
     );
-    assert_eq!(
-        unpaged(reply),
-        expected,
-        "case {case}: the cache-node-type-specific list is not paged, so it comes whole, got {}",
-        reply.body
-    );
+    let reported = unpaged(reply);
+    if whole {
+        assert_eq!(
+            reported, expected,
+            "case {case}: a page that covers the catalog carries the whole \
+             cache-node-type-specific list, got {}",
+            reply.body
+        );
+    } else {
+        assert!(
+            reported
+                .iter()
+                .all(|name| expected.iter().any(|published| published == name)),
+            "case {case}: every cache-node-type-specific row on a page is one {family} \
+             publishes, got {reported:?}"
+        );
+    }
+    if reported.is_empty() {
+        return;
+    }
     let published: BTreeSet<&str> = state::NODE_TYPE_CAPACITIES
         .iter()
         .map(|(node_type, _, _)| *node_type)
@@ -626,18 +645,16 @@ fn assert_node_type_specific_is_whole(case: &str, family: &str, reply: &Reply) {
 }
 
 #[tokio::test]
-async fn max_records_pages_the_parameters_and_not_the_node_type_specific_list() {
+async fn max_records_pages_the_records_of_both_lists() {
     let emulator = Emulator::new();
 
     // The axis: the family (and with it the engine catalog and the version
     // line), and the page size — each published bound of "minimum 20; maximum
     // 100" and a size between them, plus the request that names no page size.
     for family in ["redis7", "memcached1.6", "valkey9"] {
-        let total = state::family_default_parameters(family)
-            .expect("a published family has a catalog")
-            .values()
-            .filter(|parameter| !parameter.is_node_type_specific())
-            .count();
+        let catalog = state::family_default_parameters(family)
+            .expect("a published family has a catalog");
+        let records = catalog.len();
         for page_size in ["20", "37", "100", ""] {
             let case = format!("{family} at {page_size:?}");
             let extra: Vec<(&str, &str)> = if page_size.is_empty() {
@@ -656,26 +673,27 @@ async fn max_records_pages_the_parameters_and_not_the_node_type_specific_list() 
             )
             .await;
             let window: usize = page_size.parse().unwrap_or(100);
+            let on_this_page = paged(&reply).len() + unpaged(&reply).len();
             assert_eq!(
-                paged(&reply).len(),
-                total.min(window),
-                "case {case}: the window bounds the Parameters list, got {:?}",
-                paged(&reply)
+                on_this_page,
+                records.min(window),
+                "case {case}: the window bounds the records of both lists, got {:?} and {:?}",
+                paged(&reply),
+                unpaged(&reply)
             );
             assert_eq!(
                 reply.marker().is_some(),
-                total > window,
-                "case {case}: a marker is present exactly when more parameters remain, got {}",
+                records > window,
+                "case {case}: a marker is present exactly when more records remain, got {}",
                 reply.body
             );
-            assert_node_type_specific_is_whole(&case, family, &reply);
+            assert_node_type_specific_rows(&case, family, &reply, records <= window);
         }
     }
 
     // The same rule on a group a client has just created, and again after it has
     // modified one of that group's parameters: the read-back carries the
-    // family's parameters with the modified one reported as the customer's, and
-    // the node-type-specific list is still whole.
+    // family's parameters with the modified one reported as the customer's.
     let family = "redis7";
     let group = "inventory-group";
     let created = emulator
@@ -693,6 +711,9 @@ async fn max_records_pages_the_parameters_and_not_the_node_type_specific_list() 
         "case {group}: CreateCacheParameterGroup must answer 200, got {} {}",
         created.status, created.body
     );
+    let records = state::family_default_parameters(family)
+        .expect("a published family has a catalog")
+        .len();
     for page_size in ["20", "100"] {
         let case = format!("{group} at {page_size}");
         let reply = describe(
@@ -705,7 +726,8 @@ async fn max_records_pages_the_parameters_and_not_the_node_type_specific_list() 
             ],
         )
         .await;
-        assert_node_type_specific_is_whole(&case, family, &reply);
+        let window: usize = page_size.parse().expect("a page size");
+        assert_node_type_specific_rows(&case, family, &reply, records <= window);
     }
 
     let modified = emulator
@@ -741,7 +763,8 @@ async fn max_records_pages_the_parameters_and_not_the_node_type_specific_list() 
             ],
         )
         .await;
-        assert_node_type_specific_is_whole(&case, family, &reply);
+        let window: usize = page_size.parse().expect("a page size");
+        assert_node_type_specific_rows(&case, family, &reply, records <= window);
     }
 
     // The modified value itself is read back on the page that carries it: the

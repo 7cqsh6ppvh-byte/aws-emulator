@@ -109,26 +109,6 @@ impl From<DescribeEngineDefaultParametersErrorModeled> for DescribeEngineDefault
     }
 }
 
-/// The pagination key a `Marker` of THIS operation carries: the family the page
-/// belongs to and the record it starts at.
-///
-/// A marker is only meaningful inside one family's catalog, so the family it was
-/// minted for travels in the token and is checked when it comes back: a token
-/// from another family (or from another paginated describe of this service)
-/// names a different family or no family at all, and is refused rather than
-/// silently resolving to an offset into the wrong catalog.
-fn marker_key(family: &str, page_key: &str) -> String {
-    format!("{family}|{page_key}")
-}
-
-/// The record key `marker` resumes at, or `None` when it is not a token this
-/// operation minted for `family`.
-fn marker_start(marker: &str, family: &str) -> Option<String> {
-    let decoded = crate::state::decode_marker(marker)?;
-    let (minted_for, page_key) = decoded.split_once('|')?;
-    (minted_for == family).then(|| page_key.to_string())
-}
-
 /// `message` as this operation's modelled `InvalidParameterValueException`
 /// ("The value for a parameter is invalid", HTTP 400) — the only refusal this
 /// handler has, so every place that reaches it words it the same way.
@@ -211,11 +191,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // The marker is checked AGAINST the family: a token this operation did
-        // not mint for this family resumes nothing.
-        let resume_from = match input.marker.as_deref() {
-            Some(marker) => match marker_start(marker, &family) {
-                Some(key) => Some(key),
+        // The marker names the record the previous page ended at, so a token
+        // that is not one of this service's, or that names a parameter this
+        // family publishes none of, resumes nothing.
+        let resume_after = match input.marker.as_deref() {
+            Some(marker) => match crate::state::parameter_marker_name(marker)
+                .filter(|name| store.family_parameter(&family, name).is_some())
+            {
+                Some(name) => Some(name),
                 None => {
                     return Err(invalid_parameter_value(format!(
                         "Invalid value {marker} for Marker."
@@ -225,47 +208,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // `EngineDefaults` carries two parameter lists and ONE `Marker`, and the
-        // `Marker` pages ONE of them: the operation is paginated on
-        // `EngineDefaults.Parameters` as its items
-        // (`smithy_query(query="operation",
-        // operation="DescribeEngineDefaultParameters")`: `paginated {inputToken
-        // Marker, outputToken EngineDefaults.Marker, items
-        // EngineDefaults.Parameters}`). So `MaxRecords` bounds the plain
-        // parameters, and the cache-node-type-specific ones are not paged at
-        // all: every page reports the family's whole node-type-specific list
-        // beside its window of parameters, because a client that reads a
-        // bounded page still has to learn what a node type fixes.
-        let page_node_type_specific: Vec<CacheNodeTypeSpecificParameter> = parameters
-            .values()
-            .filter(|parameter| parameter.is_node_type_specific())
-            .map(crate::state::ParameterRecord::to_node_type_specific)
-            .collect();
+        // `EngineDefaults` carries two parameter lists and ONE `Marker`, and
+        // `MaxRecords` is "the maximum number of records to include in the
+        // response": the records are the family's catalog rows in its one
+        // published order, and the two lists this reply carries are the page's
+        // records split by the kind of each row, so a page of twenty records is
+        // twenty rows across both lists (see `crate::state::parameter_page`).
+        let page = crate::state::parameter_page(parameters, resume_after.as_deref(), page_size, {
+            |_: &crate::state::ParameterRecord| true
+        });
         let mut page_plain: Vec<Parameter> = Vec::new();
-        let mut marker = None;
-        // A `Marker` carries the inclusive start key of its page, so the page is
-        // a RANGE of the stored order rather than a scan of all of it.
-        let start = match resume_from.as_deref() {
-            Some(key) => ::std::ops::Bound::Included(key),
-            None => ::std::ops::Bound::Unbounded,
-        };
-        for (key, parameter) in parameters.range::<str, _>((start, ::std::ops::Bound::Unbounded)) {
+        let mut page_node_type_specific: Vec<CacheNodeTypeSpecificParameter> = Vec::new();
+        for parameter in page.records {
             if parameter.is_node_type_specific() {
-                continue;
+                page_node_type_specific.push(parameter.to_node_type_specific());
+            } else {
+                page_plain.push(parameter.to_modeled());
             }
-            if page_plain.len() == page_size {
-                // More records exist than `MaxRecords`, so the response carries
-                // the marker the next call resumes from.
-                marker = Some(crate::state::encode_marker(&marker_key(&family, key)));
-                break;
-            }
-            page_plain.push(parameter.to_modeled());
         }
 
         Ok(DescribeEngineDefaultParametersOutput {
             engine_defaults: Some(EngineDefaults {
                 cache_parameter_group_family: Some(family),
-                marker,
+                marker: page.marker,
                 parameters: Some(page_plain),
                 cache_node_type_specific_parameters: Some(page_node_type_specific),
             }),

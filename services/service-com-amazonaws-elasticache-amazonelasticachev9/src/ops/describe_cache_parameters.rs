@@ -115,27 +115,6 @@ impl From<DescribeCacheParametersErrorModeled> for DescribeCacheParametersError 
     }
 }
 
-/// The pagination key a `Marker` of THIS operation carries: the cache parameter
-/// group the page belongs to and the record it starts at.
-///
-/// A marker is only meaningful inside one group's parameter list, so the group
-/// it was minted for travels in the token and is checked when it comes back: a
-/// token from another group (or from another paginated describe of this service)
-/// names a different group or no group at all, and is refused rather than
-/// silently resolving to an offset into the wrong list. This mirrors
-/// `describe_engine_default_parameters`, which keys its own marker by family.
-fn marker_key(group: &str, page_key: &str) -> String {
-    format!("{group}|{page_key}")
-}
-
-/// The record key `marker` resumes at, or `None` when it is not a token this
-/// operation minted for `group`.
-fn marker_start(marker: &str, group: &str) -> Option<String> {
-    let decoded = crate::state::decode_marker(marker)?;
-    let (minted_for, page_key) = decoded.split_once('|')?;
-    (minted_for == group).then(|| page_key.to_string())
-}
-
 /// `message` as this operation's modelled `InvalidParameterValueException`
 /// ("The value for a parameter is invalid", HTTP 400) — the refusal for a value
 /// a member of this request may not take, so every place that reaches it words
@@ -252,11 +231,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
 
-        // The marker is checked AGAINST the group: a token this operation did
-        // not mint for this group resumes nothing.
-        let resume_from = match input.marker.as_deref() {
-            Some(marker) => match marker_start(marker, &group.name) {
-                Some(key) => Some(key),
+        // The marker names the record the previous page ended at, so a token
+        // that is not one of this service's, or that names a parameter this
+        // family publishes none of, resumes nothing.
+        let resume_after = match input.marker.as_deref() {
+            Some(marker) => match crate::state::parameter_marker_name(marker)
+                .filter(|name| store.family_parameter(&group.family, name).is_some())
+            {
+                Some(name) => Some(name),
                 None => {
                     return Err(invalid_parameter_value(format!(
                         "Invalid value {marker} for Marker."
@@ -267,51 +249,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `CacheParameterGroupDetails` carries two parameter lists and ONE
-        // `Marker`, and the `Marker` pages ONE of them: the operation is
-        // paginated on `Parameters` as its items
-        // (`smithy_query(query="operation", operation="DescribeCacheParameters")`:
-        // `paginated {inputToken Marker, outputToken Marker, items
-        // Parameters}`). So `MaxRecords` bounds the plain parameters, and the
-        // cache-node-type-specific ones are not paged at all: every page
-        // reports the group's whole node-type-specific list beside its window of
-        // parameters, because a client that reads a bounded page still has to
-        // learn what a node type fixes.
+        // `Marker`, and `MaxRecords` is "the maximum number of records to
+        // include in the response": the records are the family's catalog rows in
+        // its one published order, and the two lists this reply carries are the
+        // page's records split by the kind of each row, so a page of twenty
+        // records is twenty rows across both lists (see
+        // `crate::state::parameter_page`).
         //
         // Whether this group reports the customer's value for a parameter or the
         // engine's own is exactly what `Source` selects on, so the filter is
         // applied to the source the GROUP reports it under rather than to the
-        // catalog row — in both lists.
-        let selected = |parameter: &crate::state::ParameterRecord| {
-            source_filter.is_none_or(|source| source == parameter.source_in_group(group))
-        };
-        let page_node_type_specific: Vec<CacheNodeTypeSpecificParameter> = parameters
-            .values()
-            .filter(|parameter| parameter.is_node_type_specific() && selected(parameter))
-            .map(crate::state::ParameterRecord::to_node_type_specific)
-            .collect();
+        // catalog row.
+        let page = crate::state::parameter_page(parameters, resume_after.as_deref(), page_size, {
+            |parameter: &crate::state::ParameterRecord| {
+                source_filter.is_none_or(|source| source == parameter.source_in_group(group))
+            }
+        });
         let mut page_plain: Vec<Parameter> = Vec::new();
-        let mut marker = None;
-        // A `Marker` carries the inclusive start key of its page, so the page is
-        // a RANGE of the stored order rather than a scan of all of it.
-        let start = match resume_from.as_deref() {
-            Some(key) => ::std::ops::Bound::Included(key),
-            None => ::std::ops::Bound::Unbounded,
-        };
-        for (key, parameter) in parameters.range::<str, _>((start, ::std::ops::Bound::Unbounded)) {
-            if parameter.is_node_type_specific() || !selected(parameter) {
-                continue;
+        let mut page_node_type_specific: Vec<CacheNodeTypeSpecificParameter> = Vec::new();
+        for parameter in page.records {
+            if parameter.is_node_type_specific() {
+                page_node_type_specific.push(parameter.to_node_type_specific());
+            } else {
+                page_plain.push(parameter.to_modeled_in_group(group));
             }
-            if page_plain.len() == page_size {
-                // More records exist than `MaxRecords`, so the response carries
-                // the marker the next call resumes from.
-                marker = Some(crate::state::encode_marker(&marker_key(&group.name, key)));
-                break;
-            }
-            page_plain.push(parameter.to_modeled_in_group(group));
         }
 
         Ok(DescribeCacheParametersOutput {
-            marker,
+            marker: page.marker,
             parameters: Some(page_plain),
             cache_node_type_specific_parameters: Some(page_node_type_specific),
         })

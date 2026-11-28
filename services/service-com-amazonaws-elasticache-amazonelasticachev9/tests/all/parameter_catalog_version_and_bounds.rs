@@ -48,7 +48,7 @@ const VERSION_ROWS: [(&str, &str, &str); 17] = [
     ("redis2.8", "maxmemory", "2.8.6"),
     ("redis3.2", "hll-sparse-max-bytes", "3.2.4"),
     ("redis4.0", "timeout", "4.0.9"),
-    ("redis5.0", "activerehashing", "5.0.0"),
+    ("redis5.0", "appendfsync", "5.0.0"),
     ("redis6.x", "databases", "6.0.5"),
     ("redis7", "maxmemory-samples", "7.0.0"),
     ("valkey7", "hash-max-listpack-entries", "7.2.0"),

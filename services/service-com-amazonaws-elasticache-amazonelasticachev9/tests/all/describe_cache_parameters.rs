@@ -8,10 +8,11 @@
 //! `Parameter$Source` `user` when the group holds a value for it and `system`
 //! when it reports the engine's own; the `Source` member selects the parameters
 //! of one source; the answer is paged at the `MaxRecords` window the member
-//! documents with a resumable `Marker` — over the plain `Parameters`, which are
-//! this operation's paginated items, while the cache-node-type-specific list
-//! comes whole with every page; and a group name the account does not
-//! hold is refused with the modelled 404 `CacheParameterGroupNotFound`.
+//! documents with a resumable `Marker` — over the RECORDS of both lists, which
+//! are the family's catalog rows in its one published order split by the kind of
+//! each row, the marker naming the record a page ended at; and a group name the
+//! account does not hold is refused with the modelled 404
+//! `CacheParameterGroupNotFound`.
 //!
 //! Every assertion goes over the wire through the same router the production
 //! emulator mounts, reusing the harness in [`crate::harness`]; only the HTTP
@@ -226,61 +227,69 @@ fn catalog_names(family: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The PAGED parameters of `group`, walked page by page at `page_size`, with
-/// how many pages it took.
+/// The parameters of `group`, walked page by page at `page_size`, as (the names
+/// in the paged `Parameters` list, the names in the
+/// `CacheNodeTypeSpecificParameters` list, how many pages it took).
 ///
-/// Every page is also held to the rule that the cache-node-type-specific list is
-/// not paged: it comes whole beside each window of plain parameters.
-async fn walk(emulator: &Emulator, group: &str, page_size: &str) -> (Vec<String>, usize) {
+/// A page is `MaxRecords` RECORDS across the reply's TWO lists — the catalog's
+/// rows in its one published order, split by the kind of each row — so each page
+/// that carries a marker is held to being full in records, and the marker it
+/// carries is held to naming the record the page ended at.
+async fn walk(
+    emulator: &Emulator,
+    group: &str,
+    page_size: &str,
+) -> (Vec<String>, Vec<String>, usize) {
     let window: usize = page_size.parse().expect("a page size");
-    let mut seen: Vec<String> = Vec::new();
+    let mut plain: Vec<String> = Vec::new();
+    let mut specific: Vec<String> = Vec::new();
     let mut marker: Option<String> = None;
     let mut pages = 0;
-    let mut unpaged: Option<Vec<String>> = None;
     loop {
         let mut extra: Vec<(&str, &str)> = vec![("MaxRecords", page_size)];
         if let Some(token) = marker.as_deref() {
             extra.push(("Marker", token));
         }
         let reply = describe_ok(emulator, group, &extra).await;
-        let page = paged_names(&reply);
+        let on_this_page = names(&reply);
         pages += 1;
         assert!(
             pages <= 50,
             "case {group} at {page_size} per page: the walk must terminate, got {pages} pages"
         );
-        let on_this_page = unpaged_names(&reply);
-        match unpaged.as_ref() {
-            Some(expected) => assert_eq!(
-                &on_this_page, expected,
-                "case {group} page {pages}: every page reports the whole \
-                 cache-node-type-specific list, got {on_this_page:?}"
-            ),
-            None => {
-                assert!(
-                    !on_this_page.is_empty(),
-                    "case {group} page {pages}: the family publishes node-type-specific \
-                     parameters, so a page reports them, got {}",
-                    reply.body
-                );
-                unpaged = Some(on_this_page);
-            }
-        }
         let token = reply.marker().map(str::to_string);
-        if token.is_some() {
+        if let Some(token) = token.as_deref() {
             assert_eq!(
-                page.len(),
+                on_this_page.len(),
                 window,
-                "case {group} page {pages}: a page that carries a marker is full, got {page:?}"
+                "case {group} page {pages}: a page that carries a marker is full in records, \
+                 got {on_this_page:?}"
+            );
+            assert_eq!(
+                token,
+                state::parameter_marker(&last_record(&on_this_page)),
+                "case {group} page {pages}: the marker names the record the page ended at, got \
+                 {token}"
             );
         }
-        seen.extend(page);
+        plain.extend(paged_names(&reply));
+        specific.extend(unpaged_names(&reply));
         match token {
             Some(token) => marker = Some(token),
             None => break,
         }
     }
-    (seen, pages)
+    (plain, specific, pages)
+}
+
+/// The record `page` ended at: the last of its names in the published order the
+/// two lists are one sequence of, ordered by the key the catalog itself is held
+/// under (`state::parameter_page_key`) so the test states that order once.
+fn last_record(page: &[String]) -> String {
+    page.iter()
+        .max_by_key(|name| state::parameter_page_key(name))
+        .cloned()
+        .expect("a page carries records")
 }
 
 #[tokio::test]
@@ -829,13 +838,15 @@ async fn the_source_member_selects_the_parameters_of_that_source() {
 async fn the_answer_is_paged_at_the_window_max_records_documents() {
     let emulator = Emulator::new();
     create_group(&emulator, CUSTOM_GROUP, "redis7").await;
-    let full = paged_names(&describe_ok(&emulator, CUSTOM_GROUP, &[]).await);
-    // The smallest page the member allows has to be smaller than the list, or
+    let whole = describe_ok(&emulator, CUSTOM_GROUP, &[]).await;
+    let full_plain = paged_names(&whole);
+    let full_specific = unpaged_names(&whole);
+    let records = full_plain.len() + full_specific.len();
+    // The smallest page the member allows has to be smaller than the catalog, or
     // nothing below pages at all.
     assert!(
-        full.len() > 20,
-        "this suite's group must out-grow the smallest page, got {} parameters",
-        full.len()
+        records > 20,
+        "this suite's group must out-grow the smallest page, got {records} records"
     );
 
     // The axis: the page size, over the window `MaxRecords` documents
@@ -843,12 +854,17 @@ async fn the_answer_is_paged_at_the_window_max_records_documents() {
     // bound and two sizes between them.
     for page_size in ["20", "21", "37", "100"] {
         let window: usize = page_size.parse().expect("a page size");
-        let (seen, pages) = walk(&emulator, CUSTOM_GROUP, page_size).await;
+        let (plain, specific, pages) = walk(&emulator, CUSTOM_GROUP, page_size).await;
         assert_eq!(
-            seen, full,
-            "case MaxRecords={page_size}: a walk must report the whole list, in order"
+            plain, full_plain,
+            "case MaxRecords={page_size}: a walk must report the whole Parameters list, in order"
         );
-        let expected_pages = full.len().div_ceil(window);
+        assert_eq!(
+            specific, full_specific,
+            "case MaxRecords={page_size}: a walk must report the whole node-type-specific list, \
+             in order"
+        );
+        let expected_pages = records.div_ceil(window);
         assert_eq!(
             pages, expected_pages,
             "case MaxRecords={page_size}: expected {expected_pages} pages, got {pages}"
@@ -871,39 +887,17 @@ async fn the_answer_is_paged_at_the_window_max_records_documents() {
         );
     }
 
-    // A marker is only meaningful inside the group it was minted for: one from
-    // another group, one from another paginated describe, and one nothing
-    // minted all resume nothing.
-    let first = describe_ok(&emulator, CUSTOM_GROUP, &[("MaxRecords", "20")]).await;
-    let token = first
-        .marker()
-        .unwrap_or_else(|| panic!("a partial page carries a marker, got {}", first.body))
-        .to_string();
-    let other = "fixer-params-other";
-    create_group(&emulator, other, "redis7").await;
-    let defaults = emulator
-        .call(
-            "DescribeEngineDefaultParameters",
-            &params(&[
-                ("CacheParameterGroupFamily", "redis7"),
-                ("MaxRecords", "20"),
-            ]),
-        )
-        .await;
-    let foreign = defaults
-        .marker()
-        .unwrap_or_else(|| panic!("the family's defaults page too, got {}", defaults.body))
-        .to_string();
-    for (case, group, marker) in [
-        ("another group", other, token.as_str()),
-        ("another describe", CUSTOM_GROUP, foreign.as_str()),
-        ("not a token", CUSTOM_GROUP, "zzz"),
-        ("a token of nothing", CUSTOM_GROUP, "6e6f7065"),
+    // A token nothing minted resumes nothing: it has to be the base64 of a
+    // record this family publishes.
+    for (case, marker) in [
+        ("not a token", "zzz"),
+        ("a token of nothing", "bm9wZQ=="),
+        ("a token of another service's form", "6e6f7065"),
     ] {
-        let reply = describe(&emulator, group, &[("Marker", marker)]).await;
+        let reply = describe(&emulator, CUSTOM_GROUP, &[("Marker", marker)]).await;
         assert_eq!(
             reply.status, 400,
-            "case {case}: a marker not minted for {group} must be refused, got {} {}",
+            "case {case}: a marker naming no record must be refused, got {} {}",
             reply.status, reply.body
         );
         assert_eq!(
@@ -913,12 +907,37 @@ async fn the_answer_is_paged_at_the_window_max_records_documents() {
             reply.body
         );
     }
-    // The group's OWN marker resumes the walk where its page ended.
-    let second = describe_ok(&emulator, CUSTOM_GROUP, &[("Marker", &token)]).await;
+
+    // The marker names the RECORD its page ended at, so the next page is the
+    // records beyond it — and a token the same family's engine-default read
+    // minted names the same record, because the token carries nothing but that
+    // record's name.
+    let first = describe_ok(&emulator, CUSTOM_GROUP, &[("MaxRecords", "20")]).await;
+    let token = first
+        .marker()
+        .unwrap_or_else(|| panic!("a partial page carries a marker, got {}", first.body))
+        .to_string();
+    let defaults = emulator
+        .call(
+            "DescribeEngineDefaultParameters",
+            &params(&[
+                ("CacheParameterGroupFamily", "redis7"),
+                ("MaxRecords", "20"),
+            ]),
+        )
+        .await;
     assert_eq!(
-        paged_names(&second),
-        full[20..].to_vec(),
-        "the group's own marker must resume at the record after its page"
+        defaults.marker(),
+        Some(token.as_str()),
+        "the family's own catalog ends the same page at the same record, got {}",
+        defaults.body
+    );
+    let seen = paged_names(&first);
+    let second = describe_ok(&emulator, CUSTOM_GROUP, &[("Marker", &token)]).await;
+    let next = paged_names(&second);
+    assert!(
+        !next.is_empty() && full_plain[seen.len()..].starts_with(&next),
+        "the marker must resume at the record after the page it ended at, got {next:?}"
     );
 }
 

@@ -24,6 +24,9 @@ tracing = { workspace = true }
 # Hex is the codec the opaque pagination `Marker` is built with, and the one the
 # reserved-cache-node offering ids are rendered in (src/state.rs).
 hex = { workspace = true }
+# Base64 is the codec the parameter reads' `Marker` is built with: that token is
+# the base64 of the parameter name the page ended at (src/state/parameters.rs).
+base64 = "0.22"
 # SHA-256 derives each reserved-cache-node offering's id from its attributes, so
 # the published catalog needs no counter and reports the same id on every read
 # (src/state.rs), and mints the per-response correlation id the awsQuery error

@@ -242,9 +242,11 @@ pub(super) struct ParameterRow(
 /// catalog carries for the engine's generations, each row with the published
 /// default, value set, modifiability, change type and minimum engine version of
 /// that parameter. Every family that draws on it reports exactly the rows whose
-/// minimum engine version its line covers, so a family's reported set is the
-/// WHOLE published set of its line — the parameters the Redis OSS 6 and 7
-/// generations introduced included — rather than a sample of it.
+/// minimum engine version its line covers and that a later engine release had
+/// not yet withdrawn from that line ([`WITHDRAWN_PARAMETERS`]), so a family's
+/// reported set is the WHOLE published set of its line — the parameters the
+/// Redis OSS 6 and 7 generations introduced included — rather than a sample of
+/// it.
 ///
 /// The allowed-values column follows [`ParameterRow`]: each numeric parameter a
 /// customer may modify carries the range the ENGINE constrains it to, as the
@@ -350,7 +352,8 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "active-expire-effort",
         "1",
-        "How much effort the node spends expiring keys, from the least to the most eager.",
+        // The published description of the parameter, verbatim.
+        "The amount of effort that redis uses to expire items in the active expiration job",
         "integer",
         "1-10",
         true,
@@ -361,7 +364,8 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "activedefrag",
         "no",
-        "Enabled active defragmentation",
+        // The published description of the parameter, verbatim.
+        "Enabled active memory defragmentation",
         "string",
         "yes,no",
         true,
@@ -372,6 +376,7 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "activerehashing",
         "yes",
+        // The published description of the parameter, verbatim.
         "Apply rehashing or not.",
         "string",
         "yes,no",
@@ -381,12 +386,44 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         false,
     ),
     ParameterRow(
+        "appendfsync",
+        "everysec",
+        // The published description of the parameter, verbatim.
+        "fsync policy for AOF persistence",
+        "string",
+        "always,everysec,no",
+        // Append-only persistence is the SERVICE's to run on the engines it
+        // offers, so the published catalog reports both AOF rows as a parameter
+        // a customer does not set.
+        false,
+        "2.6.13",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    ParameterRow(
+        "appendonly",
+        "no",
+        // The published description of the parameter, verbatim.
+        "Enable Redis persistence.",
+        "string",
+        "yes,no",
+        // See `appendfsync` above.
+        false,
+        "2.6.13",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    ParameterRow(
         "client-output-buffer-limit-normal-hard-limit",
         "0",
         "Normal client output buffer hard limit in bytes.",
         "integer",
-        "",
-        false,
+        // Every one of the output-buffer counts is published with the engine's
+        // own bound on it, and the NORMAL and pubsub client classes are a
+        // customer's to tune — only the replication class's limits are the
+        // node type's (see below).
+        "0-",
+        true,
         "2.6.13",
         CHANGE_TYPE_IMMEDIATE,
         false,
@@ -396,8 +433,8 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         "0",
         "Normal client output buffer soft limit in bytes.",
         "integer",
-        "",
-        false,
+        "0-",
+        true,
         "2.6.13",
         CHANGE_TYPE_IMMEDIATE,
         false,
@@ -407,8 +444,8 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         "0",
         "Normal client output buffer soft limit in seconds.",
         "integer",
-        "",
-        false,
+        "0-",
+        true,
         "2.6.13",
         CHANGE_TYPE_IMMEDIATE,
         false,
@@ -475,9 +512,23 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         "60",
         "Replica client output buffer soft limit in seconds.",
         "integer",
-        "",
+        "0-",
         false,
         "5.0.0",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    ParameterRow(
+        "client-query-buffer-limit",
+        "1073741824",
+        // The published wording for this row has NOT been transcribed yet: this
+        // one-line summary of what the setting bounds stands in for it until the
+        // published catalog's own sentence is read off it.
+        "Client query buffer limit in bytes.",
+        "integer",
+        "1048576-1073741824",
+        true,
+        "2.6.13",
         CHANGE_TYPE_IMMEDIATE,
         false,
     ),
@@ -496,7 +547,7 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "cluster-allow-pubsubshard-when-down",
         "yes",
-        "Whether sharded pub/sub is served while the cluster is down.",
+        "Permits Pub/Sub shard operations when cluster is down.",
         "string",
         "yes,no",
         true,
@@ -717,6 +768,19 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         "0-",
         true,
         "2.6.13",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    ParameterRow(
+        "list-max-ziplist-size",
+        "128",
+        // The published wording for this row has NOT been transcribed yet; see
+        // `client-query-buffer-limit` above.
+        "The largest list, in entries, kept in the memory-efficient compact encoding.",
+        "integer",
+        "0-",
+        true,
+        "3.2.4",
         CHANGE_TYPE_IMMEDIATE,
         false,
     ),
@@ -1518,13 +1582,12 @@ impl ParameterRecord {
 
     /// The key this parameter is held and PAGED under.
     ///
-    /// `EngineDefaults` carries two parameter lists and ONE `Marker`, so both are
-    /// paged as one sequence: the plain parameters first, then the
-    /// node-type-specific ones, each ordered by name. Prefixing the name with the
-    /// list's position is what puts the whole catalog in the single total order a
-    /// `Marker` resumes from.
+    /// `EngineDefaults` and `CacheParameterGroupDetails` each carry two
+    /// parameter lists and ONE `Marker`, so both are paged as one sequence of
+    /// records in the catalog's single published order, whichever list reports
+    /// each of them — see [`parameter_page_key`] and [`parameter_page`].
     pub fn page_key(&self) -> String {
-        parameter_page_key(&self.name, self.is_node_type_specific())
+        parameter_page_key(&self.name)
     }
 
     /// This record as the modelled `Parameter`.
@@ -1598,26 +1661,104 @@ impl ParameterRecord {
     }
 }
 
-/// The key the parameter `name` is held and paged under, given which of
-/// `EngineDefaults`' two lists reports it; see [`ParameterRecord::page_key`].
+/// The key the parameter `name` is held and paged under; see
+/// [`ParameterRecord::page_key`].
 ///
 /// A free function because a lookup BY NAME has to build the same key without
 /// holding the record it is looking for
 /// ([`ComAmazonawsElasticacheAmazonelasticachev9State::family_parameter`]), and
 /// two spellings of one key would let a write land where no read finds it.
 ///
-/// Inside one list the order is the parameter name's, compared with the HYPHENS
-/// that separate the words of a name ignored: a parameter name is a sequence of
-/// words, and ElastiCache orders the catalog by those words rather than by the
-/// punctuation between them, so the ACL-log row (`acllog-max-len`) precedes the
-/// ACL-pubsub row (`acl-pubsub-default`) and `activedefrag` precedes
+/// The order is the parameter name's, compared with the HYPHENS that separate
+/// the words of a name ignored: a parameter name is a sequence of words, and
+/// ElastiCache orders the catalog by those words rather than by the punctuation
+/// between them, so the ACL-log row (`acllog-max-len`) precedes the ACL-pubsub
+/// row (`acl-pubsub-default`) and `activedefrag` precedes
 /// `active-defrag-cycle-max`, which comparing the raw names would reverse. The
 /// raw name follows the compared form in the key so two names that differ only
 /// in their hyphens still have distinct keys and a stable order.
-pub(super) fn parameter_page_key(name: &str, node_type_specific: bool) -> String {
-    let list = if node_type_specific { 2 } else { 1 };
+///
+/// ONE order over the whole catalog, whichever of the two lists a read reports a
+/// row in: a parameter whose value depends on the cache node type sits among the
+/// others by its own name, which is what makes the two lists one paged sequence
+/// of records (see [`parameter_page`]).
+pub fn parameter_page_key(name: &str) -> String {
     let words: String = name.chars().filter(|letter| *letter != '-').collect();
-    format!("{list}:{words}:{name}")
+    format!("{words}:{name}")
+}
+
+/// The `Marker` a parameter read answers with for a page whose last record is
+/// the parameter `name`.
+///
+/// The token is the parameter's NAME, base64-encoded: a parameter read's marker
+/// names the record the page ENDED at, and the next page is the records beyond
+/// it ("the response includes only records beyond the marker",
+/// `DescribeCacheParameters$Marker`). Nothing but the name travels in it,
+/// because the catalog a marker indexes into is the one the next request names
+/// again.
+pub fn parameter_marker(name: &str) -> String {
+    ::base64::Engine::encode(&::base64::engine::general_purpose::STANDARD, name)
+}
+
+/// The parameter name a `Marker` minted by [`parameter_marker`] names, or `None`
+/// when the token is not one.
+pub fn parameter_marker_name(marker: &str) -> Option<String> {
+    let decoded =
+        ::base64::Engine::decode(&::base64::engine::general_purpose::STANDARD, marker).ok()?;
+    String::from_utf8(decoded).ok()
+}
+
+/// One page of a family's parameter catalog.
+pub struct ParameterPage<'a> {
+    /// The records of the page, in the catalog's published order. Each goes into
+    /// whichever of a reply's two lists its own kind calls for
+    /// ([`ParameterRecord::is_node_type_specific`]).
+    pub records: Vec<&'a ParameterRecord>,
+    /// `Parameter`-read `Marker`, set only when records remain beyond this page.
+    pub marker: Option<String>,
+}
+
+/// The page of `parameters` that holds at most `page_size` of the records
+/// `selected` accepts, starting after the record named by `resume_after`.
+///
+/// A parameter read carries TWO lists and ONE `Marker`, and `MaxRecords` is "the
+/// maximum number of RECORDS to include in the response": the records are the
+/// catalog's rows in its one published order ([`parameter_page_key`]), and the
+/// two lists a reply carries are this page's records split by kind. So a page of
+/// twenty records is twenty rows across both lists — not twenty of one list
+/// beside the whole of the other — and the row a page ends at is the `Marker`
+/// the next call resumes after.
+pub fn parameter_page<'a>(
+    parameters: &'a BTreeMap<String, ParameterRecord>,
+    resume_after: Option<&str>,
+    page_size: usize,
+    selected: impl Fn(&ParameterRecord) -> bool,
+) -> ParameterPage<'a> {
+    // The marker names the record the previous page ENDED at, so this page is
+    // the range of the published order strictly beyond it.
+    let after = resume_after.map(parameter_page_key);
+    let start = match after.as_deref() {
+        Some(key) => Bound::Excluded(key),
+        None => Bound::Unbounded,
+    };
+    let mut records: Vec<&ParameterRecord> = Vec::new();
+    let mut marker = None;
+    for parameter in parameters
+        .range::<str, _>((start, Bound::Unbounded))
+        .map(|(_, parameter)| parameter)
+        .filter(|parameter| selected(parameter))
+    {
+        if records.len() == page_size {
+            // More records exist than `MaxRecords`, so the response carries the
+            // marker the next call resumes after: the last record of this page.
+            marker = records
+                .last()
+                .map(|last| parameter_marker(&last.name));
+            break;
+        }
+        records.push(parameter);
+    }
+    ParameterPage { records, marker }
 }
 
 /// `Parameter$DataType`'s spellings in the catalogs this service publishes: the
@@ -1792,6 +1933,45 @@ pub fn unknown_parameter_message(name: &str) -> String {
 /// `ResetCacheParameterGroup` names the same bound for.
 pub const MAX_PARAMETERS_PER_REQUEST: usize = 20;
 
+/// The parameters an engine RELEASE withdrew from the published catalog, each
+/// with the release from which no family carries a row for it.
+///
+/// A family's catalog is its ENGINE's own set of settings as the service
+/// publishes them for that line, so a setting a later release left behind is
+/// published by the lines that still have it and by no later one. Two shapes of
+/// withdrawal, both of them one rule here:
+///
+/// * A setting the engine RENAMED. The family's line publishes whichever
+///   spelling its engine has, so one list encoding is published per family
+///   rather than every spelling the engine ever had: the pair that bounded a
+///   list's compact encoding by entry count and by entry size became the single
+///   entry-count setting in Redis OSS 3.2, which the listpack encoding renamed
+///   in turn in Redis OSS 7.0.
+/// * A setting the published table STOPS carrying, with nothing in its place.
+///   The script-busy threshold is one: Redis OSS 7.0 renamed it, and the catalog
+///   of a 7.x line carries no row at the name either spelling would be reported
+///   under, so the lines that spell it the old way are the ones that publish it.
+///   The rehashing flag is the other: the same 7.x catalog carries no row for it
+///   either, while the published tables of the older lines do, so it is withheld
+///   from the 7.x lines alone rather than from every family.
+pub const WITHDRAWN_PARAMETERS: &[(&str, &str)] = &[
+    ("list-max-ziplist-entries", "3.2.4"),
+    ("list-max-ziplist-value", "3.2.4"),
+    ("list-max-ziplist-size", "7.0.0"),
+    ("lua-time-limit", "7.0.0"),
+    ("activerehashing", "7.0.0"),
+];
+
+/// Whether a family on `line` still publishes the parameter `name`: it does
+/// unless the engine release that withdrew that parameter
+/// ([`WITHDRAWN_PARAMETERS`]) is on the line or below it.
+pub(super) fn published_on_line(name: &str, line: (i32, i32)) -> bool {
+    WITHDRAWN_PARAMETERS
+        .iter()
+        .find(|(parameter, _)| *parameter == name)
+        .is_none_or(|(_, withdrawn_at)| line < version_rank(withdrawn_at))
+}
+
 /// Every engine default parameter of `family`, keyed by
 /// [`ParameterRecord::page_key`], or `None` when no published family carries
 /// that name.
@@ -1823,6 +2003,11 @@ pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, Parame
             node_type_specific,
         ) = *row;
         if version_rank(minimum_engine_version) > line {
+            continue;
+        }
+        // A setting a later engine release withdrew from this line is published
+        // by the lines that still have it; see [`WITHDRAWN_PARAMETERS`].
+        if !published_on_line(name, line) {
             continue;
         }
         // The node types a node-type-specific parameter carries a value for are
