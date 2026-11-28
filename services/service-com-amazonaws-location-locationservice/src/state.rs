@@ -78,7 +78,8 @@ pub use map_styles::{
 /// the handlers raise themselves.
 mod constraint_refusals;
 pub use constraint_refusals::{
-    modelled_member_name, pattern_refusal, refused_constraint, VALIDATION_EXCEPTION_CODE,
+    constraint_validation_exception, modelled_member_path, pattern_refusal, quoted_member,
+    refused_constraint, VALIDATION_EXCEPTION_CODE, VALIDATION_EXCEPTION_STATUS,
 };
 
 /// The sprite sheet a map resource publishes and the two paired files a sprite
@@ -1029,6 +1030,13 @@ fn field_name(member: &str) -> String {
 }
 
 /// The `ValidationExceptionReason` a bad member value carries: the model's enum member
-/// "FieldValidationFailed".
+/// "FieldValidationFailed", documented "The input is present and parsable, but it is
+/// otherwise invalid."
 pub const FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
+
+/// The `ValidationExceptionReason` a request that never carried a member the model
+/// requires is refused with: the model's enum member "Missing", documented "The required
+/// input is missing." — the class of failure that is about a member's ABSENCE rather than
+/// about the value it held.
+pub const MISSING_INPUT: &str = "Missing";
 

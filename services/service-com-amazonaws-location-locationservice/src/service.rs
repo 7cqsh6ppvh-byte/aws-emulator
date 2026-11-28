@@ -22,7 +22,10 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   generated routing table. This service DOES take it, and not to re-route:
+//!   it serves the very operation that table names, wrapped so a request a
+//!   modelled constraint refuses is answered in this model's own
+//!   `ValidationException` (see [`modelled_refusals`]).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -61,6 +64,11 @@ pub(crate) mod no_content_answers;
 /// header, and why that name carries nothing beside it.
 pub mod error_type_locator;
 
+/// How a request a MODELLED constraint refuses is answered: in this model's own
+/// `ValidationException`, carrying the `reason` and `fieldList` that shape requires beside
+/// its `message`, which the framework's pre-dispatch envelope has no member for.
+pub mod modelled_refusals;
+
 /// The `com-amazonaws-location-locationservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -71,6 +79,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: date_time_timestamps::DateTimeRestJson,
+    /// The same modelled operations the generated table holds, each wrapped so a request
+    /// refused before its handler runs is answered in this model's own
+    /// `ValidationException` ([`modelled_refusals`]). Keyed by the routing key the
+    /// protocol resolves — the key the generated table uses — and built from the SAME
+    /// shared engine, so a wrapped operation reads and writes the one store.
+    in_modelled_envelope: smithy_server_runtime::OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -78,9 +92,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        let in_modelled_envelope = modelled_refusals::in_modelled_envelope(&engine);
         Self {
             entry: crate::ServiceDefinition::new(engine),
             protocol: date_time_timestamps::DateTimeRestJson::new(),
+            in_modelled_envelope,
         }
     }
 }
@@ -107,23 +123,33 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the generated table's own protocol
+        // resolves, and the operation it names is the one served — wrapped so a
+        // request refused for a modelled constraint is answered in this model's own
+        // `ValidationException` rather than in the framework's pre-dispatch
+        // envelope, which can carry no `reason` and no `fieldList`
+        // ([`modelled_refusals`]). A key the model does not name resolves to `None`
+        // here exactly as it does in the generated table, so the router's
+        // routing-error path is unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.in_modelled_envelope.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound). This service
-        // states a value outside a member's declared PATTERN as one sentence about
+        // states a value outside a member's declared BOUND — its pattern, its
+        // length, its range — as one sentence about
         // that member, the same form it words a refusal about a member whose value
         // has to come from a documented set, so that refusal is reworded here —
         // code and message together, since a client branches on the code. Every
         // other refusal keeps the framework's own wording: see
         // [`crate::state::refused_constraint`].
+        //
+        // [`modelled_refusals`] answers a constraint refusal in the modelled shape
+        // before this seam is reached, so what is left here is the refusal that
+        // reaches the framework's walk anyway — one whose modelled shape could not
+        // be serialized — and it keeps the one sentence this service states for it.
         crate::state::refused_constraint(refusal)
     }
 
