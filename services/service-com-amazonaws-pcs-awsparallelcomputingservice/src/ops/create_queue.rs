@@ -266,23 +266,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // denial names was read before this store was locked, and nothing is written either
         // way.
         let Some(cluster_id) = state.cluster_id_for(&input.cluster_identifier) else {
-            return Err(match crate::state::cluster_authorization::unresolved_cluster(
+            return Err(match crate::state::cluster_authorization::cluster_refusal(
+                &caller,
+                Self::NAME,
                 &input.cluster_identifier,
             ) {
-                crate::state::cluster_authorization::UnresolvedCluster::NotFound => {
-                    CreateQueueErrorModeled::ResourceNotFoundException(crate::state::not_found(
-                        crate::state::CLUSTER,
-                        &input.cluster_identifier,
-                    ))
+                crate::state::cluster_authorization::ClusterRefusal::NotFound(refusal) => {
+                    CreateQueueErrorModeled::ResourceNotFoundException(refusal)
                 }
-                crate::state::cluster_authorization::UnresolvedCluster::Denied => {
-                    CreateQueueErrorModeled::AccessDeniedException(
-                        crate::state::cluster_authorization::cluster_denied(
-                            &caller,
-                            Self::NAME,
-                            &input.cluster_identifier,
-                        ),
-                    )
+                crate::state::cluster_authorization::ClusterRefusal::Denied(refusal) => {
+                    CreateQueueErrorModeled::AccessDeniedException(refusal)
                 }
             }
             .into());

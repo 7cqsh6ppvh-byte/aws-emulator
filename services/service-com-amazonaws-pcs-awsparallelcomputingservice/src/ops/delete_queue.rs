@@ -194,23 +194,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cluster that is not there, a cluster NAME is a permissions failure; see
         // `crate::state::cluster_authorization`.
         let Some(cluster_id) = state.cluster_id_for(&input.cluster_identifier) else {
-            return Err(match crate::state::cluster_authorization::unresolved_cluster(
+            return Err(match crate::state::cluster_authorization::cluster_refusal(
+                &caller,
+                Self::NAME,
                 &input.cluster_identifier,
             ) {
-                crate::state::cluster_authorization::UnresolvedCluster::NotFound => {
-                    DeleteQueueErrorModeled::ResourceNotFoundException(crate::state::not_found(
-                        crate::state::CLUSTER,
-                        &input.cluster_identifier,
-                    ))
+                crate::state::cluster_authorization::ClusterRefusal::NotFound(refusal) => {
+                    DeleteQueueErrorModeled::ResourceNotFoundException(refusal)
                 }
-                crate::state::cluster_authorization::UnresolvedCluster::Denied => {
-                    DeleteQueueErrorModeled::AccessDeniedException(
-                        crate::state::cluster_authorization::cluster_denied(
-                            &caller,
-                            Self::NAME,
-                            &input.cluster_identifier,
-                        ),
-                    )
+                crate::state::cluster_authorization::ClusterRefusal::Denied(refusal) => {
+                    DeleteQueueErrorModeled::AccessDeniedException(refusal)
                 }
             }
             .into());

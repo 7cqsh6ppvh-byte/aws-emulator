@@ -375,25 +375,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // AFTER the references this create carries into other services are resolved, so a
         // request naming a profile or a subnet that does not exist is answered about that.
         let Some(cluster_id) = state.cluster_id_for(&input.cluster_identifier) else {
-            return Err(match crate::state::cluster_authorization::unresolved_cluster(
+            return Err(match crate::state::cluster_authorization::cluster_refusal(
+                &caller,
+                Self::NAME,
                 &input.cluster_identifier,
             ) {
-                crate::state::cluster_authorization::UnresolvedCluster::NotFound => {
-                    CreateComputeNodeGroupErrorModeled::ResourceNotFoundException(
-                        crate::state::not_found(
-                            crate::state::CLUSTER,
-                            &input.cluster_identifier,
-                        ),
-                    )
+                crate::state::cluster_authorization::ClusterRefusal::NotFound(refusal) => {
+                    CreateComputeNodeGroupErrorModeled::ResourceNotFoundException(refusal)
                 }
-                crate::state::cluster_authorization::UnresolvedCluster::Denied => {
-                    CreateComputeNodeGroupErrorModeled::AccessDeniedException(
-                        crate::state::cluster_authorization::cluster_denied(
-                            &caller,
-                            Self::NAME,
-                            &input.cluster_identifier,
-                        ),
-                    )
+                crate::state::cluster_authorization::ClusterRefusal::Denied(refusal) => {
+                    CreateComputeNodeGroupErrorModeled::AccessDeniedException(refusal)
                 }
             }
             .into());

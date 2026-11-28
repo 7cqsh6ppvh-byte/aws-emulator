@@ -43,6 +43,13 @@
 /// `tests/all.rs` pulled this file in with a `#[path]` of its own.
 #[path = "cluster_scoped_refusals/absent_generated_cluster_id.rs"]
 mod absent_generated_cluster_id;
+/// What EVERY cluster-scoped operation answers for an identifier that resolves to no
+/// cluster, the two updates included, held against one source of truth.
+///
+/// Declared here for the same reason as the suite above: a file deeper than `tests/all/` is
+/// declared by its own parent module, which this suite is.
+#[path = "cluster_scoped_refusals/every_cluster_scoped_operation.rs"]
+mod every_cluster_scoped_operation;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;

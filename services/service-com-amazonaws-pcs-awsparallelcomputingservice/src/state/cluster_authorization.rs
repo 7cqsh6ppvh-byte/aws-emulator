@@ -24,6 +24,13 @@
 //!   not disclose whether such a cluster exists: the sentence is the same whether the name
 //!   names nothing or names a cluster of another account.
 //!
+//! Both halves of that answer live here: WHICH of the two refusals the identifier earns and
+//! WHAT each one carries are decided together by [`cluster_refusal`], which hands a handler
+//! the built exception. A handler is left with the one part that cannot be shared — mapping
+//! it into that operation's own generated error enum — so no handler restates the kind of
+//! resource a not-found names, the identifier it reports, or the caller and action a denial
+//! blames.
+//!
 //! Only an operation whose OWN resource is the cluster (`GetCluster`, `DeleteCluster`,
 //! `UpdateCluster`, and the child lookups once their cluster HAS resolved) reports a not-found
 //! for the resource it addresses ([`super::not_found`]).
@@ -46,7 +53,7 @@ use ::std::time::SystemTime;
 
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 
-use crate::ops::types::AccessDeniedException;
+use crate::ops::types::{AccessDeniedException, ResourceNotFoundException};
 
 /// The IAM service prefix this service's actions carry: `pcs:GetQueue`,
 /// `pcs:CreateComputeNodeGroup`. It is this service's ARN namespace
@@ -83,7 +90,7 @@ fn not_authorized(principal: &str, action: &str, resource: &str) -> String {
 /// What a cluster-scoped child operation answers when its `clusterIdentifier` resolves to no
 /// cluster: decided by the FORM of the identifier alone (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnresolvedCluster {
+enum UnresolvedCluster {
     /// The identifier is a generated cluster id (`pcs_…`) nothing holds: the modelled
     /// `ResourceNotFoundException`, built with [`super::not_found`] for [`super::CLUSTER`].
     NotFound,
@@ -98,7 +105,8 @@ pub enum UnresolvedCluster {
 /// draws: a value carrying the generated-id prefix ([`super::GENERATED_ID_PREFIX`]) can only
 /// ever have been minted by this service, so one nothing holds is a resource that is not
 /// there; a NAME is a value the caller chose and says nothing about whose cluster it is.
-/// Asked by every cluster-scoped child operation, so none of them can word this differently.
+/// Asked only by [`cluster_refusal`], which is what every cluster-scoped child operation
+/// asks, so none of them can word the answer or fill it differently.
 ///
 /// TOTAL for every value a caller can send, which is why a handler may ask it while the
 /// store's guard is held: the whole body is one `str::starts_with` over the identifier as
@@ -106,7 +114,7 @@ pub enum UnresolvedCluster {
 /// no store and returns one of two values — so no caller-supplied string, however long,
 /// empty or non-ASCII, can make it fail, panic or poison a lock.
 #[must_use]
-pub fn unresolved_cluster(cluster_identifier: &str) -> UnresolvedCluster {
+fn unresolved_cluster(cluster_identifier: &str) -> UnresolvedCluster {
     match cluster_identifier.starts_with(crate::state::GENERATED_ID_PREFIX) {
         true => UnresolvedCluster::NotFound,
         false => UnresolvedCluster::Denied,
@@ -120,7 +128,7 @@ pub fn unresolved_cluster(cluster_identifier: &str) -> UnresolvedCluster {
 /// name (`Self::NAME` in a handler), which names the IAM action `pcs:<Operation>`, and
 /// `cluster_identifier` the identifier as the request supplied it.
 #[must_use]
-pub fn cluster_denied(
+fn cluster_denied(
     principal: &str,
     operation: &str,
     cluster_identifier: &str,
@@ -131,6 +139,56 @@ pub fn cluster_denied(
             &format!("{ACTION_PREFIX}:{operation}"),
             cluster_identifier,
         ),
+    }
+}
+
+/// The refusal a cluster-scoped child operation answers with when its `clusterIdentifier`
+/// resolves to no cluster: the modelled exception itself, already built.
+///
+/// The two variants are the two errors every such operation models side by side. Each
+/// handler matches on this enum and wraps the payload in its own generated `*ErrorModeled`
+/// variant — the only part of the refusal that is the operation's own, because each
+/// operation has its own error enum.
+#[derive(Debug, Clone)]
+pub enum ClusterRefusal {
+    /// The identifier is a generated cluster id (`pcs_…`) nothing holds: the modelled
+    /// `ResourceNotFoundException` for [`super::CLUSTER`], built by [`super::not_found`].
+    NotFound(ResourceNotFoundException),
+    /// The identifier is a cluster NAME nothing resolves: the modelled
+    /// `AccessDeniedException` stating the IAM sentence about this caller and action.
+    Denied(AccessDeniedException),
+}
+
+/// The whole refusal an unresolvable `cluster_identifier` earns — which exception, and with
+/// which values — asked by every cluster-scoped child operation so none of them can word it
+/// or fill it differently.
+///
+/// `principal` is the caller ([`caller_principal_arn`], read before this service's store is
+/// locked) and `operation` the operation's own name (`Self::NAME` in a handler), which names
+/// the IAM action `pcs:<Operation>`. `cluster_identifier` is the identifier exactly as the
+/// request supplied it: the refusal is stated before anything is resolved, so it is the only
+/// value of the request there is to report, in `resourceId` on the not-found and as the
+/// resource on the denial.
+///
+/// TOTAL for every value a caller can send — the choice is one `str::starts_with` over the
+/// identifier as received ([`unresolved_cluster`]) and both arms only format strings — which
+/// is why a handler may ask it while the store's guard is held.
+#[must_use]
+pub fn cluster_refusal(
+    principal: &str,
+    operation: &str,
+    cluster_identifier: &str,
+) -> ClusterRefusal {
+    match unresolved_cluster(cluster_identifier) {
+        UnresolvedCluster::NotFound => ClusterRefusal::NotFound(crate::state::not_found(
+            crate::state::CLUSTER,
+            cluster_identifier,
+        )),
+        UnresolvedCluster::Denied => ClusterRefusal::Denied(cluster_denied(
+            principal,
+            operation,
+            cluster_identifier,
+        )),
     }
 }
 
@@ -226,6 +284,68 @@ mod tests {
                 answered, expected,
                 "case {case:?} ({identifier:?}): expected {expected:?}, got {answered:?}"
             );
+        }
+    }
+
+    /// RULE: the refusal a handler is handed is the exception already BUILT for the form of
+    /// the identifier — the service's cluster not-found for a generated id, the IAM denial
+    /// for a name — with the identifier as the request supplied it, so no handler decides
+    /// which exception its arm carries or with which values.
+    #[test]
+    fn the_refusal_is_built_for_the_form_of_the_identifier() {
+        let principal = "arn:aws:iam::000000000000:user/emulator";
+        // Rows span both forms the pattern admits, each asked under a different operation:
+        // the arm follows the identifier, and the values follow the request.
+        let rows: [(&str, &str, &str); 6] = [
+            ("the minted id form", "GetQueue", "pcs_0123456789abcdef"),
+            ("an id of another width", "DeleteQueue", "pcs_1"),
+            ("the prefix alone", "ListComputeNodeGroups", "pcs_"),
+            ("a short name", "UpdateQueue", "abc"),
+            ("a hyphenated name", "CreateComputeNodeGroup", "no-such-cluster"),
+            (
+                "a name carrying the prefix inside it",
+                "UpdateComputeNodeGroup",
+                "my-pcs_cluster",
+            ),
+        ];
+
+        for (case, operation, identifier) in rows {
+            let refusal = cluster_refusal(principal, operation, identifier);
+            match (unresolved_cluster(identifier), refusal) {
+                (UnresolvedCluster::NotFound, ClusterRefusal::NotFound(refused)) => {
+                    // The one statement of the cluster not-found, for the CLUSTER kind and
+                    // the identifier as received.
+                    let expected = crate::state::not_found(crate::state::CLUSTER, identifier);
+                    assert_eq!(
+                        (
+                            refused.message.as_str(),
+                            refused.resource_id.as_str(),
+                            refused.resource_type.as_str(),
+                            refused.resource_arn.as_deref()
+                        ),
+                        (
+                            expected.message.as_str(),
+                            expected.resource_id.as_str(),
+                            expected.resource_type.as_str(),
+                            expected.resource_arn.as_deref()
+                        ),
+                        "case {case:?} ({identifier:?}): expected the cluster not-found \
+                         {expected:?}, got {refused:?}"
+                    );
+                }
+                (UnresolvedCluster::Denied, ClusterRefusal::Denied(refused)) => {
+                    let expected = cluster_denied(principal, operation, identifier);
+                    assert_eq!(
+                        refused.message, expected.message,
+                        "case {case:?} ({identifier:?}): expected the IAM denial {:?}, got {:?}",
+                        expected.message, refused.message
+                    );
+                }
+                (form, refusal) => panic!(
+                    "case {case:?} ({identifier:?}): expected the refusal the form {form:?} \
+                     earns, got {refusal:?}"
+                ),
+            }
         }
     }
 }
