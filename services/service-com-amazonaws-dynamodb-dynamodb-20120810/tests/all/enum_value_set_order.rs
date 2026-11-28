@@ -51,9 +51,9 @@ fn expected_clause(value: &str, path: &str, set: &[&str], envelope: &str) -> Str
 /// The envelope a refusal of a member of the input itself carries.
 const ENVELOPE: &str = "1 validation error detected: ";
 
-/// The envelope a refusal of one of the BARE members carries, which is none: the comparator
-/// of a legacy condition entry, the projection type of an index declaration and a vector
-/// index's distance function are each stated as the clause alone.
+/// The envelope a refusal of one of the BARE members carries, which is none: the projection
+/// type of an index declaration and a vector index's distance function are each stated as the
+/// clause alone.
 const BARE: &str = "";
 
 /// The members whose enum refusal DynamoDB states bare, each named by the member the clause

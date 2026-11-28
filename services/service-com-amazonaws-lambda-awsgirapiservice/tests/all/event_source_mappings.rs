@@ -76,17 +76,21 @@ pub(crate) const STATE_DISABLED: &str = "Disabled";
 
 /// The `State` the create of a mapping asked for with `extras` must answer.
 ///
-/// A create is accepted rather than applied (202), so the mapping it answers is the one being
-/// stood up: it reports the transitional [`STATE_CREATING`] whatever polling the request asked
-/// for, and the clock then settles it into the state its `Enabled` setting asks for — "when
-/// true, the event source mapping is active. When false, Lambda pauses polling and
-/// invocation. Default: True" — which is [`settled_state`].
+/// A create of a mapping that is to POLL is accepted rather than applied (202), so the mapping
+/// it answers is the one being stood up: it reports the transitional [`STATE_CREATING`], and
+/// the clock then settles it into [`STATE_ENABLED`] — "when true, the event source mapping is
+/// active". A create asked for with polling PAUSED stands no poller up — "when false, Lambda
+/// pauses polling and invocation. Default: True" — so it answers the [`STATE_DISABLED`] it
+/// asked for, which is also what it [`settled_state`] is.
 ///
 /// Stated here from the REQUEST, independently of the store's own resolution of the same
 /// rule, so these assertions check the emulator rather than restate it. `pub(crate)` so
 /// every suite that creates a mapping reads the rule from this one place.
-pub(crate) fn created_state(_extras: &Value) -> &'static str {
-    STATE_CREATING
+pub(crate) fn created_state(extras: &Value) -> &'static str {
+    match extras.get("Enabled").and_then(Value::as_bool) {
+        Some(false) => STATE_DISABLED,
+        _ => STATE_CREATING,
+    }
 }
 
 /// The terminal `State` the mapping a create asked for with `extras` settles into once the

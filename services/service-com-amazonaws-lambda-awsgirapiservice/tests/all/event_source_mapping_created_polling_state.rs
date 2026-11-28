@@ -3,15 +3,16 @@
 //! End-to-end tests for the `State` a mapping is CREATED in, over every operation that
 //! answers an `EventSourceMappingConfiguration`.
 //!
-//! THE RULE: a create is ACCEPTED rather than applied — it answers 202 — so the mapping it
-//! answers is the one being stood up: `CreateEventSourceMapping` reports the transitional
-//! `Creating` whatever polling the request asked for, and the CLOCK then settles the mapping
-//! into the state its `Enabled` setting asks for — "when true, the event source mapping is
-//! active. When false, Lambda pauses polling and invocation. Default: True"
-//! (`smithy_query(query="doc", shape="CreateEventSourceMappingRequest", member="Enabled")`) —
-//! so an active mapping ends `Enabled` and a paused one ends `Disabled`, on every later read
-//! of the record. A client that polls a mapping it has just created therefore watches it leave
-//! `Creating` for the state it asked for.
+//! THE RULE: a create of a mapping that is to POLL is ACCEPTED rather than applied — it
+//! answers 202 — so the mapping it answers is the one being stood up: `CreateEventSourceMapping`
+//! reports the transitional `Creating`, and the CLOCK then settles the mapping into `Enabled`,
+//! the state its `Enabled` setting asks for — "when true, the event source mapping is active.
+//! When false, Lambda pauses polling and invocation. Default: True"
+//! (`smithy_query(query="doc", shape="CreateEventSourceMappingRequest", member="Enabled")`). A
+//! create asked for with polling PAUSED stands no poller up at all, so it answers the
+//! `Disabled` state it asked for straight away and every later read of the record reports it. A
+//! client that polls a mapping it has just created therefore watches an active one leave
+//! `Creating`, while a paused one is already in its terminal state.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
 //! `true`, `false`) and WHICH event source the mapping polls — a queue, each of the two
@@ -74,7 +75,7 @@ fn rows() -> Vec<Row> {
             function: "created-state-queue-paused",
             event_source: QUEUE_SOURCE,
             extras: json!({ "Enabled": false }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -82,7 +83,7 @@ fn rows() -> Vec<Row> {
             function: "created-state-kinesis-paused",
             event_source: KINESIS_SOURCE,
             extras: json!({ "Enabled": false, "StartingPosition": "LATEST" }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -98,7 +99,7 @@ fn rows() -> Vec<Row> {
             function: "created-state-msk-paused",
             event_source: MSK_SOURCE,
             extras: json!({ "Enabled": false, "Topics": ["orders"] }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
     ]
@@ -128,7 +129,7 @@ async fn listed_state(
 }
 
 #[tokio::test]
-async fn a_mapping_is_created_in_creating_and_settles_into_what_its_polling_asks_for() {
+async fn a_mapping_is_created_in_the_state_its_polling_asks_for_and_settles_there() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 

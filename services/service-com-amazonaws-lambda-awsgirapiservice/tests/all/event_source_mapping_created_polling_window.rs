@@ -31,7 +31,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::event_source_mappings::{
     await_mapping_state, call, create_function, create_mapping, create_request, created_state,
     get_mapping, list_mappings, router_on, settled_state, Answer, DYNAMODB_SOURCE, KINESIS_SOURCE,
-    MAPPINGS_URI, MSK_SOURCE, QUEUE_SOURCE, STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
+    MAPPINGS_URI, MSK_SOURCE, QUEUE_SOURCE, STATE_DISABLED, STATE_ENABLED,
 };
 
 /// One row: the mapping to create and the terminal state its polling setting asks for.
@@ -229,8 +229,9 @@ async fn a_mapping_created_paused_settles_into_disabled_in_every_reader() {
             create_mapping(&router, &create_request(function, Some(source), &extras)).await;
         assert_eq!(
             (answered.status, answered.string("State")),
-            (202, Some(STATE_CREATING.to_string())),
-            "case {case:?}: a create is accepted and answers {STATE_CREATING}, got {} {}",
+            (202, Some(STATE_DISABLED.to_string())),
+            "case {case:?}: a create asked to be paused is accepted and answers \
+             {STATE_DISABLED}, got {} {}",
             answered.status,
             answered.text()
         );

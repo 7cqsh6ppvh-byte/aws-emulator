@@ -702,11 +702,12 @@ async fn each_promotion_moves_the_roles_on_both_records() {
 }
 
 /// RULE: a failover must acknowledge the writes it discards — "you must set `AllowDataLoss`
-/// to true; the request is rejected otherwise" — and the refusal is answered before anything
-/// about either domain is read, so it is the same for a domain that replicates and one that
-/// does not.
+/// to true; the request is rejected otherwise" — and that refusal is answered for the domain
+/// the call RESOLVED: the existence of the domain being promoted is settled first, so a name
+/// this account holds no domain under is the absent domain whatever the request asks for,
+/// while a domain that is there is refused the same way whether it replicates or not.
 #[tokio::test]
-async fn a_failover_that_does_not_allow_data_loss_is_refused_before_anything_is_read() {
+async fn a_failover_that_does_not_allow_data_loss_is_refused_on_the_domain_it_resolved() {
     let emulator = Emulator::new();
     let replicating = "failover-secondary";
     let peer = "failover-primary";
@@ -725,21 +726,40 @@ async fn a_failover_that_does_not_allow_data_loss_is_refused_before_anything_is_
         established.status, established.body
     );
 
-    // (case, the domain addressed, the peer named)
+    /// What a failover with `AllowDataLoss` unset says of the request itself.
+    const DATA_LOSS_MESSAGE: &str =
+        "AllowDataLoss must be true to fail over, because writes that had not yet replicated \
+         are lost";
+
+    let absent = "absent-failover-domain";
+    // (case, the domain addressed, the peer named, the status, the code, the message)
     let rows = [
-        ("a domain that replicates", replicating, peer_arn.clone()),
+        (
+            "a domain that replicates",
+            replicating,
+            peer_arn.clone(),
+            400,
+            VALIDATION,
+            DATA_LOSS_MESSAGE.to_string(),
+        ),
         (
             "a domain that replicates with nobody",
             peer,
             arn_like(&peer_arn, "never-created-domain"),
+            400,
+            VALIDATION,
+            DATA_LOSS_MESSAGE.to_string(),
         ),
         (
             "a domain nobody created",
-            "absent-failover-domain",
+            absent,
             peer_arn.clone(),
+            404,
+            NOT_FOUND,
+            not_found_message(&arn_like(&peer_arn, absent)),
         ),
     ];
-    for (case, domain, named) in rows {
+    for (case, domain, named, status, code, message) in rows {
         let refused = replication_action(
             &emulator,
             domain,
@@ -749,19 +769,17 @@ async fn a_failover_that_does_not_allow_data_loss_is_refused_before_anything_is_
         .await;
         assert_eq!(
             (refused.status, error_code(&refused).as_str()),
-            (400, VALIDATION),
-            "case FailoverReplication({case}, AllowDataLoss false): expected 400 {VALIDATION}, \
+            (status, code),
+            "case FailoverReplication({case}, AllowDataLoss false): expected {status} {code}, \
              got {} with {:?}",
             refused.status,
             refused.body
         );
         assert_eq!(
             refused.body["message"].as_str(),
-            Some(
-                "AllowDataLoss must be true to fail over, because writes that had not yet \
-                 replicated are lost"
-            ),
-            "case FailoverReplication({case}, AllowDataLoss false): got {:?}",
+            Some(message.as_str()),
+            "case FailoverReplication({case}, AllowDataLoss false): expected {message:?}, got \
+             {:?}",
             refused.body
         );
     }

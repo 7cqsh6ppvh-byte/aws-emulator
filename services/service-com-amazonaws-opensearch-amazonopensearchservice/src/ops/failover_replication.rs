@@ -7,7 +7,9 @@
 //! "the primary is unreachable and you cannot wait for it to recover".
 //!
 //! "Writes that had not yet replicated when the primary became unreachable are lost. You must
-//! set `AllowDataLoss` to acknowledge this", so a request that does not is refused.
+//! set `AllowDataLoss` to acknowledge this", so a request that does not is refused — once the
+//! domain the path names has been resolved, since a promotion of a domain this account does
+//! not hold is not a promotion whose terms can be judged.
 //!
 //! The promotion is asynchronous: the relationship is `FAILING_OVER` when the call is
 //! accepted, and once the clock makes it due the caller plays `PRIMARY` and the domain it was
@@ -171,16 +173,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state =
             crate::state::service_state(&*self.engine).ok_or_else(crate::state::state_unavailable)?;
 
-        // "Acknowledges that writes which had not yet replicated are lost. You must set this
-        // to true; the request is rejected otherwise" — a decision about the request alone,
-        // so it is taken before anything about either domain is read.
-        if !input.allow_data_loss {
-            return Err(FailoverReplicationErrorModeled::ValidationException(
-                crate::state::data_loss_not_allowed(),
-            )
-            .into());
-        }
-
         let region = crate::state::request_region(ctx.parts());
         let arn = crate::state::domain_arn(&input.domain_name, &region);
         let now = ::std::time::SystemTime::now();
@@ -188,12 +180,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Call this operation in the Region of the domain you want to promote": the domain
         // the path names is the one being promoted, so a name this account holds no domain
-        // under names nothing to promote.
-        let domain = store.settled_mut(&input.domain_name, now).ok_or_else(|| {
-            FailoverReplicationErrorModeled::ResourceNotFoundException(
+        // under names nothing to promote — settled BEFORE the request's own preconditions,
+        // because a promotion of a domain that is not there is not a promotion whose terms
+        // can be judged. That is the order every other operation of this service addressed by
+        // a domain name takes.
+        if store.settled_mut(&input.domain_name, now).is_none() {
+            return Err(FailoverReplicationErrorModeled::ResourceNotFoundException(
                 crate::state::domain_not_found(&arn),
             )
-        })?;
+            .into());
+        }
+
+        // "Acknowledges that writes which had not yet replicated are lost. You must set this
+        // to true; the request is rejected otherwise" — a decision about the request alone, so
+        // it is taken on the domain this call resolved and before anything about the
+        // relationship it holds is read.
+        if !input.allow_data_loss {
+            return Err(FailoverReplicationErrorModeled::ValidationException(
+                crate::state::data_loss_not_allowed(),
+            )
+            .into());
+        }
+
+        let Some(domain) = store.settled_mut(&input.domain_name, now) else {
+            return Err(FailoverReplicationErrorModeled::ResourceNotFoundException(
+                crate::state::domain_not_found(&arn),
+            )
+            .into());
+        };
         if !domain.replication.replicating() {
             return Err(FailoverReplicationErrorModeled::ValidationException(
                 crate::state::not_replicating_validation(&arn),

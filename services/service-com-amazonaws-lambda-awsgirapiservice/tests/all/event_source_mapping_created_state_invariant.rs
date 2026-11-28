@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `CreateEventSourceMapping` answers does not depend on the POLLING the request asked
-//! for.
+//! What `CreateEventSourceMapping` answers follows the POLLING the request asked for, and
+//! nothing else.
 //!
-//! THE RULE: the operation is accepted rather than applied — it answers 202 — so the mapping
-//! it answers is the one being stood up: `State` is the transitional `Creating` whatever
-//! `Enabled` said, and the CLOCK then settles the mapping into the state that setting asks for
-//! ("When true, the event source mapping is active. When false, Lambda pauses polling and
-//! invocation. Default: True"), which is `Enabled` for a mapping asked to poll and `Disabled`
-//! for one asked to be paused. A client that creates a mapping and polls it therefore watches
-//! it LEAVE the transitional state, whichever state it asked for.
+//! THE RULE: a create of a mapping that is to POLL is accepted rather than applied — it answers
+//! 202 — so the mapping it answers is the one being STOOD UP: `State` is the transitional
+//! `Creating`, and the CLOCK then settles it into the `Enabled` its setting asks for ("When
+//! true, the event source mapping is active"). A create asked for with polling PAUSED stands no
+//! poller up at all ("When false, Lambda pauses polling and invocation. Default: True"), so
+//! there is nothing to settle and the create answers the terminal `Disabled` it asked for. A
+//! client that creates a mapping and polls it therefore watches an ACTIVE one leave the
+//! transitional state, while a PAUSED one is in its terminal state from the create's answer on.
 //!
 //! Where the suites beside this one assert the rule row by row, this one asserts the
-//! invariant: the set of states the creates answered has exactly ONE member, so a create's
-//! answer cannot be keyed on the polling it was asked for — and every mapping still ends in
-//! the state its own request asked for, read back through `GetEventSourceMapping`.
+//! invariant over the SETS: the creates that asked to poll answered exactly one state, the
+//! creates that asked to be paused answered exactly one state, the two are different, and the
+//! paused one is the terminal state — so a create's answer is keyed on the polling it was
+//! asked for and on nothing else. Every mapping still ends in the state its own request asked
+//! for, read back through `GetEventSourceMapping`.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
 //! `true`, `false`) and which event source the mapping polls (a queue and a shard source,
@@ -31,8 +34,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::event_source_mappings::{
-    await_mapping_state, create_function, create_mapping, create_request, get_mapping, router_on,
-    settled_state, KINESIS_SOURCE, QUEUE_SOURCE, STATE_CREATING,
+    await_mapping_state, create_function, create_mapping, create_request, created_state,
+    get_mapping, router_on, settled_state, KINESIS_SOURCE, QUEUE_SOURCE, STATE_CREATING,
+    STATE_DISABLED,
 };
 
 /// One row: the function and event source to map, and what the request states beside them.
@@ -41,6 +45,12 @@ struct Row {
     function: &'static str,
     event_source: &'static str,
     extras: Value,
+}
+
+/// Whether the row's request asked for polling to be PAUSED, which is the one thing the state
+/// its create answers may depend on.
+fn asks_to_be_paused(extras: &Value) -> bool {
+    extras.get("Enabled").and_then(Value::as_bool) == Some(false)
 }
 
 fn rows() -> Vec<Row> {
@@ -79,11 +89,12 @@ fn rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn every_create_answers_one_state_whatever_polling_it_was_asked_for() {
+async fn the_state_a_create_answers_follows_the_polling_it_was_asked_for() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
-    let mut answered_states: BTreeSet<String> = BTreeSet::new();
+    let mut polling_states: BTreeSet<String> = BTreeSet::new();
+    let mut paused_states: BTreeSet<String> = BTreeSet::new();
     let mut created = Vec::new();
     for row in rows() {
         let case = row.case;
@@ -106,7 +117,18 @@ async fn every_create_answers_one_state_whatever_polling_it_was_asked_for() {
                 answer.text()
             )
         });
-        answered_states.insert(state);
+        // The rule, row by row, read off the REQUEST rather than off the answer.
+        assert_eq!(
+            state,
+            created_state(&row.extras),
+            "case {case:?}: expected the create to answer State {}, got {state:?}",
+            created_state(&row.extras)
+        );
+        if asks_to_be_paused(&row.extras) {
+            paused_states.insert(state);
+        } else {
+            polling_states.insert(state);
+        }
         let uuid = answer.string("UUID").unwrap_or_else(|| {
             panic!(
                 "case {case:?}: the create answers a UUID, got {}",
@@ -116,12 +138,23 @@ async fn every_create_answers_one_state_whatever_polling_it_was_asked_for() {
         created.push((case, uuid, settled_state(&row.extras)));
     }
 
-    // The invariant: one state for every create, and it is the transitional one.
+    // The invariant: ONE state for every create that asked to poll — the transitional one —
+    // and ONE for every create that asked to be paused — the terminal `Disabled` — so the
+    // answer is keyed on the polling asked for and on nothing else.
     assert_eq!(
-        answered_states.iter().map(String::as_str).collect::<Vec<_>>(),
+        polling_states
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         vec![STATE_CREATING],
-        "the state a create answers may not be keyed on the polling it was asked for, got \
-         {answered_states:?}"
+        "case a create that asked to poll: expected the one transitional state, got \
+         {polling_states:?}"
+    );
+    assert_eq!(
+        paused_states.iter().map(String::as_str).collect::<Vec<_>>(),
+        vec![STATE_DISABLED],
+        "case a create that asked to be paused: expected the one terminal state, got \
+         {paused_states:?}"
     );
 
     // And every mapping still ends in the state its own request asked for, out of the store.

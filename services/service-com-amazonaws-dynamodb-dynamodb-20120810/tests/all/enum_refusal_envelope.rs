@@ -9,6 +9,10 @@
 //!   clause naming the member path and the rejected value, and the clause is stated BARE —
 //!   outside the `<N> validation error(s) detected: ` counting envelope — for the members an
 //!   operation reads inside a declaration it was handed (the projection type of an index
+//! * a value outside an enumerated member's set is refused `ValidationException` with the
+//!   clause naming the member path and the rejected value, and the clause is stated BARE —
+//!   outside the `<N> validation error(s) detected: ` counting envelope — for the members an
+//!   operation reads inside a declaration it was handed (the projection type of an index
 //!   declaration, a vector index's distance function, and the comparator of a legacy
 //!   condition entry on the two READS that narrow their result with one), while a member of
 //!   the input ITSELF is counted in that envelope;
@@ -61,8 +65,10 @@ fn create_body(name: &str, extra: Value) -> Value {
     body
 }
 
-/// The rows: the three members stated BARE, each reached through a different carrier, and
-/// the members of an input itself that are counted in the envelope beside them.
+/// The rows: the members stated BARE, each reached through a different carrier — the
+/// comparator of a legacy condition entry on the two reads that narrow their result with one
+/// among them — with the members of an input itself, and the comparator on the single-item
+/// writes, counted in the envelope beside them ([`enveloped_rows`]).
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -158,10 +164,24 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The rows whose member is one of the input's OWN — the boundary of the rule above, so the
+/// The rows the envelope COUNTS — the input's own members, and the comparator a legacy
+/// condition entry carries on a single-item write — the boundary of the rule above, so the
 /// envelope is visible as a difference rather than asserted nowhere.
 fn enveloped_rows() -> Vec<Row> {
     vec![
+        Row {
+            case: "the comparator of a legacy put expectation",
+            operation: "PutItem",
+            request: || {
+                json!({"TableName": TABLE, "Item": {"pk": {"S": "one"}},
+                       "Expected": {"tag": {"ComparisonOperator": "LIKE",
+                                            "AttributeValueList": [{"S": "a"}]}}})
+            },
+            expected: "Value 'LIKE' at 'expected.tag.member.comparisonOperator' failed to \
+                       satisfy constraint: Member must satisfy enum value set: [IN, NULL, \
+                       BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, \
+                       CONTAINS]",
+        },
         Row {
             case: "a legacy per-attribute update's action",
             operation: "UpdateItem",

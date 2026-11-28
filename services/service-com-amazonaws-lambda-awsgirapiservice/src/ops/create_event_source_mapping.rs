@@ -4,9 +4,9 @@
 //! Persists ONE event source mapping in [`crate::state`]: the event source the request
 //! names, the function it resolves, and every polling, filtering, destination and
 //! logging setting the request stated, under a UUID and an ARN minted once. The operation
-//! answers 202, so a mapping it accepts answers `Creating` whether or not it was asked to
-//! poll, and the move to the state its `Enabled` setting asks for — `Enabled` for a mapping
-//! asked to poll, `Disabled` for one asked to be paused — is owed by the CLOCK (see
+//! answers 202, so a mapping it accepts that was asked to POLL answers `Creating`, and the
+//! move to `Enabled` is owed by the CLOCK, while one asked to be PAUSED stands no poller up
+//! and answers the `Disabled` state it asked for straight away (see
 //! [`crate::state::created_event_source_mapping_state`] and
 //! [`crate::state::EventSourceMappingRecord::materialize`]).
 //!
@@ -1062,16 +1062,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
-            // A create is ACCEPTED rather than applied — it answers 202 — so the mapping
-            // it persists is `Creating` until the clock settles it at `settled_due` into
-            // the state its `Enabled` setting asks for, whichever that is (see
+            // A create of a mapping that is to POLL is ACCEPTED rather than applied — it
+            // answers 202 — so it is `Creating` until the clock settles it at `settled_due`
+            // into the `Enabled` state it asked for, while one asked to be PAUSED stands no
+            // poller up and is `Disabled` from this answer on (see
             // [`crate::state::created_event_source_mapping_state`]).
-            state: crate::state::created_event_source_mapping_state().to_string(),
+            state: crate::state::created_event_source_mapping_state(enabled).to_string(),
             state_transition_reason: crate::state::event_source_mapping_transition_reason(
                 event_source_arn.as_deref(),
             )
             .to_string(),
-            // The move out of `Creating` is owed by the clock, and nothing sleeps for it.
+            // The move out of `Creating` is owed by the clock, and nothing sleeps for it; a
+            // mapping created `Disabled` is in the state it asked for already, so the clock
+            // owes it no move at all.
             settled_due: now + crate::state::EVENT_SOURCE_MAPPING_SETTLE_DELAY,
             // Nobody has deleted this mapping, so no removal is owed.
             removal_due: None,

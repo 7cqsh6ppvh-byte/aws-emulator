@@ -521,9 +521,9 @@ fn states_sentence_in_the_envelope(operation: &str) -> bool {
 /// wherever the input nests it), beside the operations that state it that way.
 ///
 /// These are the members an operation reads INSIDE a declaration it was handed rather than
-/// off its own input: the comparator of a legacy condition entry, the projection type of an
-/// index declaration, and the distance function of a vector index. A refusal about one of
-/// them states the clause and nothing around it, while a refusal about a member of the
+/// off its own input: the combining operator of a legacy condition map, the projection type
+/// of an index declaration, and the distance function of a vector index. A refusal about one
+/// of them states the clause and nothing around it, while a refusal about a member of the
 /// input ITSELF (`select`, `returnConsumedCapacity`, `billingMode`, …) is counted in the
 /// envelope like every other.
 ///
