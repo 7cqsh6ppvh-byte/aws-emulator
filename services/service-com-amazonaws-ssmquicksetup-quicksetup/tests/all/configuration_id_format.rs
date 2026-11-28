@@ -18,16 +18,18 @@
 //! (`crate::state::is_configuration_id`), so what the service hands out is exactly what
 //! it takes back.
 //!
-//! The rows span what the form generalises over: the number of digits, the characters
-//! used, the separators, and the case of the digits — including values the modelled
-//! `@httpLabel` pattern `^[a-zA-Z0-9-_/:]{1,100}$` itself admits, which is what makes
-//! the stage that refuses them observable.
+//! The rows span what the form generalises over: how many segments the id carries, the
+//! form of each one (the owning manager's uuid, the definition id, the encoded
+//! deployment target), the characters used and the case of the hex digits — including
+//! values the modelled `@httpLabel` pattern `^[a-zA-Z0-9-_/:]{1,100}$` itself admits,
+//! which is what makes the stage that refuses them observable. What the segments MEAN is
+//! `tests/all/minted_identifier_forms.rs`.
 
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ssmquicksetup_quicksetup::state::{
-    is_configuration_id, CONFIGURATION_ID_DIGITS,
+    is_configuration_id, DEFINITION_ID_LENGTH,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -186,6 +188,26 @@ async fn stored_configuration_id(router: &MultiServiceRouter) -> String {
         .to_string()
 }
 
+/// A uuid of the form the service mints, which no create here minted.
+const UNMINTED_UUID: &str = "c68e30b1-b8b1-44a7-b92a-293f08358ef9";
+
+/// A definition-id token of the form the service mints, which no create here minted.
+const UNMINTED_DEFINITION_ID: &str = "zzzzz";
+
+/// One deployment target as a configuration id's last segment carries it: the unpadded
+/// base64 of `<account>:<region>`.
+fn encoded_target(account: &str, region: &str) -> String {
+    aws_smithy_types::base64::encode(format!("{account}:{region}"))
+        .trim_end_matches('=')
+        .to_string()
+}
+
+/// A configuration id built from the three segments given: what the service's own form
+/// admits, so a row can vary ONE segment at a time.
+fn composite(manager_uuid: &str, definition_id: &str, target: &str) -> String {
+    format!("{manager_uuid}:{definition_id}:{target}")
+}
+
 /// One row: the id a request carries, and whether it is in the form this service mints —
 /// stated LITERALLY per row rather than computed, so the form itself is under test and not
 /// only the handler's agreement with it.
@@ -228,30 +250,82 @@ async fn an_id_outside_the_services_id_form_is_refused_before_the_lookup() {
         "the id the service handed out must be in the form it accepts back, got {minted:?}"
     );
 
+    let target = encoded_target("000000000000", REGION);
     let rows = vec![
-        // The `8-4-4-4-12` separated spelling of the same digit count: the modelled
-        // label pattern admits it, and it is not the form.
-        Row::out_of_form("a dashed uuid", "c68e30b1-b8b1-44a7-b92a-293f08358ef9"),
-        Row::out_of_form("one digit short", "0".repeat(CONFIGURATION_ID_DIGITS - 1)),
-        Row::out_of_form("one digit too many", "0".repeat(CONFIGURATION_ID_DIGITS + 1)),
+        // The bare uuid of a manager: one segment of the form, and not the form.
+        Row::out_of_form("a bare uuid", UNMINTED_UUID),
+        Row::out_of_form(
+            "the digits of a uuid with no separators",
+            UNMINTED_UUID.replace('-', ""),
+        ),
+        Row::out_of_form(
+            "the manager uuid and the definition id alone",
+            format!("{UNMINTED_UUID}:{UNMINTED_DEFINITION_ID}"),
+        ),
+        Row::out_of_form(
+            "a fourth segment past the three the form carries",
+            format!(
+                "{}:x",
+                composite(UNMINTED_UUID, UNMINTED_DEFINITION_ID, &target)
+            ),
+        ),
+        Row::out_of_form(
+            "a first segment that is no uuid",
+            composite("not-a-uuid", UNMINTED_DEFINITION_ID, &target),
+        ),
+        Row::out_of_form(
+            "a definition segment longer than the token the service mints",
+            composite(
+                UNMINTED_UUID,
+                &"z".repeat(DEFINITION_ID_LENGTH + 1),
+                &target,
+            ),
+        ),
+        Row::out_of_form(
+            "a definition segment outside the token's character class",
+            composite(UNMINTED_UUID, "ZZZZZ", &target),
+        ),
+        Row::out_of_form(
+            "an empty encoded target",
+            composite(UNMINTED_UUID, UNMINTED_DEFINITION_ID, ""),
+        ),
+        Row::out_of_form(
+            // `-` and `_` are in the label pattern's class and outside base64's.
+            "an encoded target outside the base64 alphabet",
+            composite(UNMINTED_UUID, UNMINTED_DEFINITION_ID, "abc-def"),
+        ),
+        Row::out_of_form(
+            // One character past a whole base64 group encodes nothing at all.
+            "an encoded target of a length no base64 value has",
+            composite(UNMINTED_UUID, UNMINTED_DEFINITION_ID, "AAAAA"),
+        ),
         Row::out_of_form("the shortest value the label pattern admits", "a"),
         Row::out_of_form("the longest value the label pattern admits", "c".repeat(100)),
         Row::out_of_form(
             "every character class the label pattern admits",
             "Ab9-_/:",
         ),
-        Row::out_of_form(
-            // Hex digits only, but one character outside them.
-            "a non-hex digit in the right number of characters",
-            format!("{}g", "0".repeat(CONFIGURATION_ID_DIGITS - 1)),
-        ),
         Row::out_of_form("the manager ARN's own resource form", "configuration/abc"),
-        Row::in_form("digits no create minted", "0".repeat(CONFIGURATION_ID_DIGITS)),
-        Row::in_form("every hex digit", "0123456789abcdef0123456789abcdef"),
         Row::in_form(
-            // Hex is case-insensitive, so this is the form too.
-            "the same digits in upper case",
-            "0123456789ABCDEF0123456789ABCDEF",
+            "a composite id no create minted",
+            composite(UNMINTED_UUID, UNMINTED_DEFINITION_ID, &target),
+        ),
+        Row::in_form(
+            // Hex is case-insensitive, so this is a uuid too.
+            "the same id with its manager uuid in upper case",
+            composite(
+                &UNMINTED_UUID.to_uppercase(),
+                UNMINTED_DEFINITION_ID,
+                &target,
+            ),
+        ),
+        Row::in_form(
+            "an id naming another account and Region",
+            composite(
+                UNMINTED_UUID,
+                UNMINTED_DEFINITION_ID,
+                &encoded_target("111111111111", "eu-central-1"),
+            ),
         ),
         Row::in_form("the id the service minted", minted.clone()),
     ];

@@ -495,13 +495,23 @@ async fn a_created_manager_is_read_back_exactly_as_it_was_stored() {
             Some(manager_arn.as_str()),
             "case {case}: the Get must report the ARN it was asked for, got {manager:?}"
         );
-        for member in ["Name", "Description"] {
-            assert_eq!(
-                manager.get(member),
-                request.get(member),
-                "case {case}: {member} must come back as it was stored, got {manager:?}"
-            );
-        }
+        assert_eq!(
+            manager.get("Name"),
+            request.get("Name"),
+            "case {case}: Name must come back as it was stored, got {manager:?}"
+        );
+        // A manager's description is reported on every read, empty where the create named
+        // none (`tests/all/status_summary_members.rs` owns that rule).
+        assert_eq!(
+            manager.get("Description").and_then(Value::as_str),
+            Some(
+                request
+                    .get("Description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+            ),
+            "case {case}: Description must come back as it was stored, got {manager:?}"
+        );
         assert_eq!(
             manager.get("Tags").cloned().unwrap_or_else(|| json!({})),
             request.get("Tags").cloned().unwrap_or_else(|| json!({})),
@@ -1830,10 +1840,11 @@ async fn a_stored_configuration_is_read_back_by_its_service_generated_id() {
 /// A configuration the store does not hold is the modelled 404 when the id asked for is
 /// one this service could have handed out — the form
 /// `crate::state::is_configuration_id` describes: one reclaimed with the manager that
-/// owned it, and ids of that form no create minted. The rows differ along the digits and
-/// their case, which is everything that form leaves free. An id OUTSIDE that form never
-/// reaches the lookup (`tests/all/configuration_id_format.rs` pins the 400 it earns),
-/// and one past the `ConfigurationId` pattern `^[a-zA-Z0-9-_/:]{1,100}$` (from
+/// owned it, and ids of that form no create minted. The rows differ along the segments
+/// that form leaves free — the manager uuid, the definition token and the encoded
+/// deployment target — and the case of the uuid's hex digits. An id OUTSIDE that form
+/// never reaches the lookup (`tests/all/configuration_id_format.rs` pins the 400 it
+/// earns), and one past the `ConfigurationId` pattern `^[a-zA-Z0-9-_/:]{1,100}$` (from
 /// `smithy_query(query="operation",operation="GetConfiguration")`) is refused at the
 /// modelled boundary.
 #[tokio::test]
@@ -1871,20 +1882,48 @@ async fn a_configuration_the_store_does_not_hold_is_the_modelled_404() {
     );
 
     // The configuration is reclaimed when the teardown its manager's delete started
-    // comes due, not while it is still in flight.
-    tokio::time::sleep(past_transition()).await;
+    // comes due, which is the CONDITION this case waits on: the manager and the
+    // configurations it owns leave the store together, so waiting for the manager to be
+    // gone is waiting for the configuration to be reclaimed.
+    super::target_authorization::poll_until_absent(&router, "404", &manager_arn).await;
 
+    // The unpadded base64 of `<account>:<region>` a configuration id's last segment
+    // carries, which is how a deployment target is addressed in that form.
+    let target = |account: &str, region: &str| -> String {
+        aws_smithy_types::base64::encode(format!("{account}:{region}"))
+            .trim_end_matches('=')
+            .to_string()
+    };
     let cases: Vec<(&str, String)> = vec![
         ("reclaimed with its manager", reclaimed),
-        ("digits no create minted", "0".repeat(32)),
         (
-            "every hex digit",
-            "0123456789abcdef0123456789abcdef".to_string(),
+            "a manager uuid no create minted",
+            format!(
+                "00000000-0000-4000-8000-000000000000:aaaaa:{}",
+                target(ACCOUNT, "us-east-1")
+            ),
         ),
         (
-            // Hex is case-insensitive, so this is the form too.
-            "the same digits in upper case",
-            "0123456789ABCDEF0123456789ABCDEF".to_string(),
+            "a definition token no create minted",
+            format!(
+                "c68e30b1-b8b1-44a7-b92a-293f08358ef9:zz9q0:{}",
+                target(ACCOUNT, "eu-west-1")
+            ),
+        ),
+        (
+            "a deployment target in another account",
+            format!(
+                "c68e30b1-b8b1-44a7-b92a-293f08358ef9:zz9q0:{}",
+                target("111122223333", "ap-south-1")
+            ),
+        ),
+        (
+            // Hex is case-insensitive, so this is a uuid too.
+            "the same id with its manager uuid in upper case",
+            format!(
+                "C68E30B1-B8B1-44A7-B92A-293F08358EF9:zz9q0:{}",
+                target(ACCOUNT, "eu-west-1")
+            ),
         ),
     ];
 

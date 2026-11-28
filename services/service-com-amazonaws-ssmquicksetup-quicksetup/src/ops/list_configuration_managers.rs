@@ -240,7 +240,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(ListConfigurationManagersOutput {
             configuration_managers_list: Some(
                 page.into_iter()
-                    .map(crate::state::ConfigurationManagerRecord::to_summary)
+                    // Each manager reports the state its deployment has reached on every
+                    // target it covers, read off the configurations deployed from its
+                    // definitions.
+                    .map(|manager| {
+                        manager.to_summary(store.manager_deployment_counts(&manager.manager_arn))
+                    })
                     .collect(),
             ),
             // Present on every page, naming the manager the next one starts at while

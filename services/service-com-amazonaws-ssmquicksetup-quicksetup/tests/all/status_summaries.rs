@@ -7,16 +7,18 @@
 //! asserted is what a signed AWS SDK request observes.
 //!
 //! The rule under test: a configuration manager, and each configuration deployed from
-//! one of its definitions, reports ONE status summary per value the modelled
-//! `StatusType` enum publishes; each summary walks the modelled `Status` phases of its
-//! own kind of work in order over the span the clock owes that work, and carries the
-//! informational message its current status and status type call for.
+//! one of its definitions, reports the status summaries of the kinds of work the service
+//! runs for it; each summary walks the modelled `Status` phases of its own kind of work
+//! in order over the span the clock owes that work.
 //!
 //! The rows of each table differ along what the rule generalises over — which operation
 //! reports the record (the two Gets and the two listings), which kind of work the
 //! summary describes, how many definitions a manager carries and how far each one fans
 //! out, and where in the lifecycle the record is read (just submitted, rolling out,
 //! settled, submitted again, being torn down).
+//!
+//! The MEMBERS each summary carries — the per-target counters, the message a summary with
+//! nothing to add to its status reports — are `tests/all/status_summary_members.rs`.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -24,20 +26,14 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_ssmquicksetup_quicksetup::ops::types::{STATUS_TYPE_VALUES, STATUS_VALUES};
 use service_com_amazonaws_ssmquicksetup_quicksetup::state::{
-    status_message, ASYNC_EXECUTION_PHASES, DEPLOYMENT_PHASES, STATUS_DELETING, STATUS_NONE,
-    STATUS_SUCCEEDED, STATUS_TYPE_ASYNC_EXECUTIONS, STATUS_TYPE_DEPLOYMENT, TRANSITION_SPAN,
+    ASYNC_EXECUTION_PHASES, DEPLOYMENT_PHASES, STATUS_DELETING, STATUS_SUCCEEDED,
+    STATUS_TYPE_ASYNC_EXECUTIONS, STATUS_TYPE_DEPLOYMENT, TRANSITION_SPAN,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The region every request below signs for; a manager's own Region, and the one a
 /// definition naming no target Region is deployed in.
 const REGION: &str = "us-west-2";
-
-/// Long enough that every phase the clock owes a freshly submitted deployment has come
-/// due.
-fn past_transition() -> Duration {
-    TRANSITION_SPAN + Duration::from_millis(400)
-}
 
 /// One emulator with an empty store, mounted exactly as the router mounts it, with the
 /// administration role every local deployment below names already in the account
@@ -284,9 +280,9 @@ async fn delete_ok(router: &MultiServiceRouter, case: &str, manager_arn: &str) {
 /// The `StatusSummaries` of one reported record, keyed by `StatusType`.
 ///
 /// Asserts the rule's shape as it reads them: every summary names a modelled
-/// `StatusType` and a modelled `Status`, carries the `@required` `LastUpdatedAt`, and
-/// there is exactly ONE summary for each value the `StatusType` enum publishes (the
-/// generated `STATUS_TYPE_VALUES` catalog).
+/// `StatusType` and a modelled `Status`, carries the `@required` `LastUpdatedAt`, and no
+/// two summaries of one record report the same kind of work. WHICH kinds a record reports
+/// is `tests/all/status_summary_members.rs`.
 fn summaries_by_type(case: &str, record: &Value) -> BTreeMap<String, Value> {
     let list = record
         .get("StatusSummaries")
@@ -322,13 +318,6 @@ fn summaries_by_type(case: &str, record: &Value) -> BTreeMap<String, Value> {
             "case {case}: two summaries report the StatusType {status_type:?}, got {list:?}"
         );
     }
-    let reported: Vec<&str> = by_type.keys().map(String::as_str).collect();
-    let mut modelled: Vec<&str> = STATUS_TYPE_VALUES.to_vec();
-    modelled.sort_unstable();
-    assert_eq!(
-        reported, modelled,
-        "case {case}: expected one summary per modelled StatusType {modelled:?}, got {list:?}"
-    );
     by_type
 }
 
@@ -348,64 +337,59 @@ fn status_of(case: &str, record: &Value, status_type: &str) -> String {
         .to_string()
 }
 
-/// Assert every summary of one reported record carries the message its own status and
-/// status type call for: the informational text while there is something to say beyond
-/// the status, and no `StatusMessage` member at all where there is not.
-fn assert_messages(case: &str, record: &Value) {
-    for (status_type, summary) in summaries_by_type(case, record) {
-        let status = summary
-            .get("Status")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("case {case}: expected a Status, got {summary:?}"))
-            .to_string();
-        let reported = summary
-            .get("StatusMessage")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        assert_eq!(
-            reported,
-            status_message(&status_type, &status),
-            "case {case}: the {status_type} summary in {status} must carry the message its \
-             status and type call for, got {summary:?}"
-        );
-        // The non-deployment summary always has something to report beyond its bare
-        // status, and so does a deployment that is still in flight: the member is
-        // documented as the informational message relevant to the current status and
-        // status type.
-        if status_type == STATUS_TYPE_ASYNC_EXECUTIONS || status != STATUS_SUCCEEDED {
-            let message = reported.unwrap_or_default();
-            assert!(
-                !message.trim().is_empty(),
-                "case {case}: the {status_type} summary in {status} must carry an \
-                 informational message, got {summary:?}"
-            );
-        }
-    }
-}
-
-/// Assert the two kinds of work of one record are reported consistently: the
-/// asynchronous executions a deployment runs have not run while that deployment is
-/// still in flight, and report their outcome once it has rolled out.
-fn assert_async_follows_deployment(case: &str, record: &Value) {
+/// Assert the two kinds of work a MANAGER reports are reported consistently: this
+/// service runs no asynchronous execution for a deployment, so that summary rests in the
+/// one phase [`ASYNC_EXECUTION_PHASES`] gives it however far the deployment has got.
+fn assert_async_executions_rest(case: &str, record: &Value) {
     let deployment = status_of(case, record, STATUS_TYPE_DEPLOYMENT);
     let asynchronous = status_of(case, record, STATUS_TYPE_ASYNC_EXECUTIONS);
-    let expected = if deployment == STATUS_SUCCEEDED {
-        ASYNC_EXECUTION_PHASES[ASYNC_EXECUTION_PHASES.len() - 1]
-    } else {
-        ASYNC_EXECUTION_PHASES[0]
-    };
+    let expected = ASYNC_EXECUTION_PHASES[0];
     assert_eq!(
         asynchronous, expected,
         "case {case}: with the deployment in {deployment}, the asynchronous executions must \
-         report {expected}, got {record:?}"
+         still report {expected}, got {record:?}"
     );
 }
 
-/// Every reporting operation of this service answers one summary per modelled
-/// `StatusType`, for a manager and for every configuration it deployed, however many
+/// Look again until the manager and every configuration of `ids` report `expected` for
+/// their deployment, or until a deadline generous beside the span the service owes
+/// passes.
+///
+/// A phase is a transition the clock owes, so a case that needs the deployment to have
+/// reached one waits for that CONDITION rather than for a duration: a deployment that
+/// never reports it fails loudly instead of hanging, and a host slower than the span sees
+/// the same outcome as a fast one.
+async fn poll_until_deployment_reports(
+    router: &MultiServiceRouter,
+    case: &str,
+    manager_arn: &str,
+    ids: &[String],
+    expected: &str,
+) {
+    let deadline = Instant::now() + TRANSITION_SPAN * 60 + Duration::from_secs(10);
+    loop {
+        let manager = get_manager_ok(router, case, manager_arn).await;
+        let mut reached = status_of(case, &manager, STATUS_TYPE_DEPLOYMENT) == expected;
+        for id in ids {
+            let configuration = get_configuration_ok(router, case, id).await;
+            reached &= status_of(case, &configuration, STATUS_TYPE_DEPLOYMENT) == expected;
+        }
+        if reached {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: the deployment never reported {expected}, last read {manager:?}"
+        );
+        tokio::time::sleep(TRANSITION_SPAN / 10).await;
+    }
+}
+
+/// Every reporting operation of this service answers the summaries of the kinds of work
+/// a record has, for a manager and for every configuration it deployed, however many
 /// definitions that manager carries and however far each one fans out.
 #[tokio::test]
-async fn every_reported_record_carries_one_summary_per_modelled_status_type() {
+async fn every_reported_record_carries_the_summaries_of_its_kinds_of_work() {
     let router = emulator();
     // The rows differ along what the rule generalises over: the number of definitions,
     // the shape of each one's deployment fan-out (none, several Regions, several
@@ -464,23 +448,51 @@ async fn every_reported_record_carries_one_summary_per_modelled_status_type() {
     for (case, body) in cases {
         let manager_arn = create_ok(&router, case, &body).await;
 
-        // The manager, as each of the two operations that report it answers it.
-        let fetched = get_manager_ok(&router, case, &manager_arn).await;
-        summaries_by_type(&format!("{case} / GetConfigurationManager"), &fetched);
-        let listed = listed_manager(&router, case, &manager_arn).await;
-        summaries_by_type(&format!("{case} / ListConfigurationManagers"), &listed);
+        // The manager, as each of the two operations that report it answers it: the
+        // deployment of its definitions, and the asynchronous executions of that
+        // deployment.
+        let mut modelled: Vec<&str> = STATUS_TYPE_VALUES.to_vec();
+        modelled.sort_unstable();
+        for (reader, manager) in [
+            (
+                "GetConfigurationManager",
+                get_manager_ok(&router, case, &manager_arn).await,
+            ),
+            (
+                "ListConfigurationManagers",
+                listed_manager(&router, case, &manager_arn).await,
+            ),
+        ] {
+            let case = format!("{case} / {reader}");
+            let reported: Vec<String> = summaries_by_type(&case, &manager).into_keys().collect();
+            assert_eq!(
+                reported, modelled,
+                "case {case}: a manager reports one summary per modelled StatusType \
+                 {modelled:?}, got {manager:?}"
+            );
+        }
 
         // And every configuration it deployed, as each of the two that report those
-        // answers it.
+        // answers it: the configuration's own deployment, and nothing else.
         for row in listed_configurations(&router, case, &manager_arn).await {
             let row_case = format!("{case} / ListConfigurations");
-            summaries_by_type(&row_case, &row);
             let id = row
                 .get("Id")
                 .and_then(Value::as_str)
-                .unwrap_or_else(|| panic!("case {row_case}: a configuration carries its Id, got {row:?}"));
-            let configuration = get_configuration_ok(&router, case, id).await;
-            summaries_by_type(&format!("{case} / GetConfiguration"), &configuration);
+                .unwrap_or_else(|| panic!("case {row_case}: a configuration carries its Id, got {row:?}"))
+                .to_string();
+            let configuration = get_configuration_ok(&router, case, &id).await;
+            for (reader, record) in [("ListConfigurations", row), ("GetConfiguration", configuration)]
+            {
+                let case = format!("{case} / {reader}");
+                let reported: Vec<String> = summaries_by_type(&case, &record).into_keys().collect();
+                assert_eq!(
+                    reported,
+                    vec![STATUS_TYPE_DEPLOYMENT.to_string()],
+                    "case {case}: a deployed configuration reports its own deployment and \
+                     nothing else, got {record:?}"
+                );
+            }
         }
     }
 }
@@ -524,8 +536,10 @@ async fn a_deployment_is_reported_in_every_modelled_phase_before_its_outcome() {
             ("configuration", &configuration, &mut configuration_phases),
         ] {
             let case = format!("{case} / {record_case}");
-            assert_async_follows_deployment(&case, record);
-            assert_messages(&case, record);
+            // Only a manager reports the asynchronous executions of its deployment.
+            if record_case == "manager" {
+                assert_async_executions_rest(&case, record);
+            }
             let status = status_of(&case, record, STATUS_TYPE_DEPLOYMENT);
             if phases.last() != Some(&status) {
                 phases.push(status);
@@ -558,11 +572,11 @@ async fn a_deployment_is_reported_in_every_modelled_phase_before_its_outcome() {
     );
 }
 
-/// Each summary carries the informational message its own status and status type call
-/// for, at every point of the lifecycle and from every operation that reports it: just
-/// submitted, settled, submitted again by an update, and being torn down.
+/// Each kind of work is reported in the phase it is in at every point of the lifecycle
+/// and from every operation that reports it: just submitted, settled, submitted again by
+/// an update, and being torn down.
 #[tokio::test]
-async fn each_summary_carries_the_message_its_status_and_type_call_for() {
+async fn each_summary_reports_the_phase_its_work_is_in() {
     let case = "messages";
     let router = emulator();
     let manager_arn = create_ok(
@@ -595,7 +609,7 @@ async fn each_summary_carries_the_message_its_status_and_type_call_for() {
     )
     .await;
 
-    tokio::time::sleep(past_transition()).await;
+    poll_until_deployment_reports(&router, case, &manager_arn, &ids, STATUS_SUCCEEDED).await;
     assert_stage(
         &router,
         case,
@@ -631,7 +645,7 @@ async fn each_summary_carries_the_message_its_status_and_type_call_for() {
     )
     .await;
 
-    tokio::time::sleep(past_transition()).await;
+    poll_until_deployment_reports(&router, case, &manager_arn, &ids, STATUS_SUCCEEDED).await;
     delete_ok(&router, case, &manager_arn).await;
     assert_stage(
         &router,
@@ -644,10 +658,9 @@ async fn each_summary_carries_the_message_its_status_and_type_call_for() {
     .await;
 }
 
-/// One lifecycle point of [`each_summary_carries_the_message_its_status_and_type_call_for`]:
+/// One lifecycle point of [`each_summary_reports_the_phase_its_work_is_in`]:
 /// the manager and each of its configurations report `expected_deployment`, from both
-/// operations that report them, with every summary's message matching its status and
-/// type.
+/// operations that report them.
 async fn assert_stage(
     router: &MultiServiceRouter,
     case: &str,
@@ -684,15 +697,14 @@ async fn assert_stage(
             "case {record_case}: expected the deployment to report {expected_deployment}, got \
              {record:?}"
         );
-        assert_messages(record_case, record);
     }
 }
 
-/// An update submits the definition for deployment again, so EVERY kind of work the
-/// record reports starts over from its first modelled phase and walks the rest on the
-/// clock — not only the deployment.
+/// An update submits the definition for deployment again, so the deployment starts over
+/// from its first modelled phase and walks the rest on the clock — while the kind of work
+/// the service never runs stays where it rests, before and after.
 #[tokio::test]
-async fn submitting_a_deployment_again_restarts_every_kind_of_work() {
+async fn submitting_a_deployment_again_restarts_the_work_the_service_runs() {
     let case = "restart";
     let router = emulator();
     let manager_arn = create_ok(
@@ -714,14 +726,15 @@ async fn submitting_a_deployment_again_restarts_every_kind_of_work() {
         .unwrap_or_else(|| panic!("case {case}: a stored definition carries its Id"))
         .to_string();
 
-    tokio::time::sleep(past_transition()).await;
+    poll_until_deployment_reports(&router, case, &manager_arn, &ids, STATUS_SUCCEEDED).await;
     let settled = get_manager_ok(&router, case, &manager_arn).await;
     assert_eq!(
-        status_of(case, &settled, STATUS_TYPE_ASYNC_EXECUTIONS),
-        ASYNC_EXECUTION_PHASES[ASYNC_EXECUTION_PHASES.len() - 1],
-        "case {case}: the asynchronous executions must report their outcome once the \
-         deployment has rolled out, got {settled:?}"
+        status_of(case, &settled, STATUS_TYPE_DEPLOYMENT),
+        STATUS_SUCCEEDED,
+        "case {case}: the deployment must report its outcome once its span has passed, got \
+         {settled:?}"
     );
+    assert_async_executions_rest(case, &settled);
 
     // A deployment is submitted again for an update that stores a NEW value, so this
     // parameter set differs from the stored one while naming the same account and
@@ -756,15 +769,13 @@ async fn submitting_a_deployment_again_restarts_every_kind_of_work() {
             "case {record_case}: the re-submitted deployment must report its first phase, got \
              {record:?}"
         );
-        assert_eq!(
-            status_of(&record_case, &record, STATUS_TYPE_ASYNC_EXECUTIONS),
-            ASYNC_EXECUTION_PHASES[0],
-            "case {record_case}: the asynchronous executions must start over with the \
-             deployment, got {record:?}"
-        );
     }
+    assert_async_executions_rest(
+        case,
+        &get_manager_ok(&router, case, &manager_arn).await,
+    );
 
-    tokio::time::sleep(past_transition()).await;
+    poll_until_deployment_reports(&router, case, &manager_arn, &ids, STATUS_SUCCEEDED).await;
     for (record_case, record) in [
         (
             "manager",
@@ -782,18 +793,17 @@ async fn submitting_a_deployment_again_restarts_every_kind_of_work() {
             "case {record_case}: the re-submitted deployment must report its outcome, got \
              {record:?}"
         );
-        assert_eq!(
-            status_of(&record_case, &record, STATUS_TYPE_ASYNC_EXECUTIONS),
-            ASYNC_EXECUTION_PHASES[ASYNC_EXECUTION_PHASES.len() - 1],
-            "case {record_case}: the asynchronous executions must report their outcome too, got \
-             {record:?}"
-        );
     }
+    assert_async_executions_rest(
+        case,
+        &get_manager_ok(&router, case, &manager_arn).await,
+    );
 }
 
 /// Accepting a delete ends the work that was in flight: no phase of any other kind of
-/// work comes due after it, so the asynchronous executions a teardown interrupted keep
-/// the status they had reached while the `Deployment` summary reports the teardown.
+/// work comes due after it, so every read of the records from the delete until the
+/// teardown reclaims them reports the teardown and leaves the kind of work the service
+/// never ran where it rests.
 #[tokio::test]
 async fn accepting_a_delete_ends_the_work_that_was_in_flight() {
     let case = "interrupted";
@@ -812,45 +822,60 @@ async fn accepting_a_delete_ends_the_work_that_was_in_flight() {
     .await;
     let ids = configuration_ids(&router, case, &manager_arn).await;
 
-    // Delete while the create's work is still in flight: half the span in, nothing the
-    // clock owes the asynchronous executions has come due yet.
-    tokio::time::sleep(TRANSITION_SPAN / 2).await;
-    let in_flight = get_manager_ok(&router, case, &manager_arn).await;
-    assert_eq!(
-        status_of(case, &in_flight, STATUS_TYPE_ASYNC_EXECUTIONS),
-        STATUS_NONE,
-        "case {case}: the create's asynchronous executions must still be in flight when the \
-         delete is accepted, got {in_flight:?}"
-    );
+    // Delete at once, while the create's deployment is still owed every phase after its
+    // first: the delete ends that work, so none of those phases may be reported after it.
     delete_ok(&router, case, &manager_arn).await;
+    let accepted = get_manager_ok(&router, case, &manager_arn).await;
+    assert_eq!(
+        status_of(case, &accepted, STATUS_TYPE_DEPLOYMENT),
+        STATUS_DELETING,
+        "case {case}: an accepted delete must be reported as the teardown, got {accepted:?}"
+    );
 
-    // Past the instant the interrupted work would have come due (one span after the
-    // create, a quarter span before this read) and before the teardown reclaims the
-    // records (one span after the delete, a quarter span after it).
-    tokio::time::sleep(TRANSITION_SPAN * 3 / 4).await;
-    for (record_case, record) in [
-        (
-            "manager",
-            get_manager_ok(&router, case, &manager_arn).await,
-        ),
-        (
-            "configuration",
-            get_configuration_ok(&router, case, &ids[0]).await,
-        ),
-    ] {
-        let record_case = format!("{case} / {record_case}");
-        assert_eq!(
-            status_of(&record_case, &record, STATUS_TYPE_DEPLOYMENT),
-            STATUS_DELETING,
-            "case {record_case}: an accepted delete must be reported as the teardown, got \
-             {record:?}"
+    // Then look again until the teardown reclaims the records — the CONDITION this case
+    // waits on, which spans every instant the create's own phases would have come due.
+    // Every read while they are still there must report the teardown and nothing else.
+    let deadline = Instant::now() + TRANSITION_SPAN * 60 + Duration::from_secs(10);
+    loop {
+        let (manager_status, manager) = call(
+            &router,
+            "GET",
+            &format!("/configurationManager/{}", label(&manager_arn)),
+            None,
+        )
+        .await;
+        let (configuration_status, configuration) = call(
+            &router,
+            "GET",
+            &format!("/getConfiguration/{}", label(&ids[0])),
+            None,
+        )
+        .await;
+        if manager_status == 200 {
+            assert_eq!(
+                status_of(case, &manager, STATUS_TYPE_DEPLOYMENT),
+                STATUS_DELETING,
+                "case {case}: no phase of the work the delete ended may be reported after \
+                 it, got {manager:?}"
+            );
+            assert_async_executions_rest(case, &manager);
+        }
+        if configuration_status == 200 {
+            assert_eq!(
+                status_of(case, &configuration, STATUS_TYPE_DEPLOYMENT),
+                STATUS_DELETING,
+                "case {case}: a configuration of a manager being torn down reports the \
+                 teardown, got {configuration:?}"
+            );
+        }
+        if manager_status == 404 && configuration_status == 404 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: the teardown must come due; the manager still answers \
+             {manager_status} / {manager:?} and its configuration {configuration_status}"
         );
-        assert_eq!(
-            status_of(&record_case, &record, STATUS_TYPE_ASYNC_EXECUTIONS),
-            STATUS_NONE,
-            "case {record_case}: the asynchronous executions the delete ended must not come due \
-             after it, got {record:?}"
-        );
-        assert_messages(&record_case, &record);
+        tokio::time::sleep(TRANSITION_SPAN / 10).await;
     }
 }

@@ -51,6 +51,8 @@ percent-encoding = "2"
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so a suite is picked up by existing.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 

@@ -235,8 +235,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.name.is_some() {
             changed |= crate::state::store_if_changed(&mut manager.name, input.name);
         }
-        if input.description.is_some() {
-            changed |= crate::state::store_if_changed(&mut manager.description, input.description);
+        if let Some(description) = input.description {
+            changed |= crate::state::store_if_changed(&mut manager.description, description);
         }
         // The stamp moves only when the stored record actually changed. Monotonic: it
         // never moves backwards, whatever the host clock does.

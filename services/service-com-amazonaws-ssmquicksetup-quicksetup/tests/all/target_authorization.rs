@@ -570,10 +570,21 @@ async fn an_arn_naming_no_resource_earns_the_modelled_not_found() {
     // same way. `GetConfiguration`'s label is a configuration id, so an id of the form
     // this service mints that names no stored configuration is the modelled 404, and one
     // outside that form is the walk's 400 about the request's input.
+    //
+    // The form is the address of a deployment: the uuid of the manager that owns it, the
+    // definition it deploys, and the base64 of the account and Region it went into
+    // (`crate::state::is_configuration_id`). This one names a manager no create minted.
+    let unminted_configuration_id = format!(
+        "00000000-0000-4000-8000-000000000000:zzzzz:{}",
+        aws_smithy_types::base64::encode("000000000000:us-west-2").trim_end_matches('=')
+    );
     let (status, answer) = call(
         &router,
         "GET",
-        &format!("/getConfiguration/{}", "0".repeat(32)),
+        &format!(
+            "/getConfiguration/{}",
+            label(&unminted_configuration_id)
+        ),
         None,
     )
     .await;

@@ -238,13 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_modified_at: Some(::aws_smithy_types::DateTime::from(
                 configuration.last_modified_at,
             )),
-            status_summaries: Some(
-                configuration
-                    .status_summaries
-                    .iter()
-                    .map(crate::state::StatusSummaryRecord::to_status_summary)
-                    .collect(),
-            ),
+            status_summaries: Some(configuration.to_status_summaries()),
             // The parameters are stored with the configuration, so one created without
             // any reports an empty map rather than nothing at all.
             parameters: Some(crate::state::to_hash_map(&configuration.parameters)),

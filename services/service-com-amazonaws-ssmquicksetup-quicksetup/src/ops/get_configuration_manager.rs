@@ -203,20 +203,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // The state the manager's deployment has reached on each target it covers, which
+        // its `Deployment` summary reports as its per-target counters. Read after the
+        // manager is resolved, so an ARN naming none pays for no walk of the store.
+        let deployment = store.manager_deployment_counts(&input.manager_arn);
 
         Ok(GetConfigurationManagerOutput {
             manager_arn: manager.manager_arn.clone(),
-            description: manager.description.clone(),
+            // Carried on every read: a manager created without a description reports the
+            // empty string rather than nothing at all.
+            description: Some(manager.description.clone()),
             name: manager.name.clone(),
             created_at: Some(::aws_smithy_types::DateTime::from(manager.created_at)),
             last_modified_at: Some(::aws_smithy_types::DateTime::from(manager.last_modified_at)),
-            status_summaries: Some(
-                manager
-                    .status_summaries
-                    .iter()
-                    .map(crate::state::StatusSummaryRecord::to_status_summary)
-                    .collect(),
-            ),
+            status_summaries: Some(manager.to_status_summaries(deployment)),
             configuration_definitions: Some(
                 manager
                     .definitions

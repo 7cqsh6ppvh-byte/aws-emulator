@@ -829,11 +829,12 @@ async fn a_deny_withholds_only_the_action_it_names() {
          got {answer:?}"
     );
     // The refused update above wrote nothing: the manager still carries the description
-    // the create left it with, which is none at all.
+    // the create left it with, which is the empty one a manager created without a
+    // description reports.
     assert_eq!(
         answer.get("Description").and_then(Value::as_str),
-        None,
-        "case \"after the refused update\": expected no description, got {answer:?}"
+        Some(""),
+        "case \"after the refused update\": expected the empty description, got {answer:?}"
     );
 }
 

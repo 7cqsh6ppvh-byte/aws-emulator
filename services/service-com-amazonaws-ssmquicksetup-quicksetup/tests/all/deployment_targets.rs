@@ -430,6 +430,9 @@ async fn a_definition_deploys_one_configuration_per_targeted_account_and_region(
 /// An update that rewrites the definition's target parameters rewrites the deployed set:
 /// a target that stays keeps its configuration and its id, a target that goes keeps no
 /// configuration (its id is then the modelled 404), and a newly named target gains one.
+///
+/// A configuration's id is the address of the deployment it names, so a target the
+/// definition targets AGAIN is addressed by that same id.
 #[tokio::test]
 async fn an_update_redeploys_the_definition_to_exactly_the_targets_it_now_names() {
     let case = "redeploy";
@@ -526,13 +529,24 @@ async fn an_update_redeploys_the_definition_to_exactly_the_targets_it_now_names(
 
     // The target that survived the first update kept the id the create gave it (the next
     // case pins that); the second update moved the deployment into another account, so
-    // both of the create's own configurations are gone — the Region being targeted again
-    // by the third update deploys a fresh configuration, not the old one.
+    // both of the create's own configurations were gone. A configuration's id is the
+    // ADDRESS of its (manager, definition, account, Region), so the third update naming
+    // that Region again is the same deployment, addressed by the same id — while the
+    // target the definition no longer names has no configuration at all.
     let (status, answer) = get_configuration(&router, &kept).await;
     assert_eq!(
-        status, 404,
-        "case {case}: a configuration dropped by an update must stay gone when its target \
-         is named again, got {status} / {answer:?}"
+        status, 200,
+        "case {case}: the target named again is addressed by the id of that deployment, \
+         got {status} / {answer:?}"
+    );
+    assert_eq!(
+        (
+            answer.get("Region").and_then(Value::as_str),
+            answer.get("Account").and_then(Value::as_str),
+        ),
+        (Some(REGION), Some(local.as_str())),
+        "case {case}: that id must address the deployment in the target it names, got \
+         {answer:?}"
     );
     let (status, answer) = get_configuration(&router, &dropped).await;
     assert_eq!(

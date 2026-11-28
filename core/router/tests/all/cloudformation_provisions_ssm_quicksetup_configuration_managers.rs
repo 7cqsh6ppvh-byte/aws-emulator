@@ -347,7 +347,9 @@ struct Declared {
     created_at_output: Option<&'static str>,
     /// The `Name` the declaration states, or `None` where it states none.
     name: Option<&'static str>,
-    /// The `Description` the declaration states, where it states one.
+    /// The `Description` the declaration states, where it states one. Quick Setup reports
+    /// a manager's description on every read, empty where the declaration stated none, so
+    /// `None` here is the empty one.
     description: Option<&'static str>,
     /// The configuration types the declared definitions deploy, in declaration order.
     definition_types: Vec<&'static str>,
@@ -604,7 +606,7 @@ async fn a_deployed_stack_publishes_the_configuration_manager_quick_setup_minted
         );
         assert_eq!(
             reported.get("Description").and_then(Value::as_str),
-            row.declared.description,
+            Some(row.declared.description.unwrap_or("")),
             "case {case:?}: expected the declared description, got {reported}"
         );
         assert_eq!(

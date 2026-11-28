@@ -69,11 +69,21 @@ pub const STATUS_NONE: &str = "NONE";
 /// out, and then reports its outcome. Every value is from the modelled `Status` enum.
 pub const DEPLOYMENT_PHASES: [&str; 3] = [STATUS_INITIALIZING, STATUS_DEPLOYING, STATUS_SUCCEEDED];
 
-/// The phases the asynchronous executions a deployment runs are reported in, in the
-/// order they walk them: nothing has run while the deployment is still rolling out, and
-/// once it has rolled out the executions it ran report their outcome. Both values are
-/// from the modelled `Status` enum.
-pub const ASYNC_EXECUTION_PHASES: [&str; 2] = [STATUS_NONE, STATUS_SUCCEEDED];
+/// The phases the asynchronous executions of a deployment are reported in: this service
+/// runs none, so that kind of work never leaves the status work that has not run
+/// reports and the clock owes it no later phase. The value is from the modelled `Status`
+/// enum.
+pub const ASYNC_EXECUTION_PHASES: [&str; 1] = [STATUS_NONE];
+
+/// The status a kind of work reports when it did not complete, and the two outcomes of
+/// the same kind the modelled `Status` enum publishes for work that failed to stop or to
+/// delete (`smithy_query(query="shape", shape="Status")`).
+///
+/// This service deploys nothing that fails, so none of them is a status it reports; they
+/// are named because a status summary's per-target counters count a target under
+/// `failed` whichever of them that target's work reports
+/// ([`TargetCounts::counter_of`]).
+pub const FAILURE_STATUSES: [&str; 3] = ["FAILED", "DELETE_FAILED", "STOP_FAILED"];
 
 /// How long a deployment or a teardown is in flight before the clock owes it its
 /// outcome.
@@ -1216,6 +1226,81 @@ pub struct PendingStatus {
     pub due_at: SystemTime,
 }
 
+/// The key one of a status summary's per-target counters is reported under in the
+/// modelled `StatusDetails` map.
+///
+/// `StatusDetails` is documented only as "Details about the status"
+/// (`smithy_query(query="shape", shape="StatusSummary")`) and publishes no key, so these
+/// three are what the service itself reports for a deployment: fixed text around counts
+/// taken from the targets the summary's own work covers.
+pub const STATUS_DETAIL_FAILED: &str = "failed";
+
+/// The key the count of targets whose work is still owed is reported under.
+pub const STATUS_DETAIL_PENDING: &str = "pending";
+
+/// The key the count of targets whose work succeeded is reported under.
+pub const STATUS_DETAIL_SUCCEEDED: &str = "succeeded";
+
+/// The deployment targets ONE kind of work covers, counted by the state that work has
+/// reached on each of them: what a status summary reports through the modelled
+/// `StatusDetails` map.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetCounts {
+    /// Targets whose work did not complete.
+    failed: usize,
+    /// Targets whose work is still owed.
+    pending: usize,
+    /// Targets whose work completed.
+    succeeded: usize,
+}
+
+impl TargetCounts {
+    /// The counts over the targets `statuses` names: one target per entry, counted under
+    /// the counter its own status names ([`Self::counter_of`]).
+    pub fn over<'s>(statuses: impl IntoIterator<Item = &'s str>) -> Self {
+        let mut counts = Self::default();
+        for status in statuses {
+            if let Some(counter) = counts.counter_of(status) {
+                *counter += 1;
+            }
+        }
+        counts
+    }
+
+    /// The counter a target whose work reports `status` is counted under, or `None` when
+    /// it is counted under none.
+    ///
+    /// Every status named is a value of the modelled `Status` enum: the outcome a
+    /// completed deployment reports is the succeeded counter, the outcomes that name a
+    /// failure ([`FAILURE_STATUSES`]) are the failed counter, and every status in
+    /// between — initializing, rolling out, stopping, being deleted — is work the service
+    /// still owes that target. The status work that has NOT run reports is counted under
+    /// nothing at all: no target of it is in any state, so a summary of such work reports
+    /// every counter at zero.
+    fn counter_of(&mut self, status: &str) -> Option<&mut usize> {
+        match status {
+            STATUS_NONE => None,
+            STATUS_SUCCEEDED => Some(&mut self.succeeded),
+            failed if FAILURE_STATUSES.contains(&failed) => Some(&mut self.failed),
+            _ => Some(&mut self.pending),
+        }
+    }
+
+    /// The modelled `StatusDetails` map these counts are reported through: all three
+    /// counters, always — a counter standing at zero is a count the summary reports, not
+    /// a key it leaves out.
+    pub fn to_status_details(self) -> HashMap<String, String> {
+        [
+            (STATUS_DETAIL_FAILED, self.failed),
+            (STATUS_DETAIL_PENDING, self.pending),
+            (STATUS_DETAIL_SUCCEEDED, self.succeeded),
+        ]
+        .into_iter()
+        .map(|(key, count)| (key.to_string(), count.to_string()))
+        .collect()
+    }
+}
+
 /// One stored `StatusSummary`: the state of one kind of work on a manager or a
 /// configuration.
 #[derive(Debug, Clone)]
@@ -1224,19 +1309,7 @@ pub struct StatusSummaryRecord {
     pub status_type: String,
     /// A `Status` value.
     pub status: String,
-    /// The informational message this status and status type call for, from
-    /// [`status_message`], or `None` where the status is the whole of what there is to
-    /// report.
-    pub status_message: Option<String>,
     pub last_updated_at: SystemTime,
-    /// Free-form details about the status, reported through the modelled
-    /// `StatusDetails` map whenever there are any.
-    ///
-    /// The model documents the member as "Details about the status" and publishes no
-    /// key for it, so nothing goes here that this service does not actually hold: a
-    /// summary with no details to report carries the member absent rather than keys
-    /// nothing produced.
-    pub status_details: BTreeMap<String, String>,
     /// The phases the clock still owes this summary, in the order they come due, and
     /// empty once the work it reports has reached its terminal status.
     pub settles: VecDeque<PendingStatus>,
@@ -1251,8 +1324,8 @@ impl StatusSummaryRecord {
     /// clock owes it.
     ///
     /// The one place a phased summary is built, so the deployment and the asynchronous
-    /// executions of one manager (or of one of its configurations) are reported, moved
-    /// and messaged the same way.
+    /// executions of one manager (or of one of its configurations) are reported and moved
+    /// the same way.
     fn walking(status_type: &str, phases: &[&str], now: SystemTime) -> Self {
         // Total in both directions: a kind of work named with no phase at all reports
         // that nothing has run, and one named with a single phase has nothing the clock
@@ -1262,9 +1335,7 @@ impl StatusSummaryRecord {
         Self {
             status_type: status_type.to_string(),
             status: first.to_string(),
-            status_message: status_message(status_type, first),
             last_updated_at: now,
-            status_details: BTreeMap::new(),
             settles: later
                 .iter()
                 .enumerate()
@@ -1283,9 +1354,9 @@ impl StatusSummaryRecord {
         Self::walking(STATUS_TYPE_DEPLOYMENT, &DEPLOYMENT_PHASES, now)
     }
 
-    /// The summary of the asynchronous executions that same deployment runs, walking
-    /// [`ASYNC_EXECUTION_PHASES`]: none has run while the deployment is still rolling
-    /// out, and the outcome is reported once it has.
+    /// The summary of the asynchronous executions a deployment runs, resting in the one
+    /// status of [`ASYNC_EXECUTION_PHASES`]: this service runs none, so that summary
+    /// reports the status work that has not run reports and the clock never moves it.
     pub fn async_executions(now: SystemTime) -> Self {
         Self::walking(STATUS_TYPE_ASYNC_EXECUTIONS, &ASYNC_EXECUTION_PHASES, now)
     }
@@ -1296,6 +1367,16 @@ impl StatusSummaryRecord {
     /// teardown completes, so no later status is ever reported for it.
     pub fn teardown(now: SystemTime) -> Self {
         Self::walking(STATUS_TYPE_DEPLOYMENT, &[STATUS_DELETING], now)
+    }
+
+    /// The summary the kind of work `status_type` names carries from the moment a
+    /// deployment is submitted. The one place the kinds are dispatched, so a deployment
+    /// submitted again starts over exactly the kinds of work the record already reports.
+    fn of_type(status_type: &str, now: SystemTime) -> Self {
+        match status_type {
+            STATUS_TYPE_ASYNC_EXECUTIONS => Self::async_executions(now),
+            _ => Self::deployment(now),
+        }
     }
 
     /// Materialise every phase change the clock already owes this summary.
@@ -1317,75 +1398,71 @@ impl StatusSummaryRecord {
             self.status = pending.to;
             // The change happened when the clock made it due, not when someone looked.
             self.last_updated_at = pending.due_at.max(self.last_updated_at);
-            // The message belongs to the phase now reported, not to the one left.
-            self.status_message = status_message(&self.status_type, &self.status);
         }
     }
 
-    /// The modelled `StatusSummary` for this record.
-    pub fn to_status_summary(&self) -> StatusSummary {
+    /// The modelled `StatusSummary` for this record, reporting `targets` as the state the
+    /// work it describes has reached on each target that work covers.
+    ///
+    /// Both optional members are carried on EVERY summary this service reports.
+    /// `StatusMessage` is the informational message a summary carries "when applicable"
+    /// (`smithy_query(query="doc", shape="StatusSummary", member="StatusMessage")`), and
+    /// this service has none to add to any status its deployments and teardowns report —
+    /// so the member carries the empty string rather than going missing, because
+    /// present-and-empty and absent are different answers to a client that reads it.
+    /// `StatusDetails` carries all three per-target counters the same way.
+    pub fn to_status_summary(&self, targets: TargetCounts) -> StatusSummary {
         StatusSummary {
             status_type: self.status_type.clone(),
             status: Some(self.status.clone()),
-            status_message: self.status_message.clone(),
+            status_message: Some(String::new()),
             last_updated_at: ::aws_smithy_types::DateTime::from(self.last_updated_at),
-            status_details: (!self.status_details.is_empty())
-                .then(|| to_hash_map(&self.status_details)),
+            status_details: Some(targets.to_status_details()),
         }
+    }
+
+    /// The modelled `StatusSummary` for this record when the work it describes covers
+    /// exactly ONE target: the record the summary is attached to, which is what a
+    /// deployed configuration's own summary reports.
+    pub fn to_own_status_summary(&self) -> StatusSummary {
+        self.to_status_summary(TargetCounts::over([self.status.as_str()]))
     }
 }
 
-/// The informational message a summary of `status_type` carries while it reports
-/// `status`, or `None` where the status is the whole of what there is to report.
+/// The status summaries a configuration MANAGER carries from the moment its deployment
+/// is submitted: the deployment of its definitions, walking its phases on the clock, and
+/// the asynchronous executions that deployment would run, resting in the status work that
+/// has not run reports.
 ///
-/// `StatusSummary$StatusMessage` is documented as the message relevant to the current
-/// status AND status type of the summary, carried when applicable — so the pair decides
-/// it, and this is the one place it is decided: every summary this service reports takes
-/// its message from here, and a summary the clock moves gets the message of the phase it
-/// moved into rather than keeping the one it left.
-pub fn status_message(status_type: &str, status: &str) -> Option<String> {
-    let message = match (status_type, status) {
-        (STATUS_TYPE_DEPLOYMENT, STATUS_INITIALIZING) => "The deployment is initializing.",
-        (STATUS_TYPE_DEPLOYMENT, STATUS_DEPLOYING) => "The deployment is in progress.",
-        (STATUS_TYPE_DEPLOYMENT, STATUS_DELETING) => {
-            "The configuration and the resources deployed for it are being deleted."
-        }
-        (STATUS_TYPE_ASYNC_EXECUTIONS, STATUS_NONE) => {
-            "No asynchronous executions have run for this configuration yet."
-        }
-        (STATUS_TYPE_ASYNC_EXECUTIONS, STATUS_SUCCEEDED) => {
-            "All asynchronous executions have succeeded."
-        }
-        // A terminal deployment status is the outcome itself: there is no further
-        // information to add to it, and the member is carried only when applicable.
-        _ => return None,
-    };
-    Some(message.to_string())
-}
-
-/// The status summaries a manager (or one of its configurations) carries from the
-/// moment its deployment is submitted: ONE per modelled `StatusType` — the deployment
-/// itself, and the asynchronous executions that deployment runs on the accounts and
-/// Regions it targets — each walking its own phases on the clock.
-///
-/// The one place the set is built, so a manager and every configuration deployed from
-/// one of its definitions report the same kinds of work.
-pub fn fresh_summaries(now: SystemTime) -> Vec<StatusSummaryRecord> {
+/// The one place the manager's set is built.
+pub fn fresh_manager_summaries(now: SystemTime) -> Vec<StatusSummaryRecord> {
     vec![
         StatusSummaryRecord::deployment(now),
         StatusSummaryRecord::async_executions(now),
     ]
 }
 
-/// Submit `summaries` for deployment again: every kind of work starts over from its
-/// first phase, due to walk the rest as the clock makes them due.
+/// The status summaries ONE deployed configuration carries: its own deployment, and
+/// nothing else.
+///
+/// The asynchronous executions a deployment runs are work the service reports on the
+/// MANAGER that submitted that deployment; a configuration reports the kinds of work the
+/// service actually reports for it, so it carries no summary of them.
+pub fn fresh_configuration_summaries(now: SystemTime) -> Vec<StatusSummaryRecord> {
+    vec![StatusSummaryRecord::deployment(now)]
+}
+
+/// Submit `summaries` for deployment again: every kind of work the record already
+/// reports starts over from the first phase of its own kind, due to walk the rest as the
+/// clock makes them due.
 ///
 /// A mutation that changes what the service deploys (`UpdateConfigurationDefinition`)
-/// starts a deployment exactly as `CreateConfigurationManager` does — and with it the
-/// asynchronous executions that deployment runs — so the same records and the same
-/// clock-owed phases serve both.
-pub fn restart_deployment(summaries: &mut Vec<StatusSummaryRecord>, now: SystemTime) {
-    *summaries = fresh_summaries(now);
+/// starts a deployment exactly as `CreateConfigurationManager` does, so the same records
+/// and the same clock-owed phases serve both.
+pub fn restart_deployment(summaries: &mut [StatusSummaryRecord], now: SystemTime) {
+    for summary in summaries.iter_mut() {
+        *summary = StatusSummaryRecord::of_type(&summary.status_type, now);
+    }
 }
 
 /// Write `requested` over `stored` when the two differ, answering whether the stored
@@ -1538,7 +1615,15 @@ pub struct ConfigurationManagerRecord {
     /// ([`configuration_parameters_rejection`]) rather than deployed here.
     pub region: String,
     pub name: Option<String>,
-    pub description: Option<String>,
+    /// The manager's description: the text `CreateConfigurationManager` was given, or the
+    /// EMPTY string when it named none, which a later `UpdateConfigurationManager` may
+    /// replace.
+    ///
+    /// Held as text rather than as an absent value because that is what the service
+    /// REPORTS: the member is carried on every read of a manager, empty where the manager
+    /// has no description, so a client that reads it unconditionally is never handed a
+    /// missing member in place of "no description".
+    pub description: String,
     pub created_at: SystemTime,
     pub last_modified_at: SystemTime,
     pub tags: BTreeMap<String, String>,
@@ -1563,18 +1648,34 @@ impl ConfigurationManagerRecord {
         self.deletes_at.is_some()
     }
 
+    /// The modelled `StatusSummary` list this manager reports, with `deployment` the
+    /// state its deployment has reached on each target that deployment covers (see
+    /// [`ComAmazonawsSsmquicksetupQuicksetupState::manager_deployment_counts`]).
+    ///
+    /// The one place a manager's summaries are serialized, so both operations that report
+    /// a manager answer the same list: every kind of work the record holds, each
+    /// reporting the targets of its own work — the deployment those of its definitions,
+    /// and work that has not run none at all.
+    pub fn to_status_summaries(&self, deployment: TargetCounts) -> Vec<StatusSummary> {
+        self.status_summaries
+            .iter()
+            .map(|summary| {
+                if summary.status_type == STATUS_TYPE_DEPLOYMENT {
+                    summary.to_status_summary(deployment)
+                } else {
+                    summary.to_own_status_summary()
+                }
+            })
+            .collect()
+    }
+
     /// The modelled `ConfigurationManagerSummary` for this record.
-    pub fn to_summary(&self) -> ConfigurationManagerSummary {
+    pub fn to_summary(&self, deployment: TargetCounts) -> ConfigurationManagerSummary {
         ConfigurationManagerSummary {
             manager_arn: self.manager_arn.clone(),
-            description: self.description.clone(),
+            description: Some(self.description.clone()),
             name: self.name.clone(),
-            status_summaries: Some(
-                self.status_summaries
-                    .iter()
-                    .map(StatusSummaryRecord::to_status_summary)
-                    .collect(),
-            ),
+            status_summaries: Some(self.to_status_summaries(deployment)),
             configuration_definition_summaries: Some(
                 self.definitions
                     .iter()
@@ -1591,7 +1692,7 @@ impl ConfigurationManagerRecord {
     pub fn filter_field(&self, key: &str) -> Option<FilterField<'_>> {
         match key {
             "Name" => self.name.as_deref().map(FilterField::Text),
-            "Description" => self.description.as_deref().map(FilterField::Text),
+            "Description" => Some(FilterField::Text(&self.description)),
             _ => None,
         }
     }
@@ -1643,15 +1744,18 @@ impl ConfigurationRecord {
     /// update that changes a definition's targets deploy the same record. The
     /// definition's parameter map is SHARED with the record rather than copied into it
     /// ([`SharedParameters`]), so a definition deployed to many targets is stored once.
+    ///
+    /// The record's id is the deployment's own address ([`configuration_id`]): it is
+    /// composed of the manager, the definition and the target this deployment IS, so the
+    /// same deployment is always named by the same id.
     pub fn deployed(
-        id: String,
         manager_arn: &str,
         definition: &ConfigurationDefinitionRecord,
         target: &DeploymentTarget,
         now: SystemTime,
     ) -> Self {
         Self {
-            id,
+            id: configuration_id(manager_arn, &definition.id, target),
             manager_arn: manager_arn.to_string(),
             configuration_definition_id: definition.id.clone(),
             type_: definition.type_.clone(),
@@ -1661,7 +1765,7 @@ impl ConfigurationRecord {
             created_at: now,
             last_modified_at: now,
             parameters: SharedParameters::clone(&definition.parameters),
-            status_summaries: fresh_summaries(now),
+            status_summaries: fresh_configuration_summaries(now),
         }
     }
 
@@ -1671,6 +1775,24 @@ impl ConfigurationRecord {
             account: self.account.clone(),
             region: self.region.clone(),
         }
+    }
+
+    /// The `Status` this configuration's own deployment reports, or `None` when the
+    /// record carries no deployment summary.
+    pub fn deployment_status(&self) -> Option<&str> {
+        self.status_summaries
+            .iter()
+            .find(|summary| summary.status_type == STATUS_TYPE_DEPLOYMENT)
+            .map(|summary| summary.status.as_str())
+    }
+
+    /// The modelled `StatusSummary` list this configuration reports: each kind of work it
+    /// holds, over the ONE deployment target the configuration itself is.
+    pub fn to_status_summaries(&self) -> Vec<StatusSummary> {
+        self.status_summaries
+            .iter()
+            .map(StatusSummaryRecord::to_own_status_summary)
+            .collect()
     }
 
     /// The modelled `ConfigurationSummary` for this record.
@@ -1689,12 +1811,7 @@ impl ConfigurationRecord {
             account: Some(self.account.clone()),
             created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
             first_class_parameters: Some(first_class_parameters(&self.parameters)),
-            status_summaries: Some(
-                self.status_summaries
-                    .iter()
-                    .map(StatusSummaryRecord::to_status_summary)
-                    .collect(),
-            ),
+            status_summaries: Some(self.to_status_summaries()),
         }
     }
 
@@ -1746,8 +1863,9 @@ pub struct ComAmazonawsSsmquicksetupQuicksetupState {
     /// [`Self::service_settings_in`], the one place that rule lives. Bounded by
     /// [`MAX_SETTINGS_REGIONS`].
     pub service_settings: BTreeMap<String, ServiceSettingsRecord>,
-    /// Monotonic counter backing configuration-definition id assignment.
-    next_definition_id: u64,
+    /// Monotonic counter mixed into the entropy of every opaque token this store mints
+    /// (see [`Self::fresh_token`]), so two tokens drawn within one clock tick differ.
+    next_token: u64,
     /// Monotonic counter backing uuid assignment (see [`Self::fresh_uuid`]).
     next_uuid: u64,
 }
@@ -1755,10 +1873,9 @@ pub struct ComAmazonawsSsmquicksetupQuicksetupState {
 impl ComAmazonawsSsmquicksetupQuicksetupState {
     /// A fresh uuid for a resource this service mints.
     ///
-    /// The modelled `ManagerArn` pattern ends in an `8-4-4-4-12` hex uuid and a
-    /// configuration's `Id` takes the same shape, so that is what this builds: the
-    /// version (`4`) and variant (`8`) nibbles are set, the first three groups come
-    /// from the host clock mixed through SplitMix64 (the construction
+    /// The modelled `ManagerArn` pattern ends in an `8-4-4-4-12` hex uuid, so that is
+    /// what this builds: the version (`4`) and variant (`8`) nibbles are set, the first
+    /// three groups come from the host clock mixed through SplitMix64 (the construction
     /// `service-com-amazonaws-ram-amazonresourcesharing` uses for the same job), and
     /// the last group is this store's own monotonic counter, so two ids one store
     /// hands out can never collide however the clock behaves.
@@ -1775,25 +1892,64 @@ impl ComAmazonawsSsmquicksetupQuicksetupState {
             self.next_uuid & 0xffff_ffff_ffff,
         )
     }
-    /// The service-generated id a freshly deployed configuration is handed out under:
-    /// the digits of a fresh uuid ([`Self::fresh_uuid`]) with no separators, which is
-    /// the form [`is_configuration_id`] admits.
-    ///
-    /// Minted through that one generator, so two ids one store hands out can never
-    /// collide, and read back through that one form check, so every id this service
-    /// reports is an id a later request may name.
-    pub fn fresh_configuration_id(&mut self) -> String {
-        self.fresh_uuid().replace('-', "")
+
+    /// An opaque token of `length` characters drawn from [`TOKEN_ALPHABET`]: the host
+    /// clock mixed with this store's own counter through SplitMix64, the same entropy
+    /// [`Self::fresh_uuid`] draws on, so consecutive tokens carry nothing of each other
+    /// and nothing of the order they were handed out in.
+    fn fresh_token(&mut self, length: usize) -> String {
+        self.next_token = self.next_token.saturating_add(1);
+        let mut seed = now_nanos() ^ self.next_token.rotate_left(29);
+        (0..length)
+            .map(|_| {
+                let draw = splitmix64(&mut seed) as usize % TOKEN_ALPHABET.len();
+                char::from(TOKEN_ALPHABET[draw])
+            })
+            .collect()
     }
 
-    /// The next configuration-definition id: a decimal, which satisfies the modelled
-    /// `^[a-z0-9-]{1,20}$` id pattern and is unique for every id this store can hand
-    /// out (the counter saturates at `u64::MAX`, which no store this emulator can hold
-    /// could ever reach — `MAX_CONFIGURATION_MANAGERS` x
-    /// `MAX_CONFIGURATION_DEFINITIONS` is its whole capacity).
+    /// The id a fresh configuration definition is assigned: a short opaque token
+    /// ([`Self::fresh_token`]) of [`DEFINITION_ID_LENGTH`] characters, which satisfies
+    /// the modelled `^[a-z0-9-]{1,20}$` id pattern that
+    /// `UpdateConfigurationDefinition` binds on its `{Id}` label and that
+    /// `ListConfigurationsInput$ConfigurationDefinitionId` states.
+    ///
+    /// An id is a service identifier a client round-trips and persists, so it names ONE
+    /// definition and nothing about the store it was minted from: not how many
+    /// definitions came before it, and not which of two managers was created first.
+    ///
+    /// A token already naming a definition this store holds is drawn again, so one id
+    /// never names two definitions. The redraw is bounded by [`MINT_DRAWS`]: a store
+    /// holds at most `MAX_CONFIGURATION_MANAGERS` x `MAX_CONFIGURATION_DEFINITIONS`
+    /// definitions, a vanishing share of the tokens this width admits, so a draw is free
+    /// with all but certainty and that many of them cannot all be taken by a store this
+    /// emulator can hold. Were every draw taken all the same, the last is handed out with
+    /// that reported rather than in silence.
     pub fn fresh_definition_id(&mut self) -> String {
-        self.next_definition_id = self.next_definition_id.saturating_add(1);
-        self.next_definition_id.to_string()
+        let mut candidate = self.fresh_token(DEFINITION_ID_LENGTH);
+        for _ in 1..MINT_DRAWS {
+            if !self.holds_definition_id(&candidate) {
+                return candidate;
+            }
+            candidate = self.fresh_token(DEFINITION_ID_LENGTH);
+        }
+        if self.holds_definition_id(&candidate) {
+            ::tracing::warn!(
+                draws = MINT_DRAWS,
+                "every configuration-definition id drawn is already held"
+            );
+        }
+        candidate
+    }
+
+    /// Whether any manager this store holds already carries a definition with `id`.
+    fn holds_definition_id(&self, id: &str) -> bool {
+        self.managers.values().any(|manager| {
+            manager
+                .definitions
+                .iter()
+                .any(|definition| definition.id == id)
+        })
     }
 
     /// The configuration manager `manager_arn` names as the endpoint of `region`
@@ -1941,12 +2097,29 @@ impl ComAmazonawsSsmquicksetupQuicksetupState {
             if deployed.contains(target) {
                 continue;
             }
-            let id = self.fresh_configuration_id();
-            let configuration =
-                ConfigurationRecord::deployed(id, manager_arn, definition, target, now);
+            let configuration = ConfigurationRecord::deployed(manager_arn, definition, target, now);
             self.configurations
                 .insert(configuration.id.clone(), configuration);
         }
+    }
+
+    /// The deployment targets the manager `manager_arn` names deploys, counted by the
+    /// state the deployment of each has reached: ONE target per configuration deployed
+    /// from one of that manager's definitions, counted under the counter its own
+    /// `Deployment` summary reports ([`TargetCounts::over`]).
+    ///
+    /// The counts come from the deployed configurations themselves rather than from the
+    /// manager's own summary, so a manager whose definitions are at different points of
+    /// their deployments reports how many of its targets are through and how many are
+    /// still owed. One walk of the store's configurations per manager reported, both
+    /// bounded ([`MAX_CONFIGURATIONS`] and [`page_size`]).
+    pub fn manager_deployment_counts(&self, manager_arn: &str) -> TargetCounts {
+        TargetCounts::over(
+            self.configurations
+                .values()
+                .filter(|configuration| configuration.manager_arn == manager_arn)
+                .filter_map(ConfigurationRecord::deployment_status),
+        )
     }
 
     /// Materialise every status change the clock already owes, so a reporting
@@ -2078,8 +2251,109 @@ pub fn value_constraint_message(path: &str, value: &str, pattern: &str) -> Strin
         .unwrap_or(clause)
 }
 
-/// How many hex digits a configuration's service-generated id carries.
-pub const CONFIGURATION_ID_DIGITS: usize = 32;
+/// The characters an opaque token this service mints is written in: the lowercase
+/// alphanumerics, which is the class the modelled configuration-definition id pattern
+/// `^[a-z0-9-]{1,20}$` admits
+/// (`smithy_query(query="operation", operation="ListConfigurations")`).
+const TOKEN_ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// How many characters a configuration definition's service-assigned id carries.
+///
+/// A SHORT token: the modelled id pattern admits 1 to 20 characters, and this length is
+/// wide enough that the definitions one store can hold
+/// (`MAX_CONFIGURATION_MANAGERS` x `MAX_CONFIGURATION_DEFINITIONS`) are a vanishing
+/// share of the tokens it admits, so one draw all but always finds a free id.
+pub const DEFINITION_ID_LENGTH: usize = 5;
+
+/// How many tokens one mint of a definition id draws at most
+/// ([`ComAmazonawsSsmquicksetupQuicksetupState::fresh_definition_id`]): bounded work,
+/// however many definitions the store holds.
+pub const MINT_DRAWS: usize = 8;
+
+/// Whether `id` is in the form this service's configuration-definition ids take
+/// ([`ComAmazonawsSsmquicksetupQuicksetupState::fresh_definition_id`]).
+///
+/// Narrower than the modelled `^[a-z0-9-]{1,20}$` pattern a REQUEST's id is judged by:
+/// this is the form the service MINTS, which is what the segments of a composite id it
+/// also minted carry ([`is_configuration_id`]).
+pub fn is_definition_id(id: &str) -> bool {
+    id.len() == DEFINITION_ID_LENGTH && id.bytes().all(|byte| TOKEN_ALPHABET.contains(&byte))
+}
+
+/// The lengths of the hyphen-separated hex groups of a uuid, in order: the `8-4-4-4-12`
+/// form the modelled `ManagerArn` pattern ends in and
+/// [`ComAmazonawsSsmquicksetupQuicksetupState::fresh_uuid`] mints.
+const UUID_GROUP_DIGITS: [usize; 5] = [8, 4, 4, 4, 12];
+
+/// Whether `value` is a uuid in that form. Hex is case-insensitive, so a value differing
+/// from a minted uuid only in the case of its digits is a uuid too (it simply names
+/// nothing).
+pub fn is_uuid(value: &str) -> bool {
+    let mut groups = value.split('-');
+    UUID_GROUP_DIGITS.iter().all(|digits| {
+        groups.next().is_some_and(|group| {
+            group.len() == *digits && group.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    }) && groups.next().is_none()
+}
+
+/// The separator between the segments of a configuration's `Id`, and between the account
+/// and the Region its last segment encodes.
+const CONFIGURATION_ID_SEPARATOR: char = ':';
+
+/// The service-generated `Id` of ONE deployed configuration: the deployment's own
+/// address, composed of the three things that deployment IS — the uuid of the manager
+/// that owns it, the id of the configuration definition it deploys, and the account and
+/// Region it was deployed into ([`encoded_target`]) — in that order.
+///
+/// The model documents `ConfigurationSummary$Id` only as "a service generated identifier
+/// for the configuration" (`smithy_query(query="shape", shape="ConfigurationSummary")`)
+/// and gives it no `@pattern`, while the service's own answer carries those three
+/// segments; composing the id rather than drawing one is what lets a client correlate a
+/// `ListConfigurations` row back to the manager, the definition and the account and
+/// Region it was deployed into, and what makes a deployment's address stable — deploying
+/// one definition to one target again is the same configuration, so it is named by the
+/// same id.
+pub fn configuration_id(
+    manager_arn: &str,
+    definition_id: &str,
+    target: &DeploymentTarget,
+) -> String {
+    // The manager's uuid is what its ARN carries after the resource prefix; an ARN
+    // without one is named by the whole of what it is.
+    let manager_uuid = manager_arn
+        .rsplit_once(MANAGER_ARN_RESOURCE_PREFIX)
+        .map_or(manager_arn, |(_, uuid)| uuid);
+    let target = encoded_target(target);
+    format!("{manager_uuid}{CONFIGURATION_ID_SEPARATOR}{definition_id}{CONFIGURATION_ID_SEPARATOR}{target}")
+}
+
+/// The account and Region a configuration was deployed into, as its id's last segment
+/// carries them: the base64 of `<account>:<region>`, with the padding dropped — the ids
+/// the service hands out carry none.
+///
+/// The encoder is `aws_smithy_types::base64`, the one this emulator renders every other
+/// base64 value through.
+fn encoded_target(target: &DeploymentTarget) -> String {
+    let plain = format!(
+        "{}{CONFIGURATION_ID_SEPARATOR}{}",
+        target.account, target.region
+    );
+    ::aws_smithy_types::base64::encode(plain)
+        .trim_end_matches('=')
+        .to_string()
+}
+
+/// Whether `segment` is in the form [`encoded_target`] writes: a non-empty unpadded
+/// base64 value, of a length a base64 encoding can have (one character past a whole
+/// 4-character group encodes nothing).
+fn is_encoded_target(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() % 4 != 1
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
+}
 
 /// Whether `id` is in the form this service's configuration ids take.
 ///
@@ -2088,16 +2362,24 @@ pub const CONFIGURATION_ID_DIGITS: usize = 32;
 /// no `@pattern` anywhere — not on the output members that report one and not on the
 /// `@httpLabel` that takes one back, whose own
 /// `^[a-zA-Z0-9-_/:]{1,100}$` is the generic form of a path segment rather than the form
-/// of this id. So the form is the one this service MINTS
-/// ([`ComAmazonawsSsmquicksetupQuicksetupState::fresh_configuration_id`]): the
-/// [`CONFIGURATION_ID_DIGITS`] hex digits of a uuid, written with no separators. Hex is
-/// case-insensitive, so an id differing from a minted one only in the case of its digits
-/// is still in the form (it simply names no configuration).
+/// of this id. So the form is the one this service MINTS ([`configuration_id`]): a
+/// manager uuid, a configuration-definition id and an encoded deployment target, in that
+/// order and separated by [`CONFIGURATION_ID_SEPARATOR`], which neither the uuid nor
+/// either of the other two segments can itself carry.
 ///
 /// The one place the form lives, so what this service hands out and what it accepts back
 /// cannot drift apart.
 pub fn is_configuration_id(id: &str) -> bool {
-    id.len() == CONFIGURATION_ID_DIGITS && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    let mut segments = id.split(CONFIGURATION_ID_SEPARATOR);
+    let (Some(manager_uuid), Some(definition_id), Some(target), None) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return false;
+    };
+    is_uuid(manager_uuid) && is_definition_id(definition_id) && is_encoded_target(target)
 }
 
 /// Why a configuration id a request carried cannot name a configuration at all, or
