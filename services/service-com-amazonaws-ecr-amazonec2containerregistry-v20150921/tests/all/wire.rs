@@ -152,6 +152,21 @@ pub fn emulator_served_at_with_engine(
     (router, engine)
 }
 
+/// An emulator served at NO address at all: the router a HOST process embeds and drives in
+/// process, which reports `smithy_server_runtime::UNSERVED_URL_BASE` for itself because no
+/// socket of its own is bound. It is the one case in which the address this emulator is served
+/// at is no address a client could dial, so it is the case a suite about the addresses this
+/// service PUBLISHES has to cover beside the served ones ([`emulator_served_at`]).
+pub fn emulator_unserved() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    // No `set_url_base`: this router is reached through no socket, which is what leaves it
+    // reporting the unserved base for itself.
+    router.register_service(EmulatedService::new(engine));
+    router
+}
+
 /// What the emulator answered: the HTTP status and the JSON body.
 pub struct Answer {
     pub status: u16,

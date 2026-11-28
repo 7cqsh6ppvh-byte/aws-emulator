@@ -61,11 +61,15 @@
 //!
 //! # Which address a client reaches the registry by
 //!
-//! One: the endpoint this emulator answers that caller's registry requests at. Both members
-//! this service publishes are built on it — the repository's URI as that authority followed
-//! by the repository's name, the login URL as that authority behind a scheme — so a client
-//! that was handed either opens its connection to the socket this process is served on, port
-//! included, with no name to resolve. The same `/v2` plane answers there, for the same
+//! ONE, and ONE reading mints it ([`published_repository_authority`]): every member this
+//! service publishes that says WHERE a client reaches this registry is built on that one
+//! authority — the repository's URI as that authority followed by the repository's name
+//! ([`repository_uri`]), the login URL as that authority behind a scheme
+//! ([`registry_login_url`]). A client is handed a credential for one address and a resource
+//! at another only if the two are composed apart, so they are not: both go through the same
+//! function, over the same endpoint reading ([`announced_registry_endpoint`]), so a
+//! `docker login` at the URL a token names IS a login at the host the repository's URI names,
+//! whatever either reading answers. The same `/v2` plane answers there, for the same
 //! credential, for every repository every registry this emulator serves holds.
 //!
 //! # What a `docker login` is pointed at
@@ -73,12 +77,13 @@
 //! `AuthorizationData$proxyEndpoint` ("The registry URL to use for this authorization token
 //! in a `docker login` command") is a URL rather than a name a client reads anything out of:
 //! it is handed to `docker login` and DIALLED as given, with the credential the token carries,
-//! so it is built on the endpoint this emulator answers THAT caller's registry requests at
-//! ([`announced_registry_endpoint`]) behind a scheme ([`registry_login_url`]) — the one
-//! address a client on this machine can open a connection to without resolving a name at all,
-//! port included. A repository's own URI is that same endpoint with the repository's name as
-//! its path (see above), and the credential this URL was issued with is honoured whichever of
-//! the two a client dials: the `/v2` plane claims the request whatever host it arrived on.
+//! so it is the authority this registry publishes ([`published_repository_authority`], over
+//! the endpoint this emulator answers THAT caller's registry requests at) behind a scheme
+//! ([`registry_login_url`]) — while this emulator is served, the one address a client on this
+//! machine can open a connection to without resolving a name at all, port included. A
+//! repository's own URI is that same authority with the repository's name as its path (see
+//! above), and the credential this URL was issued with is honoured whichever of the two a
+//! client dials: the `/v2` plane claims the request whatever host it arrived on.
 //!
 //! An Amazon ECR registry is one account's in ONE Region, which is why a repository is keyed
 //! by Region (`super::repository_key`) and why its ARN names that Region: a `/v2` request
@@ -237,6 +242,16 @@ pub fn repository_uri(authority: &str, name: &str) -> String {
 /// the Region a reader recovers from the authority are there ([`registry_host_parts`], which
 /// reads it back), in a zone that still resolves no further than this process. Nothing a client
 /// could have dialled is lost, because that host answers nowhere either way.
+///
+/// It is the ONE composer of a published registry authority: a repository's own URI is composed
+/// on it ([`repository_uri`], over `super::Repo::to_repository`) and so is the URL a
+/// `docker login` is pointed at ([`registry_login_url`]), so the authority a client is issued a
+/// credential for is the authority it then addresses. The Region label is folded to a single DNS
+/// label (`service_common::data_plane_addressing::dns_label`, the tree's reading "for a
+/// caller-supplied name that becomes one label of a host the service announces") because the
+/// Region is read off the credential scope the request carried: a value carrying a host
+/// delimiter would otherwise move the authority of an address this service ANNOUNCES. Every
+/// Region AWS names is already one label, so the folding changes none of them.
 pub fn published_repository_authority(
     announced_endpoint: &str,
     registry_id: &str,
@@ -250,7 +265,7 @@ pub fn published_repository_authority(
     }
     registry_host_in_zone(
         registry_id,
-        region,
+        &::service_common::data_plane_addressing::dns_label(region),
         &::service_common::data_plane_addressing::announced_zone_of_authority(announced_endpoint),
     )
 }
@@ -417,17 +432,28 @@ pub const PARTITION_DNS_SUFFIXES: [(&str, &str); 6] = [
     ("eu-isoe-", "cloud.adc-e.uk"),
 ];
 
-/// `https://<endpoint>` — the registry URL a `docker login` is pointed at: the endpoint this
-/// emulator answers the caller at ([`announced_registry_endpoint`]), behind a scheme.
+/// `https://<authority>` — the registry URL a `docker login` is pointed at: the authority the
+/// registry `registry_id` owns in `region` is published at, behind a scheme.
 ///
 /// `AuthorizationData$proxyEndpoint` states the shape — "The Amazon ECR registry URL
 /// format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`" — a scheme followed by
-/// the registry's address, which here is the address this emulator answers the registry API
-/// on, because that URL is DIALLED as it is handed over, with the credential the token
-/// carries, and the endpoint the caller already reached is the one address this service
-/// knows it can reach.
-pub fn registry_login_url(announced_endpoint: &str) -> String {
-    format!("https://{announced_endpoint}")
+/// the registry's address, which here is the address this emulator publishes that registry at,
+/// because that URL is DIALLED as it is handed over, with the credential the token carries.
+///
+/// It is composed on the SAME authority a repository of that registry is published at
+/// ([`published_repository_authority`], which the repository's own URI is composed on too),
+/// not on the endpoint reading alone: a token issued for one authority and a repository
+/// published at another would leave a `docker login` at this URL recorded against a host the
+/// push that follows does not address, and that push is then refused the way one carrying no
+/// credential is. One function mints the authority, so the two cannot differ.
+///
+/// `announced_endpoint` is the endpoint this emulator answers that caller's registry requests
+/// at ([`announced_registry_endpoint`]).
+pub fn registry_login_url(announced_endpoint: &str, registry_id: &str, region: &str) -> String {
+    format!(
+        "https://{}",
+        published_repository_authority(announced_endpoint, registry_id, region)
+    )
 }
 
 #[cfg(test)]
@@ -510,6 +536,54 @@ mod tests {
                 published,
                 registry_host(&registry_id, region),
                 "case {case:?}: expected no name in a zone AWS serves, got {published:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_region_carrying_a_delimiter_names_no_authority_of_the_callers_own() {
+        // RULE: the Region label of a published authority is ONE DNS label, so a Region read
+        // off the credential scope a request carried cannot move the authority an address this
+        // service announces names. The rows are the delimiters that would move it — the `:`
+        // that moves the port, the `.` that adds a label, the `/` that starts a path (which the
+        // scope's own parse cannot carry, kept as a row so the folding is not relied on to be
+        // the only guard) — plus upper case and a Region that is already one label, which must
+        // come through unchanged.
+        let registry_id = registry_id();
+        let unserved = unserved_authority();
+        // (case, region, the label the authority carries)
+        let rows = [
+            ("a Region AWS names", "us-west-2", "us-west-2"),
+            ("a Region in upper case", "US-West-2", "us-west-2"),
+            ("a Region carrying a port", "us-west-2:9999", "us-west-2-9999"),
+            ("a Region carrying a label", "us-west-2.evil.test", "us-west-2-evil-test"),
+            ("a Region carrying a path", "us-west-2/evil", "us-west-2-evil"),
+        ];
+        for (case, region, label) in rows {
+            let published = published_repository_authority(unserved, &registry_id, region);
+            assert_eq!(
+                published,
+                registry_host_in_zone(&registry_id, label, unserved),
+                "case {case:?}: expected the Region folded to the one label {label:?}, got \
+                 {published:?}"
+            );
+            // The authority a client splits off is the whole value: it carries no port and no
+            // path, so nothing in the Region decided either.
+            assert!(
+                !published.contains(':') && !published.contains('/'),
+                "case {case:?}: a published authority carries no port and no path, got \
+                 {published:?}"
+            );
+            // And it still reads back as this registry's own name, in the zone this emulator
+            // announces its names in.
+            let parts = registry_host_parts(&published).unwrap_or_else(|| {
+                panic!("case {case:?}: expected {published:?} to read back as a registry host")
+            });
+            assert_eq!(
+                (parts.registry_id, parts.region, parts.zone),
+                (registry_id.as_str(), label, unserved),
+                "case {case:?}: expected the account, the Region label and the zone to read back \
+                 off {published:?}"
             );
         }
     }

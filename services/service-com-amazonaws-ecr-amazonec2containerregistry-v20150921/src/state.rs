@@ -2260,11 +2260,13 @@ impl Repo {
     /// is an ADDRESS a container client splits on the first `/` and DIALS, so the authority
     /// ahead of that `/` is an endpoint this process answers on, port included, and the path
     /// after it is exactly the repository's name (see
-    /// [`registry_address`](crate::state::registry_address)). It is the same endpoint the URL
-    /// a `docker login` is pointed at carries, so the two addresses this service publishes
-    /// cannot disagree. An emulator served on no port at all has no such endpoint to publish,
-    /// and is published this registry's own name instead
-    /// ([`registry_address::published_repository_authority`]). Which registry HOLDS the
+    /// [`registry_address`](crate::state::registry_address)). It is composed by the one
+    /// function that mints the authority this registry is published at
+    /// ([`registry_address::published_repository_authority`]), which the URL a `docker login`
+    /// is pointed at is composed by too ([`registry_address::registry_login_url`]), so the two
+    /// addresses this service publishes cannot disagree — not even for an emulator served on no
+    /// port at all, which has no endpoint to publish and is published this registry's own name
+    /// instead. Which registry HOLDS the
     /// repository is reported BESIDE it by the members that carry that identity, read off this
     /// same record and moved by no reader: `registryId`, and the ARN, which names the Region.
     pub fn to_repository(&self, announced_authority: &str) -> Repository {
