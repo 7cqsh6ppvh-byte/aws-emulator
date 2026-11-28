@@ -45,6 +45,7 @@ pub struct ListPartsOutput {
     pub request_charged: Option<String>,
     pub checksum_algorithm: Option<String>,
     pub checksum_type: Option<String>,
+    pub version_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3#Part")]

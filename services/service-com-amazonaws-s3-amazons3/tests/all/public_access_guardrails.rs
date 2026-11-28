@@ -264,16 +264,14 @@ async fn block_public_acls_refuses_a_public_grant_and_keeps_the_stored_acl() {
 
     // An ACL that reaches nobody outside the account is still accepted: the switch blocks
     // PUBLIC grants, not every grant. A grant to the LogDelivery group is to an S3 service
-    // principal, which is not the public.
+    // principal, which is not the public. The rows differ in the FORM the grant arrives in:
+    // a canned ACL and an `AccessControlPolicy` body (the canned ACL that stands for the
+    // LogDelivery grants, `log-delivery-write`, is not a value `BucketCannedACL` publishes,
+    // so the document is how that grant is named).
     for (case, headers, body) in [
         (
             "the private canned ACL",
             vec![("x-amz-acl", "private")],
-            String::new(),
-        ),
-        (
-            "the log-delivery-write canned ACL",
-            vec![("x-amz-acl", "log-delivery-write")],
             String::new(),
         ),
         (
@@ -396,9 +394,9 @@ async fn a_create_naming_both_an_acl_and_the_enforced_setting_is_refused() {
             "public-read-write",
         ),
         (
-            "the enforced setting with the log-delivery canned ACL",
+            "the enforced setting with the authenticated-read canned ACL",
             Some("BucketOwnerEnforced"),
-            "log-delivery-write",
+            "authenticated-read",
         ),
     ]
     .into_iter()

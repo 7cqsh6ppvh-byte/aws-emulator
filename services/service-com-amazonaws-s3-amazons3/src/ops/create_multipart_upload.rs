@@ -958,6 +958,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ("container element that identifies who initiated the multipart upload",
             // `MultipartUpload$Initiator`) rather than one derived at read time.
             initiator: crate::state::UploadInitiator::of_principal(&caller.arn),
+            // RESERVED by the store, which is the only place that sees both the bucket's
+            // versioning state and the store's version sequence, so nothing is set here.
+            version_id: None,
         };
 
         // The store reports what the initiation did, because it may refuse: a bucket this
@@ -1040,12 +1043,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`CreateMultipartUploadOutput$AbortDate`), with "the x-amz-abort-rule-id header
         // that provides the ID of the lifecycle configuration rule that defines this
         // action".
-        let abort = {
+        let (abort, reserved_version) = {
             let store = state.lock();
-            store.bucket(&input.bucket).and_then(|bucket| {
+            let read = store.bucket(&input.bucket).and_then(|bucket| {
                 let upload = bucket.multipart_upload(&upload_id)?;
-                bucket.multipart_upload_abort(&upload.key, upload.initiated_at)
-            })
+                Some((
+                    bucket.multipart_upload_abort(&upload.key, upload.initiated_at),
+                    // The version id the store RESERVED for the object this upload completes
+                    // into, read off the recorded upload so the id answered here is the one
+                    // every later reader of the upload reports and the one the completion
+                    // stores the object under
+                    // ([`crate::state::MultipartUpload::version_id`]).
+                    upload.version_id.clone(),
+                ))
+            });
+            read.unwrap_or((None, None))
         };
 
         Ok(CreateMultipartUploadOutput {
@@ -1101,6 +1113,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .map(|abort| ::aws_smithy_types::DateTime::from(abort.aborts_at)),
             abort_rule_id: abort.map(|abort| abort.rule_id),
+            // "Returns the Version ID of the object for the initiated multipart upload, if
+            // bucket versioning is enabled" (`CreateMultipartUploadOutput$VersionId`) — the id
+            // the store reserved for the object this upload completes into, and nothing when
+            // the bucket is not versioning-enabled and so reserved none.
+            version_id: reserved_version,
             // Everything else this output can carry describes something no upload here
             // has: `RequestCharged` reports a Requester Pays charge nothing here makes.
             ..CreateMultipartUploadOutput::default()

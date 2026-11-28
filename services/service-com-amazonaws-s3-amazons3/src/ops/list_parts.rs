@@ -475,6 +475,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .map(|abort| ::aws_smithy_types::DateTime::from(abort.aborts_at)),
             abort_rule_id: abort.map(|abort| abort.rule_id),
+            // "Returns the Version ID of the object for the listed parts, if bucket
+            // versioning is enabled" (`ListPartsOutput$VersionId`) — the id the initiation
+            // reserved for the object this upload completes into, which is the same id
+            // `CreateMultipartUpload` answered for it.
+            version_id: upload.version_id.clone(),
             // `RequestCharged` reports a Requester Pays charge nothing here makes.
             ..ListPartsOutput::default()
         })

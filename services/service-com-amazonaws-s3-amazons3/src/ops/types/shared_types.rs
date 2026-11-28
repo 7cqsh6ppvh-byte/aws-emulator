@@ -486,12 +486,29 @@ pub struct ReplicationRuleFilter {
     pub prefix: Option<String>,
     pub tag: Option<Tag>,
     pub and: Option<ReplicationRuleAndOperator>,
+    pub not: Option<ReplicationRuleNotOperator>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3#ReplicationRuleAndOperator")]
 #[derive(Debug, Clone, Default)]
 pub struct ReplicationRuleAndOperator {
     pub prefix: Option<String>,
+    pub tags: Option<Vec<Tag>>,
+    pub not: Option<ReplicationRuleNotOperator>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3#ReplicationRuleNotOperator")]
+#[derive(Debug, Clone, Default)]
+pub struct ReplicationRuleNotOperator {
+    pub prefix: Option<String>,
+    pub tag: Option<Tag>,
+    pub or: Option<ReplicationRuleOrOperator>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3#ReplicationRuleOrOperator")]
+#[derive(Debug, Clone, Default)]
+pub struct ReplicationRuleOrOperator {
+    pub prefixes: Option<Vec<String>>,
     pub tags: Option<Vec<Tag>>,
 }
 
@@ -542,6 +559,13 @@ pub struct AccessControlTranslation {
 #[derive(Debug, Clone, Default)]
 pub struct EncryptionConfiguration {
     pub replica_kms_key_id: Option<String>,
+    pub use_source_multi_region_key: Option<UseSourceMultiRegionKey>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3#UseSourceMultiRegionKey")]
+#[derive(Debug, Clone, Default)]
+pub struct UseSourceMultiRegionKey {
+    pub status: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3#ReplicationTime")]
@@ -757,7 +781,7 @@ pub const BUCKET_ACCELERATE_STATUS_VALUES: &[&str] = &["Enabled", "Suspended"];
 
 
 /// The values `BucketCannedACL` accepts on the wire.
-pub const BUCKET_CANNED_A_C_L_VALUES: &[&str] = &["authenticated-read", "log-delivery-write", "private", "public-read", "public-read-write"];
+pub const BUCKET_CANNED_A_C_L_VALUES: &[&str] = &["authenticated-read", "private", "public-read", "public-read-write"];
 
 
 /// The values `BucketLocationConstraint` accepts on the wire.
@@ -1034,5 +1058,9 @@ pub const TRANSITION_STORAGE_CLASS_VALUES: &[&str] = &["DEEP_ARCHIVE", "GLACIER"
 
 /// The values `Type` accepts on the wire.
 pub const TYPE_VALUES: &[&str] = &["AmazonCustomerByEmail", "CanonicalUser", "Group"];
+
+
+/// The values `UseSourceMultiRegionKeyStatus` accepts on the wire.
+pub const USE_SOURCE_MULTI_REGION_KEY_STATUS_VALUES: &[&str] = &["Disabled", "Enabled"];
 
 

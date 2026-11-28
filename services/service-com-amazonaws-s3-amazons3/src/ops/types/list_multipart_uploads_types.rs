@@ -54,5 +54,6 @@ pub struct MultipartUpload {
     pub initiator: Option<Initiator>,
     pub checksum_algorithm: Option<String>,
     pub checksum_type: Option<String>,
+    pub version_id: Option<String>,
 }
 

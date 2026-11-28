@@ -417,6 +417,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that names one.
         let encryption = upload.encryption.clone();
         let initiated_algorithm = upload.checksum_algorithm.clone();
+        // And the version id the INITIATION reserved for the object this upload completes
+        // into, which is what this answer reports for the same reason: the part is stored
+        // into that upload ([`crate::state::MultipartUpload::version_id`]).
+        let reserved_version = upload.version_id.clone();
         // WHAT KIND of bucket this copy writes into, read while that bucket is resolved: an S3
         // Bucket Key does not serve a copy with a directory bucket on either side, whatever the
         // upload was initiated with, and the source half is read the same way below.
@@ -797,6 +801,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // what `UploadPart` reports for a part of the same upload.
             sse_customer_algorithm: encryption.sse_customer_algorithm.clone(),
             sse_customer_key_md5: encryption.sse_customer_key_md5.clone(),
+            // "Version ID of the object. Returns the version ID of the object for the
+            // multipart upload, if bucket versioning is enabled"
+            // (`UploadPartCopyOutput$VersionId`) — the DESTINATION upload's own reserved id,
+            // beside the SOURCE version's id above: the two name different objects.
+            version_id: reserved_version,
             // Everything else this output can carry describes something no recorded part
             // has: `RequestCharged` reports a Requester Pays charge nothing here makes.
             ..UploadPartCopyOutput::default()

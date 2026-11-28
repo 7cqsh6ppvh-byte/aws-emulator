@@ -64,15 +64,14 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 /// Every canned ACL a bucket may be given, in the model's own order
 /// (`smithy_query(query="shape",shape="BucketCannedACL")`).
 ///
-/// `log-delivery-write` is one of them: the Amazon S3 User Guide's canned ACL table
-/// documents it for buckets — it is the ACL S3 server access logging requires on a target
-/// bucket — and S3 accepts it on `x-amz-acl`.
-const BUCKET_CANNED_ACL_VALUES: [&str; 5] = [
+/// `log-delivery-write` is NOT one of them: the Amazon S3 User Guide's canned ACL table
+/// documents it for buckets, but `BucketCannedACL` does not publish it, so a request naming
+/// it is outside the set this header is judged against (it is a refusal row below).
+const BUCKET_CANNED_ACL_VALUES: [&str; 4] = [
     "private",
     "public-read",
     "public-read-write",
     "authenticated-read",
-    "log-delivery-write",
 ];
 
 /// One grant as `GetBucketAcl` reports it: who, named how, and what they may do.
@@ -769,9 +768,15 @@ async fn a_refused_acl_changes_nothing() {
     // — with the code S3 answers a bad header value, `InvalidArgument`.
     //
     // The rows differ along HOW a value misses the set: an OBJECT canned ACL (published
-    // for objects, not for buckets), a published value differing only in case, and a
-    // prefix of a published one.
-    for canned in ["bucket-owner-full-control", "PRIVATE", "public"] {
+    // for objects, not for buckets), a canned ACL the User Guide's table documents for
+    // buckets that the enum does not publish, a published value differing only in case, and
+    // a prefix of a published one.
+    for canned in [
+        "bucket-owner-full-control",
+        "log-delivery-write",
+        "PRIVATE",
+        "public",
+    ] {
         let refused = put_acl(&router, bucket, &[("x-amz-acl", canned)], "").await;
         assert_eq!(
             refused.status, 400,
@@ -985,7 +990,7 @@ async fn a_bucket_whose_object_ownership_disables_acls_refuses_the_put_and_still
     // The bucket was created with every Block Public Access switch on, which would deny
     // the public canned ACL below for a different reason than the one under test.
     allow_public_access(&router, bucket).await;
-    for canned in ["public-read", "log-delivery-write"] {
+    for canned in ["public-read", "authenticated-read"] {
         let put = put_acl(&router, bucket, &[("x-amz-acl", canned)], "").await;
         assert_eq!(
             put.status, 200,

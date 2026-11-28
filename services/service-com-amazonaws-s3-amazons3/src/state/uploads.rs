@@ -87,6 +87,20 @@ pub struct MultipartUpload {
     /// WHO initiated the upload: the principal the initiating request signed for, as every
     /// reader of the upload reports it — see [`UploadInitiator`].
     pub initiator: UploadInitiator,
+    /// The version id the object this upload completes into is stored under, or `None` when
+    /// the bucket it was initiated in was not versioning-enabled.
+    ///
+    /// RESERVED at initiation rather than minted by the completion, because that is when S3
+    /// settles it: "Returns the Version ID of the object for the initiated multipart upload,
+    /// if bucket versioning is enabled" (`CreateMultipartUploadOutput$VersionId`). It is held
+    /// with the upload because every later reader of the upload reports the same id —
+    /// `UploadPartOutput$VersionId` and `UploadPartCopyOutput$VersionId` ("version ID of the
+    /// object"), `ListPartsOutput$VersionId` ("the Version ID of the object for the listed
+    /// parts"), `MultipartUpload$VersionId` ("the Version ID of the object for the multipart
+    /// upload") and `AbortMultipartUploadOutput$VersionId` ("the Version ID of the object for
+    /// the aborted multipart upload") — and because the completion stores the object under
+    /// the id the initiation already answered rather than minting a second one.
+    pub version_id: Option<String>,
 }
 
 impl MultipartUpload {
@@ -120,6 +134,7 @@ impl MultipartUpload {
                 .retention
                 .as_ref()
                 .map_or(0, ObjectRetention::retained_bytes)
+            + self.version_id.as_ref().map_or(0, String::len)
     }
 }
 

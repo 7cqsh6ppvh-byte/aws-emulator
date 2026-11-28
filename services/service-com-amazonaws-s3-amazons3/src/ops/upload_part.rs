@@ -442,7 +442,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store
                 .bucket(&input.bucket)
                 .and_then(|bucket| bucket.multipart_upload(&input.upload_id))
-                .map(|upload| (upload.encryption.clone(), upload.checksum_algorithm.clone()))
+                .map(|upload| {
+                    (
+                        upload.encryption.clone(),
+                        upload.checksum_algorithm.clone(),
+                        upload.version_id.clone(),
+                    )
+                })
         };
         // And the SAME-key half: a part of an upload initiated under a customer-provided key
         // must present that key, and a part of an upload initiated without one must present
@@ -452,14 +458,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // upload's own). Judged before the part is recorded, so a part under the wrong key
         // leaves the slot its number addresses exactly as it was. An upload this bucket does
         // not hold is answered by the record below, which reports that instead.
-        if let Some((recorded, _)) = &recorded_upload {
+        if let Some((recorded, _, _)) = &recorded_upload {
             if let Some(refusal) =
                 crate::state::sse_customer::part_refusal(recorded, presented_key.as_ref())
             {
                 return Err(crate::scaffolded::Scaffolded::customer_key_read(refusal));
             }
         }
-        let (encryption, initiated_algorithm) = recorded_upload.unwrap_or_default();
+        let (encryption, initiated_algorithm, reserved_version) = recorded_upload.unwrap_or_default();
         // The algorithm this part's digest is computed under: the one an individual
         // `Checksum*` member named — "if you provide an individual checksum, Amazon S3
         // ignores any provided ChecksumAlgorithm parameter"
@@ -563,6 +569,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             checksum_xxhash64: reported.xxhash64,
             checksum_xxhash3: reported.xxhash3,
             checksum_xxhash128: reported.xxhash128,
+            // "Version ID of the object. Returns the version ID of the object for the
+            // multipart upload, if bucket versioning is enabled"
+            // (`UploadPartOutput$VersionId`) — the id the INITIATION reserved for the object
+            // this upload completes into, read off the recorded upload so a part write
+            // reports the same id the initiation answered.
+            version_id: reserved_version,
             // Everything else this output can carry describes something no recorded part
             // has: `RequestCharged` reports a Requester Pays charge nothing here makes.
             ..UploadPartOutput::default()

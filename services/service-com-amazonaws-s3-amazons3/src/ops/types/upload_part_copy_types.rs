@@ -46,6 +46,7 @@ pub struct UploadPartCopyOutput {
     pub ssekms_key_id: Option<String>,
     pub bucket_key_enabled: Option<bool>,
     pub request_charged: Option<String>,
+    pub version_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3#CopyPartResult")]

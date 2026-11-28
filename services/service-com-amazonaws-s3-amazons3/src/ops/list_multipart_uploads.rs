@@ -539,6 +539,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         id: Some(upload.initiator.id.clone()),
                         display_name: upload.initiator.display_name.clone(),
                     }),
+                    // "Returns the Version ID of the object for the multipart upload, if
+                    // bucket versioning is enabled" (`MultipartUpload$VersionId`) — the id
+                    // the initiation reserved for the object this upload completes into, and
+                    // nothing when the bucket is not versioning-enabled.
+                    version_id: upload.version_id.clone(),
                 });
             }
         }

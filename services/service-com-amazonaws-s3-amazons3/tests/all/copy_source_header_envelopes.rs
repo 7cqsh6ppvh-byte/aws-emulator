@@ -876,7 +876,7 @@ async fn a_canned_acl_outside_the_published_set_names_the_header_and_the_value()
         &router,
         "PUT",
         &format!("/{origin}?acl"),
-        &[("x-amz-acl", "log-delivery-write")],
+        &[("x-amz-acl", "private")],
         "",
     )
     .await;

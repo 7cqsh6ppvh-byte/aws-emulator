@@ -126,6 +126,9 @@
 //!   requester was successfully charged for the request. For more information, see Using
 //!   Requester Pays buckets for storage transfers and usage in the Amazon Simple Storage
 //!   Service user guide. This functionality is not supported for directory buckets.
+//! * `VersionId` (ObjectVersionId) — Version ID of the object. Returns the Version ID of the
+//!   object for the aborted multipart upload, if bucket versioning is enabled. This
+//!   functionality is not supported for directory buckets.
 //!
 //! ## Errors
 //!
@@ -140,28 +143,54 @@ use super::types::*;
 // `AbortMultipartUploadError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-s3-amazons3.json");
 
-/// This operation's output, as the wire carries it: NO body at all.
+/// This operation's output, as the wire carries it: the ONE member that describes the
+/// object the discarded upload would have become, bound to a response header, and NO body.
 ///
 /// A successful abort answers the 204 the model binds, and an HTTP 204 response has no
 /// body. The modelled `AbortMultipartUploadOutput` cannot be used for it: the protocol
 /// leaves the body empty only for a `smithy.api#Unit` output shape
 /// (`rest_xml::serialize_output`), so the generated shape serializes an empty
 /// `<AbortMultipartUploadOutput>` document into that 204. This LOCAL shape keeps the Unit
-/// shape id — hence the empty body — the way [`crate::ops::delete_object`]'s own no-content
-/// shape does, and `with_http` carries the modelled 204, without which the status falls
-/// back to the protocol default of 200.
+/// shape id — hence the empty body — while declaring that member as an `@httpHeader`
+/// binding, which the protocol still captures for a Unit output, the way
+/// [`crate::ops::delete_object`]'s own no-content shape declares its two; `with_http`
+/// carries the modelled 204, without which the status falls back to the protocol default of
+/// 200.
 ///
-/// It declares no member: the only member the model binds on this output is
-/// `x-amz-request-charged`, a Requester Pays charge nothing here makes — and a request that
-/// asks to be charged is refused rather than served — so there is nothing to report.
+/// The other modelled member, `x-amz-request-charged`, is a Requester Pays charge nothing
+/// here makes — and a request that asks to be charged is refused rather than served — so it
+/// is not declared here.
 #[derive(Debug, Clone, Default)]
-pub struct AbortMultipartUploadNoContent;
+pub struct AbortMultipartUploadNoContent {
+    /// `x-amz-version-id`: "Returns the Version ID of the object for the aborted multipart
+    /// upload, if bucket versioning is enabled" — the id the initiation reserved for the
+    /// object the upload would have completed into
+    /// ([`crate::state::MultipartUpload::version_id`]). Reported only when the upload really
+    /// carried one, the way S3 omits the header otherwise.
+    pub version_id: Option<String>,
+}
+
+/// `x-amz-version-id`, as [`AbortMultipartUploadNoContent`] binds it.
+static VERSION_ID_HEADER: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+    ::aws_smithy_schema::ShapeId::from_static(
+        "com.amazonaws.s3#AbortMultipartUploadOutput$VersionId",
+        "com.amazonaws.s3#AbortMultipartUploadOutput",
+        "VersionId",
+    ),
+    ::aws_smithy_schema::ShapeType::String,
+    "VersionId",
+    0,
+)
+.with_http_header("x-amz-version-id");
+
+static ABORT_MULTIPART_UPLOAD_NO_CONTENT_MEMBERS: &[&::aws_smithy_schema::Schema] =
+    &[&VERSION_ID_HEADER];
 
 impl AbortMultipartUploadNoContent {
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static("smithy.api#Unit", "smithy.api", "Unit"),
         ::aws_smithy_schema::ShapeType::Structure,
-        &[],
+        ABORT_MULTIPART_UPLOAD_NO_CONTENT_MEMBERS,
     )
     .with_http(::aws_smithy_schema::traits::HttpTrait::new(
         "DELETE",
@@ -176,8 +205,11 @@ pub static ABORT_MULTIPART_UPLOAD_NO_CONTENT_SCHEMA: &::aws_smithy_schema::Schem
 impl ::aws_smithy_schema::serde::SerializableStruct for AbortMultipartUploadNoContent {
     fn serialize_members(
         &self,
-        _serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
     ) -> Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        if let Some(version_id) = self.version_id.as_deref() {
+            serializer.write_string(&VERSION_ID_HEADER, version_id)?;
+        }
         Ok(())
     }
 }
@@ -317,9 +349,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and one issued for another key or in another bucket — addresses no upload of this
         // bucket at all, and the recorded refusal for it is the one failure this operation
         // models: "The specified multipart upload does not exist" (`NoSuchUpload`, HTTP 404).
-        let aborted = state
-            .lock()
-            .abort_multipart_upload(&input.bucket, &input.upload_id, &input.key);
+        // The version id the INITIATION reserved for the object this upload would have
+        // completed into, read UNDER THE SAME LOCK the abort is taken under, and before it:
+        // the abort is what makes the upload unreadable, and this answer reports that id
+        // ("Returns the Version ID of the object for the aborted multipart upload, if bucket
+        // versioning is enabled", `AbortMultipartUploadOutput$VersionId`). One lock scope, so
+        // the id reported and the abort performed are the same upload's — an upload this
+        // bucket no longer holds carries nothing to report, which is also the state an
+        // idempotent second abort finds.
+        let (aborted, reserved_version) = {
+            let mut store = state.lock();
+            let reserved_version = store
+                .bucket(&input.bucket)
+                .and_then(|bucket| bucket.multipart_upload(&input.upload_id))
+                .filter(|upload| upload.key == input.key)
+                .and_then(|upload| upload.version_id.clone());
+            (
+                store.abort_multipart_upload(&input.bucket, &input.upload_id, &input.key),
+                reserved_version,
+            )
+        };
         let Some(outcome) = aborted else {
             return Err(AbortMultipartUploadErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
         };
@@ -331,10 +380,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The 204 the model binds, with no body and no bound header: the one member this
-        // operation's output can carry (`RequestCharged`) reports a Requester Pays charge
-        // nothing here makes, and a request that asked to be charged is refused above.
-        Ok(AbortMultipartUploadNoContent)
+        // The 204 the model binds, with no body and the one bound header this emulator can
+        // report: the version id above. The output's other member (`RequestCharged`) reports
+        // a Requester Pays charge nothing here makes, and a request that asked to be charged
+        // is refused above.
+        Ok(AbortMultipartUploadNoContent {
+            version_id: reserved_version,
+        })
     }
 }
 

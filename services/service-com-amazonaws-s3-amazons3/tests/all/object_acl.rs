@@ -429,8 +429,8 @@ async fn every_published_object_canned_acl_is_accepted() {
         );
     }
 
-    // `log-delivery-write` is a BUCKET canned ACL: the object enum does not publish it, so
-    // the boundary refuses it before the handler runs.
+    // `log-delivery-write` is a canned ACL the User Guide's table documents for BUCKETS and
+    // neither enum publishes, so the boundary refuses it before the handler runs.
     let bucket = "object-acl-canned-outside";
     let key = "canned.txt";
     bucket_holding(&router, bucket, key).await;

@@ -1525,17 +1525,23 @@ pub fn default_acl_grants() -> Vec<AclGrant> {
 }
 
 /// The grants a `BucketCannedACL` value stands for, or `None` for a value outside
-/// `BUCKET_CANNED_A_C_L_VALUES`.
+/// [`BUCKET_CANNED_A_C_L_VALUES`].
 ///
 /// "Amazon S3 supports a set of predefined ACLs, known as canned ACLs. Each canned ACL has
 /// a predefined set of grantees and permissions" (`PutBucketAcl`'s own documentation); the
-/// four expansions are the bucket rows of the published *Canned ACL* table:
+/// four expansions are the bucket rows of the published *Canned ACL* table whose value
+/// `BucketCannedACL` publishes:
 ///
 /// * `private` — owner `FULL_CONTROL`, nobody else;
 /// * `public-read` — owner `FULL_CONTROL`, `AllUsers` `READ`;
 /// * `public-read-write` — owner `FULL_CONTROL`, `AllUsers` `READ` and `WRITE`;
-/// * `authenticated-read` — owner `FULL_CONTROL`, `AuthenticatedUsers` `READ`;
-/// * `log-delivery-write` — owner `FULL_CONTROL`, `LogDelivery` `WRITE` and `READ_ACP`.
+/// * `authenticated-read` — owner `FULL_CONTROL`, `AuthenticatedUsers` `READ`.
+///
+/// That table also documents `log-delivery-write` for buckets, which `BucketCannedACL` does
+/// NOT publish (`smithy_query(query="shape",shape="BucketCannedACL")`), so it has no
+/// expansion here: a request naming it is refused for being outside the published set, and
+/// the grants it stands for are named by an `AccessControlPolicy` document instead — the
+/// `LogDelivery` group URI is one a grantee may name ([`PREDEFINED_GROUP_URIS`]).
 pub fn canned_acl_grants(canned: &str) -> Option<Vec<AclGrant>> {
     let owner = AclGrant::to_canonical_user(canonical_user_id(), PERMISSION_FULL_CONTROL);
     let grants = match canned {
@@ -1553,14 +1559,6 @@ pub fn canned_acl_grants(canned: &str) -> Option<Vec<AclGrant>> {
             owner,
             AclGrant::to_group(AUTHENTICATED_USERS_GROUP_URI, PERMISSION_READ),
         ],
-        // The fifth bucket row of that same table: "log-delivery-write — the LogDelivery
-        // group gets WRITE and READ_ACP permissions on the bucket", which is the ACL S3
-        // server access logging requires on a target bucket.
-        "log-delivery-write" => vec![
-            owner,
-            AclGrant::to_group(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE),
-            AclGrant::to_group(LOG_DELIVERY_GROUP_URI, PERMISSION_READ_ACP),
-        ],
         _ => return None,
     };
     Some(grants)
@@ -1574,8 +1572,7 @@ pub fn canned_acl_grants(canned: &str) -> Option<Vec<AclGrant>> {
 ///
 /// * `private`, `public-read`, `public-read-write` and `authenticated-read` stand for the
 ///   same grants on an object as on a bucket, so they come from that one table rather than
-///   being restated here (`log-delivery-write` is a BUCKET-only value, which is why a
-///   value the object enum does not publish is refused);
+///   being restated here;
 /// * `bucket-owner-read` — "Object owner gets FULL_CONTROL. Bucket owner gets READ";
 /// * `bucket-owner-full-control` — "Both the object owner and the bucket owner get
 ///   FULL_CONTROL";

@@ -896,20 +896,26 @@ impl ComAmazonawsS3Amazons3State {
     /// `None` when this emulator holds no such bucket (so an object write refuses a name
     /// that is not a bucket instead of creating one).
     ///
-    /// This is also where an object's VERSION ID is minted, because this is the only place
-    /// that sees both the bucket's versioning state and the store's version sequence: a
-    /// write into a bucket whose status is `Enabled` mints a fresh id and keeps the version
-    /// it supersedes ("All objects added to the bucket receive a unique version ID" —
-    /// `PutBucketVersioning`), and a write anywhere else mints none and replaces what the
-    /// key held, which is the `null` version. The id the write stored is read back off the
-    /// stored object, so nothing reports an id the store did not record.
+    /// This is also where a ONE-SHOT write's VERSION ID is minted, because it and
+    /// [`Self::create_multipart_upload`] are the only places that see both the bucket's
+    /// versioning state and the store's version sequence: a write into a bucket whose status
+    /// is `Enabled` mints a fresh id and keeps the version it supersedes ("All objects added
+    /// to the bucket receive a unique version ID" — `PutBucketVersioning`), and a write
+    /// anywhere else mints none and replaces what the key held, which is the `null` version.
+    /// The id the write stored is read back off the stored object, so nothing reports an id
+    /// the store did not record.
     ///
-    /// This is the ONLY way an object is recorded, because it is the only place that can
-    /// see the whole store: AWS bounds neither how many objects one bucket holds, how many
-    /// versions one key keeps, nor how many bytes either of them carries, so there is no
-    /// per-bucket ceiling to apply and the only bound is this process's own memory
-    /// ([`MAX_STORED_VERSIONS_TOTAL`] and [`MAX_RETAINED_BYTES_TOTAL`], measured across
-    /// every bucket). Nothing is written unless the answer is
+    /// A write whose id was settled ELSEWHERE does not come through here: a replica keeps the
+    /// id of the source version it copies ([`Self::put_replica`]) and a multipart completion
+    /// keeps the id its initiation reserved ([`Self::complete_multipart_upload`]), so both go
+    /// through [`Self::record_object`] with that id and mint nothing.
+    ///
+    /// Every one of those paths records the object through [`Self::record_object`], because
+    /// that is the only place that can see the whole store: AWS bounds neither how many
+    /// objects one bucket holds, how many versions one key keeps, nor how many bytes either
+    /// of them carries, so there is no per-bucket ceiling to apply and the only bound is this
+    /// process's own memory ([`MAX_STORED_VERSIONS_TOTAL`] and [`MAX_RETAINED_BYTES_TOTAL`],
+    /// measured across every bucket). Nothing is written unless the answer is
     /// [`ObjectWrite::Created`] or [`ObjectWrite::Replaced`]; a refusal leaves every
     /// stored object exactly as it was, and mints nothing.
     pub fn put_object(&mut self, bucket: &str, key: &str, object: Object) -> Option<ObjectWrite> {
@@ -936,15 +942,16 @@ impl ComAmazonawsS3Amazons3State {
         self.record_object(bucket, key, object, replicated_version)
     }
 
-    /// [`Self::put_object`] and [`Self::put_replica`] in one: `replicated_version` is the
-    /// version id a REPLICA keeps, and `None` asks for the id the bucket's versioning state
-    /// calls for.
+    /// [`Self::put_object`] and [`Self::put_replica`] in one: `reserved_version` is a version
+    /// id this write must store the object under — the id a REPLICA keeps from the source
+    /// version it copies, and the id a multipart upload RESERVED when it was initiated — and
+    /// `None` asks for the id the bucket's versioning state calls for.
     pub(super) fn record_object(
         &mut self,
         bucket: &str,
         key: &str,
         object: Object,
-        replicated_version: Option<&str>,
+        reserved_version: Option<&str>,
     ) -> Option<ObjectWrite> {
         let held_bucket = self.buckets.get(bucket)?;
         let versioned = held_bucket.versioning_enabled();
@@ -966,10 +973,11 @@ impl ComAmazonawsS3Amazons3State {
         }
         // The id is minted before the budgets are measured, so the bytes it retains are
         // counted; a refusal below leaves it unused, which costs nothing but the sequence
-        // number it consumed (ids are opaque, and nothing numbers them). A REPLICA mints
-        // none: it keeps the id of the source version it copies.
-        let minted = match replicated_version {
-            Some(replicated) => Some(replicated.to_string()),
+        // number it consumed (ids are opaque, and nothing numbers them). A write under an id
+        // RESERVED for it mints none: a replica keeps the id of the source version it copies,
+        // and a multipart completion keeps the one its initiation reserved.
+        let minted = match reserved_version {
+            Some(reserved) => Some(reserved.to_string()),
             None => versioned.then(|| {
                 self.minted_versions = self.minted_versions.saturating_add(1);
                 mint_version_id(bucket, key, self.minted_versions)
@@ -1230,9 +1238,10 @@ impl ComAmazonawsS3Amazons3State {
     pub fn create_multipart_upload(
         &mut self,
         bucket: &str,
-        upload: MultipartUpload,
+        mut upload: MultipartUpload,
     ) -> Option<MultipartUploadCreation> {
         let held_bucket = self.buckets.get(bucket)?;
+        let versioned = held_bucket.versioning_enabled();
         if upload.key.len() > MAX_OBJECT_KEY_BYTES {
             return Some(MultipartUploadCreation::KeyTooLong {
                 bytes: upload.key.len(),
@@ -1258,6 +1267,18 @@ impl ComAmazonawsS3Amazons3State {
 
         self.minted_upload_ids = self.minted_upload_ids.saturating_add(1);
         let upload_id = mint_upload_id(bucket, &upload.key, self.minted_upload_ids);
+        // The VERSION ID of the object this upload will complete into, reserved here because
+        // this is the only place that sees both the bucket's versioning state and the store's
+        // version sequence — the two [`Self::record_object`] mints a one-shot write's id from.
+        // "Returns the Version ID of the object for the initiated multipart upload, if bucket
+        // versioning is enabled" (`CreateMultipartUploadOutput$VersionId`): a bucket that is
+        // not versioning-enabled reserves none, the way a write into one mints none. Reserved
+        // only once the refusals above are past, so nothing an initiation refuses consumes a
+        // sequence number.
+        upload.version_id = versioned.then(|| {
+            self.minted_versions = self.minted_versions.saturating_add(1);
+            mint_version_id(bucket, &upload.key, self.minted_versions)
+        });
         self.buckets
             .get_mut(bucket)?
             .multipart_uploads
@@ -1392,10 +1413,14 @@ impl ComAmazonawsS3Amazons3State {
     /// store this size has room for: the bytes the parts retained are released as the same
     /// bytes are recorded under the key.
     ///
-    /// The write goes through [`Self::put_object`], the one place an object is recorded, so
-    /// a completed upload is subject to exactly the ceilings a one-shot write is and mints
-    /// its version id the same way. A write that is REFUSED leaves the upload in progress
-    /// with every part it held, so a caller can retry it rather than losing the parts.
+    /// The write goes through [`Self::record_object`], the one place an object is recorded,
+    /// so a completed upload is subject to exactly the ceilings a one-shot write is. The
+    /// version id is the one the INITIATION reserved rather than one minted here, because S3
+    /// settles it at initiation ("Returns the Version ID of the object for the initiated
+    /// multipart upload, if bucket versioning is enabled",
+    /// `CreateMultipartUploadOutput$VersionId`) and every reader of the upload has been
+    /// reporting it. A write that is REFUSED leaves the upload in progress with every part it
+    /// held, so a caller can retry it rather than losing the parts.
     pub fn complete_multipart_upload(
         &mut self,
         bucket: &str,
@@ -1413,8 +1438,18 @@ impl ComAmazonawsS3Amazons3State {
         let Some(upload) = held_bucket.multipart_uploads.remove(upload_id) else {
             return Some(UploadCompletion::NoSuchUpload);
         };
+        // The id the INITIATION reserved for the object this upload completes into, which is
+        // the id every reader of the upload has reported since
+        // ([`MultipartUpload::version_id`]), so the completion stores the object under it
+        // rather than minting a second one. Taken only while the bucket is STILL
+        // versioning-enabled: a bucket whose versioning was suspended in the meantime stores
+        // the `null` version, like every other write into it.
+        let reserved = upload
+            .version_id
+            .clone()
+            .filter(|_| held_bucket.versioning_enabled());
 
-        let write = self.put_object(bucket, key, object);
+        let write = self.record_object(bucket, key, object, reserved.as_deref());
         match write {
             Some(write @ (ObjectWrite::Created | ObjectWrite::Replaced)) => {
                 // The address is retired as the upload becomes the object, so a cleanup

@@ -67,5 +67,6 @@ pub struct CreateMultipartUploadOutput {
     pub request_charged: Option<String>,
     pub checksum_algorithm: Option<String>,
     pub checksum_type: Option<String>,
+    pub version_id: Option<String>,
 }
 
