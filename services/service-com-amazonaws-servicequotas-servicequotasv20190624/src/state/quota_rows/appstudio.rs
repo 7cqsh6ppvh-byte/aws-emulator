@@ -13,12 +13,24 @@ use super::*;
 pub(in crate::state) fn appstudio_quotas() -> Vec<QuotaRow> {
     vec![
         // How many of the account's applications may be PUBLISHED, beside how many it
-        // may hold at all — AWS publishes both as not adjustable. The sentences this
-        // service publishes for them are not among the data available here — the
-        // recorded listing shows the forms this catalog words such a sentence in are not
-        // the text it carries, and withholds the text — so the rows publish no
-        // description rather than wording of this catalog's own.
-        quota("Published applications", 6.0).code("L-45B0D852").fixed(),
-        quota("Applications", 20.0).code("L-B07DC829").fixed(),
+        // may hold at all — AWS publishes both as not adjustable, each with the sentence
+        // the recorded listing states for it, which counts the plane per INSTANCE rather
+        // than per account.
+        quota("Published applications", 6.0)
+            .code("L-45B0D852")
+            .fixed()
+            .describe(
+                "The maximum number of applications published to the Testing or \
+                 Production environment per instance in the current Region. For example, \
+                 a single application published to both Testing and Production counts as \
+                 two published applications.",
+            ),
+        quota("Applications", 20.0)
+            .code("L-B07DC829")
+            .fixed()
+            .describe(
+                "The maximum number of applications (published or otherwise) per instance \
+                 in the current Region.",
+            ),
     ]
 }

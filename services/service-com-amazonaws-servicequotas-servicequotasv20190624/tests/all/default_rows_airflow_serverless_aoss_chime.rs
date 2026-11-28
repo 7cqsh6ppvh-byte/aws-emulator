@@ -183,10 +183,11 @@ const ROWS: &[Row] = &[
         service_code: "chime",
         service_name: "Amazon Chime",
         quota_code: "L-FE9F896D",
-        quota_name: "CreateMeeting API burst rate",
+        quota_name: "Amazon Chime SDK meetings - CreateMeeting API burst rate in \
+                     requests per second",
         value: 20.0,
         unit: "None",
-        adjustable: true,
+        adjustable: false,
         description: None,
     },
     // The sibling code of the serverless Airflow plane, whose own environment count is

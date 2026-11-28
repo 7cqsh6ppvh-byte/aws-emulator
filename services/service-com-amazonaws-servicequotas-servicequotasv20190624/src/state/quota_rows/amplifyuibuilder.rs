@@ -4,32 +4,64 @@
 
 use super::*;
 
+/// One document-SIZE quota of this service: how large one document of a given kind may
+/// be.
+///
+/// Every member of such a row but the document kind's own name is the same across the
+/// class — measured in kilobytes rather than counted, published as NOT adjustable, and
+/// worded with the one sentence this service publishes for the class, which names the
+/// kind of document and states the measure — so one constructor fills it and two rows of
+/// the class cannot drift apart. The sentence template is the one the recorded listing
+/// states for this service's theme-size and form-size rows; only the document kind
+/// differs between the rows.
+fn document_size(code: &str, document_kind: &str, kilobytes: f64) -> QuotaRow {
+    quota(format!("{document_kind} size"), kilobytes)
+        .code(code)
+        .unit("Kilobytes")
+        .fixed()
+        .describe(&format!(
+            "The maximum size (in KB) of the {}.",
+            document_kind.to_lowercase()
+        ))
+}
+
+/// One per-APP document plane of this service: how many documents of a given kind one
+/// Amplify app may hold.
+///
+/// As with [`document_size`], the class differs only in the kind of document it counts:
+/// every row is a plain count, published as NOT adjustable, and worded with the one
+/// sentence this service publishes for the class. The sentence template is the one the
+/// recorded listing states for this service's views-per-app row.
+fn documents_per_app(code: &str, document_kind_plural: &str, documents: f64) -> QuotaRow {
+    quota(format!("{document_kind_plural} per app"), documents)
+        .code(code)
+        .fixed()
+        .describe(&format!(
+            "The maximum number of {} that you can create per Amplify app in the current \
+             Region.",
+            document_kind_plural.to_lowercase()
+        ))
+}
+
 /// Amplify UI Builder's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `amplifyuibuilder` service code,
-/// which states which quota each `QuotaCode` names and the facts published under it.
+/// which states which quota each `QuotaCode` names and the facts published under it: a
+/// size plane and a per-app count plane for each of the four kinds of document this
+/// service stores, every one of them published as not adjustable, each size plane at 350
+/// kilobytes and each per-app plane at 1000 — the limit is the fact that listing states
+/// for the row's own code rather than one carried over from a class sibling.
 ///
-/// Every row is published under the `L-` code AWS mints for it, in code order. The
-/// quotas that listing carries under a code whose published default VALUE no source
-/// available here states — `L-4FE3AB63` and `L-A25B72F2` (the component- and form-size
-/// planes, whose unit it names while their values stay withheld) and `L-429DD3BA` (the
-/// per-app theme count) — are left to the default-quota-set gap rather than published
-/// under a guessed fact, the way [`super::access_analyzer_quotas`] leaves the rest of
-/// that service's catalog.
+/// Every row is published under the `L-` code AWS mints for it, in code order.
 pub(in crate::state) fn amplifyuibuilder_quotas() -> Vec<QuotaRow> {
     vec![
-        // A document-SIZE quota, measured in kilobytes rather than counted, which AWS
-        // publishes as not adjustable.
-        quota("Theme size", 350.0)
-            .code("L-D500C0BA")
-            .unit("Kilobytes")
-            .fixed()
-            .describe("The maximum size (in KB) of the theme."),
-        // The view plane of one app, which AWS publishes as not adjustable. The
-        // sentence this service publishes for the row is not among the data available
-        // here — the recorded listing shows the forms this catalog words such a
-        // sentence in are not the text it carries, and withholds the text — so the row
-        // publishes no description rather than wording of this catalog's own.
-        quota("Views per app", 1000.0).code("L-E4AD9560").fixed(),
+        documents_per_app("L-429DD3BA", "Themes", 1000.0),
+        document_size("L-4FE3AB63", "Component", 350.0),
+        document_size("L-A25B72F2", "Form", 350.0),
+        document_size("L-CA57203B", "View", 350.0),
+        document_size("L-D500C0BA", "Theme", 350.0),
+        documents_per_app("L-E4AD9560", "Views", 1000.0),
+        documents_per_app("L-E5E3CF14", "Components", 1000.0),
+        documents_per_app("L-F527F6EB", "Forms", 1000.0),
     ]
 }

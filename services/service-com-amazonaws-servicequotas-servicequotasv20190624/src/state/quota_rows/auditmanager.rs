@@ -4,26 +4,46 @@
 
 use super::*;
 
+/// One PLANE of this service's account-and-Region catalog: how many of a thing the
+/// account may hold in one Region.
+///
+/// Every member of such a row but the plane's own name and the limit is the same across
+/// the class — a plain count, published as adjustable, and worded with the one sentence
+/// this service publishes for the class, which names what is counted and states the
+/// account-and-Region plane it is counted on — so one constructor fills it and two rows
+/// of the class cannot drift apart. The sentence is the one the recorded listing states
+/// for this service's custom-control and running-assessment rows; only the counted plane
+/// differs between the rows, and it is the row's own published name.
+fn auditmanager_plane(code: &str, quota_name: &str, limit: f64) -> QuotaRow {
+    quota(quota_name, limit).code(code).describe(&format!(
+        "The maximum number of {} per account per region",
+        quota_name.to_lowercase()
+    ))
+}
+
 /// AWS Audit Manager's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `auditmanager` service code, which
 /// states which quota each `QuotaCode` names and the facts published under it.
 ///
-/// Every row is published under the `L-` code AWS mints for it, in code order. The
-/// quotas that listing carries under a code whose published default VALUE no source
-/// available here states — the running-assessment plane (`L-92B50F18`) among them — are
-/// left to the default-quota-set gap rather than published under a guessed value, the way
-/// [`super::access_analyzer_quotas`] leaves the rest of that service's catalog.
+/// Every row is published under the `L-` code AWS mints for it, in code order.
 pub(in crate::state) fn auditmanager_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONTROL planes: the account's own controls, and how many of them one
         // framework may hold.
-        quota("Custom controls", 500.0).code("L-0255B75F"),
-        quota("Controls per framework", 1400.0).code("L-724DD74D"),
+        auditmanager_plane("L-0255B75F", "Custom controls", 500.0),
+        auditmanager_plane("L-724DD74D", "Controls per framework", 1400.0),
         // The FRAMEWORK plane of the account.
-        quota("Custom frameworks", 100.0).code("L-8935A6F1"),
-        // The assessment plane, counted across every assessment of the account rather
-        // than per assessment.
+        auditmanager_plane("L-8935A6F1", "Custom frameworks", 100.0),
+        // The assessment planes: how many assessments may be RUNNING at once, and the
+        // accounts in scope counted across every assessment of the account rather than
+        // per assessment.
+        auditmanager_plane("L-92B50F18", "Running assessments", 100.0),
+        // The in-scope account plane, counted across every assessment of the account
+        // rather than per assessment. The sentence the recorded listing states for it is
+        // NOT the class sentence above — the class sentence read over this row's name
+        // diverges from the recorded text — and the text itself is withheld, so the row
+        // publishes none rather than wording of this catalog's own.
         quota("Accounts in scope across all assessments", 250.0).code("L-BEA222D4"),
     ]
 }

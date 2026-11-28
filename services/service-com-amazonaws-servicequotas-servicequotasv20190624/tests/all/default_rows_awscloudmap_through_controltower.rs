@@ -494,8 +494,8 @@ const GAP_QUOTA_CODES: &[(&str, &str, &str)] = &[
     ),
     (
         "aoss",
-        "L-1D4405ED",
-        "an AWS code whose published SAML-provider count this catalog carries no value for",
+        "L-5F1BC8BE",
+        "a well-formed code no row of this service's catalog is published under",
     ),
     (
         "AWSCloudMap",

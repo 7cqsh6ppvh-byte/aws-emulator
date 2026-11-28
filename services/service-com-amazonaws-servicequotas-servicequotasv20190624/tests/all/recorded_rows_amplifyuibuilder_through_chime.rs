@@ -80,7 +80,10 @@ fn rows() -> Vec<Row> {
             value: 1000.0,
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some(
+                "The maximum number of views that you can create per Amplify app in the \
+                 current Region.",
+            ),
             period: None,
             metric: None,
         },
@@ -139,7 +142,10 @@ fn rows() -> Vec<Row> {
             value: 20.0,
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some(
+                "The maximum number of applications (published or otherwise) per instance \
+                 in the current Region.",
+            ),
             period: None,
             metric: None,
         },
@@ -150,7 +156,12 @@ fn rows() -> Vec<Row> {
             value: 6.0,
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some(
+                "The maximum number of applications published to the Testing or Production \
+                 environment per instance in the current Region. For example, a single \
+                 application published to both Testing and Production counts as two \
+                 published applications.",
+            ),
             period: None,
             metric: None,
         },
@@ -161,7 +172,7 @@ fn rows() -> Vec<Row> {
             value: 500.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some("The maximum number of custom controls per account per region"),
             period: None,
             metric: None,
         },
@@ -172,7 +183,9 @@ fn rows() -> Vec<Row> {
             value: 1400.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of controls per framework per account per region",
+            ),
             period: None,
             metric: None,
         },
@@ -183,7 +196,7 @@ fn rows() -> Vec<Row> {
             value: 100.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some("The maximum number of custom frameworks per account per region"),
             period: None,
             metric: None,
         },
@@ -217,8 +230,11 @@ fn rows() -> Vec<Row> {
             quota_name: "Target tracking configurations per scaling instruction",
             value: 10.0,
             unit: "None",
-            adjustable: true,
-            description: None,
+            adjustable: false,
+            description: Some(
+                "The maximum number of target tracking configurations per scaling \
+                 instruction.",
+            ),
             period: None,
             metric: None,
         },
@@ -228,21 +244,26 @@ fn rows() -> Vec<Row> {
             quota_name: "Scaling instructions per scaling plan",
             value: 500.0,
             unit: "None",
-            adjustable: true,
-            description: None,
+            adjustable: false,
+            description: Some("The maximum number of scaling instructions per scaling plan."),
             period: None,
             metric: None,
         },
         // The throttle class of the AWS Marketplace Discovery plane, whose published
-        // names name the plane in brackets before the operation.
+        // names name the plane in brackets before the operation and whose published
+        // sentence names the operation and the per-second per-account plane it is
+        // counted on. AWS publishes every row of the class as NOT adjustable.
         Row {
             service_code: "aws-marketplace",
             quota_code: "L-CD4DC1E4",
             quota_name: "[AWS Marketplace Discovery] GetOffer throttle quota",
             value: 5.0,
             unit: "None",
-            adjustable: true,
-            description: None,
+            adjustable: false,
+            description: Some(
+                "The maximum number of GetOffer requests that you can make per second per \
+                 account.",
+            ),
             period: None,
             metric: None,
         },
@@ -252,8 +273,11 @@ fn rows() -> Vec<Row> {
             quota_name: "[AWS Marketplace Discovery] SearchListings throttle quota",
             value: 10.0,
             unit: "None",
-            adjustable: true,
-            description: None,
+            adjustable: false,
+            description: Some(
+                "The maximum number of SearchListings requests that you can make per second \
+                 per account.",
+            ),
             period: None,
             metric: None,
         },
@@ -263,8 +287,11 @@ fn rows() -> Vec<Row> {
             quota_name: "[AWS Marketplace Discovery] GetProduct throttle quota",
             value: 5.0,
             unit: "None",
-            adjustable: true,
-            description: None,
+            adjustable: false,
+            description: Some(
+                "The maximum number of GetProduct requests that you can make per second per \
+                 account.",
+            ),
             period: None,
             metric: None,
         },
@@ -274,13 +301,17 @@ fn rows() -> Vec<Row> {
             quota_name: "[AWS Marketplace Discovery] ListFulfillmentOptions throttle quota",
             value: 5.0,
             unit: "None",
-            adjustable: true,
-            description: None,
+            adjustable: false,
+            description: Some(
+                "The maximum number of ListFulfillmentOptions requests that you can make per \
+                 second per account.",
+            ),
             period: None,
             metric: None,
         },
         // A rate measured in calls per second rather than counted, beside a count
-        // published over the five-minute window a resource count is reported on.
+        // published over the five-minute window a resource count is reported on and
+        // metered by that count's own `AWS/Usage` series.
         Row {
             service_code: "aws-mcp",
             quota_code: "L-7A518ECF",
@@ -301,10 +332,16 @@ fn rows() -> Vec<Row> {
             adjustable: true,
             description: None,
             period: Some((5, "MINUTE")),
-            metric: None,
+            metric: Some((
+                "ResourceCount",
+                "AWS MCP",
+                "AccountSessionCount",
+                "Resource",
+            )),
         },
         // The B2B Data Interchange resource planes, each published under AWS's own code
-        // rather than under the code that service's own refusal reports. The profile
+        // rather than under the code that service's own refusal reports, and each with
+        // the sentence that names the resource the row's own name names. The profile
         // limit is the documented five.
         Row {
             service_code: "b2bi",
@@ -313,7 +350,7 @@ fn rows() -> Vec<Row> {
             value: 5.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some("Maximum number of Profiles."),
             period: None,
             metric: None,
         },
@@ -324,7 +361,7 @@ fn rows() -> Vec<Row> {
             value: 100.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some("Maximum number of Capabilities."),
             period: None,
             metric: None,
         },
@@ -335,7 +372,7 @@ fn rows() -> Vec<Row> {
             value: 700.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some("Maximum number of Partnerships."),
             period: None,
             metric: None,
         },
@@ -346,12 +383,13 @@ fn rows() -> Vec<Row> {
             value: 500.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some("Maximum number of Transformers."),
             period: None,
             metric: None,
         },
         // Amazon Chime's media and meeting planes: a rate published across a whole API
-        // category, two burst allowances and the voice plane's calls per second.
+        // category, two burst allowances published under the meetings plane's own name
+        // and as NOT adjustable, and the voice plane's calls per second.
         Row {
             service_code: "chime",
             quota_code: "L-F147F728",
@@ -367,10 +405,11 @@ fn rows() -> Vec<Row> {
         Row {
             service_code: "chime",
             quota_code: "L-FE9F896D",
-            quota_name: "CreateMeeting API burst rate",
+            quota_name: "Amazon Chime SDK meetings - CreateMeeting API burst rate in \
+                         requests per second",
             value: 20.0,
             unit: "None",
-            adjustable: true,
+            adjustable: false,
             description: None,
             period: None,
             metric: None,
@@ -378,10 +417,11 @@ fn rows() -> Vec<Row> {
         Row {
             service_code: "chime",
             quota_code: "L-398B2BD6",
-            quota_name: "DeleteAttendee API burst rate",
+            quota_name: "Amazon Chime SDK meetings - DeleteAttendee API burst rate in \
+                         requests per second",
             value: 20.0,
             unit: "None",
-            adjustable: true,
+            adjustable: false,
             description: None,
             period: None,
             metric: None,
@@ -433,36 +473,6 @@ const UNPUBLISHED_QUOTA_CODES: &[(&str, &str, &str)] = &[
         "autoscaling-plans",
         "ScalingPlansPerRegion",
         "a stand-in re-keyed onto the AWS code for the same quota",
-    ),
-    (
-        "amplifyuibuilder",
-        "L-A25B72F2",
-        "an AWS code whose published size limit this catalog carries no value for",
-    ),
-    (
-        "amplifyuibuilder",
-        "L-429DD3BA",
-        "an AWS code whose published per-app count this catalog carries no value for",
-    ),
-    (
-        "aoss",
-        "L-1D4405ED",
-        "an AWS code whose published SAML-provider count this catalog carries no value for",
-    ),
-    (
-        "application-signals",
-        "L-A3B40D72",
-        "an AWS code whose published request rate this catalog carries no value for",
-    ),
-    (
-        "auditmanager",
-        "L-92B50F18",
-        "an AWS code whose published assessment count this catalog carries no value for",
-    ),
-    (
-        "aws-mcp",
-        "L-24E93970",
-        "an AWS code whose published tool rate this catalog carries no value for",
     ),
 ];
 

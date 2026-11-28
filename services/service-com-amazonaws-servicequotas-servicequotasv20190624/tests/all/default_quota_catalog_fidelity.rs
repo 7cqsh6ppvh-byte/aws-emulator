@@ -297,6 +297,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("appconfig", "AWS AppConfig"),
     ("athena", "Athena"),
     ("autoscaling", "AutoScaling"),
+    // AWS MCP publishes the session count of an account under the service's own display
+    // name, which is the dimension value the recorded default-quota listing of `aws-mcp`
+    // carries on its metered session row.
+    ("aws-mcp", "AWS MCP"),
     // Amazon Cognito User Pools' call counts are published under the user-pool display
     // name, and AWS Direct Connect's resource counts under the service's own.
     ("cognito-idp", "Cognito User Pool"),

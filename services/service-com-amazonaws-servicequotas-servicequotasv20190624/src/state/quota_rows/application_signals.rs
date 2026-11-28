@@ -41,13 +41,15 @@ fn application_signals_request_rate(code: &str, api_name: &str, per_second: f64)
 /// which states which operation each `QuotaCode` throttles, the rate published under it
 /// and the `AWS/Usage` metric it is metered by.
 ///
-/// Every row is published under the `L-` code AWS mints for it. The quotas that listing
-/// carries under a code whose published RATE no source available here states — the
-/// service-dependency listing (`L-A3B40D72`) among them — are left to the
-/// default-quota-set gap rather than published under a guessed value, the way
-/// [`super::access_analyzer_quotas`] leaves the rest of that service's catalog.
+/// Every row is published under the `L-` code AWS mints for it, in code order. The quotas
+/// that listing carries under a code whose throttled OPERATION or published RATE no
+/// source available here states are left to the default-quota-set gap rather than
+/// published under a guessed fact, the way [`super::access_analyzer_quotas`] leaves the
+/// rest of that service's catalog.
 pub(in crate::state) fn application_signals_quotas() -> Vec<QuotaRow> {
     vec![
+        application_signals_request_rate("L-A3B40D72", "ListServiceDependencies", 10.0),
+        application_signals_request_rate("L-A7EC90F1", "GetService", 10.0),
         application_signals_request_rate("L-D898488F", "ListAuditFindings", 1.0),
         application_signals_request_rate("L-EB837E0B", "StartDiscovery", 5.0),
     ]
