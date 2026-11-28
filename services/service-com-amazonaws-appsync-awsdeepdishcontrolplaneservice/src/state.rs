@@ -1913,8 +1913,14 @@ pub struct SourceApiAssociationRecord {
     /// The `SourceApiAssociationStatus` the association is in.
     pub status: String,
     /// "The detailed message related to the current state of the source API
-    /// association" — the text that goes with [`Self::status`].
-    pub status_detail: String,
+    /// association" — the text that goes with [`Self::status`], or `None` while the
+    /// service has detailed nothing about it.
+    ///
+    /// A merge the service has merely SCHEDULED has not been attempted yet, so there is
+    /// nothing to detail about it and the member is absent: the detail appears with the
+    /// outcome of an attempt ([`SourceApiAssociationRecord::merge_performed`],
+    /// [`SourceApiAssociationRecord::merge_failed`]).
+    pub status_detail: Option<String>,
     /// When the association last merged the source API's schema into the Merged API,
     /// or `None` while it never has.
     pub last_successful_merge_date: Option<SystemTime>,
@@ -1992,7 +1998,7 @@ impl SourceApiAssociationRecord {
         self.merge_due_at = None;
         self.deletion_due_at = Some(now + DELETION_SPAN);
         self.status = DELETION_SCHEDULED.to_string();
-        self.status_detail = DELETION_SCHEDULED_DETAIL.to_string();
+        self.status_detail = Some(DELETION_SCHEDULED_DETAIL.to_string());
     }
 
     /// Whether the deletion this association scheduled has come due at `now`, i.e.
@@ -2008,7 +2014,10 @@ impl SourceApiAssociationRecord {
     pub fn merge_performed(&mut self, due: SystemTime) {
         self.merge_due_at = None;
         self.status = MERGE_SUCCESS.to_string();
-        self.status_detail = merge_success_detail(&self.source_api_id, &self.association_id);
+        self.status_detail = Some(merge_success_detail(
+            &self.source_api_id,
+            &self.association_id,
+        ));
         self.last_successful_merge_date = Some(due);
     }
 
@@ -2021,8 +2030,26 @@ impl SourceApiAssociationRecord {
     pub fn merge_failed(&mut self, conflict: &str) {
         self.merge_due_at = None;
         self.status = MERGE_FAILED.to_string();
-        self.status_detail =
-            merge_failed_detail(&self.source_api_id, &self.association_id, conflict);
+        self.status_detail = Some(merge_failed_detail(
+            &self.source_api_id,
+            &self.association_id,
+            conflict,
+        ));
+    }
+
+    /// Record that the merge the clock made due COULD NOT be performed, because the
+    /// source API held no type at all when it came due.
+    ///
+    /// The merge of a source API that declares nothing has no schema to carry, which the
+    /// service details by naming the API it found nothing in and the account that holds
+    /// it ([`no_types_detail`]) — both read from the stored API, never from the request.
+    /// As with any merge that was not performed, the merge date stays what the last
+    /// SUCCESSFUL merge left behind and [`MERGE_FAILED`] is terminal, so the association
+    /// stops owing the clock anything.
+    pub fn merge_failed_without_types(&mut self, account_id: &str) {
+        self.merge_due_at = None;
+        self.status = MERGE_FAILED.to_string();
+        self.status_detail = Some(no_types_detail(account_id, &self.source_api_id));
     }
 
     /// Initiate a merge of the source API's schema into the Merged API, and report the
@@ -2084,7 +2111,9 @@ impl SourceApiAssociationRecord {
         }
         self.merge_due_at = Some(merge_due_instant(now, source_schema_due));
         self.status = MERGE_SCHEDULED.to_string();
-        self.status_detail = MERGE_SCHEDULED_DETAIL.to_string();
+        // Nothing has been attempted yet, so there is nothing to detail: whatever a
+        // previous attempt detailed is no longer the detail of THIS state.
+        self.status_detail = None;
     }
 
     /// Apply the configuration choices an update asks this association for, or report
@@ -2136,7 +2165,7 @@ impl SourceApiAssociationRecord {
                 merge_type: Some(self.merge_type.clone()),
             }),
             source_api_association_status: Some(self.status.clone()),
-            source_api_association_status_detail: Some(self.status_detail.clone()),
+            source_api_association_status_detail: self.status_detail.clone(),
             last_successful_merge_date: self
                 .last_successful_merge_date
                 .map(::aws_smithy_types::DateTime::from),
@@ -2348,9 +2377,9 @@ pub fn create_source_api_association(
 
     // The id is drawn from the state's own counter, never from the request, so
     // associating two different pairs can never collide on it.
-    let mut association_id = state.mint_id();
+    let mut association_id = state.mint_association_id();
     while state.source_api_associations.contains_key(&association_id) {
-        association_id = state.mint_id();
+        association_id = state.mint_association_id();
     }
     let seq = state.next_seq();
     // The merge this create schedules carries the types the source API holds, so it
@@ -2376,7 +2405,8 @@ pub fn create_source_api_association(
         // Creating the association SCHEDULES the merge; the clock owes its outcome, so
         // nothing here performs it or waits for it.
         status: MERGE_SCHEDULED.to_string(),
-        status_detail: MERGE_SCHEDULED_DETAIL.to_string(),
+        // The merge has not been attempted yet, so the service details nothing about it.
+        status_detail: None,
         last_successful_merge_date: None,
         merge_due_at: Some(merge_due_instant(now, source_schema_due)),
         deletion_due_at: None,
@@ -2918,6 +2948,19 @@ impl ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState {
         }
     }
 
+    /// A fresh `associationId`: "the ID generated by the AppSync service for the source
+    /// API association" (`SourceApiAssociation$associationId`).
+    ///
+    /// A UUID in the canonical hyphenated form ([`is_association_id`] states why that is
+    /// the form), which is what makes an association reference distinguishable from an
+    /// `apiId` and what the association's ARN carries as its last segment. The bytes come
+    /// from this state's own id counter rather than from the request, so two associations
+    /// never share one.
+    pub fn mint_association_id(&mut self) -> String {
+        let draw = self.next_id_draw();
+        event_data_plane::uuid_from(ASSOCIATION_ID_MIX_DOMAIN, draw)
+    }
+
     /// The next creation-order number.
     pub fn next_seq(&mut self) -> u64 {
         self.seq_counter = self.seq_counter.wrapping_add(1);
@@ -3339,6 +3382,12 @@ fn is_uuid(candidate: &str) -> bool {
         .is_ok_and(|parsed| parsed.hyphenated().to_string() == candidate)
 }
 
+/// What an `associationId`'s bytes are mixed with, so one can never coincide with
+/// another UUID this service mints from the same counter value.
+///
+/// [`mint_association_id`]: ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState::mint_association_id
+const ASSOCIATION_ID_MIX_DOMAIN: u64 = 0x4170_7053_796E_6305;
+
 /// AppSync's refusal text for an `associationId` that resolves to no association of the
 /// Merged API addressed, where the operation treats that as a MALFORMED request rather
 /// than an absent resource ([`AssociationLookupRefusal::AssociationNotFound`]).
@@ -3454,10 +3503,6 @@ pub fn merge_status_terminal(status: &str) -> bool {
     [MERGE_SUCCESS, MERGE_FAILED, AUTO_MERGE_SCHEDULE_FAILED].contains(&status)
 }
 
-/// The `sourceApiAssociationStatusDetail` that goes with [`MERGE_SCHEDULED`].
-pub const MERGE_SCHEDULED_DETAIL: &str =
-    "The source API merge is scheduled and has not been performed yet.";
-
 /// The `sourceApiAssociationStatusDetail` that goes with [`MERGE_SUCCESS`], for the
 /// merge of the source API `source_api_id` under the association `association_id`.
 ///
@@ -3486,6 +3531,17 @@ pub fn merge_failed_detail(source_api_id: &str, association_id: &str, conflict: 
         "Failed to merge source GraphQL API (API Id: {source_api_id}, Association Id: \
          {association_id}): {conflict}"
     )
+}
+
+/// The `sourceApiAssociationStatusDetail` that goes with [`MERGE_FAILED`] for a merge
+/// that found NO type in the source API `source_api_id`, held by the account
+/// `account_id`.
+///
+/// The service's own sentence for that outcome (recorded behavior): fixed text whose
+/// variable parts are the account that holds the API the merge read and that API's own
+/// `apiId`, both read from the store.
+pub fn no_types_detail(account_id: &str, source_api_id: &str) -> String {
+    format!("There's no types found in this API (AccountID: {account_id}, ApiId: {source_api_id})")
 }
 
 /// How long after an association is created the merge it scheduled comes due.

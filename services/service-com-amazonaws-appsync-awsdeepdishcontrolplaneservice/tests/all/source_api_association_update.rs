@@ -41,7 +41,8 @@ use service_com_amazonaws_appsync_awsdeepdishcontrolplaneservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::source_api_association::{
-    associate_path, call, create_api, create_pair, get_path, router, Answer, PAST_THE_MERGE,
+    associate_path, call, create_api, create_pair, get_path, install_source_schema, router,
+    Answer, PAST_THE_MERGE,
 };
 
 /// Every value of the `MergeType` enum — the whole set a `sourceApiAssociationConfig`
@@ -172,6 +173,10 @@ fn update_body(description: Option<&str>, config: Option<Value>) -> Value {
 
 /// Associate the pair `label` names, with the choices the create asks for, and return
 /// the Merged API id and the association id.
+///
+/// The source API is given a type system first, so the merge the association schedules
+/// has a schema to carry and reaches `MERGE_SUCCESS`: a merge that finds no type in its
+/// source API is not performed at all (`source_api_merge_without_types`).
 async fn associate(
     router: &MultiServiceRouter,
     label: &str,
@@ -179,6 +184,7 @@ async fn associate(
     merge_type: Option<&str>,
 ) -> (String, String) {
     let (source, merged) = create_pair(router, label).await;
+    install_source_schema(router, label, &source.id).await;
     let mut body = json!({"mergedApiIdentifier": merged.id});
     if let Some(description) = description {
         body["description"] = json!(description);

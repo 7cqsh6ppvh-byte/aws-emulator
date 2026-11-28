@@ -8,15 +8,16 @@
 //! other way round — so the rules asserted here are the rules of that one link,
 //! each over a TABLE or a class of inputs rather than over a single request:
 //!
-//! 1. the call persists ONE association, minted from the service's own state (opaque
+//! 1. the call persists ONE association, minted from the service's own state (a UUID
 //!    `associationId`, ARN under the Merged API) and carrying both sides' own `apiId`
 //!    and ARN whichever accepted identifier form the request named them by, with the
 //!    `MergeType` the request asked for or the modelled default when it asked for
 //!    none — over a table spanning the identifier forms, the whole `MergeType` value
 //!    set, a config object without a `mergeType`, and `description` present and absent;
 //! 2. creating the association SCHEDULES a merge, so it is reported in the
-//!    non-terminal `MERGE_SCHEDULED` status and reaches `MERGE_SUCCESS` once the clock
-//!    has made that merge due, with no call in between;
+//!    non-terminal `MERGE_SCHEDULED` status with no detail of an attempt that has not
+//!    happened, and reaches `MERGE_SUCCESS` once the clock has made that merge due, with
+//!    no call in between;
 //! 3. the pair is linked at most once no matter which side the request addresses: a
 //!    second association of the same pair is refused 400 `BadRequestException` through
 //!    EITHER operation, with the service's own duplicate sentence;
@@ -34,8 +35,8 @@ use service_com_amazonaws_appsync_awsdeepdishcontrolplaneservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::source_api_association::{
-    associate_path as merged_side_path, call, create_api, create_pair, get_path, router, Api,
-    ACCOUNT, ID_ALPHABET, PAST_THE_MERGE, REGION,
+    associate_path as merged_side_path, await_terminal_merge, call, create_api, create_pair,
+    get_path, install_source_schema, is_canonical_uuid, router, Api, ACCOUNT, REGION,
 };
 
 /// `AssociateSourceGraphqlApi`'s path for `merged_api_identifier`.
@@ -149,20 +150,11 @@ async fn an_association_created_from_the_merged_api_side_is_persisted_as_configu
             .unwrap_or_default()
             .to_string();
 
-        // The id is minted by the service, from its own state: opaque, of the shape
-        // this service's ids take, and never a function of the request.
-        assert_eq!(
-            association_id.chars().count(),
-            state::API_ID_LEN,
-            "case {:?}: expected a {}-character associationId, got {association_id:?}",
-            case.label,
-            state::API_ID_LEN
-        );
+        // The id is minted by the service, from its own state: a UUID, the form an
+        // `associationId` takes, and never a function of the request.
         assert!(
-            association_id
-                .chars()
-                .all(|character| ID_ALPHABET.contains(character)),
-            "case {:?}: expected an associationId over {ID_ALPHABET:?}, got {association_id:?}",
+            is_canonical_uuid(&association_id),
+            "case {:?}: expected a canonical UUID associationId, got {association_id:?}",
             case.label
         );
         assert!(
@@ -212,8 +204,8 @@ async fn an_association_created_from_the_merged_api_side_is_persisted_as_configu
             association["sourceApiAssociationConfig"]
         );
 
-        // The create SCHEDULES the merge: a non-terminal status, a detail that states
-        // where the association stands, and no merge performed yet.
+        // The create SCHEDULES the merge: a non-terminal status, nothing detailed about
+        // a merge that has not been attempted, and no merge performed yet.
         assert_eq!(
             association["sourceApiAssociationStatus"].as_str(),
             Some(state::MERGE_SCHEDULED),
@@ -223,10 +215,8 @@ async fn an_association_created_from_the_merged_api_side_is_persisted_as_configu
             association["sourceApiAssociationStatus"]
         );
         assert!(
-            association["sourceApiAssociationStatusDetail"]
-                .as_str()
-                .is_some_and(|detail| !detail.is_empty()),
-            "case {:?}: expected a status detail, got {:?}",
+            association["sourceApiAssociationStatusDetail"].is_null(),
+            "case {:?}: expected no status detail before the merge was attempted, got {:?}",
             case.label,
             association["sourceApiAssociationStatusDetail"]
         );
@@ -298,6 +288,9 @@ async fn an_association_created_from_the_merged_api_side_is_persisted_as_configu
 async fn the_merge_this_side_scheduled_is_owed_by_the_clock_alone() {
     let router = router();
     let (source, merged) = create_pair(&router, "merged-side-clock").await;
+    // The merge carries the source API's schema, so the API is given one before the
+    // association schedules that merge.
+    install_source_schema(&router, "merged-side-clock", &source.id).await;
 
     let created = call(
         &router,
@@ -316,16 +309,11 @@ async fn the_merge_this_side_scheduled_is_owed_by_the_clock_alone() {
         .unwrap_or_default()
         .to_string();
 
-    // Nothing was called in between: the transition below is owed by the clock.
-    tokio::time::sleep(state::MERGE_SPAN + PAST_THE_MERGE).await;
-
-    let settled = call(&router, "GET", &get_path(&merged.id, &association_id), None).await;
-    assert_eq!(
-        settled.status, 200,
-        "case settled: expected 200, got {} {:?}",
-        settled.status, settled.body
-    );
-    let association = settled.body["sourceApiAssociation"].clone();
+    // Nothing ASKS for the merge in between: the transition below is one the clock owes,
+    // so the association is read again until it reports it — a wait on the CONDITION, so
+    // a loaded machine and a fast one reach the same assertion.
+    let association =
+        await_terminal_merge(&router, "settled", &merged.id, &association_id).await;
     assert_eq!(
         association["sourceApiAssociationStatus"].as_str(),
         Some(state::MERGE_SUCCESS),

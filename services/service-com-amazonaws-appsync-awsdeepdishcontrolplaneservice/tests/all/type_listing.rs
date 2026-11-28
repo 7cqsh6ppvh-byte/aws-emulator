@@ -441,9 +441,10 @@ async fn a_listing_by_an_association_nothing_holds_is_refused() {
     let other = create_api(&router, "types-by-association-other-merged").await;
     let association_id = associate(&router, &source.id, &merged.id).await;
 
-    // An `associationId` of the shape the service mints that it never minted, and one it
-    // did mint — but under another Merged API, which does not hold it.
-    let unheld: String = "z".repeat(association_id.chars().count());
+    // An `associationId` of a form the service issues (the canonical hyphenated UUID an
+    // `associationId` takes) that it never minted, and one it did mint — but under
+    // another Merged API, which does not hold it.
+    let unheld = "00000000-0000-0000-0000-000000000000".to_string();
     for (case, merged_identifier, id, expected_status, expected_error, expected_message) in [
         (
             "an associationId the Merged API does not hold",

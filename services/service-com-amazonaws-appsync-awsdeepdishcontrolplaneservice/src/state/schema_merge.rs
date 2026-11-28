@@ -152,7 +152,9 @@ impl ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState {
     /// A contribution that cannot be composed with the rest is not installed at all: the
     /// association reports [`super::MERGE_FAILED`] with the conflict, and what its LAST
     /// PERFORMED merge carried goes back as its contribution — a merge that failed carries
-    /// no schema, so the Merged API keeps exactly what it held.
+    /// no schema, so the Merged API keeps exactly what it held. A source API that holds no
+    /// type at all when the merge comes due likewise leaves nothing to carry, so that
+    /// merge is not performed either ([`super::no_types_detail`] is what it details).
     fn perform_merge(&mut self, association_id: &str, due_at: SystemTime) {
         let Some(association) = self.source_api_associations.get(association_id) else {
             return;
@@ -176,6 +178,27 @@ impl ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState {
             )
         });
         let (source_types, source_definitions) = source.unwrap_or_default();
+        // Who holds the API the merge reads, for the detail a merge that found nothing in
+        // it carries ([`super::no_types_detail`]).
+        let source_account = self
+            .graphql_apis
+            .get(&source_api_id)
+            .map(|api| api.owner.clone())
+            .unwrap_or_else(|| ::engine::emulator_account_id().to_string());
+
+        // A merge carries the source API's type system into the Merged API, so a source
+        // API that holds no type at the instant the merge comes due has no schema to
+        // carry and the merge cannot be performed: the association reports
+        // [`super::MERGE_FAILED`] with what the merge found, and the Merged API keeps
+        // exactly what it held — including whatever an EARLIER merge of this association
+        // carried, since a merge that was not performed withdraws nothing.
+        if source_types.is_empty() {
+            if let Some(association) = self.source_api_associations.get_mut(association_id) {
+                association.merge_failed_without_types(&source_account);
+            }
+            return;
+        }
+
         let order = self.next_seq();
 
         if let Some(association) = self.source_api_associations.get_mut(association_id) {

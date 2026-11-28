@@ -33,8 +33,8 @@ use service_com_amazonaws_appsync_awsdeepdishcontrolplaneservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::source_api_association::{
-    associate_path, await_terminal_merge, call, create_pair, get_path, read_association, router,
-    Answer, MERGE_DEADLINE, POLL_SPACING, TERMINAL_MERGE_STATUSES,
+    associate_path, await_terminal_merge, call, create_pair, get_path, install_source_schema,
+    read_association, router, Answer, MERGE_DEADLINE, POLL_SPACING, TERMINAL_MERGE_STATUSES,
 };
 
 /// The TEXT the refusal carries, written out here rather than read off the service's own
@@ -121,8 +121,14 @@ fn cases() -> Vec<Case> {
 }
 
 /// Associate the pair this row needs and return the Merged API id and the association id.
+///
+/// The source API is given a type system first, so every merge of the association has a
+/// schema to carry and settles on `MERGE_SUCCESS`: a merge that finds no type in its
+/// source API is not performed at all (`source_api_merge_without_types`). The guard this
+/// suite asserts is keyed on the non-terminal window, which both outcomes close.
 async fn associate(router: &MultiServiceRouter, case: &Case) -> (String, String) {
     let (source, merged) = create_pair(router, case.label).await;
+    install_source_schema(router, case.label, &source.id).await;
     let mut body = json!({"mergedApiIdentifier": merged.id});
     if let Some(merge_type) = case.merge_type {
         body["sourceApiAssociationConfig"] = json!({"mergeType": merge_type});
