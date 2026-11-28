@@ -1617,6 +1617,285 @@ async fn a_create_past_the_endpoint_quota_is_refused() {
     );
 }
 
+/// RULE: `CreateWebFunctionEndpoint` decides a request by ONE refusal sequence, taken in
+/// one order — the function has to exist, the `endpointName` has to be free on it, the
+/// function has to be under its endpoint quota, the `revisionWeights` have to name its
+/// own revisions, and the configuration has to satisfy the documented `endpointName` and
+/// `regions` rules — and that one sequence is what decides on both of the handler's
+/// guards: the one taken before the endpoint's address is opened, so a doomed request
+/// does not bind a port, and the one that writes. So a request that trips several
+/// refusals at once is answered by the FIRST of them whichever guard sees it, a refused
+/// create stores nothing, and an admitted one is stored with the weights and the home
+/// Region that sequence settled.
+///
+/// The rows differ along which refusals ONE request trips together, so a sequence that
+/// was reordered, re-argued or weakened on either guard changes one of these answers:
+/// each row's message fragment names the refusal that answered it.
+#[tokio::test]
+async fn one_refusal_sequence_decides_a_create_on_both_of_its_guards() {
+    let emulator = Emulator::new();
+    let below_quota = "one-sequence";
+    let revision = function_with_a_revision(&emulator, below_quota).await;
+    let taken = create_endpoint(
+        &emulator,
+        below_quota,
+        json!({
+            "endpointName": "taken",
+            "endpointType": "HomeRegion",
+            "authType": "IamAuth",
+            "description": "the endpoint that owns its name",
+        }),
+    )
+    .await;
+    assert_eq!(
+        taken.status, 202,
+        "case taken: the endpoint that owns the name expected 202, got {} with {:?}",
+        taken.status, taken.body
+    );
+
+    // A second function filled to its endpoint quota, so a row can trip the quota and a
+    // later refusal at the same time.
+    let at_quota = "one-sequence-at-the-quota";
+    function_with_a_revision(&emulator, at_quota).await;
+    let quota = usize::try_from(MAX_ENDPOINTS_PER_FUNCTION).expect("a positive quota");
+    for index in 0..quota {
+        let filled = create_endpoint(
+            &emulator,
+            at_quota,
+            json!({
+                "endpointName": format!("ep-{index}"),
+                "endpointType": "HomeRegion",
+                "authType": "IamAuth",
+            }),
+        )
+        .await;
+        assert_eq!(
+            filled.status, 202,
+            "case fill-{index}: expected 202 below the quota, got {} with {:?}",
+            filled.status, filled.body
+        );
+    }
+
+    // A revision id no create minted, so a weight naming it names nothing.
+    let unknown_revision = "00000000-0000-0000-0000-000000000000";
+    // A name the documented `endpointName` rule refuses, carried by every row that has to
+    // trip an EARLIER refusal than the configuration one.
+    let bad_name = "_outside-the-rules";
+
+    // (case, the function addressed, the endpoint name asked for, the request body, the
+    // status, the error shape, a fragment of the message only that refusal carries)
+    let rows: Vec<(&str, &str, &str, Value, u16, &str, String)> = vec![
+        (
+            "an-absent-function-outranks-every-later-refusal",
+            "no-such-function",
+            bad_name,
+            json!({
+                "endpointName": bad_name,
+                "endpointType": "MultiRegion",
+                "authType": "IamAuth",
+                "revisionWeights": [{ "revisionId": unknown_revision, "weight": 100 }],
+            }),
+            404,
+            "ResourceNotFoundException",
+            "The function no-such-function does not exist.".to_string(),
+        ),
+        (
+            "a-taken-name-outranks-the-weights-and-the-configuration",
+            below_quota,
+            "taken",
+            json!({
+                "endpointName": "taken",
+                "endpointType": "MultiRegion",
+                "authType": "IamAuth",
+                "revisionWeights": [{ "revisionId": unknown_revision, "weight": 100 }],
+            }),
+            409,
+            "ConflictException",
+            "already exists on web function".to_string(),
+        ),
+        (
+            "the-quota-outranks-the-weights-and-the-configuration",
+            at_quota,
+            bad_name,
+            json!({
+                "endpointName": bad_name,
+                "endpointType": "MultiRegion",
+                "authType": "IamAuth",
+                "revisionWeights": [{ "revisionId": unknown_revision, "weight": 100 }],
+            }),
+            402,
+            "ServiceQuotaExceededException",
+            "maximum number of endpoints".to_string(),
+        ),
+        (
+            "a-taken-name-outranks-the-quota",
+            at_quota,
+            "ep-0",
+            json!({
+                "endpointName": "ep-0",
+                "endpointType": "HomeRegion",
+                "authType": "IamAuth",
+            }),
+            409,
+            "ConflictException",
+            "already exists on web function".to_string(),
+        ),
+        (
+            "an-unknown-revision-outranks-the-configuration",
+            below_quota,
+            bad_name,
+            json!({
+                "endpointName": bad_name,
+                "endpointType": "MultiRegion",
+                "authType": "IamAuth",
+                "revisionWeights": [{ "revisionId": unknown_revision, "weight": 100 }],
+            }),
+            404,
+            "ResourceNotFoundException",
+            format!("The revision {unknown_revision} of web function {below_quota}"),
+        ),
+        (
+            "a-revision-named-twice-outranks-the-configuration",
+            below_quota,
+            bad_name,
+            json!({
+                "endpointName": bad_name,
+                "endpointType": "MultiRegion",
+                "authType": "IamAuth",
+                "revisionWeights": [
+                    { "revisionId": revision, "weight": 60 },
+                    { "revisionId": revision, "weight": 40 },
+                ],
+            }),
+            400,
+            "ValidationException",
+            "more than once".to_string(),
+        ),
+        (
+            "the-configuration-decides-a-request-nothing-earlier-refuses-name",
+            below_quota,
+            bad_name,
+            json!({
+                "endpointName": bad_name,
+                "endpointType": "HomeRegion",
+                "authType": "IamAuth",
+                "revisionWeights": [{ "revisionId": revision, "weight": 100 }],
+            }),
+            400,
+            "ValidationException",
+            "endpointName".to_string(),
+        ),
+        (
+            "the-configuration-decides-a-request-nothing-earlier-refuses-regions",
+            below_quota,
+            "free-name",
+            json!({
+                "endpointName": "free-name",
+                "endpointType": "MultiRegion",
+                "authType": "IamAuth",
+            }),
+            400,
+            "ValidationException",
+            "The regions parameter is required".to_string(),
+        ),
+    ];
+
+    for (case, function_name, endpoint_name, body, status, error, fragment) in rows {
+        let reply = create_endpoint(&emulator, function_name, body).await;
+        assert_eq!(
+            reply.status, status,
+            "case {case:?}: expected {status}, got {} with {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error(),
+            error,
+            "case {case:?}: expected {error}, got {:?}",
+            reply.body
+        );
+        let message = reply.string("message").unwrap_or_default();
+        assert!(
+            message.contains(&fragment),
+            "case {case:?}: expected the message of that refusal to carry {fragment:?}, \
+             got {message:?}"
+        );
+        // Nothing was stored under the name the refused request asked for: the refusal
+        // was taken before the write, as it was before the address was opened.
+        let fetched = get_endpoint(&emulator, function_name, endpoint_name).await;
+        let expected_absent = endpoint_name == bad_name || endpoint_name == "free-name";
+        if expected_absent {
+            assert_eq!(
+                fetched.status, 404,
+                "case {case:?}: a refused create stores nothing, got {} with {:?}",
+                fetched.status, fetched.body
+            );
+        } else {
+            assert_eq!(
+                fetched.status, 200,
+                "case {case:?}: the endpoint that owned the name survived, got {} with {:?}",
+                fetched.status, fetched.body
+            );
+        }
+    }
+
+    // The endpoint whose name the conflicting rows named is the one the first create
+    // stored, untouched.
+    let fetched = get_endpoint(&emulator, below_quota, "taken").await;
+    assert_eq!(
+        member(&fetched.body, "description"),
+        json!("the endpoint that owns its name"),
+        "a refused create must not overwrite the stored endpoint, got {:?}",
+        fetched.body
+    );
+
+    // A request nothing in the sequence refuses is stored with exactly the weights and
+    // the home Region the sequence settled, and reports the address it opened.
+    let weights = json!([{ "revisionId": revision, "weight": 100 }]);
+    let admitted = create_endpoint(
+        &emulator,
+        below_quota,
+        json!({
+            "endpointName": "admitted",
+            "endpointType": "MultiRegion",
+            "authType": "IamAuth",
+            "regions": ["eu-west-1"],
+            "revisionWeights": weights,
+        }),
+    )
+    .await;
+    assert_eq!(
+        admitted.status, 202,
+        "case admitted: expected 202, got {} with {:?}",
+        admitted.status, admitted.body
+    );
+    let domain_name = admitted.string("domainName").unwrap_or_default();
+    assert!(
+        is_an_address_the_emulator_answers_on(&domain_name),
+        "case admitted: expected an address this emulator answers on, got {domain_name:?}"
+    );
+    let fetched = get_endpoint(&emulator, below_quota, "admitted").await;
+    assert_eq!(
+        fetched.status, 200,
+        "case admitted: the stored endpoint reads back, got {} with {:?}",
+        fetched.status, fetched.body
+    );
+    assert_eq!(
+        member(&fetched.body, "revisionWeights"),
+        weights,
+        "case admitted: expected the weights the sequence settled, got {:?}",
+        fetched.body
+    );
+    // The home Region the sequence derived, added to the Region the request named.
+    assert_eq!(
+        region_set(&fetched.body),
+        ["eu-west-1".to_string(), REGION.to_string()]
+            .into_iter()
+            .collect::<BTreeSet<String>>(),
+        "case admitted: expected the home Region beside the Region asked for, got {:?}",
+        fetched.body
+    );
+}
+
 /// RULE: an endpoint created on a stored function publishes a data plane of its own —
 /// it reaches `Active` on the clock, and at its published address its `authType`
 /// decides: `IamAuth` ("requests ... must be signed with Signature Version 4") refuses

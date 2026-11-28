@@ -354,6 +354,40 @@ fn home_region(function: &crate::state::WebFunction, signed_for: &str) -> String
     function.home_region(signed_for).to_string()
 }
 
+/// Every refusal this create takes, in the one order it takes them, against the store
+/// as `store` holds it — and, for a request none of them refuses, the two values the
+/// write needs: the endpoint's `revisionWeights` and its home Region.
+///
+/// Stated ONCE and called twice: once before the endpoint's address is opened, so a
+/// request that is going to be refused does not bind a port, and once under the guard
+/// that does the writing, which is the one that decides, because the store may have
+/// moved in between. A refusal added, reordered or re-argued here is therefore taken
+/// by both, and the pre-flight cannot admit a request the deciding guard refuses.
+fn decide(
+    store: &crate::state::ComAmazonawsLambdawebLambdawebState,
+    input: &CreateWebFunctionEndpointInput,
+    function_name: &str,
+    signed_for: &str,
+) -> Result<(Vec<RevisionWeight>, String), CreateWebFunctionEndpointError> {
+    let function = require_function(store, function_name, &input.function_name)?;
+    refuse_if_taken(function, &input.endpoint_name)?;
+    refuse_if_at_the_quota(function)?;
+    let revision_weights = revision_weights_for(function, input.revision_weights.as_deref())?;
+    // The two rules the model cannot express — the `endpointName` naming rule and the
+    // `regions` rule — are stated against the endpoint's HOME Region, so they are
+    // checked once the function that fixes that Region is in hand.
+    let region = home_region(function, signed_for);
+    if let Some(message) = crate::state::endpoint_config_violation(
+        &input.endpoint_name,
+        &input.endpoint_type,
+        input.regions.as_deref(),
+        &region,
+    ) {
+        return Err(validation(message));
+    }
+    Ok((revision_weights, region))
+}
+
 /// The `CreateWebFunctionEndpoint` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -416,28 +450,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored record.
         let function_name = crate::state::resolve_function_name(&input.function_name).to_string();
 
-        // Every refusal, taken under a guard of its own and BEFORE the address below is
-        // opened: a request that is going to be refused should not bind a port. They are
-        // all checked again under the guard that does the writing, which is the one that
-        // decides, because the store may have moved in between.
+        // The whole refusal sequence ([`decide`]), taken under a guard of its own and
+        // BEFORE the address below is opened: a request that is going to be refused should
+        // not bind a port. The same sequence decides again under the guard that does the
+        // writing, because the store may have moved in between.
         {
             let mut store = state.lock();
             store.materialise_due_transitions(::std::time::SystemTime::now());
-            let function = require_function(&store, &function_name, &input.function_name)?;
-            refuse_if_taken(function, &input.endpoint_name)?;
-            refuse_if_at_the_quota(function)?;
-            revision_weights_for(function, input.revision_weights.as_deref())?;
-            // The two rules the model cannot express — the `endpointName` naming rule and
-            // the `regions` rule — are stated against the endpoint's HOME Region, so they
-            // are checked once the function that fixes that Region is in hand.
-            if let Some(message) = crate::state::endpoint_config_violation(
-                &input.endpoint_name,
-                &input.endpoint_type,
-                input.regions.as_deref(),
-                &home_region(function, &signed_for),
-            ) {
-                return Err(validation(message));
-            }
+            decide(&store, &input, &function_name, &signed_for)?;
         }
 
         // The ADDRESS this endpoint is published on, opened before anything is stored:
@@ -465,22 +485,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         store.materialise_due_transitions(now);
 
-        let (revision_weights, region) = {
-            let function = require_function(&store, &function_name, &input.function_name)?;
-            refuse_if_taken(function, &input.endpoint_name)?;
-            refuse_if_at_the_quota(function)?;
-            let weights = revision_weights_for(function, input.revision_weights.as_deref())?;
-            let region = home_region(function, &signed_for);
-            if let Some(message) = crate::state::endpoint_config_violation(
-                &input.endpoint_name,
-                &input.endpoint_type,
-                input.regions.as_deref(),
-                &region,
-            ) {
-                return Err(validation(message));
-            }
-            (weights, region)
-        };
+        // The guard that DECIDES: the same sequence the pre-flight took, over the store
+        // as it stands now.
+        let (revision_weights, region) = decide(&store, &input, &function_name, &signed_for)?;
 
         let endpoint_name = store
             .add_endpoint(
