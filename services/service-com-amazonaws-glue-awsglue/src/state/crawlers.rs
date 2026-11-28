@@ -25,6 +25,12 @@ pub(super) fn stated_schedule_state(expression: Option<&str>) -> String {
 /// crawler with no policy of its own does.
 pub const RECRAWL_BEHAVIOR_CRAWL_EVERYTHING: &str = "CRAWL_EVERYTHING";
 
+/// The `RecrawlPolicy$RecrawlBehavior` that crawls from the object-change notifications its
+/// targets' event queues carry rather than by listing the whole include path again: of the
+/// modelled `RecrawlBehavior` values, the one an event-mode crawl is asked for
+/// ([`super::crawl_event_source`]).
+pub const RECRAWL_BEHAVIOR_CRAWL_EVENT_MODE: &str = "CRAWL_EVENT_MODE";
+
 /// `LineageConfiguration$CrawlerLineageSettings` a crawler whose write stated no
 /// configuration carries: of the modelled `CrawlerLineageSettings` (`ENABLE | DISABLE`), the
 /// one that leaves data lineage OFF, which is where a crawler nothing enabled it for sits.
@@ -61,7 +67,7 @@ pub fn stated_schema_change_policy(
 
 /// The `RecrawlPolicy` a crawler REPORTS, from the one its write stated: the behaviour the
 /// write named, else [`RECRAWL_BEHAVIOR_CRAWL_EVERYTHING`].
-fn stated_recrawl_policy(stated: Option<&RecrawlPolicy>) -> RecrawlPolicy {
+pub(super) fn stated_recrawl_policy(stated: Option<&RecrawlPolicy>) -> RecrawlPolicy {
     RecrawlPolicy {
         recrawl_behavior: Some(
             stated
@@ -410,6 +416,20 @@ impl CrawlerEntry {
     /// the service is working on.
     pub fn crawl_in_progress(&self) -> bool {
         self.state != CRAWLER_STATE_READY
+    }
+
+    /// Whether a crawl of this crawler is crawled FROM the object-change notifications its
+    /// targets' event queues carry: the `RecrawlPolicy$RecrawlBehavior` IN FORCE on it is
+    /// [`RECRAWL_BEHAVIOR_CRAWL_EVENT_MODE`].
+    ///
+    /// The behaviour in force is the one a read of the crawler reports
+    /// ([`stated_recrawl_policy`]), so what a client sees on the crawler and what its crawl
+    /// does cannot disagree. The value is compared as the model spells it, which is the
+    /// spelling a write is validated against.
+    pub fn crawls_from_events(&self) -> bool {
+        stated_recrawl_policy(self.recrawl_policy.as_ref())
+            .recrawl_behavior
+            .is_some_and(|behavior| behavior == RECRAWL_BEHAVIOR_CRAWL_EVENT_MODE)
     }
 
     /// Record the crawl `record` as this crawler's crawl IN FLIGHT: the crawler leaves

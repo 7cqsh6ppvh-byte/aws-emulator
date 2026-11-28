@@ -132,6 +132,12 @@ service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 # published action names (`state::authorization::policy_action_names`) rather than keeping a
 # second list here, so "may this role touch that queue at all?" leaves out no call it serves.
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# The Amazon SQS client an event-mode crawl CONSUMES its S3 target's `EventQueueArn` through —
+# it receives the queued object-change notifications and deletes each message it processed —
+# over the in-process callback into this same emulator, through the ONE client
+# `service_common::sqs_client` builds (no network client feature is enabled: the transport is
+# the emulator's own, so no socket is opened and no host is resolved).
+aws-sdk-sqs = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -173,11 +179,11 @@ service-com-amazonaws-lakeformation-awslakeformation = { workspace = true }
 # stack creates the bucket, the role, the job, the queues, the queue policies and the rule
 # through each owning service's own API, so the deployment has to be served here.
 service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
-# The CloudFormation and Amazon SQS clients that suite deploys the stack and reads the
-# delivered envelope with, over the in-process callback into this same emulator (no network
-# client feature is enabled: the transport is the emulator's own).
+# The CloudFormation client that suite deploys the stack with, over the in-process callback
+# into this same emulator (no network client feature is enabled: the transport is the
+# emulator's own). The Amazon SQS client it reads the delivered envelope with is the one the
+# crawl's own event-queue consumer uses, declared among the dependencies above.
 aws-sdk-cloudformation = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
-aws-sdk-sqs = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [lints]
 workspace = true

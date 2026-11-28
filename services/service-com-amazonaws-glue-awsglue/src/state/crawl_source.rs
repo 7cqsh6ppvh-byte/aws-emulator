@@ -163,12 +163,19 @@ pub fn crawl_target_unreadable(path: &str) -> String {
 /// [`super::dynamodb_crawl_source`] — and the datasets are answered in that order, with two
 /// targets that resolve to one table name describing one dataset.
 ///
+/// A crawl in EVENT MODE first consumes the notifications waiting on the event queues its
+/// Amazon S3 targets name ([`super::crawl_event_source`]): the messages are received and
+/// deleted, and an incremental crawl then walks only the folders they named, so each consumed
+/// path is described and nothing else is. The first crawl of such a crawler drains the queues
+/// the same way and still lists its targets in full, for the reason that module gives.
+///
 /// BOUNDED in every direction a caller can grow: how many crawls walk at once
 /// ([`MAX_CONCURRENT_CRAWLS`], with a bounded wait for a permit), how long one crawl may take
 /// ([`CRAWL_BUDGET`], which the walk yields to while it matches), how many objects the whole
 /// walk lists ([`MAX_CRAWLED_OBJECTS`]), how many items it scans ([`MAX_CRAWLED_ITEMS`]), how
-/// many exclusion patterns they are matched against ([`MAX_CRAWLED_EXCLUSIONS`]) and how many
-/// bytes of one object the schema is read from ([`MAX_CRAWLED_SAMPLE_BYTES`]).
+/// many exclusion patterns they are matched against ([`MAX_CRAWLED_EXCLUSIONS`]), how many
+/// bytes of one object the schema is read from ([`MAX_CRAWLED_SAMPLE_BYTES`]) and how many
+/// notifications one crawl consumes ([`MAX_CONSUMED_EVENT_MESSAGES`]).
 pub async fn perform_crawl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -194,7 +201,15 @@ pub async fn perform_crawl<Eng: ::std::marker::Send + ::std::marker::Sync + 'sta
     // against.
     let mut authorization = CrawlReadAuthorization::of_role(engine, &plan.role);
     let walked = ::tokio::time::timeout(CRAWL_BUDGET, async {
-        let mut discovered = walk_targets(&objects, plan, &mut authorization).await?;
+        // The CHANGES this crawl was told about, consumed before any of the data is read so
+        // the walk sees the data as it stands after every one of them.
+        let consumed = if plan.consumes_event_queues {
+            super::consume_crawl_object_changes(ctx, region, plan).await
+        } else {
+            ConsumedObjectChanges::default()
+        };
+        let changes = plan.incremental.then_some(&consumed);
+        let mut discovered = walk_targets(&objects, plan, &mut authorization, changes).await?;
         let mut named: HashSet<String> = discovered
             .iter()
             .map(|dataset| dataset.name.clone())
@@ -238,6 +253,12 @@ pub async fn perform_crawl<Eng: ::std::marker::Send + ::std::marker::Sync + 'sta
 /// describe — and so does one whose objects nothing could be classified from: a crawl writes
 /// a table for data it read, never an empty table for data it could not.
 ///
+/// `changes` is what an INCREMENTAL crawl was told about ([`super::crawl_event_source`]), passed
+/// on to the stage that describes a target's tables: with it, the data each table is described
+/// from is narrowed to the folders a consumed notification named, so the crawl reports the slices
+/// of the data that changed and leaves every other one alone. Without it the whole of each target
+/// is described, which is what every crawl that is not driven by its events does.
+///
 /// A target the crawl role may not read is not read at all ([`CrawlReadAuthorization`]): the
 /// listing and the object read are each asked for before they are made, and a target the
 /// account's records withhold yields no dataset, so no table and no partition is written for
@@ -248,6 +269,7 @@ async fn walk_targets(
     client: &::aws_sdk_s3::Client,
     plan: &CrawlPlan,
     authorization: &mut CrawlReadAuthorization,
+    changes: Option<&ConsumedObjectChanges>,
 ) -> Result<Vec<DiscoveredTable>, String> {
     let mut discovered: Vec<DiscoveredTable> = Vec::new();
     let mut named: HashSet<String> = HashSet::new();
@@ -312,8 +334,19 @@ async fn walk_targets(
         if objects.is_empty() {
             continue;
         }
-        for dataset in
-            datasets_of_target(client, &bucket, &root, path, &objects, plan, authorization).await?
+        for dataset in datasets_of_target(
+            client,
+            &TargetLocation {
+                bucket: &bucket,
+                root: &root,
+                path,
+            },
+            &objects,
+            plan,
+            authorization,
+            changes,
+        )
+        .await?
         {
             // Two targets that resolve to the same table name describe one dataset, and the
             // first of them is the one that described it.
@@ -323,6 +356,47 @@ async fn walk_targets(
         }
     }
     Ok(discovered)
+}
+
+/// The objects an INCREMENTAL crawl DESCRIBES, out of the ones a dataset holds: those sitting
+/// in a folder a consumed notification named.
+///
+/// The folder is read off the object's own key, by the same reading that places a notified one
+/// ([`changed_folder`]), so a change and the object it was about resolve to one folder.
+///
+/// What this narrows is the DATA a table is described from, never the layout the target's data
+/// is written as: how many tables one include path becomes is decided from every child prefix
+/// the target holds ([`datasets_of_target`]), so a crawl that was told about one of them
+/// publishes its slice onto the table the full layout puts it on rather than onto a table of
+/// its own.
+fn in_changed_folders(
+    objects: &[CrawledObject],
+    bucket: &str,
+    changes: &ConsumedObjectChanges,
+) -> Vec<CrawledObject> {
+    objects
+        .iter()
+        .filter(|object| changes.names_folder(bucket, &changed_folder(&object.key)))
+        .cloned()
+        .collect()
+}
+
+/// WHERE one Amazon S3 target's data sits, as the stage that describes its tables reads it: the
+/// bucket it is in, the prefix every key of it starts with, and the target's own `Path` as the
+/// crawler stated it — which is the value a refusal about the target names it by.
+///
+/// The three travel together because they address ONE target: the describing stage resolves a
+/// dataset's name, its location and its log line from all three, so they are read off one value
+/// rather than passed around separately.
+#[derive(Debug, Clone, Copy)]
+struct TargetLocation<'a> {
+    /// The bucket the target's objects live in.
+    bucket: &'a str,
+    /// The prefix every key of the target's dataset starts with ([`folder_prefix`]), which is
+    /// also the root every relative path is taken from.
+    root: &'a str,
+    /// The target's `Path` as the crawler states it.
+    path: &'a str,
 }
 
 /// The TABLES one Amazon S3 target's data is written as: its child prefixes are described one
@@ -335,6 +409,13 @@ async fn walk_targets(
 /// bounded by [`MAX_CRAWLED_SAMPLE_BYTES`] and the whole walk by [`CRAWL_BUDGET`]. A
 /// candidate whose data the crawl may not read, or could classify nothing from, is no candidate
 /// at all: it takes no part in the grouping decision and no table is written for it.
+///
+/// `changes` is what an INCREMENTAL crawl was told about: the LAYOUT is still decided from every
+/// child prefix the target holds — so the slice of a changed folder is published onto the table
+/// the whole target's data is written as, and not onto one of its own — while the data each
+/// table is described from is narrowed to the folders those notifications named
+/// ([`in_changed_folders`]). A table none of them named is not described at all, so an
+/// incremental crawl writes exactly the tables its changes belong to.
 ///
 /// BOTH factors of the grouping's own work are bounded BEFORE any of it runs, because both are
 /// written by callers: how many candidates one target yields
@@ -349,13 +430,17 @@ async fn walk_targets(
 /// store's awaits.
 async fn datasets_of_target(
     client: &::aws_sdk_s3::Client,
-    bucket: &str,
-    root: &str,
-    path: &str,
+    target: &TargetLocation<'_>,
     objects: &[CrawledObject],
     plan: &CrawlPlan,
     authorization: &mut CrawlReadAuthorization,
+    changes: Option<&ConsumedObjectChanges>,
 ) -> Result<Vec<DiscoveredTable>, String> {
+    let TargetLocation {
+        bucket,
+        root,
+        path,
+    } = *target;
     let groups = candidate_groups(objects);
     if groups.len() > MAX_CRAWLED_TABLE_CANDIDATES {
         ::tracing::debug!(
@@ -423,6 +508,15 @@ async fn datasets_of_target(
         // prefix the crawl was not permitted to read, or could classify nothing from, is no
         // candidate at all, so neither its partitions nor its counts are the table's.
         let described = folded_objects(objects, &candidates);
+        let described = match changes {
+            Some(changes) => in_changed_folders(&described, bucket, changes),
+            None => described,
+        };
+        // An incremental crawl that was told about nothing under this target has no slice of
+        // it to describe, which is no dataset rather than a table describing no data.
+        if described.is_empty() {
+            return Ok(Vec::new());
+        }
         return Ok(vec![text_dataset(
             name, bucket, root, &described, columns, layout,
         )]);
@@ -441,12 +535,21 @@ async fn datasets_of_target(
         let Some(name) = catalog_name(child) else {
             continue;
         };
+        let described = match changes {
+            Some(changes) => in_changed_folders(&candidate.objects, bucket, changes),
+            None => candidate.objects.clone(),
+        };
+        // See the folded table above: a child prefix an incremental crawl was told nothing
+        // about is a table it does not describe.
+        if described.is_empty() {
+            continue;
+        }
         let child_root = format!("{root}{child}/");
         datasets.push(text_dataset(
             name,
             bucket,
             &child_root,
-            &candidate.objects,
+            &described,
             candidate.schema.columns.clone(),
             &candidate.schema,
         ));

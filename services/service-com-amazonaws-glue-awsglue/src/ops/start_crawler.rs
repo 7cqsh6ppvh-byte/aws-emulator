@@ -11,6 +11,11 @@
 //! `READY` one span later, which is when the crawl's `LastCrawl` and its table counts become
 //! readable.
 //!
+//! A crawler whose `RecrawlPolicy` asks for the event-mode behaviour is crawled FROM the
+//! object-change notifications waiting on the event queue its Amazon S3 target names: the crawl
+//! receives and deletes them and describes the folders they named, which is
+//! [`crate::state::crawl_event_source`].
+//!
 //! What a crawl READS and how a dataset is classified live in
 //! [`crate::state::crawl_source`] and [`crate::state::dynamodb_crawl_source`]; what it WRITES
 //! into the catalog in [`crate::state::ComAmazonawsGlueAwsglueState::apply_crawl`].

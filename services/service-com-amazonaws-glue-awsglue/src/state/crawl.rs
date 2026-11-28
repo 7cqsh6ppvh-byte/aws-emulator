@@ -241,6 +241,20 @@ pub struct CrawlPlan {
     /// How the candidate tables behind one Amazon S3 include path are grouped into tables,
     /// read off the crawler's `Configuration` ([`TableGrouping::of_configuration`]).
     pub table_grouping: TableGrouping,
+    /// Whether this crawl is crawled FROM its targets' event queues: the crawler's
+    /// `RecrawlPolicy$RecrawlBehavior` in force is [`RECRAWL_BEHAVIOR_CRAWL_EVENT_MODE`], so
+    /// the notifications waiting on each `EventQueueArn` it names are consumed
+    /// ([`super::crawl_event_source`]).
+    pub consumes_event_queues: bool,
+    /// Whether this crawl reports on ONLY the folders its consumed notifications named — an
+    /// INCREMENTAL crawl, which is every event-mode crawl after the first of its crawler.
+    ///
+    /// The first crawl of such a crawler is a full listing of its targets (there is no
+    /// previous crawl for a change to be incremental to), so it is false there; it is also
+    /// false for a crawler whose targets name no event queue, which has nothing to be driven
+    /// by. What it decides beside the walk is the reach of the DELETE behaviour: a crawl that
+    /// looked only at what changed found nothing gone ([`Self::reports_on_every_dataset`]).
+    pub incremental: bool,
 }
 
 impl CrawlPlan {
@@ -249,6 +263,19 @@ impl CrawlPlan {
         // The policy IN FORCE on the crawler, which is the one a read of it reports: the
         // behaviours its write stated, each one it did not at the service's own default.
         let policy = stated_schema_change_policy(crawler.schema_change_policy.as_ref());
+        // Whether the crawl is driven by the notifications of its data's changes, and whether
+        // THIS crawl is the incremental one: the crawler's recrawl behaviour decides the
+        // first, and its own past the second — the crawl after one that finished is the one
+        // there is a change to report since.
+        let consumes_event_queues = crawler.crawls_from_events();
+        let crawled_before = crawler.last_crawl().is_some();
+        let s3_targets: Vec<S3Target> = crawler.targets.s3_targets.clone().unwrap_or_default();
+        let names_event_queue = s3_targets.iter().any(|target| {
+            target
+                .event_queue_arn
+                .as_deref()
+                .is_some_and(|queue| !queue.trim().is_empty())
+        });
         Self {
             crawler_name: crawler.name.clone(),
             role: crawler.role.clone(),
@@ -261,11 +288,7 @@ impl CrawlPlan {
                 .table_prefix
                 .clone()
                 .filter(|prefix| !prefix.is_empty()),
-            s3_targets: crawler
-                .targets
-                .s3_targets
-                .clone()
-                .unwrap_or_default(),
+            s3_targets,
             dynamo_db_targets: crawler
                 .targets
                 .dynamo_db_targets
@@ -278,7 +301,21 @@ impl CrawlPlan {
                 .delete_behavior
                 .unwrap_or_else(|| DELETE_BEHAVIOR_DEPRECATE_IN_DATABASE.to_string()),
             table_grouping: TableGrouping::of_configuration(crawler.configuration.as_deref()),
+            consumes_event_queues,
+            incremental: consumes_event_queues && names_event_queue && crawled_before,
         }
+    }
+
+    /// Whether this crawl reports on every dataset behind its targets, which is what the
+    /// DELETE behaviour is applied against: a table or a partition the crawl did not find is
+    /// data that is gone only if the crawl looked for all of it.
+    ///
+    /// An INCREMENTAL crawl looked at the folders its notifications named and at nothing else,
+    /// so what it did not find it also did not look for: its output is added to the catalog
+    /// and nothing of the catalog is deprecated or removed by it.
+    #[must_use]
+    pub fn reports_on_every_dataset(&self) -> bool {
+        !self.incremental
     }
 
     /// Whether this crawler names a data store this crawl reads: at least one Amazon S3
@@ -784,7 +821,13 @@ impl ComAmazonawsGlueAwsglueState {
         }
 
         // What happens to the tables THIS crawler wrote whose data the crawl no longer
-        // found, which is the one decision the delete behaviour makes.
+        // found, which is the one decision the delete behaviour makes. An INCREMENTAL crawl
+        // makes none of it: it described the folders its notifications named and looked at no
+        // other dataset, so a table it did not write is not a table whose data is gone
+        // ([`CrawlPlan::reports_on_every_dataset`]).
+        if !plan.reports_on_every_dataset() {
+            return Ok(counts);
+        }
         let Some(database) = self.database_mut(&plan.catalog_id, database_name) else {
             return Err(messages::database_not_found(database_name));
         };
@@ -844,7 +887,9 @@ fn written_by_crawler(table: &TableEntry, crawler: &str) -> bool {
 /// and a crawl that found the same slice again found no new partition. A partition the crawl
 /// did NOT find is the delete behaviour's decision, the same one it makes about a table whose
 /// data is gone — [`DELETE_BEHAVIOR_DELETE_FROM_DATABASE`] removes it, and the other two keep
-/// it (a partition carries no table property to deprecate it with).
+/// it (a partition carries no table property to deprecate it with). An INCREMENTAL crawl makes
+/// that decision about nothing, for the reason [`CrawlPlan::reports_on_every_dataset`] gives:
+/// a slice it was not told about is one it did not look for.
 ///
 /// `false` says a partition the crawl FOUND could not be stored because a ceiling was
 /// reached, which is what makes the crawl report that it could not write its output
@@ -869,7 +914,9 @@ fn write_partitions(
         .iter()
         .map(|partition| partition.values.clone())
         .collect();
-    if plan.delete_behavior == DELETE_BEHAVIOR_DELETE_FROM_DATABASE {
+    if plan.delete_behavior == DELETE_BEHAVIOR_DELETE_FROM_DATABASE
+        && plan.reports_on_every_dataset()
+    {
         let gone: Vec<Vec<String>> = table
             .partitions
             .keys()
