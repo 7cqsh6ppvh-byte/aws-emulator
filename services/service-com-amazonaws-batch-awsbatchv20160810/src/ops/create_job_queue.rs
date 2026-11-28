@@ -322,6 +322,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let name = input.job_queue_name.clone();
         let arn = batch::job_queue_arn(&region, &name);
+        // `JobQueueDetail$jobQueueType` is reported for EVERY queue: "For service jobs that
+        // run on SageMaker Training, this value is SAGEMAKER_TRAINING. For regular container
+        // jobs, this value is EKS, ECS, or ECS_FARGATE depending on the compute
+        // environment." So a create that states none does not leave the member unset — it is
+        // DERIVED from the environments the queue orders
+        // ([`batch::ComAmazonawsBatchAwsbatchv20160810State::derived_job_queue_type`]), which
+        // is what a container queue is created with, the member being optional. It is settled
+        // here and never again: `UpdateJobQueue` has no member for it.
+        let job_queue_type = input.job_queue_type.or_else(|| {
+            state.derived_job_queue_type(&compute_environment_order, &service_environment_order)
+        });
         let queue = batch::JobQueue {
             name: name.clone(),
             arn: arn.clone(),
@@ -336,7 +347,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             compute_environment_order,
             service_environment_order: (!service_environment_order.is_empty())
                 .then_some(service_environment_order),
-            job_queue_type: input.job_queue_type,
+            job_queue_type,
             tags: input.tags,
             job_state_time_limit_actions: input.job_state_time_limit_actions,
         };

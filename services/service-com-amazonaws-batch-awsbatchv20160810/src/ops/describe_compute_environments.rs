@@ -259,14 +259,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // set, which AWS Batch reports back here; `None` until one sets it.
                     update_policy: environment.update_policy,
                     // `OrchestrationType`: EKS when the environment was created with an
-                    // `eksConfiguration`, else ECS.
+                    // `eksConfiguration`, else ECS — derived where the rule lives
+                    // ([`batch::orchestration_type`]), beside the job-queue type it decides.
                     container_orchestration_type: Some(
-                        if environment.eks_configuration.is_some() {
-                            "EKS"
-                        } else {
-                            "ECS"
-                        }
-                        .to_string(),
+                        batch::orchestration_type(environment.eks_configuration.as_ref())
+                            .to_string(),
                     ),
                     eks_configuration: environment.eks_configuration,
                     uuid: Some(environment.uuid),
