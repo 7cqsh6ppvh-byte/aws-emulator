@@ -3489,6 +3489,38 @@ pub fn managed_node_id_is_well_formed(id: &str) -> bool {
     false
 }
 
+/// How this service words the modelled `InvalidResourceId` for a `ResourceId` that had to
+/// name a MANAGED NODE and does not — the whole content of that refusal.
+///
+/// The modelled `InvalidResourceId` declares no member at all, so its own account of the
+/// class ("the resource ID isn't valid. Verify that you entered the correct ID and try
+/// again") is documentation rather than the sentence: the service words the refusal in a
+/// `Message` ([`crate::scaffolded::Scaffolded::invalid_resource_id`]), and the sentence names
+/// the id it rejected and the identifier space that id is not a member of. Everything but
+/// the id is FIXED text; the id is taken from the request verbatim, quoted under the one
+/// ceiling a refusal of this tree quotes a caller's value under
+/// (`service_common::validation::quoted_echo`), so the sentence is never sized by the request
+/// — the tag plane's `ResourceId` is a member this model bounds by no length at all.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-inventory-and-compliance-tracking` step `task#8` and
+/// `ssm-vscan-traj-patch-and-compliance-read-mistakes` step `task#9`): a `PutComplianceItems`
+/// whose `ResourceId`, and a `ListComplianceItems` whose `ResourceIds` entry, is no managed
+/// node of the Region are each refused HTTP 400 `InvalidResourceId` with this sentence over
+/// the value the request carried.
+///
+/// Stated ONCE for the whole service, beside the other statements of what a managed-node id
+/// is, so every operation whose `ResourceId` had to be one — the compliance put and read, and
+/// the tag plane under the `ManagedInstance` resource type
+/// ([`tagging::invalid_resource_id_message`]) — words that refusal alike.
+#[must_use]
+pub fn invalid_managed_node_resource_id_message(resource_id: &str) -> String {
+    format!(
+        "Resource id {} is not a valid managed instance id.",
+        ::service_common::validation::quoted_echo(resource_id)
+    )
+}
+
 /// The regular expression a managed-node id has to satisfy, as a refusal reports it: the
 /// alternation the modelled `InstanceId` pattern `^(^i-(\w{8}|\w{17})$)|(^mi-\w{17}$)$`
 /// is, without the outer anchors the model wraps it in — each branch anchors itself, so

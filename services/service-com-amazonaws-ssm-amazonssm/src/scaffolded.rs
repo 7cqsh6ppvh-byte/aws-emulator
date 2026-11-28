@@ -558,6 +558,26 @@ pub static OPS_CENTER_INVALID_ARGUMENT_SCHEMA: Schema = Schema::new_struct(
     &[&OPS_CENTER_INVALID_ARGUMENT_MESSAGE],
 );
 
+/// See [`INVALID_RESOURCE_ID_SCHEMA`].
+static INVALID_RESOURCE_ID_MESSAGE: Schema = capital_message_member!("InvalidResourceId");
+
+/// Schema for the synthetic `InvalidResourceId` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the shapes above: the
+/// `InvalidResourceId` this service's model declares carries NO member at all, so it is not
+/// that shape and must not collide with it — and the service DOES word this refusal, naming
+/// the id it rejected. The wire `__type` still comes from [`OperationError::shape_name`]
+/// below, which answers the modelled name.
+pub static INVALID_RESOURCE_ID_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#InvalidResourceId",
+        "smithy.framework",
+        "InvalidResourceId",
+    ),
+    ShapeType::Structure,
+    &[&INVALID_RESOURCE_ID_MESSAGE],
+);
+
 /// The payload of a refusal this service words under a code of its own: the error code it
 /// answers with, the synthetic shape carrying the member the text travels in, that member,
 /// and the diagnostic itself.
@@ -638,13 +658,15 @@ pub enum Scaffolded<E> {
     /// A refusal this service words under a code of its own, rendered as HTTP 400 with that
     /// code and the diagnostic in the member the service puts it in.
     ///
-    /// Two kinds reach it. A MODELLED error whose shape declares a member the handler cannot
+    /// Three kinds reach it. A MODELLED error whose shape declares a member the handler cannot
     /// reach through it — the two refusals of the resource-policy plane, worded in a
     /// lowercase `message` ([`Scaffolded::resource_policy_not_found`],
-    /// [`Scaffolded::malformed_resource_policy_document`]) — and a code this service's model
+    /// [`Scaffolded::malformed_resource_policy_document`]); a MODELLED error whose shape
+    /// declares no member at all, which the service nonetheless words
+    /// ([`Scaffolded::invalid_resource_id`]); and a code this service's model
     /// declares NO shape for, which the service nonetheless answers under
     /// ([`Scaffolded::invalid_parameter`], [`Scaffolded::ops_center_invalid_argument`]).
-    /// Answer one of the first kind only where the operation models the error code it
+    /// Answer one of the first two kinds only where the operation models the error code it
     /// carries.
     Worded(WordedRefusal),
     /// A resource type this service does not support. Renders as HTTP 400 with the error
@@ -760,6 +782,24 @@ impl<E> Scaffolded<E> {
             code: "InvalidParameterException",
             shape: &INVALID_PARAMETER_SCHEMA,
             member: &INVALID_PARAMETER_MESSAGE,
+            message: message.into(),
+        })
+    }
+
+    /// Refuse a call whose `ResourceId` names no resource of the kind it had to name, with
+    /// HTTP 400 `InvalidResourceId` carrying `message` in a `Message` member.
+    ///
+    /// The modelled `InvalidResourceId` declares no member at all, so a handler cannot word
+    /// the refusal through it — and the service does word it, naming the id it rejected
+    /// (`crate::state::invalid_managed_node_resource_id_message` for the refusal of an id
+    /// that had to be a managed node's). Reach for this only where the operation's own model
+    /// declares `InvalidResourceId`: the error code is that modelled refusal's, and only the
+    /// member its text travels in is synthetic.
+    pub fn invalid_resource_id(message: impl Into<String>) -> Self {
+        Self::Worded(WordedRefusal {
+            code: "InvalidResourceId",
+            shape: &INVALID_RESOURCE_ID_SCHEMA,
+            member: &INVALID_RESOURCE_ID_MESSAGE,
             message: message.into(),
         })
     }

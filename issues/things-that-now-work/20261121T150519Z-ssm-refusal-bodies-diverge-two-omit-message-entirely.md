@@ -4,15 +4,25 @@ Issue-Step: task#8
 Issue-Severity: MEDIUM
 Issue-Corpus: simparity-wire-aws-v1
 Issue-Corpus-Kind: wire
-Issue-Trace-Ids: ssm-inventory-and-compliance-tracking ssm-vscan-traj-patch-and-compliance-read-mistakes ssm-patch-baseline-and-compliance-workflow ssm-jit-access-request-invalid-target-error
+Issue-Trace-Ids: ssm-inventory-and-compliance-tracking ssm-vscan-traj-patch-and-compliance-read-mistakes ssm-patch-baseline-and-compliance-workflow
 Issue-Shape-Id: com.amazonaws.ssm#AmazonSSM
 Issue-Key: ssm|PutComplianceItems|4xx->4xx|$.Message
 Issue-Key: ssm|ListComplianceItems|4xx->4xx|$.Message
 Issue-Key: ssm|DeletePatchBaseline|4xx->4xx|$.Message
-Issue-Key: ssm|StartAccessRequest|4xx->4xx|$.message
 Issue-Commit: b61d91764c5b64113b88eda248364bbad90afe06
 
 # SSM refusal bodies diverge: two omit Message entirely and two carry the wrong sentence
+
+> _RESOLVED for causes 1, 2 and 3 (`PutComplianceItems`, `ListComplianceItems` and
+> `DeletePatchBaseline`), whose three replay keys this report keeps. **Cause 4 of 4
+> (`StartAccessRequest`) is NOT resolved**: its key
+> `ssm|StartAccessRequest|4xx->4xx|$.message` and its fixture
+> `ssm-jit-access-request-invalid-target-error` have moved to
+> `issues/things-that-do-not-work/20261122T093000Z-ssm-startaccessrequest-target-value-shape-refusal.md`,
+> which owns that cluster now, so a later sweep reads neither key as fixed twice nor that
+> one as fixed at all. The clause that cause needs quotes an expression held only in the
+> recorded response for that step, which every rendering reachable from this checkout
+> truncates at `^(?:`; the carried-over report states what is known and what is missing._
 
 > _Note: this issue was identified against the code base at commit `b61d91764c5b64113b88eda248364bbad90afe06`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

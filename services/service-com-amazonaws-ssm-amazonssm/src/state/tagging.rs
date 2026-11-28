@@ -199,6 +199,23 @@ pub fn resource_id_format_message(format: &str, resource_type: &str) -> String {
     format!("resourceId should be in format {format} for resource type {resource_type}")
 }
 
+/// How this service words the modelled `InvalidResourceId` a tag call is refused with when
+/// `(ResourceType, ResourceId)` names no resource this Region holds, or `None` when that
+/// refusal carries no message at all.
+///
+/// The sentence belongs to the IDENTIFIER SPACE the id had to be a member of, not to the tag
+/// plane: under `ManagedInstance` the id had to be a managed node's, which is the one refusal
+/// of this plane the service words ([`super::invalid_managed_node_resource_id_message`], the
+/// sentence the compliance put and read carry for the same identifier space). Every other
+/// type's id is a parameter name, a document name, an opaque execution id or a prefixed id of
+/// its own space, for which nothing observed words this class — so those keep the messageless
+/// modelled refusal rather than being given a sentence derived from another space's.
+#[must_use]
+pub fn invalid_resource_id_message(resource_type: &str, resource_id: &str) -> Option<String> {
+    (resource_type == TAGGING_TYPE_MANAGED_INSTANCE)
+        .then(|| super::invalid_managed_node_resource_id_message(resource_id))
+}
+
 /// How many tags the resources of `resource_type` may carry.
 ///
 /// "Most resources can have a maximum of 50 tags… Automations can have a maximum of 5

@@ -177,13 +177,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
 
-        // `InvalidResourceId` carries NO message member at all, so the error code is the
-        // whole of what this refusal says: "The resource ID isn't valid. Verify that you
-        // entered the correct ID and try again."
+        // An id naming no resource of the declared type names nothing this Region holds. The
+        // modelled `InvalidResourceId` declares no message member, and the service words that
+        // refusal for the one identifier space of this plane whose refusal is worded — a
+        // managed node's ([`crate::state::tagging::invalid_resource_id_message`]) — so the
+        // sentence travels through the service's own channel there and the refusal carries
+        // the error code alone for every other type.
         let Some(held) = store.resource_tags(&region, &input.resource_type, &input.resource_id)
         else {
             return Err(
-                ListTagsForResourceErrorModeled::InvalidResourceId(InvalidResourceId {}).into(),
+                match crate::state::tagging::invalid_resource_id_message(
+                    &input.resource_type,
+                    &input.resource_id,
+                ) {
+                    Some(message) => crate::scaffolded::Scaffolded::invalid_resource_id(message),
+                    None => ListTagsForResourceErrorModeled::InvalidResourceId(
+                        InvalidResourceId {},
+                    )
+                    .into(),
+                },
             );
         };
 

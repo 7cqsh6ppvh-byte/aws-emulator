@@ -196,16 +196,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ID for the resources from which to get compliance information": an id that is
         // not shaped like a managed-node id names no resource this read holds compliance
-        // for. `InvalidResourceId` carries NO message member at all, so the error code is the
-        // whole of what it reports.
+        // for. The modelled `InvalidResourceId` declares no message member, yet the service
+        // words that refusal — naming the id it rejected and the identifier space it is not a
+        // member of — so the sentence travels through the service's own channel for exactly
+        // that case ([`crate::state::invalid_managed_node_resource_id_message`]), the same
+        // one `PutComplianceItems` words it with. The id NAMED is the first the request
+        // carried that is not one, which is the order the request listed them in.
         let resource_ids: Vec<String> = input.resource_ids.clone().unwrap_or_default();
-        if !resource_ids
+        if let Some(rejected) = resource_ids
             .iter()
-            .all(|id| managed_node_id_is_well_formed(id))
+            .find(|id| !managed_node_id_is_well_formed(id))
         {
-            return Err(
-                ListComplianceItemsErrorModeled::InvalidResourceId(InvalidResourceId {}).into(),
-            );
+            return Err(crate::scaffolded::Scaffolded::invalid_resource_id(
+                crate::state::invalid_managed_node_resource_id_message(rejected),
+            ));
         }
         // "Currently, the only supported resource type is ManagedInstance": a request naming
         // another kind of resource asks about compliance of a kind this service reports none

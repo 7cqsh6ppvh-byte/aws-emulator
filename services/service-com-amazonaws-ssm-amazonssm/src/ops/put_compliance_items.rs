@@ -269,14 +269,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // Compliance is reported ABOUT a managed node, so an id naming none of this Region's
-        // nodes names no resource to report it about: "the resource ID isn't valid. Verify
-        // that you entered the correct ID and try again" is the whole of what
-        // `InvalidResourceId` says, since the modelled shape carries no message member at
-        // all.
+        // nodes names no resource to report it about. The modelled `InvalidResourceId`
+        // declares no message member, yet the service words that refusal — naming the id it
+        // rejected and the identifier space it is not a member of — so the sentence travels
+        // through the service's own channel for exactly that case
+        // ([`crate::state::invalid_managed_node_resource_id_message`]), the same one the
+        // sibling read of this plane words it with.
         if store.managed_node(&region, &input.resource_id).is_none() {
-            return Err(
-                PutComplianceItemsErrorModeled::InvalidResourceId(InvalidResourceId {}).into(),
-            );
+            return Err(crate::scaffolded::Scaffolded::invalid_resource_id(
+                crate::state::invalid_managed_node_resource_id_message(&input.resource_id),
+            ));
         }
 
         // "In PARTIAL mode, the system overwrites compliance information for a specific
