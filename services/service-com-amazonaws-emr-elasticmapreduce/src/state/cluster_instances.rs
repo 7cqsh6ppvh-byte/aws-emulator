@@ -121,6 +121,10 @@ pub struct ClusterInstanceRecord {
     /// Amazon EC2 itself minted, which is what makes `Instance$EbsVolumes` a list of volumes
     /// that exist.
     pub ebs_volumes: Vec<InstanceEbsVolume>,
+    /// Whether the settling of a stopped cluster's capacity has asked Amazon EC2 to terminate
+    /// this instance, which is what keeps that settling asking for one instance ONCE
+    /// ([`super::released_instances`]).
+    pub ec2_release_asked: bool,
     /// Whether the log file this NODE is owed under its cluster's `LogUri` has been written
     /// ([`super::node_logs`]), which is what keeps one node's file written once however many
     /// callers report its cluster afterwards.
@@ -150,6 +154,7 @@ impl ClusterInstanceRecord {
             state: instance_state::PROVISIONING.to_string(),
             state_change_reason: None,
             ebs_volumes: launched.ebs_volumes,
+            ec2_release_asked: false,
             node_log_delivered: false,
         }
     }
@@ -486,6 +491,10 @@ pub struct LaunchPlacement {
     /// instance role" (`PlacementGroupConfig$PlacementStrategy`), for every role this
     /// cluster really places ([`Self::effective_placement_groups`]).
     pub placement_groups: Vec<(String, String)>,
+    /// The security groups each instance ROLE of this cluster is launched behind, as its
+    /// launch named them ([`NodeSecurityGroups`]) — which is what makes a node a member of
+    /// the group the request handed Amazon EMR for that role.
+    pub node_security_groups: NodeSecurityGroups,
     /// The cluster's own tags, which it propagates to its instances: "a list of tags to
     /// associate with a cluster and propagate to Amazon EC2 instances" (`RunJobFlow$Tags`).
     /// A key in the reserved namespace is dropped, because what this service may set under
@@ -541,6 +550,7 @@ impl LaunchPlacement {
             ebs_root_volume_throughput: cluster.ebs_root_volume_throughput,
             cluster_id: cluster.id.clone(),
             placement_groups: Self::effective_placement_groups(cluster),
+            node_security_groups: NodeSecurityGroups::of(cluster),
             tags: cluster
                 .tags
                 .iter()
@@ -917,6 +927,17 @@ pub async fn launch_cluster_instances(
             .max_count(launch.count);
         if let Some(subnet_id) = placement.subnet_id.as_deref() {
             request = request.subnet_id(subnet_id);
+        }
+        // The groups this collection's instances are MEMBERS of: the ones the cluster's launch
+        // named for the role the collection fills ([`NodeSecurityGroups::for_role`]), stated as
+        // "the IDs of the security groups" of the launch
+        // (`RunInstancesRequest$SecurityGroupIds`, Amazon EC2 model) — so the node comes up
+        // behind the group the request handed Amazon EMR for its role and Amazon EC2 reports it
+        // there. A launch that named none for the role states none, which leaves Amazon EC2 to
+        // apply the default group of the VPC it places the instance in.
+        let node_groups = placement.node_security_groups.for_role(&launch.role);
+        if !node_groups.is_empty() {
+            request = request.set_security_group_ids(Some(node_groups.to_vec()));
         }
         // The placement this launch states: the zone the cluster runs in, where it was not
         // named through a subnet, and the placement group this role is placed in. One

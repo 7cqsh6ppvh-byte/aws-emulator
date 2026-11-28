@@ -525,6 +525,11 @@ pub fn drive_cluster_clock<Eng: Send + Sync + 'static>(
             // are owed their ingress from that state on — so what is then due is written in
             // Amazon EC2 from here too, with no guard held.
             settle_managed_security_groups(&callback, &*engine, &region).await;
+            // And a cluster the clock has just taken down owes the capacity it was holding
+            // back to the service that owns instances, from that same state on
+            // ([`super::released_instances`]): a cluster this service reports as gone leaves
+            // no instance of its own running.
+            settle_released_cluster_instances(&callback, &*engine, &region).await;
         }
         if capped {
             // Only THIS pump's claim, so a pump started since is left holding its

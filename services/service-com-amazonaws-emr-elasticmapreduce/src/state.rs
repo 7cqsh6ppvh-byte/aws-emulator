@@ -220,6 +220,16 @@ pub use launch_placement::*;
 mod managed_security_groups;
 pub use managed_security_groups::*;
 
+/// WHICH of the groups a launch names each of a cluster's instances is launched BEHIND — the
+/// membership side of the same members — split out and re-exported the same way.
+mod node_security_groups;
+pub use node_security_groups::*;
+
+/// The capacity a cluster that shut itself down gives back to the service that owns instances
+/// — the mirror of the launch — split out and re-exported the same way.
+mod released_instances;
+pub use released_instances::*;
+
 /// The launch's own INSTANCE configuration — what a cluster reports back of the
 /// `JobFlowInstancesConfig` it was created with — split out of this root as its own concern
 /// and re-exported the same way. Its file sits in the directory the release-catalog split
@@ -2181,6 +2191,9 @@ pub struct ComAmazonawsEmrElasticmapreduceState {
     /// The authorizations waiting to be made in Amazon EC2, oldest first. Bounded in
     /// [`managed_security_groups`].
     pending_managed_group_actions: Vec<ManagedGroupAction>,
+    /// The capacity of shut-down clusters waiting to be released in Amazon EC2, oldest first
+    /// ([`Self::record_released_cluster_instances`]). Bounded in [`released_instances`].
+    pending_instance_releases: Vec<InstanceRelease>,
     /// Whether a cluster clock pump holds this store's single claim
     /// ([`drive_cluster_clock`]).
     cluster_clock_pump_running: bool,
@@ -2246,6 +2259,7 @@ impl Default for ComAmazonawsEmrElasticmapreduceState {
             pending_cluster_events: Vec::new(),
             managed_groups_authorized: BTreeSet::new(),
             pending_managed_group_actions: Vec::new(),
+            pending_instance_releases: Vec::new(),
             cluster_clock_pump_running: false,
             cluster_clock_pump_generation: 0,
             cluster_clock_pump: None,

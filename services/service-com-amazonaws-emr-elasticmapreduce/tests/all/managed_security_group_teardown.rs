@@ -406,6 +406,41 @@ async fn settled_cluster(emulator: &Emulator, case: &str, cluster_id: &str) -> S
     }
 }
 
+/// Delete `group_id`, looking again until Amazon EC2 serves it.
+///
+/// A node of the cluster was a MEMBER of the groups its role named — they are the groups its
+/// launch stated ("the IDs of the security groups", `RunInstancesRequest$SecurityGroupIds`) —
+/// and an instance holds its groups until it has terminated, so the delete that ends the
+/// teardown waits on the release of the cluster's capacity, which is a move the clock makes
+/// rather than one any call here does. The cluster is reported on each look, which is what
+/// carries that release through to the service that owns instances.
+async fn deleted_once_released(
+    emulator: &Emulator,
+    case: &str,
+    cluster_id: &str,
+    group_id: &str,
+) {
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    loop {
+        let deleted = emulator
+            .ec2
+            .delete_security_group()
+            .group_id(group_id)
+            .send()
+            .await;
+        if deleted.is_ok() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: once the rules are revoked and the cluster's nodes are released, \
+             {group_id} must delete, got {deleted:?}"
+        );
+        cluster_state(emulator, cluster_id).await;
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// The ids Amazon EC2 minted for the inbound rules of `group_id` that admit another group —
 /// which is every rule Amazon EMR wrote and none of the caller's own, since the caller's names
 /// a CIDR range.
@@ -664,17 +699,7 @@ async fn the_ingress_emr_wrote_outlives_the_cluster_and_the_owner_revokes_it() {
 
         // So the teardown converges: with nothing referencing them, the groups delete.
         for group_id in &groups {
-            let deleted = emulator
-                .ec2
-                .delete_security_group()
-                .group_id(group_id)
-                .send()
-                .await;
-            assert!(
-                deleted.is_ok(),
-                "case {label:?}: once the rules are revoked {group_id} must delete, got \
-                 {deleted:?}"
-            );
+            deleted_once_released(&emulator, label, &cluster_id, group_id).await;
         }
     }
 }

@@ -340,6 +340,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refuse(message.to_string()));
         }
 
+        // The security groups a launch names for a node ROLE are the groups every instance of
+        // that role is launched behind ([`crate::state::NodeSecurityGroups`]), and a node is a
+        // member of at most so many ([`crate::state::MAX_SECURITY_GROUPS_PER_NODE`]) — so a
+        // launch naming more for one of its roles describes a node that cannot be launched and
+        // is refused here, before any record is minted and before any instance is asked for,
+        // rather than driving work proportional to the list.
+        if let Some(message) =
+            crate::state::node_security_group_count_refusal(&input.instances)
+        {
+            return Err(refuse(message));
+        }
+
         // One cluster carries a bounded number of instance fleets, whether they arrive
         // with the cluster or through `AddInstanceFleet`, so neither entry point can
         // grow one cluster's fleet list without limit.
