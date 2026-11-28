@@ -37,3 +37,43 @@ Actual (emulator): no step is observable. The check is terminated by the harness
 2. CreateQueue; CreateEventSourceMapping(EventSourceArn=<queue arn>, FunctionName=<fn>, BatchSize=1, Enabled=True); poll GetEventSourceMapping until State == "Enabled".
 3. SendMessage a unique calibration body; poll GetItem on the table for that body.
 4. Observe no item ever appears; the check exhausts its budget here and is killed at the 60 s harness cap, so the remaining legs (role-scoped Deny still delivers; unscoped `Principal:"*"` Deny of sqs:ReceiveMessage refuses the caller with 403/AccessDenied and silently suppresses delivery while the mapping stays Enabled with no LastProcessingResult; clearing the Policy resumes delivery of the same message) are never reached.
+
+## Resolution
+Every leg this scenario asserts is served, and each one is now pinned where a client sees it —
+including the two configurations no suite reached before: the mapping's OWN background poll loop
+(rather than passes a suite makes itself), and the emulator a client STARTS (the built binary,
+authentication on, SigV4 over TLS).
+
+What each leg does today, measured end to end:
+
+1. `CreateEventSourceMapping` over a queue ARN arms the mapping's poll loop and the mapping settles
+   into `Enabled`; the loop receives, invokes and deletes on its own, so the calibration message
+   becomes the handler's DynamoDB item, whose `source` attribute is the resolved queue ARN.
+2. An explicit `Deny` of `sqs:ReceiveMessage` about the queue's READERS — `Principal: "*"` in either
+   spelling, or the consuming account — withholds the poller's read on every pass: nothing is
+   handed over, invoked or deleted, the message stays visible on the queue, the mapping keeps
+   reporting `Enabled`, and no refusal reaches any caller.
+3. The SAME statement refuses the caller's own `ReceiveMessage` with HTTP 403, the legacy query code
+   `AccessDenied` and `User: <caller arn> is not authorized to perform: sqs:receivemessage on
+   resource: <queue arn> with an explicit deny in a resource-based policy`, with the caller ARN the
+   token service answers for the credential that signed it.
+4. A `Deny` naming the execution role alone withholds none of those reads — they are not calls that
+   role signs — so delivery runs on under it.
+5. Removing the attribute releases that same still-queued message at the next pass.
+
+Covered by `core/router/tests/all/sqs_queue_policy_deny_suppresses_its_lambda_esm_on_a_started_emulator.rs`
+(the whole differential over a table of principals, on the started binary) and by
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/zz_scratch_queue_policy_deny_pipeline.rs`
+(the same sequence driven by the mapping's own poll loop in process), beside the suites that table
+who a statement may name and what it may deny (`event_source_queue_policy_reader_scope.rs`,
+`event_source_poll_resource_policy.rs`).
+
+Residual, not an emulator divergence — the same reading the earlier
+`20261110T210703Z-dynamodb-lambda-sqs-an-sqs-queue-policy-denying.md` recorded, now with numbers:
+the recorded check still ends in the harness's 60 s cap inside its own absence watch
+(`_assert_absent_for`), which alone runs for more than 30 s of that budget. The emulator's whole
+contribution to the scenario is about 6 s (3.0 s for the table to reach `ACTIVE`, 0.5 s for the
+function to reach `Active`, 0.5 s for the mapping to settle into `Enabled`, 1.9 s for the first
+delivery including the handler's cold start and about 0.1 s for each delivery after it); the rest
+of the budget is the check's own watch and its polling sleeps, and the legs it asserts converge in
+about 6 s in process and about 10 s on the started binary.
