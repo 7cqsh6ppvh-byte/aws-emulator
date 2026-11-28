@@ -44,12 +44,10 @@ use super::stream_workflow::{as_label, call, emulator, ready_application, text, 
 /// shape="LocationConfiguration")`: optional integers, each `@range(min: 0)`.
 /// `AlwaysOnCapacity` is NOT among them: a location reports as its always-on
 /// capacity the capacity it requests, which a configuration naming no always-on
-/// capacity of its own still asks for through the bound it does name.
-const CAPACITY_SETTINGS: [&str; 3] = [
-    "OnDemandCapacity",
-    "TargetIdleCapacity",
-    "MaximumCapacity",
-];
+/// capacity of its own still asks for through the bound it does name. Neither is
+/// `OnDemandCapacity`, which reports the location's ELASTIC capacity (see
+/// [`elastic`]).
+const CAPACITY_SETTINGS: [&str; 2] = ["TargetIdleCapacity", "MaximumCapacity"];
 
 /// The capacities a `LocationState` DERIVES from those settings and the location's
 /// own state, from `smithy_query(query="shape", shape="LocationState")`.
@@ -129,6 +127,23 @@ fn asked_for(configuration: &Value, setting: &str) -> i64 {
     configuration[setting].as_i64().unwrap_or(0)
 }
 
+/// The ELASTIC capacity `configuration` asks for — the capacity the service allocates
+/// in response to stream requests and de-allocates when the session ends, which a
+/// location reports as its `OnDemandCapacity`.
+///
+/// One capacity, two members: `MaximumCapacity` is "the maximum capacity that the
+/// service can allocate for you ... capacity is released back to the service when
+/// idle" and the `OnDemandCapacity` it deprecates (`@deprecated` "in favor of explicit
+/// MaximumCapacity values", `smithy_query(query="shape",
+/// shape="LocationConfiguration")`) names the same capacity, which is why a
+/// configuration may not carry both. A configuration naming neither asks for none.
+fn elastic(configuration: &Value) -> i64 {
+    configuration["MaximumCapacity"]
+        .as_i64()
+        .or_else(|| configuration["OnDemandCapacity"].as_i64())
+        .unwrap_or(0)
+}
+
 /// Whether `value` is a well-formed IPv4 CIDR block, i.e. a value the model's
 /// `Ipv4CidrBlock` pattern accepts: four decimal octets 0..=255 and a prefix length
 /// 0..=32 (`smithy_query(query="shape", shape="Ipv4CidrBlock")`).
@@ -170,6 +185,13 @@ fn assert_projection(
             asked_for(configuration, setting)
         );
     }
+    assert_eq!(
+        state["OnDemandCapacity"].as_i64(),
+        Some(elastic(configuration)),
+        "case {case:?}: OnDemandCapacity is the elastic capacity the configuration asked \
+         for ({}), whichever member named it, got {state}",
+        elastic(configuration)
+    );
     for derived in DERIVED_CAPACITIES {
         assert!(
             state[derived].is_number(),
@@ -231,10 +253,22 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
     let router = emulator();
     let (_, app_arn) = ready_application(&router, "capacity-app").await;
 
-    let cases: [CapacityCase; 9] = [
+    let cases: [CapacityCase; 10] = [
         CapacityCase {
             case: "always-on capacity alone",
             configurations: vec![json!({"LocationName": REGION, "AlwaysOnCapacity": 2})],
+            expected: vec![(2, 2)],
+        },
+        CapacityCase {
+            // The deprecated elastic member beside an always-on floor: the floor is
+            // what the location requests and holds, and the elastic capacity on top of
+            // it is what the location reports as its on-demand capacity.
+            case: "the deprecated elastic member over an always-on floor",
+            configurations: vec![json!({
+                "LocationName": REGION,
+                "AlwaysOnCapacity": 2,
+                "OnDemandCapacity": 3,
+            })],
             expected: vec![(2, 2)],
         },
         CapacityCase {

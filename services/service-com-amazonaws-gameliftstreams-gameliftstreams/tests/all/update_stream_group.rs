@@ -36,12 +36,9 @@ use super::stream_workflow::{
 /// The capacity settings of `LocationConfiguration` a `LocationState` echoes back
 /// unchanged, from `smithy_query(query="shape", shape="LocationConfiguration")`: each
 /// one an optional integer `@range(min: 0)`. `AlwaysOnCapacity` is reported from the
-/// capacity the location REQUESTS instead (see [`assert_capacities`]).
-const CAPACITY_MEMBERS: [&str; 3] = [
-    "OnDemandCapacity",
-    "TargetIdleCapacity",
-    "MaximumCapacity",
-];
+/// capacity the location REQUESTS instead, and `OnDemandCapacity` from the elastic
+/// capacity it holds (see [`assert_capacities`]).
+const CAPACITY_MEMBERS: [&str; 2] = ["TargetIdleCapacity", "MaximumCapacity"];
 
 /// The `LocationStates` entry for `location`.
 fn location_state(value: &Value, location: &str, case: &str) -> Value {
@@ -67,6 +64,12 @@ fn location_state(value: &Value, location: &str, case: &str) -> Value {
 /// ("Default is 0 when creating a stream group or adding a location" —
 /// `LocationConfiguration::OnDemandCapacity`), so every capacity member of a reported
 /// location state is a number and `expected` holding no entry means zero.
+///
+/// `OnDemandCapacity` reports the ELASTIC capacity the location holds — the capacity
+/// the service allocates in response to stream requests and releases when a session
+/// ends — which `MaximumCapacity` and the `OnDemandCapacity` it deprecates ("this
+/// input field is deprecated in favor of explicit MaximumCapacity values") are the two
+/// names of, so a location configured through either reports it.
 fn assert_capacities(state: &Value, expected: &BTreeMap<&str, i64>, location: &str, case: &str) {
     for member in CAPACITY_MEMBERS {
         let wanted = expected.get(member).copied().unwrap_or(0);
@@ -76,6 +79,16 @@ fn assert_capacities(state: &Value, expected: &BTreeMap<&str, i64>, location: &s
             "case {case:?}: location {location} {member}: expected {wanted}, got {state}"
         );
     }
+    let elastic = ["MaximumCapacity", "OnDemandCapacity"]
+        .into_iter()
+        .find_map(|member| expected.get(member).copied())
+        .unwrap_or(0);
+    assert_eq!(
+        state["OnDemandCapacity"].as_i64(),
+        Some(elastic),
+        "case {case:?}: location {location} OnDemandCapacity is the elastic capacity it \
+         holds: expected {elastic}, got {state}"
+    );
     let always_on = expected.get("AlwaysOnCapacity").copied().unwrap_or(0);
     let target_idle = expected.get("TargetIdleCapacity").copied().unwrap_or(0);
     let requested = ["AlwaysOnCapacity", "MaximumCapacity", "OnDemandCapacity"]

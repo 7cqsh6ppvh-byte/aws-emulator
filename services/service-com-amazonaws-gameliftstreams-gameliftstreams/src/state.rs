@@ -917,6 +917,31 @@ impl LocationSlot {
             .max(0)
     }
 
+    /// The ELASTIC capacity this location holds: capacity the service "can allocate
+    /// in response to stream requests, and then de-allocate when the session has
+    /// terminated" (`LocationState::OnDemandCapacity`).
+    ///
+    /// One capacity, named by two members: `OnDemandCapacity` is "deprecated in
+    /// favor of explicit MaximumCapacity values" (`@deprecated` on
+    /// `LocationConfiguration::OnDemandCapacity`) and `MaximumCapacity` is "the
+    /// maximum capacity that the service can allocate for you ... capacity is
+    /// released back to the service when idle" — the same allocate-on-request,
+    /// release-when-idle capacity, which is why a configuration may not name both
+    /// ("this parameter cannot be used with `MaximumCapacity` ... in the same
+    /// location configuration"). So a location reports one elastic capacity
+    /// whichever member its configuration named it through, and a configuration
+    /// that named neither holds the service's default of zero ("Default is 0 when
+    /// creating a stream group or adding a location").
+    ///
+    /// Always-on capacity is NOT part of it: that capacity "is allocated to you and
+    /// is never released back to the service", i.e. the opposite of elastic.
+    pub fn elastic_capacity(&self) -> i32 {
+        self.maximum_capacity
+            .or(self.on_demand_capacity)
+            .unwrap_or(0)
+            .max(0)
+    }
+
     /// The stream capacity the service has PROVISIONED for this location while
     /// `running` of its stream sessions are streaming.
     ///
@@ -1168,7 +1193,11 @@ impl StreamGroup {
     /// that you most recently requested for a stream group" — and the always-on
     /// capacity it holds, so a location configured through any one of the capacity
     /// settings reports the capacity that configuration asked for rather than a
-    /// zero.
+    /// zero. `OnDemandCapacity` reports the ELASTIC capacity it holds
+    /// ([`LocationSlot::elastic_capacity`]) — the capacity the service allocates in
+    /// response to stream requests — which is the capacity the `MaximumCapacity`
+    /// that deprecates that member names, so a location configured through either
+    /// of the two reports it as its on-demand capacity.
     ///
     /// `AllocatedCapacity` is what the service has actually provisioned here
     /// ([`LocationSlot::allocated_capacity`]), and `IdleCapacity` is "the amount
@@ -1207,7 +1236,7 @@ impl StreamGroup {
             location_name: Some(slot.name.clone()),
             status: Some(location_status.to_string()),
             always_on_capacity: Some(requested),
-            on_demand_capacity: Some(slot.on_demand_capacity.unwrap_or(0).max(0)),
+            on_demand_capacity: Some(slot.elastic_capacity()),
             target_idle_capacity: Some(slot.target_idle_capacity.unwrap_or(0).max(0)),
             maximum_capacity: Some(slot.maximum_capacity.unwrap_or(0).max(0)),
             requested_capacity: Some(requested),
@@ -2515,9 +2544,40 @@ pub fn region_of(parts: &::http::request::Parts) -> String {
 }
 
 /// A `SystemTime` as the `Timestamp` the wire carries.
+///
+/// The ONE place a timestamp member of this service is built — an application's and a
+/// stream group's `CreatedAt`, `LastUpdatedAt` and `ExpiresAt`, a stream session's
+/// lifecycle instants, a stream URL's window — so every operation reports an instant
+/// in the same form.
+///
+/// That form is the epoch-seconds NUMBER the protocol gives a timestamp member that
+/// declares no format of its own: every timestamp member of this service targets the
+/// prelude `smithy.api#Timestamp` directly, with no `@timestampFormat`, and `restJson1`
+/// renders such a member as epoch seconds. (The API documentation's ISO-8601 wording —
+/// "Timestamps are expressed using in ISO8601 format, such as:
+/// 2022-12-27T22:29:40+00:00 (UTC)" — describes how a client renders the instant, not
+/// what the body carries.)
+///
+/// And it carries at most MILLISECONDS: thousandths of a second are the finest
+/// resolution this service's responses report an instant at, so the sub-millisecond
+/// part of the clock's own reading is DROPPED here rather than reported, and a caller
+/// reads an instant at the resolution the service publishes one at however finely the
+/// clock behind it ticks. The instants the service COMPARES — the transitions the clock
+/// owes, a stream URL's expiry — are the stored `SystemTime`s, which keep the clock's
+/// own resolution.
 pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(at)
+    let since_epoch = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    ::aws_smithy_types::DateTime::from_secs_and_nanos(
+        i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
+        since_epoch.subsec_millis() * NANOS_PER_MILLISECOND,
+    )
 }
+
+/// How many nanoseconds one millisecond is, for dropping the part of a clock reading
+/// finer than the resolution [`timestamp`] reports an instant at.
+const NANOS_PER_MILLISECOND: u32 = 1_000_000;
 
 /// An instant the service has only once the event it records has happened, as the
 /// `Timestamp` the wire carries — absent for as long as it has not.

@@ -1523,3 +1523,321 @@ async fn deleting_an_application_respects_its_documented_conditions() {
         "case \"application released by its stream group\": expected 204, got {status} {got}"
     );
 }
+
+/// Every member of this service's outputs that targets `smithy.api#Timestamp`
+/// (`smithy_query(query="operation",
+/// operation="GetApplication,GetStreamGroup,GetStreamSession,GetStreamUrl")`): the
+/// instants a resource reports for itself, plus the lifecycle instants of a stream
+/// session.
+const TIMESTAMP_MEMBERS: [&str; 6] = [
+    "CreatedAt",
+    "LastUpdatedAt",
+    "ExpiresAt",
+    "ApplicationStartedAt",
+    "StreamingStartedAt",
+    "StreamingEndedAt",
+];
+
+/// The resolution an instant of this API is reported at: thousandths of a second.
+const MILLIS_PER_SECOND: f64 = 1_000.0;
+
+/// Assert every instant anywhere in `body` — at its top level, and inside any list or
+/// structure it carries — is reported in the one form this API reports an instant in,
+/// and answer the member names that were found.
+///
+/// The rule: a `Timestamp` member of this service travels as the epoch-seconds NUMBER
+/// `restJson1` gives a timestamp that declares no `@timestampFormat` of its own (none
+/// of this service's does — they target the prelude `smithy.api#Timestamp` directly),
+/// carrying at most MILLISECOND resolution. Thousandths of a second are the finest
+/// resolution the recorded responses of this API carry; the part of the clock's own
+/// reading below that is not something the service reports, whatever the host clock
+/// ticks at.
+fn assert_instants(body: &Value, case: &str) -> std::collections::BTreeSet<String> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut pending = vec![body.clone()];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Object(members) => {
+                for (name, member) in members {
+                    if TIMESTAMP_MEMBERS.contains(&name.as_str()) {
+                        let instant = member.as_f64().unwrap_or_else(|| {
+                            panic!(
+                                "case {case:?}: {name} is reported as a number of epoch \
+                                 seconds, got {member}"
+                            )
+                        });
+                        let millis = instant * MILLIS_PER_SECOND;
+                        assert!(
+                            (millis - millis.round()).abs() < 1e-3,
+                            "case {case:?}: {name} is reported at millisecond resolution, \
+                             got {instant} ({millis} ms)"
+                        );
+                        assert!(
+                            instant > 0.0,
+                            "case {case:?}: {name} is an instant after the epoch, got \
+                             {instant}"
+                        );
+                        found.insert(name);
+                    } else {
+                        pending.push(member);
+                    }
+                }
+            }
+            Value::Array(elements) => pending.extend(elements),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// One row of the instant table: the body one call answered, and the instants that
+/// body has to report — so a member that stopped being reported at all fails here
+/// rather than passing for want of a value to check.
+struct InstantCase {
+    case: &'static str,
+    body: Value,
+    reports: &'static [&'static str],
+}
+
+/// Every instant this service reports, from every operation that reports one, is in the
+/// one form an instant of this API travels in. The rows span the resources that carry
+/// instants (application, stream group, stream session, stream URL), the three ways one
+/// is reached (a create, a read, a list page), a mutation that moves one, and the
+/// lifecycle instant a session only has once the event behind it happened.
+#[tokio::test]
+async fn every_reported_instant_is_an_epoch_number_at_millisecond_resolution() {
+    let router = emulator();
+
+    let (status, created_application) = call(
+        &router,
+        "POST",
+        "/applications",
+        Some(application_body("instant-app")),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "CreateApplication: expected 201, got {status} {created_application}"
+    );
+    let app_id = text(&created_application, "/Id", "instant-app");
+    let app_arn = text(&created_application, "/Arn", "instant-app");
+    // A stream group's default application has to be READY, which is a status the clock
+    // owes: wait for THAT, not for a span of time.
+    let application = read_until(
+        &router,
+        &format!("/applications/{app_id}"),
+        "an application the clock made READY",
+        |body| body["Status"] == json!("READY"),
+    )
+    .await;
+    let (_, applications) = call(&router, "GET", "/applications", None).await;
+
+    let (status, group) = call(
+        &router,
+        "POST",
+        "/streamgroups",
+        Some(json!({
+            "Description": "instant-group",
+            "StreamClass": "gen5n_high",
+            "DefaultApplicationIdentifier": app_arn,
+            "LocationConfigurations": [{"LocationName": REGION, "AlwaysOnCapacity": 1}],
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "CreateStreamGroup: expected 201, got {status} {group}"
+    );
+    let group_id = text(&group, "/Id", "instant-group");
+    let group_path = format!("/streamgroups/{group_id}");
+    // A session is placed only on a location the clock has provisioned, so wait for the
+    // CONDITION the group settles into rather than for a fixed time.
+    let group_read = read_until(
+        &router,
+        &group_path,
+        "a stream group whose location the clock provisioned",
+        |body| {
+            body["Status"] == json!("ACTIVE")
+                && body["LocationStates"][0]["Status"] == json!("ACTIVE")
+        },
+    )
+    .await;
+    let (_, groups) = call(&router, "GET", "/streamgroups", None).await;
+    let (_, updated_group) = call(
+        &router,
+        "PATCH",
+        &group_path,
+        Some(json!({"Description": "instant-group-renamed"})),
+    )
+    .await;
+
+    let (status, url) = call(
+        &router,
+        "POST",
+        &format!("{group_path}/streamurls"),
+        Some(json!({
+            "ApplicationIdentifier": app_arn,
+            "Protocol": "WebRTC",
+            "Locations": [REGION],
+            "UrlExpiresAfterMinutes": 60,
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "CreateStreamUrl: expected 201, got {status} {url}"
+    );
+    let url_id = text(&url, "/StreamUrlId", "instant-url");
+    let (_, url_read) = call(
+        &router,
+        "GET",
+        &format!("{group_path}/streamurls/{url_id}"),
+        None,
+    )
+    .await;
+    let (_, urls) = call(&router, "GET", "/streamurls", None).await;
+
+    let (status, session) = call(
+        &router,
+        "POST",
+        &format!("{group_path}/streamsessions"),
+        Some(json!({
+            "Protocol": "WebRTC",
+            "SignalRequest": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n",
+            "ApplicationIdentifier": app_id,
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "StartStreamSession: expected 201, got {status} {session}"
+    );
+    let session_id = text(&session, "/Arn", "instant-session")
+        .rsplit('/')
+        .next()
+        .expect("a session ARN ends in the session id")
+        .to_string();
+    let session_path = format!("{group_path}/streamsessions/{session_id}");
+    // The placement is what launches the application, so the lifecycle instant exists
+    // once the placement settled: poll for THAT, not for a span of time.
+    let placed = read_until(
+        &router,
+        &session_path,
+        "a stream session whose placement settled",
+        |body| matches!(body["Status"].as_str(), Some("ACTIVE" | "ERROR")),
+    )
+    .await;
+
+    let rows = [
+        InstantCase {
+            case: "CreateApplication",
+            body: created_application,
+            reports: &["CreatedAt", "LastUpdatedAt"],
+        },
+        InstantCase {
+            case: "GetApplication",
+            body: application,
+            reports: &["CreatedAt", "LastUpdatedAt"],
+        },
+        InstantCase {
+            case: "ListApplications",
+            body: applications,
+            reports: &["CreatedAt", "LastUpdatedAt"],
+        },
+        InstantCase {
+            case: "CreateStreamGroup",
+            body: group,
+            reports: &["CreatedAt", "LastUpdatedAt", "ExpiresAt"],
+        },
+        InstantCase {
+            case: "GetStreamGroup",
+            body: group_read,
+            reports: &["CreatedAt", "LastUpdatedAt", "ExpiresAt"],
+        },
+        InstantCase {
+            case: "ListStreamGroups",
+            body: groups,
+            reports: &["CreatedAt", "LastUpdatedAt", "ExpiresAt"],
+        },
+        InstantCase {
+            case: "UpdateStreamGroup",
+            body: updated_group,
+            reports: &["CreatedAt", "LastUpdatedAt", "ExpiresAt"],
+        },
+        InstantCase {
+            case: "CreateStreamUrl",
+            body: url,
+            reports: &["CreatedAt", "ExpiresAt"],
+        },
+        InstantCase {
+            case: "GetStreamUrl",
+            body: url_read,
+            reports: &["CreatedAt", "ExpiresAt"],
+        },
+        InstantCase {
+            case: "ListStreamUrls",
+            body: urls,
+            reports: &["CreatedAt", "ExpiresAt"],
+        },
+        InstantCase {
+            case: "StartStreamSession",
+            body: session,
+            reports: &["CreatedAt", "LastUpdatedAt"],
+        },
+        InstantCase {
+            case: "GetStreamSession, placement settled",
+            body: placed,
+            reports: &["CreatedAt", "LastUpdatedAt", "ApplicationStartedAt"],
+        },
+    ];
+
+    for InstantCase {
+        case,
+        body,
+        reports,
+    } in rows
+    {
+        let found = assert_instants(&body, case);
+        for member in reports {
+            assert!(
+                found.contains(*member),
+                "case {case:?}: expected {member} to be reported, got {body}"
+            );
+        }
+    }
+}
+
+/// Read `path` until `settled` holds of the body, and answer that body.
+///
+/// The one wait in the test above: every instant it reads belongs to a resource the
+/// CLOCK still owes a transition, so the test looks again until the condition holds
+/// rather than waiting a span of time — under a deadline far longer than any transition
+/// of this service, so a loaded or a fast host reaches the same verdict.
+async fn read_until(
+    router: &MultiServiceRouter,
+    path: &str,
+    expected: &str,
+    settled: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let (status, body) = call(router, "GET", path, None).await;
+        assert_eq!(
+            status, 200,
+            "waiting for {expected}: expected a 200 read of {path}, got {status} {body}"
+        );
+        if settled(&body) {
+            return body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "waiting for {expected}: the condition did not hold before the deadline; \
+             last body {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// How long [`read_until`] waits between two reads: short enough that the loop is
+/// waiting on the condition rather than on this interval, and not a bound on anything.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
