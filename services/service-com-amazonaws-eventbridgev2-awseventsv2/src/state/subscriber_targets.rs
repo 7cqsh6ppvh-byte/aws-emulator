@@ -56,6 +56,11 @@ pub const UNIVERSAL_TARGET_PARAMETERS_MEMBER: &str = "UniversalTargetParameters"
 /// The member another event bus of this service takes.
 pub const EVENT_BUS_V2_PARAMETERS_MEMBER: &str = "EventBusV2Parameters";
 
+/// The member an Amazon MSK cluster target takes: `MskParameters` is "MSK
+/// (Apache Kafka) invocation parameters for subscribers targeting an Amazon MSK
+/// cluster".
+pub const MSK_PARAMETERS_MEMBER: &str = "MskParameters";
+
 /// What a refusal names where the target takes NO parameters member at all,
 /// in place of the member another target would take.
 ///
@@ -71,6 +76,16 @@ const LAMBDA_ARN_NAMESPACE: &str = "lambda";
 
 /// The `arnNamespace` of Amazon Kinesis Data Streams.
 const KINESIS_ARN_NAMESPACE: &str = "kinesis";
+
+/// The `arnNamespace` of Amazon Managed Streaming for Apache Kafka, the vendor
+/// field of an MSK cluster's ARN.
+const MSK_ARN_NAMESPACE: &str = "kafka";
+
+/// The resource type of an MSK CLUSTER
+/// (`arn:aws:kafka:<region>:<account>:cluster/<name>/<id>`), which is the one
+/// resource of that namespace a subscriber produces records to; every other
+/// resource of it (a configuration, a VPC connection) takes no event.
+const MSK_CLUSTER_RESOURCE_TYPE: &str = "cluster";
 
 /// The `arnNamespace` of AWS Step Functions, whose state machines and executions
 /// are written under `states`.
@@ -178,6 +193,9 @@ pub fn target_parameters_member(arn: &str) -> Option<&'static str> {
         KINESIS_ARN_NAMESPACE => Some(KINESIS_PARAMETERS_MEMBER),
         STEP_FUNCTIONS_ARN_NAMESPACE => Some(STEP_FUNCTIONS_PARAMETERS_MEMBER),
         EXECUTE_API_ARN_NAMESPACE => Some(HTTP_PARAMETERS_MEMBER),
+        MSK_ARN_NAMESPACE if parsed.resource_type() == MSK_CLUSTER_RESOURCE_TYPE => {
+            Some(MSK_PARAMETERS_MEMBER)
+        }
         super::ARN_SERVICE if parsed.resource.starts_with(UNIVERSAL_TARGET_RESOURCE_PREFIX) => {
             Some(UNIVERSAL_TARGET_PARAMETERS_MEMBER)
         }
@@ -229,6 +247,10 @@ fn supplied_parameters_members(
         (
             EVENT_BUS_V2_PARAMETERS_MEMBER,
             invoke_configuration.event_bus_v2_parameters.is_some(),
+        ),
+        (
+            MSK_PARAMETERS_MEMBER,
+            invoke_configuration.msk_parameters.is_some(),
         ),
     ]
     .into_iter()
@@ -330,6 +352,21 @@ fn configured_values(invoke_configuration: &InvokeConfiguration) -> Vec<(String,
         ] {
             if let Some(value) = value {
                 values.push((format!("{KINESIS_PARAMETERS_MEMBER}.{member}"), value));
+            }
+        }
+    }
+    // `MskParameters$TopicName` "Accepts a literal or a JSONata expression
+    // resolved once per delivered event", and `PartitionKey` the same; `ClientId`
+    // is NOT one — it is documented as "A literal, not a JSONata expression" —
+    // and the record headers beside them carry their own values, the way every
+    // other collection does.
+    if let Some(parameters) = invoke_configuration.msk_parameters.as_ref() {
+        for (member, value) in [
+            ("TopicName", Some(parameters.topic_name.as_str())),
+            ("PartitionKey", parameters.partition_key.as_deref()),
+        ] {
+            if let Some(value) = value {
+                values.push((format!("{MSK_PARAMETERS_MEMBER}.{member}"), value));
             }
         }
     }
@@ -653,7 +690,8 @@ mod tests {
     use super::{
         target_account_fault, target_parameters_fault, target_parameters_member,
         EVENT_BUS_V2_PARAMETERS_MEMBER, HTTP_PARAMETERS_MEMBER,
-        KINESIS_PARAMETERS_MEMBER, LAMBDA_PARAMETERS_MEMBER, SNS_PARAMETERS_MEMBER,
+        KINESIS_PARAMETERS_MEMBER, LAMBDA_PARAMETERS_MEMBER, MSK_PARAMETERS_MEMBER,
+        SNS_PARAMETERS_MEMBER,
         SQS_PARAMETERS_MEMBER, STEP_FUNCTIONS_PARAMETERS_MEMBER,
         UNIVERSAL_TARGET_PARAMETERS_MEMBER, NO_TARGET_PARAMETERS,
     };
@@ -672,11 +710,27 @@ mod tests {
     #[test]
     fn each_target_service_takes_its_own_parameters_member() {
         let account = caller();
-        let rows: [(&str, String, Option<&str>); 9] = [
+        let rows: [(&str, String, Option<&str>); 11] = [
             (
                 "a Lambda function",
                 format!("arn:aws:lambda:us-west-2:{account}:function:deliver"),
                 Some(LAMBDA_PARAMETERS_MEMBER),
+            ),
+            (
+                "an MSK cluster",
+                format!(
+                    "arn:aws:kafka:us-west-2:{account}:cluster/events/\
+                     11111111-2222-3333-4444-555555555555-7"
+                ),
+                Some(MSK_PARAMETERS_MEMBER),
+            ),
+            (
+                "an MSK VPC connection, which is no cluster",
+                format!(
+                    "arn:aws:kafka:us-west-2:{account}:vpc-connection/events/\
+                     11111111-2222-3333-4444-555555555555-7"
+                ),
+                None,
             ),
             (
                 "an SQS queue",

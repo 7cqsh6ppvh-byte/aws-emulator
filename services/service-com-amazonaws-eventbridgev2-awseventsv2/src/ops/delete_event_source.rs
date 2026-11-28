@@ -144,9 +144,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The EventSource is addressed by ARN, which carries its own region and
-        // account, so nothing here is read from the request's credential scope.
-        let _ = ctx;
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteEventSourceErrorModeled::InternalException(
                 InternalException {
@@ -157,22 +154,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
 
-        let mut state = store.lock();
-        // The clock's own writes first, so a source whose bus has already
-        // finished disappearing is gone here rather than deleted a second time.
-        state.settle_lifecycles(now);
-
         // "Deletes an EventSource. Forwarding from its origin stops": an
         // EventSource is provisioned synchronously and `EventSourceState` has no
         // value for one on its way out, so it is gone as soon as this call
         // returns and every later read of its ARN is refused. A revoked source is
         // deleted the same way — `Revoked` documents that DeleteEventSource
         // "stays available so a revoked EventSource can still be cleaned up".
-        if !state.remove_event_source(&input.event_source_arn) {
+        //
+        // The guard is released before the credential is released, because that
+        // is a call to AWS Secrets Manager and no guard of this store may be held
+        // across one.
+        let removed = {
+            let mut state = store.lock();
+            // The clock's own writes first, so a source whose bus has already
+            // finished disappearing is gone here rather than deleted a second
+            // time.
+            state.settle_lifecycles(now);
+            let held = state
+                .event_source(&input.event_source_arn)
+                .map(|source| (source.region.clone(), source.webhook_secret_arn.clone()));
+            if held.is_some() {
+                state.remove_event_source(&input.event_source_arn);
+            }
+            held
+        };
+        let Some((region, secret_arn)) = removed else {
             return Err(DeleteEventSourceErrorModeled::ResourceNotFoundException(
                 crate::state::event_source_not_found(&input.event_source_arn),
             )
             .into());
+        };
+
+        // A webhook source's credential is a secret of AWS Secrets Manager that
+        // belongs to the source, so deleting the source deletes it there: the
+        // credential of a source nothing can authenticate against is not left
+        // standing. A secret that service no longer holds leaves nothing to do,
+        // and the delete of the EventSource itself is already done either way.
+        if let Some(secret_arn) = secret_arn {
+            if let Err(detail) =
+                crate::state::webhook_secret::release_webhook_secret(ctx, &region, &secret_arn)
+                    .await
+            {
+                ::tracing::warn!(
+                    %detail,
+                    "the secret of a deleted event source was not deleted"
+                );
+            }
         }
 
         Ok(DeleteEventSourceOutput {})

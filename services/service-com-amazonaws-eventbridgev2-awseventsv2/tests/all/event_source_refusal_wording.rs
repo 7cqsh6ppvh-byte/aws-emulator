@@ -169,6 +169,8 @@ fn pattern_of(configuration: Option<&EventSourceConfiguration>) -> Option<String
         EventSourceConfiguration::PartnerEventsConfiguration(configuration) => {
             configuration.pattern.clone()
         }
+        // A webhook configuration declares no `Pattern`.
+        EventSourceConfiguration::WebhookEventsConfiguration(_) => None,
     }
 }
 

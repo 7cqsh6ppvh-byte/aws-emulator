@@ -104,6 +104,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// `AccessDeniedException` and `InvalidInputException`, which this service lists as
+// common errors of every operation, are declared in `crate::service::types_local`
+// (see that module for why they are not among the rendered shapes).
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -122,13 +127,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-eventbridgev2-awsevents
 // operation (`AWSEventsV2`'s `errors` list), so they are the modelled answers
 // when the engine cannot hand back this service's store and when the request
 // carries a parameter this service cannot serve, but the scaffold generated the
-// enum from the OPERATION's own `errors` list only.
+// enum from the OPERATION's own `errors` list only. `AccessDeniedException` is
+// widened in for the same reason and answers one thing here: a configuration
+// naming a KMS key KMS does not hold, which that shape documents ("This error is
+// also returned when the operation cannot use the AWS KMS key").
 #[smithy_macros::operation_error(
     "com.amazonaws.eventbridgev2#CreateEventSource",
-    extra_errors = ["InternalException", "InvalidInputException"]
+    extra_errors = ["AccessDeniedException", "InternalException", "InvalidInputException"]
 )]
 #[derive(Debug)]
 pub enum CreateEventSourceErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     ConcurrentModificationException(ConcurrentModificationException),
     IdempotentParameterMismatchException(IdempotentParameterMismatchException),
     InternalException(InternalException),
@@ -190,10 +199,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // An EventSource lives in the region and account of the bus it forwards
-        // onto, which the request names by ARN, so nothing here is read from the
-        // request's own credential scope.
-        let _ = ctx;
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(CreateEventSourceErrorModeled::InternalException(InternalException {
                 message: Some("the event bus store is unavailable on this engine".to_string()),
@@ -221,143 +226,315 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let mut state = store.lock();
-        state.settle_lifecycles(now);
-
-        // The bus the source forwards onto has to exist, and "The bus must be
-        // ACTIVE": a bus that is still provisioning or on its way out cannot
-        // take on a new source.
-        let Some(bus) = state.bus(&input.event_bus_arn) else {
-            return Err(CreateEventSourceErrorModeled::ResourceNotFoundException(
-                crate::state::event_bus_not_found(&input.event_bus_arn),
-            )
-            .into());
-        };
-        if bus.state != crate::state::BusLifecycleState::Active {
-            return Err(CreateEventSourceErrorModeled::InvalidStateException(
-                InvalidStateException {
-                    message: Some(format!(
-                        "event bus {} is in state {} and cannot accept an event source",
-                        bus.arn,
-                        bus.state.wire_value()
-                    )),
-                },
-            )
-            .into());
-        }
-        let bus_arn = bus.arn.clone();
-        let region = bus.region.clone();
-
-        // A retry carrying the same ClientToken replays the EventSource that
-        // token minted — identical parameters only; different ones are the
-        // mismatch the model names. The token is read off the stored source, so
-        // a source that is gone replays nothing and its name is free again. The
-        // lookup is per region, because an EventSource belongs to the region of
-        // its bus.
-        //
-        // The member is `@idempotencyToken` and not `@required`, so a create
-        // that states none is matched against nothing and mints a source of its
-        // own: there is no token for a later retry to replay, which is the whole
-        // of what omitting it costs the caller.
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(source) = state.event_source_by_client_token(&region, token) {
-                if !matches_stored(source, &input) {
-                    return Err(
-                        CreateEventSourceErrorModeled::IdempotentParameterMismatchException(
-                            // The wording of this error class, which names
-                            // neither the token nor the source it already
-                            // minted.
-                            crate::state::idempotent_parameter_mismatch(),
-                        )
-                        .into(),
-                    );
-                }
-                return Ok(created_response(source));
+        // The key a webhook configuration names has to be one KMS holds: the
+        // member's own constraints cannot say whether a key EXISTS, and the
+        // secret of an EventSource whose key is not there could encrypt nothing.
+        // Asked before the store is touched, so a refused create mints nothing,
+        // and asked of KMS itself, so the refusal is grounded in what KMS said.
+        if let EventSourceConfiguration::WebhookEventsConfiguration(webhook) = &input.configuration
+        {
+            if crate::state::kms_key_identifier_absent(ctx, webhook.kms_key_identifier.as_deref())
+                .await
+            {
+                return Err(CreateEventSourceErrorModeled::AccessDeniedException(
+                    crate::state::event_source_kms_key_not_found(),
+                )
+                .into());
             }
         }
 
-        // An EventSource name is unique per account AND region, the way a bus
-        // name is, so only a source in the region of this request's bus can
-        // collide with it.
-        if state.event_source_by_name(&region, &input.name).is_some() {
-            return Err(CreateEventSourceErrorModeled::ResourceAlreadyExistsException(
-                ResourceAlreadyExistsException {
-                    // The wording of this error class, which names nothing of
-                    // the request or of the store.
-                    message: Some(crate::state::RESOURCE_ALREADY_EXISTS_MESSAGE.to_string()),
-                },
-            )
-            .into());
-        }
-
-        // The EMULATOR's own bound on the registry, reported through the quota
-        // error this operation models: without it any caller could grow one
-        // process's heap without limit.
-        if state.event_sources.len() >= crate::state::MAX_EVENT_SOURCES_PER_EMULATOR {
-            return Err(CreateEventSourceErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "this emulator holds the maximum of {} event sources; delete an event \
-                         source before creating another",
-                        crate::state::MAX_EVENT_SOURCES_PER_EMULATOR
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // The ARN's type segment is set by the service from the configuration
-        // variant, and its id segment is minted from the store's own counter so
-        // no two sources can share one.
-        let arn = crate::state::event_source_arn(
-            &region,
-            crate::state::origin_type_of(&input.configuration),
-            &input.name,
-            &crate::state::new_event_source_id(state.next_id_seed(), now),
-        );
-        let source = crate::state::EventSource {
-            arn: arn.clone(),
-            name: input.name.clone(),
-            event_bus_arn: bus_arn,
-            account_id: ::engine::emulator_account_id().to_string(),
-            region: region.clone(),
-            configuration: input.configuration.clone(),
-            description: crate::state::stored_description(input.description.as_deref()),
-            // Provisioning is synchronous for an EventSource, so it is
-            // operational as soon as this call returns.
-            state: crate::state::EventSourceLifecycleState::Active,
-            revoked: false,
-            creation_time: now,
-            last_modified_time: now,
-            tags: input
-                .tags
-                .clone()
-                .unwrap_or_default()
-                .into_iter()
-                .collect::<::std::collections::BTreeMap<_, _>>(),
-            client_token: input.client_token.clone(),
+        // Every refusal and the identity of the new source are settled under the
+        // store's guard, which is released before anything is awaited: a webhook
+        // source's credential is written to AWS Secrets Manager, and no guard of
+        // this store may be held across that call.
+        let reserved = {
+            let mut state = store.lock();
+            state.settle_lifecycles(now);
+            reserve(&mut state, &input, now)
+        };
+        let mut source = match reserved? {
+            Reserved::Replayed(response) => return Ok(response),
+            Reserved::Minted(source) => *source,
         };
 
-        // The source carries its own `ClientToken` (above), which is the replay
-        // record a later retry is matched against, so there is nothing else to
-        // write here.
-        state.event_sources.insert(arn.clone(), source);
-        let stored = state
-            .event_source(&arn)
-            .expect("the event source just inserted is in the store");
-        Ok(created_response(stored))
+        // A webhook source authenticates a provider with a credential, and that
+        // credential is a resource of AWS Secrets Manager
+        // (`WebhookDetails$SecretArn`): it is created THERE, before this source
+        // is stored, so the `SecretArn` a response reports is the one that
+        // service allocated and a stored source never names a secret nothing
+        // holds.
+        if let EventSourceConfiguration::WebhookEventsConfiguration(webhook) = &input.configuration
+        {
+            let credential = crate::state::created_credential(&webhook.auth_configuration);
+            let name = crate::state::webhook_secret::webhook_secret_name(source.source_id());
+            let description = crate::state::webhook_secret::secret_description(&source.arn);
+            match crate::state::webhook_secret::create_webhook_secret(
+                ctx,
+                &source.region,
+                &name,
+                &description,
+                webhook.kms_key_identifier.as_deref(),
+                &credential,
+            )
+            .await
+            {
+                Ok(secret_arn) => source.webhook_secret_arn = Some(secret_arn),
+                // The credential is the whole of how a provider's request would
+                // be authenticated, so a create whose credential went nowhere is
+                // reported as having failed rather than answered with a source
+                // that could authenticate nothing.
+                Err(detail) => {
+                    return Err(CreateEventSourceErrorModeled::InternalException(
+                        InternalException {
+                            message: Some(format!(
+                                "the event source's credential could not be written to AWS \
+                                 Secrets Manager: {detail}"
+                            )),
+                        },
+                    )
+                    .into())
+                }
+            }
+        }
+
+        // The store may have moved while the credential was being written, so the
+        // refusals that are about the STORE are asked again before the source is
+        // inserted. A create that stores nothing mints nothing, so the secret it
+        // had created goes with it.
+        let orphaned = source.webhook_secret_arn.clone();
+        let region = source.region.clone();
+        let inserted = {
+            let mut state = store.lock();
+            insert_reserved(&mut state, &input, source)
+        };
+        let (answered, keeps_its_secret) = match inserted {
+            Insertion::Stored(response) => (Ok(response), true),
+            Insertion::Replayed(response) => (Ok(response), false),
+            Insertion::Refused(error) => (Err(error), false),
+        };
+        if !keeps_its_secret {
+            if let Some(secret_arn) = orphaned {
+                if let Err(detail) =
+                    crate::state::webhook_secret::release_webhook_secret(ctx, &region, &secret_arn)
+                        .await
+                {
+                    ::tracing::warn!(
+                        %detail,
+                        "the secret of an event source create that stored nothing was not deleted"
+                    );
+                }
+            }
+        }
+        answered.map_err(Into::into)
     }
+}
+
+/// What became of a reserved EventSource when the store was taken again to insert
+/// it.
+enum Insertion {
+    /// It was stored, and this is the response for it.
+    Stored(CreateEventSourceOutput),
+    /// Another create carrying the same `ClientToken` won the race: a token names
+    /// ONE source, so this create answers the source that token minted and the
+    /// one reserved here is dropped.
+    Replayed(CreateEventSourceOutput),
+    /// The store no longer admits it.
+    Refused(CreateEventSourceErrorModeled),
+}
+
+/// Store a reserved EventSource, asking the refusals that are about the STORE
+/// again first.
+///
+/// Those are the ones another request may have changed the answer to while this
+/// create was writing its credential in another service: the `ClientToken` a
+/// concurrent create may have taken, the name it may have taken, and the
+/// registry bound it may have reached. Everything decided from the REQUEST alone
+/// was settled in [`reserve`] and cannot have changed.
+fn insert_reserved(
+    state: &mut crate::state::ComAmazonawsEventbridgev2Awseventsv2State,
+    input: &CreateEventSourceInput,
+    source: crate::state::EventSource,
+) -> Insertion {
+    if let Some(token) = input.client_token.as_deref() {
+        if let Some(existing) = state.event_source_by_client_token(&source.region, token) {
+            return Insertion::Replayed(created_response(existing));
+        }
+    }
+    if state
+        .event_source_by_name(&source.region, &source.name)
+        .is_some()
+    {
+        return Insertion::Refused(name_already_taken());
+    }
+    if state.event_sources.len() >= crate::state::MAX_EVENT_SOURCES_PER_EMULATOR {
+        return Insertion::Refused(registry_is_full());
+    }
+    // The source carries its own `ClientToken`, which is the replay record a
+    // later retry is matched against, so there is nothing else to write here.
+    let arn = source.arn.clone();
+    state.event_sources.insert(arn.clone(), source);
+    Insertion::Stored(created_response(
+        state
+            .event_source(&arn)
+            .expect("the event source just inserted is in the store"),
+    ))
+}
+
+/// The `ResourceAlreadyExistsException` a create of a name already taken answers
+/// with: the wording of that error class, which names nothing of the request or
+/// of the store.
+fn name_already_taken() -> CreateEventSourceErrorModeled {
+    CreateEventSourceErrorModeled::ResourceAlreadyExistsException(ResourceAlreadyExistsException {
+        message: Some(crate::state::RESOURCE_ALREADY_EXISTS_MESSAGE.to_string()),
+    })
+}
+
+/// The `LimitExceededException` a create past the EMULATOR's own bound on the
+/// registry answers with: without that bound any caller could grow one process's
+/// heap without limit.
+fn registry_is_full() -> CreateEventSourceErrorModeled {
+    CreateEventSourceErrorModeled::LimitExceededException(LimitExceededException {
+        message: Some(format!(
+            "this emulator holds the maximum of {} event sources; delete an event source \
+             before creating another",
+            crate::state::MAX_EVENT_SOURCES_PER_EMULATOR
+        )),
+    })
+}
+
+/// What the refusals and the identity of a new EventSource settle to, under one
+/// hold of the store's guard.
+enum Reserved {
+    /// A retry carrying a `ClientToken` an earlier create used replays the
+    /// source that token minted, exactly as it was answered then.
+    Replayed(CreateEventSourceOutput),
+    /// The source this create mints, as it will be stored once anything it owns
+    /// in another service exists. Boxed because it is far larger than the
+    /// replayed response beside it.
+    Minted(Box<crate::state::EventSource>),
+}
+
+/// Judge one create against the store and mint the EventSource it asks for,
+/// WITHOUT storing it: every refusal this operation answers is decided here, so
+/// a create that is refused writes nothing anywhere.
+fn reserve(
+    state: &mut crate::state::ComAmazonawsEventbridgev2Awseventsv2State,
+    input: &CreateEventSourceInput,
+    now: ::std::time::SystemTime,
+) -> Result<Reserved, CreateEventSourceErrorModeled> {
+    // The bus the source forwards onto has to exist, and "The bus must be
+    // ACTIVE": a bus that is still provisioning or on its way out cannot
+    // take on a new source.
+    let Some(bus) = state.bus(&input.event_bus_arn) else {
+        return Err(CreateEventSourceErrorModeled::ResourceNotFoundException(
+            crate::state::event_bus_not_found(&input.event_bus_arn),
+        ));
+    };
+    if bus.state != crate::state::BusLifecycleState::Active {
+        return Err(CreateEventSourceErrorModeled::InvalidStateException(
+            InvalidStateException {
+                message: Some(format!(
+                    "event bus {} is in state {} and cannot accept an event source",
+                    bus.arn,
+                    bus.state.wire_value()
+                )),
+            },
+        ));
+    }
+    let bus_arn = bus.arn.clone();
+    let region = bus.region.clone();
+
+    // A retry carrying the same ClientToken replays the EventSource that
+    // token minted — identical parameters only; different ones are the
+    // mismatch the model names. The token is read off the stored source, so
+    // a source that is gone replays nothing and its name is free again. The
+    // lookup is per region, because an EventSource belongs to the region of
+    // its bus.
+    //
+    // The member is `@idempotencyToken` and not `@required`, so a create
+    // that states none is matched against nothing and mints a source of its
+    // own: there is no token for a later retry to replay, which is the whole
+    // of what omitting it costs the caller.
+    if let Some(token) = input.client_token.as_deref() {
+        if let Some(source) = state.event_source_by_client_token(&region, token) {
+            if !matches_stored(source, input) {
+                return Err(
+                    CreateEventSourceErrorModeled::IdempotentParameterMismatchException(
+                        // The wording of this error class, which names
+                        // neither the token nor the source it already
+                        // minted.
+                        crate::state::idempotent_parameter_mismatch(),
+                    ),
+                );
+            }
+            return Ok(Reserved::Replayed(created_response(source)));
+        }
+    }
+
+    // An EventSource name is unique per account AND region, the way a bus
+    // name is, so only a source in the region of this request's bus can
+    // collide with it.
+    if state.event_source_by_name(&region, &input.name).is_some() {
+        return Err(name_already_taken());
+    }
+
+    // The EMULATOR's own bound on the registry, reported through the quota
+    // error this operation models.
+    if state.event_sources.len() >= crate::state::MAX_EVENT_SOURCES_PER_EMULATOR {
+        return Err(registry_is_full());
+    }
+
+    // The ARN's type segment is set by the service from the configuration
+    // variant, and its id segment is minted from the store's own counter so
+    // no two sources can share one.
+    let arn = crate::state::event_source_arn(
+        &region,
+        crate::state::origin_type_of(&input.configuration),
+        &input.name,
+        &crate::state::new_event_source_id(state.next_id_seed(), now),
+    );
+    Ok(Reserved::Minted(Box::new(crate::state::EventSource {
+        arn,
+        name: input.name.clone(),
+        event_bus_arn: bus_arn,
+        account_id: ::engine::emulator_account_id().to_string(),
+        region,
+        // What the store keeps of the configuration: a webhook source's
+        // credential members are cleared, because the credential lives in AWS
+        // Secrets Manager and is never returned from a read.
+        configuration: crate::state::stored_event_source_configuration(&input.configuration),
+        description: crate::state::stored_description(input.description.as_deref()),
+        // Provisioning is synchronous for an EventSource, so it is
+        // operational as soon as this call returns.
+        state: crate::state::EventSourceLifecycleState::Active,
+        revoked: false,
+        creation_time: now,
+        last_modified_time: now,
+        tags: input
+            .tags
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<::std::collections::BTreeMap<_, _>>(),
+        client_token: input.client_token.clone(),
+        // Filled in by the create that mints the secret, for a webhook source;
+        // the other two origins carry no credential of their own.
+        webhook_secret_arn: None,
+        webhook_rotations: ::std::collections::VecDeque::new(),
+    })))
 }
 
 /// Project a stored EventSource into `CreateEventSourceResponse`. Every member
 /// is read back out of the store, including `State`, which is the source's own
-/// lifecycle state.
+/// lifecycle state, and `EventSourceDetails`, which carries what this service
+/// generated for a source of its own type.
 fn created_response(source: &crate::state::EventSource) -> CreateEventSourceOutput {
     CreateEventSourceOutput {
         event_source_arn: Some(source.arn.clone()),
         name: Some(source.name.clone()),
         event_bus_arn: Some(source.event_bus_arn.clone()),
         state: Some(source.state.wire_value().to_string()),
+        event_source_details: source.event_source_details(),
         creation_time: Some(crate::state::to_date_time(source.creation_time)),
     }
 }

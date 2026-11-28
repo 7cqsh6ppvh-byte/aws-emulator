@@ -198,6 +198,7 @@ fn invoke(
         http_parameters: configuration.http_parameters,
         universal_target_parameters: configuration.universal_target_parameters,
         event_bus_v2_parameters: configuration.event_bus_v2_parameters,
+        msk_parameters: configuration.msk_parameters,
     }
 }
 

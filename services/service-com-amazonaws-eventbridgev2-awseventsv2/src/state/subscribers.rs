@@ -22,7 +22,7 @@ use super::{base36, spread, ComAmazonawsEventbridgev2Awseventsv2State, StoredEve
 use crate::ops::types::{
     BatchConfiguration, Filter, FilterConfiguration, InvokeConfiguration, LogConfiguration,
     OnFailureConfiguration, PointInTimeConfiguration, ResourceNotFoundException, RetryPolicy,
-    Transformer, UniversalTargetParameters,
+    SubscriberDetails, Transformer, UniversalTargetParameters,
 };
 
 /// The resource-type segment of a `SubscriberArn`, from the modelled pattern
@@ -340,6 +340,26 @@ impl Subscriber {
         } else {
             DELIVERY_TYPE_LIVE
         }
+    }
+
+    /// The `SubscriberDetails` this subscriber reports: "Values EventBridge
+    /// manages for a subscriber that depend on its target type. Only the member
+    /// for the subscriber's target type is set."
+    ///
+    /// `None` for every target type the shape declares no member for, which is
+    /// every one but an Amazon MSK cluster — there is then no member to set.
+    ///
+    /// It is `None` for an MSK target as well, and for the reason the shape's one
+    /// member is about: `MskDetails` reports the "Provisioning state of the
+    /// connectivity EventBridge sets up to the cluster" and the VPC connection
+    /// that connectivity runs over, and this emulator sets up neither. Reporting
+    /// a provisioning state for connectivity nothing provisioned would be a
+    /// status for work nothing did, so the member is omitted. What the subscriber
+    /// asked for is reported where it is held: its own `MskParameters`, which
+    /// every read of the subscriber projects out of
+    /// [`Self::invoke_configuration`].
+    pub fn subscriber_details(&self) -> Option<SubscriberDetails> {
+        None
     }
 }
 

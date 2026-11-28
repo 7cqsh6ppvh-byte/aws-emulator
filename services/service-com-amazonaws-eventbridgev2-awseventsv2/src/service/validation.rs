@@ -61,7 +61,7 @@ use smithy_server_runtime::{
 use std::collections::HashMap;
 use std::marker::PhantomData;
 
-use crate::ops::types::{InvalidInputException, SCHEMA_INVALID_INPUT_EXCEPTION};
+use crate::service::types_local::{InvalidInputException, SCHEMA_INVALID_INPUT_EXCEPTION};
 use crate::service::unapplied_patterns;
 use crate::service::unapplied_patterns::unapplied_violations;
 

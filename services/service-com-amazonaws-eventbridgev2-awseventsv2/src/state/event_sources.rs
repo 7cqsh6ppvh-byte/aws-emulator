@@ -8,13 +8,17 @@
 //! account. Nothing a response carries is computed from the request alone —
 //! every member is read back out of here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::SystemTime;
 
 use super::{base36, spread, ARN_SERVICE, ComAmazonawsEventbridgev2Awseventsv2State};
+use super::webhook_event_sources::{
+    same_webhook_configuration, stored_webhook_configuration, webhook_configuration_fault,
+    WebhookRotation, EVENT_SOURCE_TYPE_WEBHOOK_EVENTS, ORIGIN_TYPE_WEBHOOK,
+};
 use crate::ops::types::{
-    AwsServiceEventsSourceConfiguration, EventSourceConfiguration,
-    PartnerEventsSourceConfiguration, ResourceNotFoundException,
+    AwsServiceEventsSourceConfiguration, EventSourceConfiguration, EventSourceDetails,
+    PartnerEventsSourceConfiguration, ResourceNotFoundException, WebhookDetails,
 };
 
 /// The resource-type segment of an `EventSourceArn`, from the modelled pattern
@@ -106,6 +110,19 @@ pub struct EventSource {
     pub tags: BTreeMap<String, String>,
     /// The `ClientToken` the create that minted this source carried, if any.
     pub client_token: Option<String>,
+    /// The ARN of the AWS Secrets Manager secret holding this source's
+    /// credential, for a WEBHOOK source; `None` for the two origins that
+    /// authenticate with AWS credentials and so have no credential of their own.
+    ///
+    /// It is the ARN Secrets Manager allocated
+    /// ([`super::webhook_secret::create_webhook_secret`]), never a value built
+    /// here, so a source can never name a secret nothing holds.
+    pub webhook_secret_arn: Option<String>,
+    /// The rotations of this source's credential this store remembers, oldest
+    /// first: what a retry carrying an earlier `ClientToken` replays, and what
+    /// the documented 24-hour rotation rate is counted over
+    /// ([`super::webhook_event_sources`]).
+    pub webhook_rotations: VecDeque<WebhookRotation>,
 }
 
 impl EventSource {
@@ -120,25 +137,85 @@ impl EventSource {
     pub fn source_type(&self) -> &'static str {
         source_type_of(&self.configuration)
     }
+
+    /// The id segment of this source's ARN: the `[a-z0-9]{25}` the
+    /// `EventSourceArn` pattern ends with, which is what names the resources
+    /// this source owns in other services
+    /// ([`super::webhook_secret::webhook_secret_name`]).
+    pub fn source_id(&self) -> &str {
+        self.arn
+            .rsplit('/')
+            .next()
+            .expect("an event source ARN carries its id as its last segment")
+    }
+
+    /// The `EventSourceDetails` this source reports: "Values EventBridge
+    /// generated for an EventSource that depend on its type. Only the member for
+    /// the EventSource's type is set."
+    ///
+    /// `None` for the two origins the shape declares no member for — an AWS
+    /// service's events and a partner's — because there is then no member to
+    /// set. A webhook source reports the identity of the secret its credential
+    /// lives in, read back out of this store.
+    ///
+    /// `WebhookDetails$WebhookUrl` is NOT reported: it is "The HTTPS URL to
+    /// configure in the provider", and this emulator receives no provider's
+    /// webhook request, so there is no address a provider could send one to. A
+    /// URL nothing answers at would be worse than none.
+    pub fn event_source_details(&self) -> Option<EventSourceDetails> {
+        let secret_arn = self.webhook_secret_arn.clone()?;
+        Some(EventSourceDetails {
+            webhook_details: Some(WebhookDetails {
+                webhook_url: None,
+                secret_arn: Some(secret_arn),
+            }),
+        })
+    }
 }
 
-/// The `EventSourceType` for a configuration: an AWS service's events or a
-/// partner event source's, as that enum's two values name them.
+/// The `EventSourceType` for a configuration: an AWS service's events, a
+/// partner event source's, or a third-party provider's webhook requests, as that
+/// enum's three values name them.
 pub fn source_type_of(configuration: &EventSourceConfiguration) -> &'static str {
     match configuration {
         EventSourceConfiguration::AwsServiceEventsConfiguration(_) => {
             EVENT_SOURCE_TYPE_AWS_SERVICE_EVENTS
         }
         EventSourceConfiguration::PartnerEventsConfiguration(_) => EVENT_SOURCE_TYPE_PARTNER_EVENTS,
+        EventSourceConfiguration::WebhookEventsConfiguration(_) => {
+            EVENT_SOURCE_TYPE_WEBHOOK_EVENTS
+        }
     }
 }
 
 /// The ARN type segment for a configuration: `aws.service` for an AWS service's
-/// events, `aws.partner` for a partner's, as `EventSourceArn` documents.
+/// events, `aws.partner` for a partner's and `webhook` for a provider's, which
+/// are the three the `EventSourceArn` pattern admits.
 pub fn origin_type_of(configuration: &EventSourceConfiguration) -> &'static str {
     match configuration {
         EventSourceConfiguration::AwsServiceEventsConfiguration(_) => ORIGIN_TYPE_AWS_SERVICE,
         EventSourceConfiguration::PartnerEventsConfiguration(_) => ORIGIN_TYPE_AWS_PARTNER,
+        EventSourceConfiguration::WebhookEventsConfiguration(_) => ORIGIN_TYPE_WEBHOOK,
+    }
+}
+
+/// `configuration` as this store keeps it.
+///
+/// The two origins that carry no credential are stored as submitted; a webhook
+/// configuration is stored with every secret member cleared, because the
+/// credential lives in AWS Secrets Manager and "EventBridge … never returns
+/// [it], including from DescribeEventSource"
+/// ([`super::webhook_event_sources::stored_webhook_configuration`]).
+pub fn stored_event_source_configuration(
+    configuration: &EventSourceConfiguration,
+) -> EventSourceConfiguration {
+    match configuration {
+        EventSourceConfiguration::WebhookEventsConfiguration(configuration) => {
+            EventSourceConfiguration::WebhookEventsConfiguration(stored_webhook_configuration(
+                configuration,
+            ))
+        }
+        other => other.clone(),
     }
 }
 
@@ -198,6 +275,10 @@ pub fn same_event_source_configuration(
                 && left.partner_bus_kms_key_identifier == right.partner_bus_kms_key_identifier
                 && same_on_failure(left, right)
         }
+        (
+            EventSourceConfiguration::WebhookEventsConfiguration(left),
+            EventSourceConfiguration::WebhookEventsConfiguration(right),
+        ) => same_webhook_configuration(left, right),
         // Two different variants are two different origins.
         _ => false,
     }
@@ -291,6 +372,12 @@ pub fn event_source_configuration_fault(
         // is held to is being one.
         EventSourceConfiguration::PartnerEventsConfiguration(configuration) => {
             forwarding_pattern_fault(configuration.pattern.as_deref(), &[])
+        }
+        // A webhook source carries no forwarding pattern at all: what it is held
+        // to is the provider's authentication and the metadata it adds to each
+        // event ([`super::webhook_event_sources`]).
+        EventSourceConfiguration::WebhookEventsConfiguration(configuration) => {
+            webhook_configuration_fault(configuration)
         }
     }
 }

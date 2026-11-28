@@ -27,6 +27,7 @@ pub struct DescribeEventSourceOutput {
     pub description: Option<String>,
     pub state: Option<String>,
     pub revoked: Option<bool>,
+    pub event_source_details: Option<EventSourceDetails>,
     pub creation_time: Option<::aws_smithy_types::DateTime>,
     pub last_modified_time: Option<::aws_smithy_types::DateTime>,
 }

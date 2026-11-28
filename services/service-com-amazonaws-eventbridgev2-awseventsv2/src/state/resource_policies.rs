@@ -14,10 +14,8 @@
 use std::time::SystemTime;
 
 use super::EventBus;
-use crate::ops::types::{
-    AccessDeniedException, ConflictException, InvalidInputException, ResourceNotFoundException,
-    ResourcePolicySummary,
-};
+use crate::ops::types::{ConflictException, ResourceNotFoundException, ResourcePolicySummary};
+use crate::service::types_local::{AccessDeniedException, InvalidInputException};
 
 /// The name of the customer-managed policy, which is also the policy an
 /// operation that omits `PolicyName` addresses.

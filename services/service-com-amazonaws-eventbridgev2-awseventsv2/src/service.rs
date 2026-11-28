@@ -47,6 +47,11 @@
 mod unapplied_patterns;
 mod validation;
 
+/// This service's hand-authored type module, declared here because `types/mod.rs`
+/// is rewritten by every model update. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };

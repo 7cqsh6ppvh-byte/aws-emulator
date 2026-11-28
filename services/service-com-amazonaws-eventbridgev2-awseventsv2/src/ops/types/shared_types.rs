@@ -66,6 +66,7 @@ pub struct ResourceAlreadyExistsException {
 pub enum EventSourceConfiguration {
     AwsServiceEventsConfiguration(AwsServiceEventsSourceConfiguration),
     PartnerEventsConfiguration(PartnerEventsSourceConfiguration),
+    WebhookEventsConfiguration(WebhookEventsSourceConfiguration),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#AwsServiceEventsSourceConfiguration")]
@@ -91,6 +92,83 @@ pub struct PartnerEventsSourceConfiguration {
     pub on_failure_configuration: Option<OnFailureConfiguration>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#WebhookEventsSourceConfiguration")]
+#[derive(Debug, Clone)]
+pub struct WebhookEventsSourceConfiguration {
+    pub auth_configuration: WebhookAuthConfiguration,
+    pub kms_key_identifier: Option<String>,
+    pub role_arn: String,
+    pub metadata_http_headers: Option<Vec<String>>,
+    pub deduplication_configuration: Option<WebhookDeduplicationConfiguration>,
+    pub log_configuration: Option<LogConfiguration>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.eventbridgev2#WebhookAuthConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum WebhookAuthConfiguration {
+    StaticTokenAuthConfiguration(WebhookStaticTokenAuthConfiguration),
+    BasicHttpAuthConfiguration(WebhookBasicHttpAuthConfiguration),
+    HmacAuthConfiguration(WebhookHmacAuthConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#WebhookStaticTokenAuthConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct WebhookStaticTokenAuthConfiguration {
+    pub token_http_header: String,
+    pub secret_value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#WebhookBasicHttpAuthConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct WebhookBasicHttpAuthConfiguration {
+    pub username: Option<String>,
+    pub password: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#WebhookHmacAuthConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct WebhookHmacAuthConfiguration {
+    pub algorithm: String,
+    pub encoding: String,
+    pub signature_http_header: String,
+    pub signature_prefix: Option<String>,
+    pub delimiter: Option<String>,
+    pub timestamp_http_header: Option<String>,
+    pub timestamp_prefix: Option<String>,
+    pub timestamp_tolerance_in_seconds: Option<i32>,
+    pub message_id_http_header: Option<String>,
+    pub signed_message_composition: String,
+    pub secret_value: Option<String>,
+    pub secret_encoding: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#WebhookDeduplicationConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct WebhookDeduplicationConfiguration {
+    pub deduplication_type: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#LogConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct LogConfiguration {
+    pub level: Option<String>,
+    pub include_payload: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#EventSourceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct EventSourceDetails {
+    pub webhook_details: Option<WebhookDetails>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#WebhookDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct WebhookDetails {
+    pub webhook_url: Option<String>,
+    pub secret_arn: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#ResourceNotFoundException")]
 #[derive(Debug, Clone, Default)]
 pub struct ResourceNotFoundException {
@@ -109,6 +187,7 @@ pub struct InvokeConfiguration {
     pub http_parameters: Option<HttpParameters>,
     pub universal_target_parameters: Option<UniversalTargetParameters>,
     pub event_bus_v2_parameters: Option<EventBusV2Parameters>,
+    pub msk_parameters: Option<MskParameters>,
     pub target_arn: String,
 }
 
@@ -211,6 +290,25 @@ pub struct DeduplicationConfiguration {
     pub deduplication_type: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#MskParameters")]
+#[derive(Debug, Clone, Default)]
+pub struct MskParameters {
+    pub topic_name: String,
+    pub compression: Option<String>,
+    pub acks: Option<String>,
+    pub partition_key: Option<String>,
+    pub headers: Option<Vec<MskHeader>>,
+    pub client_id: Option<String>,
+    pub connectivity: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#MskHeader")]
+#[derive(Debug, Clone, Default)]
+pub struct MskHeader {
+    pub key: String,
+    pub value: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#FilterConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct FilterConfiguration {
@@ -261,17 +359,18 @@ pub struct RetryPolicy {
     pub retry_strategy: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#LogConfiguration")]
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#SubscriberDetails")]
 #[derive(Debug, Clone, Default)]
-pub struct LogConfiguration {
-    pub level: Option<String>,
-    pub include_payload: Option<String>,
+pub struct SubscriberDetails {
+    pub msk_details: Option<MskDetails>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#InvalidInputException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#MskDetails")]
 #[derive(Debug, Clone, Default)]
-pub struct InvalidInputException {
-    pub message: Option<String>,
+pub struct MskDetails {
+    pub connectivity_state: Option<String>,
+    pub state_reason: Option<String>,
+    pub vpc_connection_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#ConflictException")]
@@ -280,14 +379,12 @@ pub struct ConflictException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#AccessDeniedException")]
-#[derive(Debug, Clone, Default)]
-pub struct AccessDeniedException {
-    pub message: Option<String>,
-}
-
 /// The values `BusState` accepts on the wire.
 pub const BUS_STATE_VALUES: &[&str] = &["ACTIVE", "CREATE_FAILED", "CREATING", "DELETE_FAILED", "DELETING", "UPDATE_FAILED", "UPDATING"];
+
+
+/// The values `ConnectivityState` accepts on the wire.
+pub const CONNECTIVITY_STATE_VALUES: &[&str] = &["ACTIVE", "PROVISIONING", "PROVISION_FAILED"];
 
 
 /// The values `DeduplicationType` accepts on the wire.
@@ -299,7 +396,7 @@ pub const EVENT_SOURCE_STATE_VALUES: &[&str] = &["ACTIVE", "CREATE_FAILED", "CRE
 
 
 /// The values `EventSourceType` accepts on the wire.
-pub const EVENT_SOURCE_TYPE_VALUES: &[&str] = &["AWS_SERVICE_EVENTS", "PARTNER_EVENTS"];
+pub const EVENT_SOURCE_TYPE_VALUES: &[&str] = &["AWS_SERVICE_EVENTS", "PARTNER_EVENTS", "WEBHOOK_EVENTS"];
 
 
 /// The values `FilterLanguage` accepts on the wire.
@@ -320,6 +417,18 @@ pub const INVOCATION_TYPE_VALUES: &[&str] = &["EVENT", "REQUEST_RESPONSE"];
 
 /// The values `LogLevel` accepts on the wire.
 pub const LOG_LEVEL_VALUES: &[&str] = &["ERROR", "INFO", "OFF"];
+
+
+/// The values `MskAcks` accepts on the wire.
+pub const MSK_ACKS_VALUES: &[&str] = &["ALL", "LEADER"];
+
+
+/// The values `MskCompression` accepts on the wire.
+pub const MSK_COMPRESSION_VALUES: &[&str] = &["GZIP", "LZ4", "NONE", "SNAPPY", "ZSTD"];
+
+
+/// The values `MskConnectivity` accepts on the wire.
+pub const MSK_CONNECTIVITY_VALUES: &[&str] = &["PRIVATE", "PUBLIC"];
 
 
 /// The values `OrderingType` accepts on the wire.
@@ -352,5 +461,25 @@ pub const SUCCESS_CODE_VALUES: &[&str] = &["DEDUPLICATED", "PUBLISHED"];
 
 /// The values `TransformerType` accepts on the wire.
 pub const TRANSFORMER_TYPE_VALUES: &[&str] = &["JSONATA", "RAW", "WITH_METADATA"];
+
+
+/// The values `WebhookDeduplicationType` accepts on the wire.
+pub const WEBHOOK_DEDUPLICATION_TYPE_VALUES: &[&str] = &["CONTENT_BASED"];
+
+
+/// The values `WebhookHmacAlgorithm` accepts on the wire.
+pub const WEBHOOK_HMAC_ALGORITHM_VALUES: &[&str] = &["SHA1", "SHA256"];
+
+
+/// The values `WebhookHmacEncoding` accepts on the wire.
+pub const WEBHOOK_HMAC_ENCODING_VALUES: &[&str] = &["BASE64", "HEX"];
+
+
+/// The values `WebhookSecretEncoding` accepts on the wire.
+pub const WEBHOOK_SECRET_ENCODING_VALUES: &[&str] = &["BASE64", "RAW"];
+
+
+/// The values `WebhookSignedMessageComposition` accepts on the wire.
+pub const WEBHOOK_SIGNED_MESSAGE_COMPOSITION_VALUES: &[&str] = &["BODY", "MESSAGE_ID_DOT_TIMESTAMP_DOT_BODY", "TIMESTAMP_DOT_BODY"];
 
 

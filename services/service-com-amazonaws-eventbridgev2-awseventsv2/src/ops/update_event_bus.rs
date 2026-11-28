@@ -107,6 +107,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// `AccessDeniedException` and `InvalidInputException`, which this service lists as
+// common errors of every operation, are declared in `crate::service::types_local`
+// (see that module for why they are not among the rendered shapes).
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the

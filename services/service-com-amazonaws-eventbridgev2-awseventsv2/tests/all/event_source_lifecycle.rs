@@ -378,9 +378,9 @@ fn assert_event_source_arn(
     id.to_string()
 }
 
-/// The `AwsService` of an `AwsServiceEventsConfiguration`, or `None` for the
-/// partner variant — enough to assert a read-back configuration is the one that
-/// was created.
+/// The `AwsService` of an `AwsServiceEventsConfiguration`, the partner source
+/// ARN of the partner variant, or the `RoleArn` of a webhook one — enough to
+/// assert a read-back configuration is the one that was created.
 fn origin_of(configuration: &EventSourceConfiguration) -> (&'static str, String, Option<String>) {
     match configuration {
         EventSourceConfiguration::AwsServiceEventsConfiguration(config) => (
@@ -393,6 +393,11 @@ fn origin_of(configuration: &EventSourceConfiguration) -> (&'static str, String,
             config.partner_event_source_arn.clone(),
             config.pattern.clone(),
         ),
+        // A webhook source carries no forwarding pattern at all: what identifies
+        // it is the role its events are put on the bus under.
+        EventSourceConfiguration::WebhookEventsConfiguration(config) => {
+            ("webhook", config.role_arn.clone(), None)
+        }
     }
 }
 
@@ -1182,6 +1187,9 @@ fn dead_letter_queue_of(configuration: &EventSourceConfiguration) -> Option<Stri
             .on_failure_configuration
             .as_ref()
             .and_then(|on_failure| on_failure.arn.clone()),
+        // A webhook configuration declares no `OnFailureConfiguration`: a
+        // provider's request is answered rather than retried onto a queue.
+        EventSourceConfiguration::WebhookEventsConfiguration(_) => None,
     }
 }
 

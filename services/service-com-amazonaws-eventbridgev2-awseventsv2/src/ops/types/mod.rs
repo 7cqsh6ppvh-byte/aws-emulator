@@ -34,6 +34,7 @@ pub mod put_events_types;
 pub mod put_raw_events_types;
 pub mod put_resource_policy_types;
 pub mod revoke_resource_types;
+pub mod rotate_webhook_credentials_types;
 pub mod shared_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
@@ -81,6 +82,8 @@ pub use put_raw_events_types::*;
 pub use put_resource_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use revoke_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use rotate_webhook_credentials_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

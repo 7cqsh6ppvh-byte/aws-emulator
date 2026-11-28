@@ -39,6 +39,7 @@ pub struct UpdateInvokeConfiguration {
     pub http_parameters: Option<HttpParameters>,
     pub universal_target_parameters: Option<UniversalTargetParameters>,
     pub event_bus_v2_parameters: Option<EventBusV2Parameters>,
+    pub msk_parameters: Option<MskParameters>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.eventbridgev2#UpdateSubscriberResponse")]
@@ -52,5 +53,6 @@ pub struct UpdateSubscriberOutput {
     pub point_in_time_configuration: Option<PointInTimeConfiguration>,
     pub state: Option<String>,
     pub last_modified_time: Option<::aws_smithy_types::DateTime>,
+    pub subscriber_details: Option<SubscriberDetails>,
 }
 

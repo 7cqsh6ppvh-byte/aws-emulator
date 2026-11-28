@@ -43,5 +43,6 @@ pub struct CreateSubscriberOutput {
     pub point_in_time_configuration: Option<PointInTimeConfiguration>,
     pub state: Option<String>,
     pub creation_time: Option<::aws_smithy_types::DateTime>,
+    pub subscriber_details: Option<SubscriberDetails>,
 }
 

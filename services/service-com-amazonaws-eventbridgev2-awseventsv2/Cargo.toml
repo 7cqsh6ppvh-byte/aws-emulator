@@ -60,6 +60,11 @@ aws-sdk-sqs = { version = "1", default-features = false }
 # `PublishBatch`, the API `SnsParameters` states its values are forwarded to,
 # and a failed delivery is recorded on a topic the same way.
 aws-sdk-sns = { version = "1", default-features = false }
+# The AWS SDK for AWS Secrets Manager, driven over the same in-process callback:
+# a webhook EventSource's credential is a secret of THAT service
+# (`WebhookDetails$SecretArn`), so it is created, rotated and deleted there
+# rather than held here (`state::webhook_secret`).
+aws-sdk-secretsmanager = { version = "1", default-features = false }
 
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so a new suite is picked up by
@@ -84,6 +89,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # Decodes the rpcv2Cbor error envelope the refusal suite reads a refusal's error
 # code and whole `Message` out of, rather than scanning the body as text.
 aws-smithy-cbor = "0.62.2"
+# AWS Secrets Manager, mounted beside this service in the webhook suites: a
+# webhook EventSource's credential is a secret of THAT service, so what the
+# EventSource reports can only be asserted against the service that holds it.
+service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -38,5 +38,6 @@ pub struct DescribeSubscriberOutput {
     pub revoked: Option<bool>,
     pub creation_time: Option<::aws_smithy_types::DateTime>,
     pub last_modified_time: Option<::aws_smithy_types::DateTime>,
+    pub subscriber_details: Option<SubscriberDetails>,
 }
 

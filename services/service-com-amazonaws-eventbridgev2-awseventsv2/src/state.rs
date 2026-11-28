@@ -21,7 +21,10 @@
 //! fills in for a subscriber whose request named none, and
 //! [`subscriber_targets`] reads the target and the role a subscriber request
 //! names before one is minted from it, against the APIs a universal target may
-//! name ([`universal_target_apis`]).
+//! name ([`universal_target_apis`]). [`webhook_event_sources`] holds what a
+//! WEBHOOK EventSource's configuration is held to, and [`webhook_secret`] the
+//! AWS Secrets Manager secret such a source's credential lives in — the one
+//! resource of this service's own that belongs to another service's store.
 
 mod event_expressions;
 mod event_sources;
@@ -35,6 +38,8 @@ mod subscriber_targets;
 mod subscribers;
 mod tags;
 mod universal_target_apis;
+pub mod webhook_event_sources;
+pub mod webhook_secret;
 
 pub use event_expressions::*;
 pub use event_sources::*;
@@ -47,14 +52,16 @@ pub use subscriber_targets::*;
 pub use subscribers::*;
 pub use tags::*;
 pub use universal_target_apis::*;
+pub use webhook_event_sources::*;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    AccessDeniedException, EncryptionConfiguration, IdempotentParameterMismatchException,
-    ResourceNotFoundException, StorageConfiguration, StorageConfigurationOutput,
+    EncryptionConfiguration, IdempotentParameterMismatchException, ResourceNotFoundException,
+    StorageConfiguration, StorageConfigurationOutput,
 };
+use crate::service::types_local::AccessDeniedException;
 
 /// Region used when the request carries no SigV4 credential scope to read one
 /// from (an unsigned in-process call), matching the emulator's default region.
@@ -194,6 +201,48 @@ pub fn kms_key_not_found() -> AccessDeniedException {
     }
 }
 
+/// The whole `Message` of the `AccessDeniedException` answered for an EventSource
+/// whose `KmsKeyIdentifier` names a key this account and Region do not hold.
+///
+/// The same error class and the same form as [`KMS_KEY_NOT_FOUND_MESSAGE`] — the
+/// reason code, then the sentence of that reason — naming the resource whose key
+/// it is: `WebhookEventsSourceConfiguration$KmsKeyIdentifier` is "The AWS KMS key
+/// that encrypts the EventSource's secret in AWS Secrets Manager", so a key that
+/// is not there is one this service cannot use for that EventSource.
+///
+/// FIXED text of that class: the identifier the caller sent is what the caller
+/// already holds, so nothing of the request is interpolated into it.
+pub const KMS_KEY_NOT_FOUND_EVENT_SOURCE_MESSAGE: &str =
+    "KMS_KEY_NOT_FOUND: The EventSource's KMS key does not exist.";
+
+/// The `AccessDeniedException` a create of an EventSource answers when KMS states
+/// the key its configuration names is not there.
+pub fn event_source_kms_key_not_found() -> AccessDeniedException {
+    AccessDeniedException {
+        message: Some(KMS_KEY_NOT_FOUND_EVENT_SOURCE_MESSAGE.to_string()),
+    }
+}
+
+/// Whether `identifier` names a KMS key this account and Region do not hold.
+///
+/// The one reading of that question for this service, whichever member carried the
+/// identifier: a `@length` and a `@pattern` cannot say whether a key EXISTS — the
+/// identifier may be a key id, an alias, or either one's ARN — so the question is
+/// KMS's, and it is asked of KMS over the emulator's own in-process hop
+/// (`service_common::kms_key`).
+///
+/// `false` — refuse nothing — for a request naming no key at all, and for every
+/// answer that is NOT KMS stating the key is not there.
+pub async fn kms_key_identifier_absent(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    identifier: Option<&str>,
+) -> bool {
+    let Some(identifier) = identifier.filter(|identifier| !identifier.is_empty()) else {
+        return false;
+    };
+    ::service_common::kms_key::key_is_absent(ctx, &request_region(ctx), identifier).await
+}
+
 /// Whether the encryption configuration a request carries names a KMS key this
 /// account and Region do not hold.
 ///
@@ -210,12 +259,12 @@ pub async fn kms_key_absent(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     encryption_configuration: Option<&EncryptionConfiguration>,
 ) -> bool {
-    let Some(identifier) = encryption_configuration
-        .and_then(|configuration| configuration.kms_key_identifier.as_deref())
-    else {
-        return false;
-    };
-    ::service_common::kms_key::key_is_absent(ctx, &request_region(ctx), identifier).await
+    kms_key_identifier_absent(
+        ctx,
+        encryption_configuration
+            .and_then(|configuration| configuration.kms_key_identifier.as_deref()),
+    )
+    .await
 }
 
 /// How many retired bus ARNs one store remembers (see

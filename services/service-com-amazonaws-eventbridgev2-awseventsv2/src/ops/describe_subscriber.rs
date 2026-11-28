@@ -221,6 +221,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `Revoked` carries the FACT of a revocation, so a subscriber
             // nobody has revoked reports none.
             revoked: subscriber.revoked.then_some(true),
+            // "Values EventBridge manages for a subscriber that depend on its
+            // target type", read back out of the store.
+            subscriber_details: subscriber.subscriber_details(),
             creation_time: Some(crate::state::to_date_time(subscriber.creation_time)),
             last_modified_time: Some(crate::state::to_date_time(subscriber.last_modified_time)),
         })

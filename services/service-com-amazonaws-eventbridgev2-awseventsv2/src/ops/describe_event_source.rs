@@ -203,6 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // It is omitted while nobody has: the member carries the fact of a
             // revocation, so a source that has not been revoked reports none.
             revoked: source.revoked.then_some(true),
+            // "Values EventBridge generated for an EventSource that depend on
+            // its type": for a webhook source, the identity of the secret its
+            // credential lives in, read back out of the store.
+            event_source_details: source.event_source_details(),
             creation_time: Some(crate::state::to_date_time(source.creation_time)),
             last_modified_time: Some(crate::state::to_date_time(source.last_modified_time)),
         })

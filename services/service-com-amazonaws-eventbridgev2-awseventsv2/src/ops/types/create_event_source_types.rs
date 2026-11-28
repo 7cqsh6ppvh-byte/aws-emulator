@@ -29,6 +29,7 @@ pub struct CreateEventSourceOutput {
     pub name: Option<String>,
     pub event_bus_arn: Option<String>,
     pub state: Option<String>,
+    pub event_source_details: Option<EventSourceDetails>,
     pub creation_time: Option<::aws_smithy_types::DateTime>,
 }
 

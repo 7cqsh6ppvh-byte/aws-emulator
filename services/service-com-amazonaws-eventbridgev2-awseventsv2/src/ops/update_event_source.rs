@@ -88,10 +88,17 @@
 //!   in progress. Retry the request.
 //! * `InvalidStateException` (HTTP 409) — The resource is not in a state that allows the
 //!   operation. For example, an event bus that is still being created cannot accept events.
+//! * `LimitExceededException` (HTTP 400) — The request would exceed a service quota for the
+//!   account.
 //! * `ResourceNotFoundException` (HTTP 404) — The resource does not exist.
 
 #[allow(unused_imports)]
 use super::types::*;
+// `AccessDeniedException` and `InvalidInputException`, which this service lists as
+// common errors of every operation, are declared in `crate::service::types_local`
+// (see that module for why they are not among the rendered shapes).
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -121,6 +128,7 @@ pub enum UpdateEventSourceErrorModeled {
     InternalException(InternalException),
     InvalidInputException(InvalidInputException),
     InvalidStateException(InvalidStateException),
+    LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
 
@@ -260,6 +268,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // A webhook source's authentication type is immutable the same way
+            // its origin is: `WebhookEventsSourceConfiguration$AuthConfiguration`
+            // documents that "Exactly one authentication type must be set, and it
+            // can't be changed after the EventSource is created" — the provider
+            // authenticates with the credential this source already holds.
+            if let (
+                EventSourceConfiguration::WebhookEventsConfiguration(requested),
+                EventSourceConfiguration::WebhookEventsConfiguration(stored),
+            ) = (configuration, &source.configuration)
+            {
+                let stated =
+                    crate::state::auth_configuration_member(&requested.auth_configuration);
+                let held = crate::state::auth_configuration_member(&stored.auth_configuration);
+                if stated != held {
+                    return Err(UpdateEventSourceErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            // Fixed text of this error class with the one
+                            // variable part the MODEL supplies: the member of
+                            // `WebhookAuthConfiguration` the stored source
+                            // authenticates under.
+                            message: Some(format!(
+                                "AuthConfiguration is immutable: the authentication type must \
+                                 remain {held}"
+                            )),
+                        },
+                    )
+                    .into());
+                }
+            }
         }
 
         // Everything above is decided from the source as it stands, so the
@@ -276,8 +313,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // being merged into it, which is why a `Configuration` naming no
         // `Pattern` leaves the source with no pattern at all.
         let mut modified = false;
-        if let Some(configuration) = input.configuration.clone() {
-            source.configuration = configuration;
+        if let Some(configuration) = input.configuration.as_ref() {
+            // What the store keeps of a webhook configuration carries no
+            // credential: the credential lives in AWS Secrets Manager and is
+            // rotated there (`RotateWebhookCredentials`), so an update neither
+            // stores nor changes one.
+            source.configuration =
+                crate::state::stored_event_source_configuration(configuration);
             modified = true;
         }
         if input.description.is_some() {

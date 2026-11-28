@@ -117,6 +117,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// `AccessDeniedException` and `InvalidInputException`, which this service lists as
+// common errors of every operation, are declared in `crate::service::types_local`
+// (see that module for why they are not among the rendered shapes).
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -501,6 +506,7 @@ fn invoked(target_arn: String, requested: &UpdateInvokeConfiguration) -> InvokeC
         http_parameters: requested.http_parameters.clone(),
         universal_target_parameters: requested.universal_target_parameters.clone(),
         event_bus_v2_parameters: requested.event_bus_v2_parameters.clone(),
+        msk_parameters: requested.msk_parameters.clone(),
     }
 }
 
@@ -515,6 +521,9 @@ fn updated_response(subscriber: &crate::state::Subscriber) -> UpdateSubscriberOu
         starting_position: Some(subscriber.starting_position.clone()),
         point_in_time_configuration: subscriber.point_in_time_configuration.clone(),
         state: Some(subscriber.state.wire_value().to_string()),
+        // "Values EventBridge manages for a subscriber that depend on its target
+        // type", read back out of the store.
+        subscriber_details: subscriber.subscriber_details(),
         last_modified_time: Some(crate::state::to_date_time(subscriber.last_modified_time)),
     }
 }
