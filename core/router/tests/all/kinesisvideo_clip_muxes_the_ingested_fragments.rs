@@ -34,7 +34,7 @@ const REGION: &str = "us-west-2";
 
 /// The control-plane address the calls that create the stream and discover its planes
 /// arrive on.
-const CONTROL_AUTHORITY: &str = "127.0.0.1:9297";
+pub(crate) const CONTROL_AUTHORITY: &str = "127.0.0.1:9297";
 
 /// How long the suite keeps looking for a condition the clock owes — far longer than any
 /// span this emulator uses, so a loaded host still passes.
@@ -162,7 +162,7 @@ fn avc_record() -> Vec<u8> {
 
 /// One frame of the submitted media: its units in the length-prefixed framing the track's
 /// record states, carrying `marker` so one frame's bytes cannot be mistaken for another's.
-fn frame(marker: u8) -> Vec<u8> {
+pub(crate) fn frame(marker: u8) -> Vec<u8> {
     // One unit: a four-byte big-endian length, the NAL header of a coded slice of an
     // instantaneous decoding refresh picture (type 5), then the slice's own bytes.
     let unit: Vec<u8> = vec![0x65, marker, marker ^ 0x5A, 0xA7, marker.wrapping_add(7), 0x1D];
@@ -188,7 +188,27 @@ fn container(clusters: usize, frames_each: usize, codec_private: Option<Vec<u8>>
 /// seeds an archive directly seeds this, the container an ingest would have
 /// written, rather than a bare marker no read can classify.
 pub(crate) fn archived_fragment(marker: u8) -> Vec<u8> {
-    document(1, 1, Some(avc_record()), |_, _| frame(marker))
+    archived_fragment_placed(MILLISECOND_SCALE_NANOS, &[(0, marker)])
+}
+
+/// One ARCHIVED fragment whose frames sit where the caller places them: the document
+/// [`archived_fragment`] writes, declaring `scale_nanos` nanoseconds per timecode tick
+/// and carrying one frame per entry of `placed` — (the frame's offset from the Cluster
+/// timecode, in those ticks; the marker that makes its bytes distinct).
+///
+/// What a suite about the TIMELINE a read writes those frames on seeds: the offsets and
+/// the tick a container declares are what put a frame at an instant, so they are the
+/// fixture's parameters rather than constants.
+pub(crate) fn archived_fragment_placed(scale_nanos: u64, placed: &[(i16, u8)]) -> Vec<u8> {
+    let frames: Vec<(i16, Vec<u8>)> = placed
+        .iter()
+        .map(|(offset_ticks, marker)| (*offset_ticks, frame(*marker)))
+        .collect();
+    written_document(
+        scale_nanos,
+        Some(&avc_record()),
+        &[cluster_body(0, &frames)],
+    )
 }
 
 /// The Matroska document of `clusters` Clusters of `frames_each` frames, each frame
@@ -200,6 +220,51 @@ fn document(
     codec_private: Option<Vec<u8>>,
     frame_of: impl Fn(usize, usize) -> Vec<u8>,
 ) -> Vec<u8> {
+    let bodies: Vec<Vec<u8>> = (0..clusters)
+        .map(|cluster| {
+            let frames: Vec<(i16, Vec<u8>)> = (0..frames_each)
+                .map(|position| {
+                    (
+                        i16::try_from(position).expect("a small frame count") * 33,
+                        frame_of(cluster, position),
+                    )
+                })
+                .collect();
+            cluster_body(cluster as u64 * 1_000, &frames)
+        })
+        .collect();
+    written_document(
+        MILLISECOND_SCALE_NANOS,
+        codec_private.as_deref(),
+        &bodies,
+    )
+}
+
+/// One Cluster's body: its own `Timestamp`, in the container's ticks, then one
+/// `SimpleBlock` per frame at the offset from that timecode its entry names.
+fn cluster_body(timecode: u64, frames: &[(i16, Vec<u8>)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    push_ebml_element(&mut body, ID_TIMESTAMP, &uint_body(timecode));
+    for (offset_ticks, frame) in frames {
+        // A `SimpleBlock` body is the track number as a variable-size integer, the
+        // frame's signed 16-bit offset from the Cluster timecode, one flags byte, then
+        // the frame itself.
+        let mut block = vec![0x80 | TRACK_NUMBER as u8];
+        block.extend_from_slice(&offset_ticks.to_be_bytes());
+        block.push(KEYFRAME_FLAG);
+        block.extend_from_slice(frame);
+        push_ebml_element(&mut body, ID_SIMPLE_BLOCK, &block);
+    }
+    body
+}
+
+/// The Matroska document whose header declares the H.264 track — with `codec_private`,
+/// or with none — and `scale_nanos` nanoseconds per timecode tick, carrying `clusters`.
+fn written_document(
+    scale_nanos: u64,
+    codec_private: Option<&[u8]>,
+    clusters: &[Vec<u8>],
+) -> Vec<u8> {
     let mut document = Vec::new();
     let mut header = Vec::new();
     push_ebml_element(&mut header, ID_DOC_TYPE, b"matroska");
@@ -207,18 +272,14 @@ fn document(
 
     let mut segment = Vec::new();
     let mut info = Vec::new();
-    push_ebml_element(
-        &mut info,
-        ID_TIMESTAMP_SCALE,
-        &uint_body(MILLISECOND_SCALE_NANOS),
-    );
+    push_ebml_element(&mut info, ID_TIMESTAMP_SCALE, &uint_body(scale_nanos));
     push_ebml_element(&mut segment, ID_INFO, &info);
 
     let mut entry = Vec::new();
     push_ebml_element(&mut entry, ID_TRACK_NUMBER, &uint_body(TRACK_NUMBER));
     push_ebml_element(&mut entry, ID_TRACK_TYPE, &uint_body(TRACK_TYPE_VIDEO));
     push_ebml_element(&mut entry, ID_CODEC_ID, AVC_CODEC_ID.as_bytes());
-    if let Some(private) = &codec_private {
+    if let Some(private) = codec_private {
         push_ebml_element(&mut entry, ID_CODEC_PRIVATE, private);
     }
     let mut video = Vec::new();
@@ -229,24 +290,8 @@ fn document(
     push_ebml_element(&mut tracks, ID_TRACK_ENTRY, &entry);
     push_ebml_element(&mut segment, ID_TRACKS, &tracks);
 
-    for cluster in 0..clusters {
-        let mut body = Vec::new();
-        push_ebml_element(
-            &mut body,
-            ID_TIMESTAMP,
-            &uint_body(cluster as u64 * 1_000),
-        );
-        for position in 0..frames_each {
-            // A `SimpleBlock` body is the track number as a variable-size integer, the
-            // frame's signed 16-bit offset from the Cluster timecode, one flags byte, then
-            // the frame itself.
-            let mut block = vec![0x80 | TRACK_NUMBER as u8];
-            block.extend_from_slice(&(position as i16 * 33).to_be_bytes());
-            block.push(KEYFRAME_FLAG);
-            block.extend_from_slice(&frame_of(cluster, position));
-            push_ebml_element(&mut body, ID_SIMPLE_BLOCK, &block);
-        }
-        push_ebml_element(&mut segment, ID_CLUSTER, &body);
+    for body in clusters {
+        push_ebml_element(&mut segment, ID_CLUSTER, body);
     }
     push_ebml_element(&mut document, ID_SEGMENT, &segment);
     document

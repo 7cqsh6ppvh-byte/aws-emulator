@@ -140,15 +140,16 @@
 //!   of the tracks in the first fragment for a playback session. The codec ID for track 1
 //!   should be V_MPEG/ISO/AVC and, optionally, the codec ID for track 2 should be A_AAC.
 
-use ::service_common::h264_mp4::{self, TimedSample, VideoTrack};
+use ::service_common::h264_mp4::{self, VideoTrack};
 
 #[allow(unused_imports)]
 use super::types::*;
-// Reading the Matroska document one archived fragment IS, and the sample
-// description its codec private data states, is the one read this plane shares
-// with the playback plane of a streaming session — so it lives beside neither.
+// Reading the Matroska document one archived fragment IS, the sample description
+// its codec private data states, and the timeline its frames are written on, is
+// the one read this plane shares with the playback plane of a streaming session —
+// so it lives beside neither.
 use crate::service::archived_container::{
-    avcc_sample, read_codec_private, read_fragment, video_track, ContainerFault,
+    avcc_sample, read_codec_private, read_fragment, timeline_samples, video_track, ContainerFault,
 };
 // The three codec/media-type requirements this operation shares with the two
 // streaming-session operations, which model exactly the same refusals for them.
@@ -182,12 +183,6 @@ const NO_FRAGMENTS_MESSAGE: &str = "No fragments found in the stream for the cli
 /// It is the same ceiling [`crate::state::MAX_PAYLOAD_BYTES`] applies to every
 /// payload this service assembles, named once there.
 const MAX_CLIP_BYTES: usize = crate::state::MAX_PAYLOAD_BYTES;
-
-/// How long the LAST sample of the clip lasts when the fragment carrying it
-/// declares no duration past that sample's own instant: one tick of the written
-/// timescale ([`crate::service::archived_container::MEDIA_TIMESCALE`]), the
-/// shortest span a sample can be shown for.
-const MINIMUM_SAMPLE_TICKS: u32 = 1;
 
 /// The most samples one clip carries.
 ///
@@ -391,6 +386,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // The clip is assembled in the order the clock the request SELECTED
+            // on puts the selected fragments in, which is the order the clip's
+            // own timeline runs in. The archive is held in fragment-NUMBER
+            // order, and a fragment number says nothing about either timestamp —
+            // a producer may stamp two fragments in any order, and a selection
+            // on server timestamps is not a selection on the numbering either.
+            // Stable, so two fragments stamped at one instant keep their archive
+            // order, and applied BEFORE the ceilings below, so the documented
+            // truncation is spent "from the specified start timestamp".
+            let mut in_range = in_range;
+            in_range.sort_by_key(|fragment| epoch_millis(origin.of(fragment)));
 
             // The clip runs from the start of the range and stops at whichever
             // documented limit it reaches first, so both factors — the fragment
@@ -433,7 +439,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
 
-            clipped.iter().map(|fragment| ClipSource::of(fragment)).collect::<Vec<ClipSource>>()
+            clipped.iter().map(|fragment| ClipSource::of(fragment, origin)).collect::<Vec<ClipSource>>()
         };
 
         // Reading the archived containers and writing the MP4 around their frames
@@ -500,24 +506,27 @@ fn refused_media(refusal: MediaRefusal) -> GetClipError {
 }
 
 /// One selected fragment as the mux reads it: the archived container, and where
-/// the fragment sits on the producer's timeline with the span it covers.
+/// the fragment sits on the clip's timeline with the span it covers.
 #[derive(Debug)]
 struct ClipSource {
     /// The fragment's archived media — a Matroska document of its own.
     media: Vec<u8>,
-    /// The instant the producer stamped the fragment at, in milliseconds since
-    /// the Unix epoch.
+    /// The instant the clip shows the fragment from, in milliseconds since the
+    /// Unix epoch: the timestamp of the clock the request selected it on.
     start_millis: i64,
     /// The playback duration the archive records for it, in milliseconds.
     duration_millis: u64,
 }
 
 impl ClipSource {
-    /// What the mux reads of one archived fragment.
-    fn of(fragment: &StoredFragment) -> Self {
+    /// What the mux reads of one archived fragment, placed on the clip's
+    /// timeline by the timestamp `origin` selected it on — a clip selected on
+    /// server timestamps is laid out on the server's clock, not on the
+    /// producer's.
+    fn of(fragment: &StoredFragment, origin: TimestampOrigin) -> Self {
         Self {
             media: fragment.media.clone(),
-            start_millis: epoch_millis(fragment.producer_timestamp),
+            start_millis: epoch_millis(origin.of(fragment)),
             duration_millis: fragment.duration_millis,
         }
     }
@@ -525,7 +534,8 @@ impl ClipSource {
 
 /// The MP4 clip of `sources`: one AVC video track whose sample description is the
 /// first fragment's codec private data and whose samples are the frames every
-/// selected fragment carries on that track, in archive order.
+/// selected fragment carries on that track, on the timeline the selected
+/// timestamps put them on.
 fn muxed_clip(sources: &[ClipSource]) -> Result<Vec<u8>, ContainerFault> {
     // (when the sample is shown, in milliseconds since the epoch; the sample)
     let mut placed: Vec<(i64, ::service_common::h264_mp4::Sample)> = Vec::new();
@@ -562,19 +572,10 @@ fn muxed_clip(sources: &[ClipSource]) -> Result<Vec<u8>, ContainerFault> {
     if placed.is_empty() {
         return Err(ContainerFault::NoFrames);
     }
-    // Each sample lasts until the next one is shown, and the last one until the
-    // media of the fragment carrying it ends — never less than one tick, so no
-    // sample is written with a duration a player would read as none.
-    let mut samples: Vec<TimedSample> = Vec::with_capacity(placed.len());
-    for (position, (at_millis, sample)) in placed.iter().enumerate() {
-        let until = placed
-            .get(position + 1)
-            .map_or(media_end_millis, |(next, _)| *next);
-        let ticks = u32::try_from(until.saturating_sub(*at_millis)).unwrap_or(u32::MAX);
-        samples.push(TimedSample {
-            sample: sample.clone(),
-            duration: ticks.max(MINIMUM_SAMPLE_TICKS),
-        });
-    }
+    // Each sample lasts until the next one is shown on the clip's timeline, and
+    // the last one until the media of the fragment carrying it ends — the one
+    // rule [`timeline_samples`] states, which also orders that timeline and
+    // refuses a span the written timescale cannot state.
+    let samples = timeline_samples(placed, media_end_millis)?;
     h264_mp4::mux_avc(&track, &samples).map_err(ContainerFault::Unwritable)
 }

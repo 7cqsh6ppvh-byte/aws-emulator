@@ -20,7 +20,7 @@
 
 use ::std::io::Cursor;
 
-use ::service_common::h264_mp4::{self, Sample, VideoTrack};
+use ::service_common::h264_mp4::{self, Sample, TimedSample, VideoTrack};
 use ::webm_iterable::matroska_spec::{Master, MatroskaSpec};
 use ::webm_iterable::WebmIterator;
 
@@ -45,6 +45,11 @@ const NANOS_PER_MILLI: i128 = 1_000_000;
 /// which is the precision the archive stamps its fragments and their durations
 /// at, so a sample's time needs no rounding to be written.
 pub(crate) const MEDIA_TIMESCALE: u32 = 1_000;
+
+/// The shortest span one written sample is shown for: one tick of
+/// [`MEDIA_TIMESCALE`], so no sample is written with a duration a player would
+/// read as none.
+pub(crate) const MINIMUM_SAMPLE_TICKS: u32 = 1;
 
 /// The most EBML elements one archived fragment is read for: the step budget of
 /// that read, so the work one request can ask for is bounded whatever shape the
@@ -267,6 +272,55 @@ pub(crate) fn avcc_sample(frame: &ArchivedFrame, length_size: usize) -> Sample {
             .flat_map(|sample| sample.bytes)
             .collect::<Vec<u8>>(),
     }
+}
+
+/// The samples of ONE written track, from the instants the archive shows them at.
+///
+/// `placed` pairs the instant a sample is shown at, in milliseconds on whatever
+/// clock the caller placed it on, with the sample itself; `ends_at_millis` is
+/// where the media carrying the LAST of them ends, on that same clock.
+///
+/// The timeline of a written track does not run backwards, so the samples are
+/// ORDERED by the instant they are shown — samples sharing one instant keeping
+/// the order they were placed in — and each one then lasts until the next is
+/// shown, the last until the media ends, never less than
+/// [`MINIMUM_SAMPLE_TICKS`]. The ordering is this function's business because
+/// nothing an archive holds comes ordered by instant: a stream's fragments are
+/// held in fragment-NUMBER order, and a Cluster's blocks carry whatever offsets
+/// their own headers state.
+///
+/// A span no duration of the written timescale can state is REFUSED: a sample's
+/// duration is a 32-bit count of [`MEDIA_TIMESCALE`] ticks, so a timeline that
+/// puts two samples further apart than that has no duration to write for the
+/// first of them, and media whose timeline cannot be written is media this plane
+/// reports rather than media it writes an invented span for.
+pub(crate) fn timeline_samples(
+    mut placed: Vec<(i64, Sample)>,
+    ends_at_millis: i64,
+) -> Result<Vec<TimedSample>, ContainerFault> {
+    // STABLE (`sort_by_key`), so the order the caller placed two samples of one
+    // instant in is the order they are written in.
+    placed.sort_by_key(|(at_millis, _)| *at_millis);
+    let instants: Vec<i64> = placed.iter().map(|(at_millis, _)| *at_millis).collect();
+    let mut samples: Vec<TimedSample> = Vec::with_capacity(placed.len());
+    for (position, (at_millis, sample)) in placed.into_iter().enumerate() {
+        let until = instants.get(position + 1).copied().unwrap_or(ends_at_millis);
+        // Never negative: the samples ascend, so only the LAST one can be shown
+        // past the end of its own media, and that one lasts the minimum above.
+        let span = until.saturating_sub(at_millis).max(0);
+        let ticks = u32::try_from(span).map_err(|_| {
+            ContainerFault::Unwritable(format!(
+                "a sample would be shown for {span} ms, over the {} ms one sample of a \
+                 {MEDIA_TIMESCALE}-tick timescale can state",
+                u64::from(u32::MAX)
+            ))
+        })?;
+        samples.push(TimedSample {
+            sample,
+            duration: ticks.max(MINIMUM_SAMPLE_TICKS),
+        });
+    }
+    Ok(samples)
 }
 
 /// The video track and frames one archived fragment carries.

@@ -25,11 +25,10 @@
 //!   is served for a session whose `ContainerFormat` is `MPEG_TS`, "instead of
 //!   GetMP4InitFragment and GetMP4MediaFragment".
 
-use ::service_common::h264_mp4::{self, TimedSample, VideoTrack};
+use ::service_common::h264_mp4::{self, Sample, VideoTrack};
 
 use crate::service::archived_container::{
-    avcc_sample, read_codec_private, read_fragment, video_track, ArchivedFragment, AvcRecord,
-    ContainerFault,
+    avcc_sample, read_codec_private, read_fragment, timeline_samples, video_track, ContainerFault,
 };
 
 /// The media type an MP4 initialization or media fragment is served as — the type
@@ -39,12 +38,6 @@ pub(crate) const MP4_MEDIA_TYPE: &str = "video/mp4";
 /// The media type an MPEG TS fragment is served as: the type registered for an
 /// MPEG-2 transport stream (RFC 3555 §4.2.11).
 pub(crate) const TS_MEDIA_TYPE: &str = "video/MP2T";
-
-/// How long the LAST sample of a fragment lasts when the fragment's own duration
-/// ends at or before that sample's instant: one tick of the written timescale
-/// ([`crate::service::archived_container::MEDIA_TIMESCALE`]), the shortest span a
-/// sample can be shown for.
-const MINIMUM_SAMPLE_TICKS: u32 = 1;
 
 /// The most frames of one archived fragment a served media answer carries.
 ///
@@ -186,39 +179,20 @@ pub(crate) fn mp4_media_fragment(
             .iter()
             .fold(0usize, |sum, frame| sum.saturating_add(frame.bytes.len())),
     )?;
-    let samples = timed_samples(&read, &record, duration_millis);
+    // One sample per frame, each shown at the offset the fragment's own container
+    // states for it: the frames are placed on the fragment's timeline and the
+    // durations are then [`timeline_samples`]' rule — each sample lasts until the
+    // next is shown and the last until the fragment's recorded duration ends.
+    let placed: Vec<(i64, Sample)> = read
+        .frames
+        .iter()
+        .map(|frame| (frame.offset_millis, avcc_sample(frame, record.length_size)))
+        .collect();
+    let samples = timeline_samples(placed, i64::try_from(duration_millis).unwrap_or(i64::MAX))?;
     if samples.is_empty() {
         return Err(ContainerFault::NoFrames);
     }
     h264_mp4::mux_avc(&track, &samples).map_err(ContainerFault::Unwritable)
-}
-
-/// One sample per frame of the fragment's video track.
-///
-/// Each sample lasts until the next one is shown and the last until the fragment's
-/// recorded duration ends — never less than one tick, so no sample is written with
-/// a duration a player would read as none.
-fn timed_samples(
-    read: &ArchivedFragment,
-    record: &AvcRecord,
-    duration_millis: u64,
-) -> Vec<TimedSample> {
-    let ends_at = i64::try_from(duration_millis).unwrap_or(i64::MAX);
-    read.frames
-        .iter()
-        .enumerate()
-        .map(|(position, frame)| {
-            let until = read
-                .frames
-                .get(position + 1)
-                .map_or(ends_at, |next| next.offset_millis);
-            let ticks = u32::try_from(until.saturating_sub(frame.offset_millis)).unwrap_or(u32::MAX);
-            TimedSample {
-                sample: avcc_sample(frame, record.length_size),
-                duration: ticks.max(MINIMUM_SAMPLE_TICKS),
-            }
-        })
-        .collect()
 }
 
 /// The MPEG TS fragment of ONE archived fragment: the program tables of a
