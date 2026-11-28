@@ -743,6 +743,26 @@ impl ComAmazonawsResiliencehubAwsresiliencehubState {
         Some(app)
     }
 
+    /// `app_arn`'s application as an UPDATE of it answers: the record a read
+    /// reports ([`Self::reported_app`]), with the record's own resource identity
+    /// reported in its `tags` map under [`APP_RECORD_IDENTITY_KEY`].
+    ///
+    /// The identity entry is not tag STATE and nothing is written for it: the
+    /// tagging plane never holds it, so a read of the application and a read of
+    /// its tags keep reporting exactly the set the tagging plane holds, before
+    /// and after an update. It is part of the record the update path projects,
+    /// which is why the two reports differ by exactly this entry — and why a tag
+    /// the application carries under the same key keeps its own value: this
+    /// projection reports the application, it never overwrites it.
+    pub fn updated_app(&self, app_arn: &str, now: ::std::time::SystemTime) -> Option<App> {
+        let mut app = self.reported_app(app_arn, now)?;
+        app.tags
+            .get_or_insert_with(HashMap::new)
+            .entry(APP_RECORD_IDENTITY_KEY.to_string())
+            .or_insert_with(|| app_arn.to_string());
+        Some(app)
+    }
+
     /// The assessment of `app_arn` that finished LAST of those finished by `now` —
     /// the one an application's compliance members report, because it is the most
     /// recent verdict on the application.
@@ -1014,6 +1034,22 @@ pub fn reported_app_component(component: &AppComponent) -> AppComponent {
         additional_info: Some(component.additional_info.clone().unwrap_or_default()),
     }
 }
+
+/// The key an application record carries its OWN resource identity under in the
+/// `tags` map of the record this service's application-update path answers with:
+/// the ARN that application is addressed by.
+///
+/// Recorded behaviour, not a modelled one — the model declares `App$tags` as the
+/// application's tag map and says nothing about this entry. What the tagging plane
+/// holds for an application is reported, unchanged, by a read of the application
+/// and by a read of its tags (both answer an EMPTY map for an application nothing
+/// has tagged, before an update and after it), while the record an UPDATE of the
+/// application answers reports the record's own identity in that map as well. So
+/// the entry belongs to the update path's projection of the record
+/// ([`ComAmazonawsResiliencehubAwsresiliencehubState::updated_app`]), never to the
+/// tag state, and the ceiling [`MAX_TAGS_PER_RESOURCE`] puts on a resource's tags
+/// bounds the tags ASSIGNED to it, which this entry is not one of.
+pub const APP_RECORD_IDENTITY_KEY: &str = "resourceArn";
 
 /// The `tags` a resource is persisted with: the tag map the request carried, or an
 /// EMPTY map when it carried none.

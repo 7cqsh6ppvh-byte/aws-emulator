@@ -7,7 +7,9 @@
 //! because the request left it out —
 //!
 //! * `App$tags` and `ResiliencyPolicy$tags`: the resource's tag map, EMPTY for a
-//!   resource nobody tagged, so a client reads it without a null guard;
+//!   resource nobody tagged, so a client reads it without a null guard (the record an
+//!   application UPDATE answers carries, in the same map, the record's own resource
+//!   identity — recorded behaviour, pinned by `resource_tags`);
 //! * `ResiliencyPolicy$dataLocationConstraint`: the constraint the policy holds, the
 //!   one that constrains nothing when the caller stated none;
 //! * `ResiliencyPolicy$estimatedCostTier`: computed by the service from the policy's
@@ -29,6 +31,12 @@ use service_com_amazonaws_resiliencehub_awsresiliencehub::state::{
     DEFAULT_DATA_LOCATION_CONSTRAINT, DRAFT_APP_VERSION, DRAFT_APP_VERSION_IDENTIFIER,
 };
 use smithy_server_runtime::MultiServiceRouter;
+
+/// The key the application record reports its own resource identity under in the
+/// `tags` map an application UPDATE answers with — recorded behaviour, written out
+/// here rather than read from `crate::state` so a wrong key in `src/` cannot make
+/// this suite pass.
+const RECORD_IDENTITY_KEY: &str = "resourceArn";
 
 /// A tag map of `count` entries, each key distinct. The ceiling a row uses comes
 /// from `TagMap`'s modelled `@length(min: 1, max: 50)` (`smithy_query query="shape"
@@ -129,10 +137,16 @@ async fn app_tags_are_reported_on_every_body_that_carries_the_application() {
             &json!({"appArn": &app_arn, "description": "updated"}),
         )
         .await;
+        // The update path answers the application RECORD, which reports its own
+        // resource identity in the same map — so it carries the assigned set plus
+        // that one entry, while the create and the read above report the assigned
+        // set alone.
+        let mut on_the_update = expected.clone();
+        on_the_update[RECORD_IDENTITY_KEY] = json!(&app_arn);
         assert_eq!(
-            updated.ok(case)["app"]["tags"], expected,
+            updated.ok(case)["app"]["tags"], on_the_update,
             "case {case:?}: UpdateApp must report the tags the application holds \
-             ({expected:?}), got {:?}",
+             beside the record's identity entry ({on_the_update:?}), got {:?}",
             updated.body["app"]["tags"]
         );
     }

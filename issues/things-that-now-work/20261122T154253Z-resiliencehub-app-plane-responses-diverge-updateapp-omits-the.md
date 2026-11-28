@@ -56,3 +56,39 @@ Neither cluster carries a stub_path or an owned_by, so neither is covered by an 
 2. Replay the wire corpus of trace set simparity-wire-aws-v1.
 3. Cause 1: replay fixture resiliencehub-app-lifecycle and stop at step task#5 (UpdateApp). Equivalent by hand: CreateApp; apply a tag to the returned appArn as the fixture's earlier steps do; call UpdateApp on that appArn (e.g. changing description). Inspect the 200 response: `$.app.tags` does not contain the tag key the application carries, while a DescribeApp/ListTagsForResource read of the same appArn is expected to report it.
 4. Cause 2: replay fixture resiliencehub-app-version-draft-composition step task#12, and resiliencehub-app-version-publish step task#6 (ResolveAppVersionResources). Equivalent by hand: CreateApp, compose/publish an app version as the fixtures do, then POST /resolve-app-version-resources with that appArn and appVersion. The 200 response's resolutionId is a fresh bare 8-4-4-4-12 UUID and does not match the resolution handle the recording asserts; calling the operation twice shows a brand-new handle each time.
+
+## Resolution
+
+Cause 1 — FIXED. The application record this service's UPDATE path answers with reports,
+in its `tags` map, the record's own resource identity (the ARN the application is
+addressed by) beside the tags assigned to the application, while the tag STATE is
+untouched: the create, `DescribeApp` and `ListTagsForResource` keep reporting exactly the
+set the tagging plane holds. That split is what the recording states for one and the same
+application in one and the same flow — an empty map on the create (task#2) and on the
+reads before and after the update (task#3, task#6), that one entry on the update (task#5)
+— and the whole fixture resiliencehub-app-lifecycle now replays clean end to end. The
+projection lives in `state::updated_app` (`state::APP_RECORD_IDENTITY_KEY`), which
+`ops/update_app.rs` answers with instead of the read projection `state::reported_app`; a
+tag the tagging plane holds under that same key keeps its own value. Pinned by
+`tests/all/resource_tags.rs`
+(`an_update_reports_the_addressed_applications_identity_beside_its_tags`): a table over
+the states the tagging plane can leave an application in, two applications per row created
+and tagged identically, requiring the entry to be the ADDRESSED application's identity and
+every read to report the assigned set alone.
+
+Cause 2 — DECLINED, a per-run server-generated value. `resolutionId` is constrained by the
+model only as `String255` `@length 1..255` and documented only as the identifier for a
+specific resolution; the emulator mints it per resolution from the operating system's
+random source, it is unique, it is stable across reads and it is the handle every
+resolution-scoped read accepts back and reports (pinned by
+`tests/all/resolution_handle_identity.rs` and `tests/all/minted_identifier_shape.rs`). The
+recording withholds the recorded token and prints it as `<shaped-not-asserted>` because it
+is one run's value. Five distinct forms of the handle were probed against the recorded
+expectation — a canonical hyphenated version-4 UUID, 32-character lowercase hex, decimal
+digits, the addressed `appArn` itself and an `appArn`/`appVersion` composite — and every
+one is reported as the same `$.resolutionId` divergence while `appArn`, `appVersion` and
+`status` match, so the expectation is on that one run's literal token rather than on a form
+any emulator can produce. Two earlier fixes of this same replay key already changed the
+form (a counter-tailed pseudo-UUID, then the canonical random UUID it has now), so the
+handle's form is not what remains wrong. Nothing about the resolve path was re-worded or
+re-shaped for it.

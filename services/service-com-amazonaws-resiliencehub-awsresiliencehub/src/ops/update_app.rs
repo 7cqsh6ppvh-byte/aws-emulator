@@ -6,6 +6,12 @@
 //! [`crate::state::ComAmazonawsResiliencehubAwsresiliencehubState::apps`] — only the
 //! members the request supplies change, and a later `DescribeApp` observes them.
 //!
+//! The application record this answers with is the update path's projection of it
+//! ([`crate::state::ComAmazonawsResiliencehubAwsresiliencehubState::updated_app`]):
+//! the record a read reports, carrying its own resource identity in the `tags` map
+//! it answers with. An update writes no tag, so the tagging plane and every read of
+//! the application keep reporting exactly the tags assigned to it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -227,10 +233,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             app.event_subscriptions = Some(event_subscriptions);
         }
 
-        // The updated application as a read of it would answer: what it reports
+        // The updated application as the update path answers it: what it reports
         // about its compliance follows from the assessments of it that have
-        // finished, not from this call.
-        let Some(app) = store.reported_app(&input.app_arn, ::std::time::SystemTime::now()) else {
+        // finished, not from this call, and the record carries its own resource
+        // identity in the tag map it answers with (`state::updated_app`) — the
+        // tag state itself is untouched by an update.
+        let Some(app) = store.updated_app(&input.app_arn, ::std::time::SystemTime::now()) else {
             return Err(app_not_found(&input.app_arn));
         };
         Ok(UpdateAppOutput { app })

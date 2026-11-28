@@ -14,6 +14,14 @@
 //! and the set is bounded by what `TagMap` and `TagKey` are modelled with. An ARN
 //! this service holds no resource under is the modelled 404 rather than a tag
 //! written nowhere.
+//!
+//! The record an application UPDATE answers with is the one exception, and it is a
+//! projection rather than state: it reports the application's own resource identity
+//! in the same `tags` map (recorded behaviour — an application the tagging plane
+//! holds no tag for answers an empty map on the create and on every read of it,
+//! before an update and after it, while the update answers that one entry). Nothing
+//! is written for it, which is what
+//! `an_update_reports_the_addressed_applications_identity_beside_its_tags` pins.
 
 use std::collections::BTreeMap;
 
@@ -33,6 +41,12 @@ const MAX_TAGS_PER_RESOURCE: usize = 50;
 /// `TagKey`'s modelled `@length` maximum, from the same shape
 /// (`smithy_query(query="shape",shape="TagKey")`: length 1..128).
 const TAG_KEY_MAX_LENGTH: usize = 128;
+
+/// The key the application record reports its OWN resource identity under in the
+/// `tags` map an application UPDATE answers with — recorded behaviour, written out
+/// here rather than read from `crate::state` so a wrong key in `src/` cannot make
+/// this suite pass.
+const RECORD_IDENTITY_KEY: &str = "resourceArn";
 
 /// Percent-encode a path segment, so an ARN can travel in one.
 fn urlencode(value: &str) -> String {
@@ -319,7 +333,9 @@ async fn update_app_answers_the_tag_set_the_application_carries() {
     let app_arn = create_an_app(&router, "updated-and-tagged").await;
 
     // The key the tag is assigned under is no part of the rule: a key naming
-    // another member of the API is as ordinary a key as any other.
+    // another member of the API is as ordinary a key as any other — and assigning
+    // the key the update path reports the record's identity under, with that same
+    // ARN as its value, leaves the map the update answers unchanged.
     let assigned = [
         ("resourceArn".to_string(), app_arn.clone()),
         ("Env".to_string(), "prod".to_string()),
@@ -828,8 +844,9 @@ fn expected_map(expected: &BTreeMap<String, String>) -> Value {
 
 /// An application's tag set is ONE piece of state: the keys its create persisted,
 /// plus every key `TagResource` merged, minus every key `UntagResource` named. So
-/// `UpdateApp` reports EXACTLY that set — it invents no entry and drops none — and
-/// `DescribeApp` and `ListTagsForResource` report the same set, whatever route
+/// `UpdateApp` reports EXACTLY that set beside the record identity entry of the
+/// application it answers — it invents no other entry and drops none — and
+/// `DescribeApp` and `ListTagsForResource` report that set alone, whatever route
 /// through the tagging plane produced it.
 #[tokio::test]
 async fn update_app_reports_exactly_the_tag_set_the_tagging_plane_holds() {
@@ -880,6 +897,15 @@ async fn update_app_reports_exactly_the_tag_set_the_tagging_plane_holds() {
             }
         }
         let wanted = expected_map(&expected);
+        // What the UPDATE path answers: that same set, plus the record's own
+        // resource identity. A row that assigns that key as an ordinary tag keeps
+        // the value the tagging plane holds — the projection reports the
+        // application, it never overwrites it.
+        let mut on_the_update = expected.clone();
+        on_the_update
+            .entry(RECORD_IDENTITY_KEY.to_string())
+            .or_insert_with(|| app_arn.clone());
+        let wanted_on_the_update = expected_map(&on_the_update);
 
         // An update of a member that is not a tag answers the whole application,
         // tag set included — twice over, so a repeated update neither grows nor
@@ -894,9 +920,10 @@ async fn update_app_reports_exactly_the_tag_set_the_tagging_plane_holds() {
             .await;
             let app = updated.ok(&case_label)["app"].clone();
             assert_eq!(
-                app["tags"], wanted,
+                app["tags"], wanted_on_the_update,
                 "case {case_label:?}: UpdateApp must report exactly the tag set the \
-                 tagging plane holds, {wanted:?}, got {:?}",
+                 tagging plane holds beside the record's identity entry, \
+                 {wanted_on_the_update:?}, got {:?}",
                 app["tags"]
             );
             assert_eq!(
@@ -925,6 +952,199 @@ async fn update_app_reports_exactly_the_tag_set_the_tagging_plane_holds() {
             "case {:?}: ListTagsForResource must report {wanted:?}, got {:?}",
             case.label,
             listed.body
+        );
+    }
+}
+
+/// One application the identity table drives: what it was created with and what
+/// the tagging plane assigned to it afterwards.
+struct IdentityCase {
+    label: &'static str,
+    /// The `tags` the create carries; empty for a create that carries none.
+    created_with: Vec<(&'static str, &'static str)>,
+    /// The pairs `TagResource` assigns after the create.
+    assigned: Vec<(&'static str, &'static str)>,
+    /// The keys `UntagResource` then removes.
+    removed: Vec<&'static str>,
+}
+
+/// The identity table. The rows differ along what the rule generalises over: how
+/// many tags the application holds, where they came from (the create, the tagging
+/// plane, a removal), and whether the identity key is itself assigned as an
+/// ordinary tag — which is the only case where the two reports agree on that key.
+fn identity_cases() -> Vec<IdentityCase> {
+    vec![
+        IdentityCase {
+            label: "an application nothing has tagged",
+            created_with: Vec::new(),
+            assigned: Vec::new(),
+            removed: Vec::new(),
+        },
+        IdentityCase {
+            label: "one tag the create persisted",
+            created_with: vec![("Env", "prod")],
+            assigned: Vec::new(),
+            removed: Vec::new(),
+        },
+        IdentityCase {
+            label: "three tags the tagging plane assigned",
+            created_with: Vec::new(),
+            assigned: vec![("team", "payments"), ("owner", "ops"), ("cost", "1234")],
+            removed: Vec::new(),
+        },
+        IdentityCase {
+            label: "a create tag and an assigned tag, one of them removed again",
+            created_with: vec![("Env", "prod"), ("owner", "ops")],
+            assigned: vec![("team", "resilience")],
+            removed: vec!["Env"],
+        },
+        IdentityCase {
+            // The identity key is an ordinary tag key as far as the tagging plane
+            // is concerned, and a value it holds there is the application's state:
+            // the update path reports that value rather than the ARN.
+            label: "the identity key assigned as an ordinary tag",
+            created_with: vec![(RECORD_IDENTITY_KEY, "not-an-arn")],
+            assigned: Vec::new(),
+            removed: Vec::new(),
+        },
+    ]
+}
+
+/// The pairs `owned` spells, owned.
+fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
+}
+
+/// The record an application UPDATE answers reports the ADDRESSED application's own
+/// resource identity in its `tags` map, beside the tags that application holds —
+/// and writes nothing: the read of the application and the read of its tags report
+/// the assigned set alone, as often as they are asked.
+///
+/// Two applications per row, created and tagged identically, so the entry is the
+/// identity of the application the request addressed and not a constant; and two
+/// updates each, so the projection neither grows the set nor persists into it.
+#[tokio::test]
+async fn an_update_reports_the_addressed_applications_identity_beside_its_tags() {
+    let router = emulator();
+
+    for (index, case) in identity_cases().into_iter().enumerate() {
+        let mut arns: Vec<String> = Vec::new();
+        for which in ["first", "second"] {
+            let name = format!("identity-{index}-{which}");
+            let body = if case.created_with.is_empty() {
+                json!({"name": name})
+            } else {
+                json!({"name": name, "tags": tag_map(&owned(&case.created_with))})
+            };
+            let created = post(&router, "/create-app", &body).await;
+            let app_arn = created.ok(case.label)["app"]["appArn"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {:?}: a minted appArn, got {:?}",
+                        case.label, created.body
+                    )
+                })
+                .to_string();
+
+            // The set the tagging plane holds for this application, tracked
+            // independently of the emulator.
+            let mut held: BTreeMap<String, String> = owned(&case.created_with).into_iter().collect();
+            if !case.assigned.is_empty() {
+                tag(&router, &app_arn, &tag_map(&owned(&case.assigned)))
+                    .await
+                    .ok(case.label);
+                for (key, value) in owned(&case.assigned) {
+                    held.insert(key, value);
+                }
+            }
+            if !case.removed.is_empty() {
+                untag(&router, &app_arn, &case.removed).await.ok(case.label);
+                for key in &case.removed {
+                    held.remove(*key);
+                }
+            }
+
+            let assigned_set = expected_map(&held);
+            let mut with_identity = held.clone();
+            with_identity
+                .entry(RECORD_IDENTITY_KEY.to_string())
+                .or_insert_with(|| app_arn.clone());
+            let on_the_update = expected_map(&with_identity);
+
+            for round in ["the first update", "the second update"] {
+                let label = format!("{} / {which} application / {round}", case.label);
+                let updated = post(
+                    &router,
+                    "/update-app",
+                    &json!({"appArn": &app_arn, "description": round}),
+                )
+                .await;
+                assert_eq!(
+                    updated.ok(&label)["app"]["tags"],
+                    on_the_update,
+                    "case {label:?}: the update must report {on_the_update:?}, got {:?}",
+                    updated.body["app"]["tags"]
+                );
+            }
+
+            // Nothing was written: the reads report the assigned set alone, and
+            // reading twice does not change what the next reader sees.
+            for read in ["the first read", "the second read"] {
+                let label = format!("{} / {which} application / {read}", case.label);
+                let described = post(&router, "/describe-app", &json!({"appArn": &app_arn})).await;
+                assert_eq!(
+                    described.ok(&label)["app"]["tags"],
+                    assigned_set,
+                    "case {label:?}: DescribeApp must report the assigned set \
+                     {assigned_set:?}, got {:?}",
+                    described.body["app"]["tags"]
+                );
+                let listed = list_tags(&router, &app_arn).await;
+                assert_eq!(
+                    listed.ok(&label)["tags"],
+                    assigned_set,
+                    "case {label:?}: ListTagsForResource must report the assigned set \
+                     {assigned_set:?}, got {:?}",
+                    listed.body["tags"]
+                );
+            }
+
+            arns.push(app_arn);
+        }
+
+        // Two applications holding the same tags: the entry each update reports is
+        // the identity of the one the request addressed, so where the tagging plane
+        // holds no such key the two differ exactly as their ARNs do.
+        let expected_entries: Vec<Value> = match case
+            .created_with
+            .iter()
+            .chain(case.assigned.iter())
+            .find(|(key, _)| *key == RECORD_IDENTITY_KEY)
+        {
+            // A value the tagging plane holds under that key is the application's
+            // own state, and both applications were tagged alike.
+            Some((_, held)) => vec![json!(held), json!(held)],
+            None => arns.iter().map(|arn| json!(arn)).collect(),
+        };
+        let mut reported: Vec<Value> = Vec::new();
+        for arn in &arns {
+            let updated = post(
+                &router,
+                "/update-app",
+                &json!({"appArn": arn, "description": "compared"}),
+            )
+            .await;
+            reported.push(updated.ok(case.label)["app"]["tags"][RECORD_IDENTITY_KEY].clone());
+        }
+        assert_eq!(
+            reported, expected_entries,
+            "case {:?}: each update must report the identity of the application it \
+             addressed ({expected_entries:?}), got {reported:?}",
+            case.label
         );
     }
 }

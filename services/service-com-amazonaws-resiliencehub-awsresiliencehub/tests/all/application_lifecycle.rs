@@ -441,8 +441,13 @@ async fn create_describe_list_update_delete_round_trip_the_stored_application() 
         update_object.insert("appArn".to_string(), json!(app_arn));
 
         let updated = post(&router, "/update-app", &update_body).await;
+        // The update answers the application RECORD, which reports its own resource
+        // identity in the `tags` map as well; the read below reports the tags
+        // assigned to the application, which an update never writes.
+        let mut expected_on_the_update = expected_app.clone();
+        expected_on_the_update["tags"]["resourceArn"] = json!(app_arn);
         assert_eq!(
-            updated.ok(case)["app"], expected_app,
+            updated.ok(case)["app"], expected_on_the_update,
             "case {case:?}: UpdateApp must change only the members it names, got {:?}",
             updated.body["app"]
         );
