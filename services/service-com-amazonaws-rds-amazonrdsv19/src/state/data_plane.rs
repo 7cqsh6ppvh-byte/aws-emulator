@@ -118,6 +118,10 @@ pub mod pg_numeric;
 pub mod pg_server;
 pub mod pg_sessions;
 pub mod pg_wire;
+/// WHERE a listener the core opened is PUBLISHED: the address it says that listener is
+/// dialable at, which is the host every endpoint member of this service carries.
+mod published_address;
+pub(crate) use published_address::published_listener_address;
 /// WHAT a client authenticates to a DB PROXY with, where that proxy's `Auth` requires IAM
 /// authentication of connections to it, and whether the principal behind its token may
 /// connect as the database user it names.
@@ -273,7 +277,8 @@ pub(crate) fn secure_transport_in_force(
 /// modelled `Endpoint` reports for an instance that has one.
 #[derive(Debug, Clone)]
 pub struct ServedEndpoint {
-    /// The host the core bound the listener to.
+    /// The host the core says the listener is dialable at, which is the host this service
+    /// publishes for it ([`published_listener_address`]).
     pub host: String,
     /// The port the core assigned it. The port a request ASKED for (`Port`,
     /// `DBPortNumber`) is kept on the record as the instance's configured port, but the
@@ -825,14 +830,10 @@ pub async fn open_engine_endpoint<Eng: Send + Sync + 'static>(
     .filter_map(|(listener, plane)| dialable_plane(engine, listener, plane))
     .collect();
     Ok(DbEngineEndpoint {
-        endpoint: ServedEndpoint {
-            host: listener.host(),
-            port: i32::from(listener.port()),
-        },
-        reader: reader_listener.as_ref().map(|listener| ServedEndpoint {
-            host: listener.host(),
-            port: i32::from(listener.port()),
-        }),
+        endpoint: published_listener_address(&listener),
+        reader: reader_listener
+            .as_ref()
+            .map(published_listener_address),
         wire,
         database,
         sessions,

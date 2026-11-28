@@ -273,24 +273,21 @@ pub async fn open_proxy_endpoint<Eng: Send + Sync + 'static>(
     // recorded in
     // `issues/things-that-now-work/20261109T135215Z-lambda-rds-secretsmanager-db-proxy-endpoints-are-published.md`.
     //
-    // The HOST is the one the core says the listener is dialable at
-    // (`data_plane_addressing::listener_authority`, which publishes a WILDCARD bind as
-    // loopback), so the address recorded here is the host the control plane publishes and not
-    // the interface the socket happens to be bound to.
+    // The HOST of both is the one the core says the listener is dialable at, read through the
+    // one reading this service publishes a listener's address by
+    // ([`super::published_listener_address`], which publishes a WILDCARD bind as loopback), so
+    // the authority a client is handed and the authorities recorded here are one address and
+    // never the interface the socket happens to be bound to.
+    let published = super::published_listener_address(&listener);
     let family = answers_engine_family_port.then(|| {
         ::service_common::data_plane_addressing::host_port_authority(
-            ::service_common::data_plane_addressing::host_only(
-                &::service_common::data_plane_addressing::listener_authority(&listener),
-            ),
+            &published.host,
             wire_engine_port(wire),
         )
     });
     let dialable = super::dialable_plane_also_at(engine, &listener, family, &plane);
     Ok(DbProxyEndpoint {
-        endpoint: ServedEndpoint {
-            host: listener.host(),
-            port: i32::from(listener.port()),
-        },
+        endpoint: published,
         wire,
         generation,
         _listener: listener,
