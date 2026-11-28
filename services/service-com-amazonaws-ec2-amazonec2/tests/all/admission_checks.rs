@@ -391,7 +391,7 @@ async fn a_value_naming_no_resource_is_refused_with_that_resources_own_code() {
             "CancelCapacityReservationFleets",
             vec![p("CapacityReservationFleetId.1", unknown_fleet)],
             "InvalidCapacityReservationFleetId.NotFound",
-            format!("The Capacity Reservation Fleet ID '{unknown_fleet}' does not exist"),
+            format!("Capacity Reservation Fleet ID '{unknown_fleet}' is not found"),
         ),
         (
             "an offering id this catalog does not publish",

@@ -112,9 +112,9 @@ async fn every_byoip_range_operation_words_an_unreadable_cidr_the_same_way() {
     let operations: [(&str, &[(&str, &str)]); 5] = [
         ("AdvertiseByoipCidr", &[]),
         // The authorization document is a parameter the provision REQUIRES
-        // (`ProvisionByoipCidrRequest$CidrAuthorizationContext`), and a parameter the request
-        // did not carry is reported before the value of another is judged, so the row carries
-        // one: its contents are a credential this emulator cannot check.
+        // (`ProvisionByoipCidrRequest$CidrAuthorizationContext`); the row carries one so that
+        // the range is the only thing left at fault, whichever of the two the operation
+        // reports first. Its contents are a credential this emulator cannot check.
         (
             "ProvisionByoipCidr",
             &[

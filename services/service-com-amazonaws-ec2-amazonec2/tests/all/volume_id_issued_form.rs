@@ -58,6 +58,50 @@ const NOT_FOUND: &str = "InvalidVolume.NotFound";
 /// that read a volume id AS A PARAMETER answer for a value they cannot read.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
+/// EC2's code for the internal error `EnableVolumeIO` answers a value it DID read as a volume
+/// id that names no volume of the account, and the status it carries.
+const INTERNAL_ERROR: &str = "InternalError";
+const INTERNAL_ERROR_STATUS: u16 = 500;
+
+/// How one operation answers the two refusal classes of the table.
+#[derive(Debug, Clone, Copy)]
+enum Unreadable {
+    /// The id-level pair: this operation's own code for a value it cannot read, beside the
+    /// volume kind's not-found code for a readable id that names no volume.
+    IdClasses(&'static str),
+    /// `EnableVolumeIO`'s own pair: it reads the id SPACE as a request parameter, so a value
+    /// outside that space is `InvalidParameterValue` and a value INSIDE it that names no
+    /// volume — the placeholder and the identifiers the mint never reached included — is the
+    /// internal error this operation answers that cause with.
+    ParameterThenInternalError,
+}
+
+impl Unreadable {
+    /// The status and code this operation answers `row` with.
+    fn answer(self, row: &Row) -> (u16, &'static str) {
+        match self {
+            Self::IdClasses(malformed) => (
+                REFUSAL,
+                if row.class == Class::Malformed {
+                    malformed
+                } else {
+                    NOT_FOUND
+                },
+            ),
+            Self::ParameterThenInternalError => {
+                if ec2::state::prefixed_id_is_well_formed(
+                    ec2::state::VOLUME_ID_PREFIX,
+                    &row.volume_id,
+                ) {
+                    (INTERNAL_ERROR_STATUS, INTERNAL_ERROR)
+                } else {
+                    (REFUSAL, INVALID_PARAMETER_VALUE)
+                }
+            }
+        }
+    }
+}
+
 /// Which refusal class a row is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
@@ -266,11 +310,12 @@ async fn modify_volume_attribute_splits_the_two_volume_id_refusal_classes() {
 
 /// The SAME split for the other operations that act on one named volume: the reading belongs
 /// to the service, so an id class cannot be answered one way by one handler and another way
-/// by the next. WHICH code states the unreadable class is a fact of each operation
+/// by the next. WHICH refusal states each class is a fact of each operation
 /// (`DescribeVolumeAttribute` reads its `volumeId` as a parameter and answers EC2's
-/// parameter-value code for it), so each row carries the code its operation answers. Only the
-/// REFUSAL rows are asked here — what each of these operations does with a volume it resolves
-/// is its own suite's business.
+/// parameter-value code for it; `EnableVolumeIO` reads only the id SPACE as a parameter and
+/// answers the internal error for a value inside it that resolves to nothing), so each row
+/// carries the answer its operation makes. Only the REFUSAL rows are asked here — what each of
+/// these operations does with a volume it resolves is its own suite's business.
 #[tokio::test]
 async fn every_operation_on_one_named_volume_splits_the_same_two_classes() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -278,12 +323,12 @@ async fn every_operation_on_one_named_volume_splits_the_same_two_classes() {
 
     // (the operation, how it names the volume — a scalar `VolumeId` member for the three
     // that act on ONE volume, an indexed `VolumeId.N` list for the describe that takes
-    // several — and the code it answers for a value it cannot read)
-    let operations: [(&str, VolumeParams, &str); 5] = [
+    // several — and how it answers the two refusal classes)
+    let operations: [(&str, VolumeParams, Unreadable); 5] = [
         (
             "CreateSnapshot",
             |volume_id| vec![param("VolumeId", volume_id)],
-            MALFORMED,
+            Unreadable::IdClasses(MALFORMED),
         ),
         (
             "DescribeVolumeAttribute",
@@ -293,43 +338,39 @@ async fn every_operation_on_one_named_volume_splits_the_same_two_classes() {
                     param("Attribute", ec2::state::VOLUME_ATTRIBUTE_AUTO_ENABLE_IO),
                 ]
             },
-            INVALID_PARAMETER_VALUE,
+            Unreadable::IdClasses(INVALID_PARAMETER_VALUE),
         ),
         (
             "EnableVolumeIO",
             |volume_id| vec![param("VolumeId", volume_id)],
-            MALFORMED,
+            Unreadable::ParameterThenInternalError,
         ),
         (
             "DescribeVolumesModifications",
             |volume_id| super::ec2_query::indexed("VolumeId", &[volume_id]),
-            MALFORMED,
+            Unreadable::IdClasses(MALFORMED),
         ),
         (
             "DeleteVolume",
             |volume_id| vec![param("VolumeId", volume_id)],
-            MALFORMED,
+            Unreadable::IdClasses(MALFORMED),
         ),
     ];
 
-    for (action, params_for, malformed_code) in &operations {
+    for (action, params_for, unreadable) in &operations {
         for row in rows(&held) {
             let case = row.case;
             if row.class == Class::Served {
                 continue;
             }
-            let expected = if row.class == Class::Malformed {
-                *malformed_code
-            } else {
-                NOT_FOUND
-            };
+            let (expected_status, expected) = unreadable.answer(&row);
             let params = params_for(&row.volume_id);
             let (status, body) = call(&router, REGION, action, &params).await;
             assert_eq!(
                 (status, error_code(&body).as_str()),
-                (REFUSAL, expected),
-                "case {case:?} ({action} of {}): expected {REFUSAL} {expected}, got {status} \
-                 with body {body}",
+                (expected_status, expected),
+                "case {case:?} ({action} of {}): expected {expected_status} {expected}, got \
+                 {status} with body {body}",
                 row.volume_id,
             );
         }

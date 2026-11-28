@@ -47,7 +47,8 @@ use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, EXPORT_TASK_STATE_ACTIVE,
     EXPORT_TASK_STATE_CANCELLED, EXPORT_TASK_STATE_CANCELLING, EXPORT_TASK_STATE_COMPLETED,
     FPGA_IMAGE_GLOBAL_ID_PREFIX, FPGA_IMAGE_ID_PREFIX, FpgaImageRecord,
-    IMAGE_USAGE_REPORT_ID_PREFIX, ImageSpec, TRANSITION_DELAY, fpga_image_payload_bytes,
+    IMAGE_USAGE_REPORT_ID_PREFIX, ImageSpec, TRANSITION_DELAY, fpga_image_id_is_well_formed,
+    fpga_image_payload_bytes,
     MAX_S3_BUCKET_NAME_CHARS, MIN_S3_BUCKET_NAME_CHARS, RECYCLE_BIN_PAGE_SIZE_RANGE,
     VOLUME_ATTACHMENT_STATE_ATTACHED, VOLUME_ATTACHMENT_STATE_DETACHING, VOLUME_STATE_AVAILABLE,
     VOLUME_STATE_DELETED, VOLUME_STATE_IN_USE, WATERMARK_NAME_PUNCTUATION, ExportTaskRecord,
@@ -337,17 +338,18 @@ async fn dry_run_is_answered_before_any_resource_is_resolved() {
 // RULE 3 and RULE 5: the FPGA-image slice
 // ---------------------------------------------------------------------------
 
-/// An AFI id a request names is DECODED before it is looked up, so a value this service never
-/// issued is answered as malformed by every operation that acts on one named AFI.
+/// An AFI id a request names is read before it is looked up, so a value that is no AFI id at
+/// all is answered as malformed by every operation that acts on one named AFI — while the
+/// operation that RESOLVES the id it read (the delete) answers a value of the published form
+/// the account holds no AFI under as not found instead.
 #[tokio::test]
 async fn an_fpga_image_id_is_resolved_malformed_before_not_found() {
     let (router, _engine) = emulator();
 
     // `(case, the id, the code it is answered with)`: the ids differ along prefix, suffix
-    // length and alphabet. Every row is a value this service never ISSUED an AFI id as — a
-    // hand-written long form sits above every identifier the mint has reached — so the two
-    // operations that ACT on one named AFI, which decode the id before they look it up,
-    // answer each of them as malformed.
+    // length and alphabet. The code each row carries is the one the operation that DECODES the
+    // identifier (the reset) answers; the delete reads the id by the form this kind publishes,
+    // so the rows inside that form are its not-found refusal ([`expected_fpga_image_code`]).
     let id_rows: [(&str, &str, &str); 9] = [
         (
             "the long id form, which nothing was ever issued under",
@@ -390,6 +392,7 @@ async fn an_fpga_image_id_is_resolved_malformed_before_not_found() {
 
     for (case, fpga_image_id, expected_code) in id_rows {
         for action in ["DeleteFpgaImage", "ResetFpgaImageAttribute"] {
+            let expected_code = expected_fpga_image_code(action, fpga_image_id, expected_code);
             let mut params = vec![p("FpgaImageId", fpga_image_id)];
             if action == "ResetFpgaImageAttribute" {
                 params.push(p("Attribute", "loadPermission"));
@@ -406,6 +409,24 @@ async fn an_fpga_image_id_is_resolved_malformed_before_not_found() {
             );
         }
     }
+}
+
+/// The code `action` answers for `fpga_image_id`, given the `decoded` code the operation that
+/// decodes the identifier answers.
+///
+/// The delete RESOLVES the id it read, by the form this kind publishes — `afi-` and one of the
+/// two issued digit counts, the all-zero placeholder excepted — so a value of that form the
+/// account holds no AFI under is a resource that is missing to it, where the reset reads the
+/// identifier itself and cannot read such a value at all.
+fn expected_fpga_image_code<'code>(
+    action: &str,
+    fpga_image_id: &str,
+    decoded: &'code str,
+) -> &'code str {
+    if action == "DeleteFpgaImage" && fpga_image_id_is_well_formed(fpga_image_id) {
+        return "InvalidFpgaImageID.NotFound";
+    }
+    decoded
 }
 
 /// An AFI round-trips through the operations that change it: a reset clears the load
@@ -1381,25 +1402,35 @@ async fn enable_volume_io_is_refused_unless_the_volumes_io_is_disabled() {
         "a second enable: expected IncorrectState, got {status} with body {body}"
     );
 
-    // The id itself is resolved malformed before not found.
-    let id_rows: [(&str, &str, &str); 3] = [
-        ("a value that is not a volume id", "not-a-volume", "InvalidVolumeID.Malformed"),
+    // The id itself is read before it is looked up, and this operation reads `volumeId` as a
+    // request PARAMETER: a value outside the volume id space is `InvalidParameterValue`, while
+    // a value INSIDE it that names no volume is the internal error this operation answers that
+    // cause with.
+    let id_rows: [(&str, &str, u16, &str); 3] = [
+        (
+            "a value that is not a volume id",
+            "not-a-volume",
+            400,
+            "InvalidParameterValue",
+        ),
         (
             "another resource's prefix",
             UNKNOWN_IMAGE_ID,
-            "InvalidVolumeID.Malformed",
+            400,
+            "InvalidParameterValue",
         ),
         (
             "a well-formed id nothing was created for",
             UNKNOWN_VOLUME_ID,
-            "InvalidVolume.NotFound",
+            500,
+            "InternalError",
         ),
     ];
-    for (case, id, expected_code) in id_rows {
+    for (case, id, expected_status, expected_code) in id_rows {
         let (status, body) = op(&router, "EnableVolumeIO", &[p("VolumeId", id)]).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with body {body}"
         );
         assert_eq!(
             error_code(&body),

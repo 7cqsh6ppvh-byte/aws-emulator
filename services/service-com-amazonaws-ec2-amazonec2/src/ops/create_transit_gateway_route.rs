@@ -253,14 +253,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds a route for that destination has nothing to create: a second one would give
         // one destination two routes. `ReplaceTransitGatewayRoute` is the operation that
         // changes where an existing route sends its traffic, and the stored route is left
-        // exactly as it was. Refused through the crate's one wording of that code
-        // (`state::route_already_exists`), which the routes of a VPC route table answer with
-        // too, so one code is not worded two ways.
+        // exactly as it was. Refused in the sentence the transit gateway surface words that
+        // code with, naming the destination the request sent and the table it addressed
+        // (`state::transit_gateway_route_already_exists`), because a route of a transit
+        // gateway is named by that PAIR.
         if store
             .transit_gateway_route(&input.transit_gateway_route_table_id, &destination)
             .is_some()
         {
-            return Err(state::route_already_exists(&destination));
+            return Err(state::transit_gateway_route_already_exists(
+                &input.destination_cidr_block,
+                &input.transit_gateway_route_table_id,
+            ));
         }
 
         // "The attachments" a report of the route names

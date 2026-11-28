@@ -3012,6 +3012,37 @@ pub const VPC_ENDPOINT_SERVICE_ID_KIND: &str = "VpcEndpointService Id";
 /// deleted and is reported with this cause instead.
 pub const EXISTING_VPC_ENDPOINT_CONNECTIONS: &str = "ExistingVpcEndpointConnections";
 
+/// Refuse a value a VPC endpoint CONNECTION acceptance cannot read as an endpoint service id:
+/// HTTP 400 [`INVALID_VPC_ENDPOINT_SERVICE_ID_MALFORMED`], in the sentence that operation's own
+/// recorded refusal carries — `Invalid Id: '<value>' (expecting '<prefix>-...; the Id may only
+/// contain lowercase alphanumeric characters and two dashes')`, naming the id form EXPECTED and
+/// the character rule behind it, with the value from the REQUEST (bounded by
+/// [`echoed_resource_id`]).
+///
+/// TWO dashes, because that is how many an endpoint SERVICE id carries
+/// ([`VPC_ENDPOINT_SERVICE_ID_PREFIX`] — `vpce-svc`), where the endpoint id's own hint names a
+/// single one ([`invalid_vpc_endpoint_id_malformed_expecting_vpce`]); the expected form is built
+/// from that one definition of the prefix rather than spelt out.
+///
+/// NOT [`invalid_id_message`]'s `Invalid id: "<value>"`: that shorter template is what the other
+/// validators of this id space answer, and which sentence an operation words is a fact of THAT
+/// operation's validator, read off its own recorded refusal — the split this crate already
+/// carries under one code for an endpoint id and for an AMI id ([`invalid_ami_id_malformed`]
+/// beside [`invalid_ami_id_malformed_expecting_ami`]).
+pub fn invalid_vpc_endpoint_service_id_malformed_expecting_vpce_svc<E>(
+    value: &str,
+) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_VPC_ENDPOINT_SERVICE_ID_MALFORMED,
+        400,
+        format!(
+            "Invalid Id: '{}' (expecting '{VPC_ENDPOINT_SERVICE_ID_PREFIX}-...; the Id may only \
+             contain lowercase alphanumeric characters and two dashes')",
+            echoed_resource_id(value)
+        ),
+    )
+}
+
 /// Refuse a well-formed VPC endpoint service id this account holds no endpoint service for:
 /// HTTP 400 [`INVALID_VPC_ENDPOINT_SERVICE_ID_NOT_FOUND`].
 ///

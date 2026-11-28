@@ -1733,11 +1733,18 @@ pub fn invalid_capacity_reservation_fleet_id_malformed<E>(fleet_id: &str) -> Sca
 
 /// Why a well-formed Capacity Reservation Fleet id resolves to nothing.
 ///
+/// The sentence AWS answers [`INVALID_CAPACITY_RESERVATION_FLEET_ID_NOT_FOUND`] with: the
+/// resource named the way its own error text spells it ("Capacity Reservation Fleet ID", the
+/// spelling [`invalid_capacity_reservation_fleet_id_malformed`] carries beside it), the id the
+/// REQUEST carried quoted, and the fixed ` is not found` — not the `The <kind> ID '<id>' does
+/// not exist` this crate's common missing-id sentence builds, which is a fact of the kinds
+/// recorded answering it.
+///
 /// ONE wording, so the request-level refusal `DescribeCapacityReservationFleets` answers and
 /// the per-Fleet entry `CancelCapacityReservationFleets` reports in its
 /// `FailedFleetCancellations` say the same thing about the same id.
 pub fn capacity_reservation_fleet_not_found_message(fleet_id: &str) -> String {
-    format!("The Capacity Reservation Fleet ID '{fleet_id}' does not exist")
+    format!("Capacity Reservation Fleet ID '{fleet_id}' is not found")
 }
 
 /// Refuse a Capacity Reservation Fleet id the account holds no Fleet under: HTTP 400

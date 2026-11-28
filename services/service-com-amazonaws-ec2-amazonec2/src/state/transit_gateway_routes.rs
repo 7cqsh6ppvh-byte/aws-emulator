@@ -121,6 +121,34 @@ pub fn transit_gateway_route_limit_exceeded<E>(route_table_id: &str) -> Scaffold
     )
 }
 
+/// Refuse a route the named transit gateway route table already holds for that destination:
+/// HTTP 400 [`super::ROUTE_ALREADY_EXISTS`], in the sentence the transit gateway surface words
+/// that code with — `Route <destination> already exists in Transit Gateway Route Table
+/// <table id>.` — naming BOTH sides of the conflict.
+///
+/// NOT [`super::route_already_exists`]'s destination-only sentence, which is what the routes of
+/// a VPC route table answer: a route is named by the pair (table, destination) here, so the
+/// refusal names the table the request addressed as well, the way the Client VPN surface's own
+/// duplicate-route sentence does ([`super::client_vpn_duplicate_route`]). Which sentence
+/// an operation answers one code with is a fact of that operation, read off its own refusal.
+///
+/// Both variable parts come from the REQUEST — the destination it named and the table it named
+/// it in — each bounded the way every refusal of this crate bounds a value the caller chose.
+pub fn transit_gateway_route_already_exists<E>(
+    destination: &str,
+    route_table_id: &str,
+) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        super::ROUTE_ALREADY_EXISTS,
+        400,
+        format!(
+            "Route {destination} already exists in Transit Gateway Route Table {table}.",
+            destination = crate::ops::delete_coip_cidr::echoed_cidr(destination),
+            table = super::echoed_resource_id(route_table_id),
+        ),
+    )
+}
+
 /// What one transit gateway route is written with: the table it goes in, the destination that
 /// names it there, and the attachment it forwards to — `None` for a route that drops the
 /// traffic matching it.

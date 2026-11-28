@@ -10,11 +10,11 @@
 //! 400 `InvalidFpgaImageID.Malformed` and the FPGA-image kind's own sentence,
 //! `Image ID '<value>' is invalid.`, built from the value the REQUEST sent. What a value
 //! INSIDE that printed form which the account holds no AFI under earns is the answering
-//! OPERATION's own refusal: the operations that DECODE the id — the delete and the reset — read
-//! it strictly, because EC2's long id form is an obfuscated identifier the service decodes, so
-//! a value no issue of this kind ever produced earns that same unreadable-id refusal from
-//! them, while the copy RESOLVES the source id it read and answers
-//! `InvalidFpgaImageID.NotFound` for an id of the printed form nothing is stored under
+//! OPERATION's own refusal: the delete and the copy RESOLVE the id they read, so each answers
+//! `InvalidFpgaImageID.NotFound` for an id of the printed form nothing is stored under, while
+//! the reset DECODES the identifier — EC2's long id form is an obfuscated identifier the service
+//! decodes — so a value no issue of this kind ever produced earns that same unreadable-id
+//! refusal from it
 //! (`super::fpga_image_unresolvable_id_refusals` holds that per-operation table). The null
 //! (all-zero) id is outside the form because the mint counts from one, so no AFI can ever
 //! hold it.
@@ -32,8 +32,9 @@
 //! * the OPERATION that resolves the id — a delete, a reset, an attribute describe and a
 //!   copy, so no one operation's wording is the specification;
 //! * which SIDE of the reading the id is on — the rows in the printed form that the mint never
-//!   reached are answered as unreadable by the operations that decode the id, and the id of a
-//!   stored AFI the delete has removed is the row answered as not found.
+//!   reached are answered as missing resources by the operations that resolve the id and as
+//!   unreadable by the one that decodes it, and the id of a stored AFI the delete has removed is
+//!   answered as not found.
 //!
 //! The round-trip at the end holds the form to the resource: the AFI a delete removes is the
 //! one a stored id names, and the id that named it is answered as not found once it is gone.
@@ -81,11 +82,11 @@ fn resolver_params(action: &str, fpga_image_id: &str) -> Params {
 /// The operations that resolve ONE named AFI: each judges the id's FORM before looking it up.
 ///
 /// What a value in the printed id form that the account holds no AFI under earns is
-/// [`unresolved_answer`]: the delete and the reset decode the id before they resolve anything, so
-/// each answers the unreadable-id refusal; the copy resolves the id it read and the attribute
-/// describe REPORTS on the id it was given, so both answer a not-found refusal, each in its own
-/// sentence. What an id the service DID issue that names no stored AFI earns is
-/// [`absent_answer`].
+/// [`unresolved_answer`]: the delete and the copy resolve the id they read, so each answers a
+/// not-found refusal in its own sentence; the reset decodes the identifier before it resolves
+/// anything, so it answers the unreadable-id refusal; and the attribute describe REPORTS on the
+/// id it was given, answering the not-found code with EC2's common missing-id sentence. What an
+/// id the service DID issue that names no stored AFI earns is [`absent_answer`].
 const REGIONAL_RESOLVERS: [&str; 4] = [
     "DeleteFpgaImage",
     "ResetFpgaImageAttribute",
@@ -102,9 +103,10 @@ fn unresolved_answer(action: &str, fpga_image_id: &str) -> (&'static str, String
             INVALID_FPGA_IMAGE_ID_NOT_FOUND,
             format!("The fpga-image ID '{fpga_image_id}' does not exist"),
         ),
-        // The copy RESOLVES the id it read, so a value of the printed form the account holds
-        // no AFI under names a resource that is missing rather than an id it cannot read.
-        "CopyFpgaImage" => (
+        // The copy and the delete RESOLVE the id they read, so a value of the printed form the
+        // account holds no AFI under names a resource that is missing rather than an id they
+        // cannot read.
+        "CopyFpgaImage" | "DeleteFpgaImage" => (
             INVALID_FPGA_IMAGE_ID_NOT_FOUND,
             format!("Image ID '{fpga_image_id}' not found."),
         ),

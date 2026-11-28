@@ -277,14 +277,20 @@ async fn an_unresolved_source_is_refused_the_same_way_in_every_region() {
 }
 
 /// The reading is the ID's and not one operation's: the operations that resolve an AFI of the
-/// Region they are called in decode the same id table the copy is held to above, and answer
-/// every value the mint never issued as unreadable.
+/// Region they are called in are held to the same id table the copy is above — the delete
+/// RESOLVES the id it read, so it answers exactly what the copy answers, while the reset
+/// decodes the identifier and answers every value the mint never issued as unreadable.
 #[tokio::test]
 async fn resolving_an_afi_of_this_region_still_answers_malformed_before_not_found() {
     let (router, _engine) = emulator();
 
-    for (case, fpga_image_id, _, expected_code) in unresolvable_source_rows() {
+    for (case, fpga_image_id, resolved_code, decoded_code) in unresolvable_source_rows() {
         for action in ["DeleteFpgaImage", "ResetFpgaImageAttribute"] {
+            let expected_code = if action == "DeleteFpgaImage" {
+                resolved_code
+            } else {
+                decoded_code
+            };
             let mut params = vec![p("FpgaImageId", fpga_image_id)];
             if action == "ResetFpgaImageAttribute" {
                 params.push(p("Attribute", "loadPermission"));

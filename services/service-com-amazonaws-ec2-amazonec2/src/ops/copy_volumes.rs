@@ -141,6 +141,18 @@ impl From<CopyVolumesErrorModeled> for CopyVolumesError {
     }
 }
 
+/// The sentence EC2 refuses a volume copy SMALLER than the volume it copies with: FIXED
+/// text, naming neither the size the request asked for nor the source's.
+///
+/// It states the rule ("The size must be equal to or greater than the size of the source
+/// volume", `CopyVolumesRequest$Size`) and what to do about it, and carries no variable
+/// part at all — so the whole sentence is the template rather than one request's sample of
+/// it. The per-TYPE size bounds beside this rule keep their own clause, which names the
+/// bound that was crossed, because that bound is what a caller has to read off the refusal.
+const COPY_SMALLER_THAN_SOURCE_MESSAGE: &str =
+    "The size of the volume copy must be greater than or equal to the source volume. \
+     Specify a larger volume size and try again.";
+
 /// The `CopyVolumes` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -245,11 +257,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         if size < source_size {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{size}' for size. \
-                 The size must be equal to or greater than the size of the source volume, \
-                 which is {source_size} GiB"
-            )));
+            return Err(Scaffolded::invalid_parameter_value(
+                COPY_SMALLER_THAN_SOURCE_MESSAGE,
+            ));
         }
 
         // "Required for io1 and io2 volumes. Optional for gp3 volumes. Omit for all other

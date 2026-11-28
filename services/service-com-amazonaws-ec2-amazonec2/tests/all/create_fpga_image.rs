@@ -444,17 +444,22 @@ async fn a_refused_create_persists_nothing_however_the_request_is_shaped() {
         );
     }
 
-    // Nothing was minted, so nothing can be reached: the id space is empty, and the
-    // operations that act on an AFI of this account decode the hand-written id they are given
-    // — a value no issue of this kind ever produced — before they look anything up.
-    for (action, params) in [
-        ("DeleteFpgaImage", vec![p("FpgaImageId", "afi-0123456789abcdef0")]),
+    // Nothing was minted, so nothing can be reached: the id space is empty, so the operation
+    // that RESOLVES the hand-written id it is given answers it as an AFI the account does not
+    // have, and the one that DECODES the identifier answers it as a value it cannot read.
+    for (action, params, expected_code) in [
+        (
+            "DeleteFpgaImage",
+            vec![p("FpgaImageId", "afi-0123456789abcdef0")],
+            "InvalidFpgaImageID.NotFound",
+        ),
         (
             "ResetFpgaImageAttribute",
             vec![
                 p("FpgaImageId", "afi-0123456789abcdef0"),
                 p("Attribute", "loadPermission"),
             ],
+            "InvalidFpgaImageID.Malformed",
         ),
     ] {
         let (status, body) = op(&router, action, &params).await;
@@ -465,9 +470,8 @@ async fn a_refused_create_persists_nothing_however_the_request_is_shaped() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidFpgaImageID.Malformed",
-            "{action} after the refused creates: expected InvalidFpgaImageID.Malformed, \
-             got {body}"
+            expected_code,
+            "{action} after the refused creates: expected {expected_code}, got {body}"
         );
     }
 }

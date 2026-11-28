@@ -12,9 +12,11 @@
 //! inconsistent, so a stored volume has its I/O enabled
 //! ([`crate::state::VolumeRecord::io_enabled`]) until something disables it.
 //!
-//! The refusals in order: a malformed id (`InvalidVolumeID.Malformed`), then `DryRun`
-//! (`DryRunOperation`), then an id the account holds no volume for
-//! (`InvalidVolume.NotFound`), then the state (`IncorrectState`).
+//! The refusals in order: an id this operation's validator cannot read, which it refuses at
+//! the PARAMETER layer (`InvalidParameterValue`, naming `volumeId` and the id form it
+//! expected), then `DryRun` (`DryRunOperation`), then an id it DID read that names no volume
+//! of the account, which is the `InternalError` this operation answers that cause with
+//! ([`UNRESOLVED_VOLUME_MESSAGE`]), then the state (`IncorrectState`).
 //!
 //! ## Shape of an operation
 //!
@@ -118,6 +120,18 @@ impl From<EnableVolumeIOErrorModeled> for EnableVolumeIOError {
     }
 }
 
+/// EC2's one sentence for `InternalError`, which is what this operation answers a `volumeId`
+/// it READ that names no volume of the account.
+///
+/// FIXED text, naming neither the id the request sent nor anything of this run: it is the whole
+/// message rather than one call's sample of a varying one. The operations that resolve a volume
+/// as the SUBJECT of a read or a change answer the volume kind's `InvalidVolume.NotFound` for
+/// the same cause ([`crate::state::invalid_volume_id_not_found`]); which refusal a cause carries
+/// is a fact of the operation that answers it, and this one's is what makes its two input
+/// faults — a value that is no volume id, and one that is but resolves to nothing — two
+/// distinguishable classes.
+const UNRESOLVED_VOLUME_MESSAGE: &str = "An internal error has occurred";
+
 /// The `EnableVolumeIO` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -155,17 +169,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            dry_run_operation, incorrect_state, invalid_volume_id_malformed,
-            invalid_volume_id_not_found, require_readable_volume_id, require_service_state,
-            volume_id_is_well_formed,
+            dry_run_operation, incorrect_state, internal_error, invalid_id_parameter_value,
+            prefixed_id_is_well_formed, require_service_state, VOLUME_ID_PARAMETER,
+            VOLUME_ID_PREFIX,
         };
 
         // A volume carries its own Availability Zone, so nothing here depends on the Region
         // the request was signed for.
         let _ = ctx;
 
-        if !volume_id_is_well_formed(&input.volume_id) {
-            return Err(invalid_volume_id_malformed(&input.volume_id));
+        // Something that is not a volume id at all is refused before anything else looks at
+        // it, under the code THIS operation's validator answers: it reads `volumeId` as a
+        // request PARAMETER, so the refusal is EC2's parameter-value code naming the member
+        // and the id form it expected ([`crate::state::invalid_id_parameter_value`] carries
+        // why which of the two codes an operation answers is a fact of that operation), where
+        // the operations whose subject is the volume itself answer
+        // `InvalidVolumeID.Malformed`.
+        //
+        // What this validator reads is the id SPACE — `vol-` and one of the two published
+        // digit counts in lowercase hexadecimal ([`crate::state::prefixed_id_is_well_formed`])
+        // — and nothing more: the placeholder and the identifiers the mint never reached are
+        // values it DOES read, and what it then resolves no volume for is the arm below. That
+        // is what keeps the two input faults of this operation distinguishable, which is how
+        // its own refusals are recorded.
+        if !prefixed_id_is_well_formed(VOLUME_ID_PREFIX, &input.volume_id) {
+            return Err(invalid_id_parameter_value(
+                VOLUME_ID_PARAMETER,
+                &input.volume_id,
+                VOLUME_ID_PREFIX,
+            ));
         }
 
         // The permission question, answered before the resource one and before the write.
@@ -174,14 +206,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let state = require_service_state(&*self.engine)?;
+        let now = ::std::time::Instant::now();
         let mut store = state.lock();
-        // The rest of the same FORM question, which only the store can answer: EC2 decodes a
-        // long-form id before it resolves anything, so a value whose identifier this service
-        // never issued is no volume id at all
-        // ([`crate::state::require_readable_volume_id`]).
-        require_readable_volume_id(&store, &input.volume_id)?;
+        // A volume id this operation READ that names no volume of the account — one the mint
+        // never handed out, or one whose volume is gone — is answered with the internal error
+        // this operation is recorded answering ([`UNRESOLVED_VOLUME_MESSAGE`]) rather than with
+        // the `InvalidVolume.NotFound` the operations that resolve a volume as the subject of a
+        // read or a change answer: which refusal a cause carries is a fact of the operation
+        // that answers it. A volume whose withdrawal the clock has made due is one the account
+        // no longer holds ([`crate::state::ComAmazonawsEc2Amazonec2State::volume_is_withdrawn`],
+        // the one reading of that), so it is answered here too.
+        if store.volume_is_withdrawn(&input.volume_id, now) {
+            return Err(internal_error(UNRESOLVED_VOLUME_MESSAGE));
+        }
         let Some(record) = store.volumes.get_mut(&input.volume_id) else {
-            return Err(invalid_volume_id_not_found(&input.volume_id));
+            return Err(internal_error(UNRESOLVED_VOLUME_MESSAGE));
         };
         if record.io_enabled {
             return Err(incorrect_state(format!(

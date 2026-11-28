@@ -4,13 +4,18 @@
 //! wire the service actually speaks — `ec2Query`, through the crate's shared
 //! [`super::ec2_query`] harness.
 //!
-//! The rule under test: an EC2 delete resolves ONE named resource, and it DECODES that id
-//! before it looks anything up — the long EC2 id form is an obfuscated identifier the service
-//! reads rather than free text — so a value no issue of that kind ever produced is refused
-//! with the kind's `.Malformed` code and its own sentence, while the kind's `NotFound` code is
-//! reserved for an identifier this service DID issue that names no resource any more. A client
-//! that retries a `NotFound` as eventual consistency therefore never loops on input it should
-//! have been told is unreadable.
+//! The rule under test: an EC2 delete resolves ONE named resource, and it reads that id before
+//! it looks anything up, so a value it cannot read at all is refused with the kind's
+//! `.Malformed` code and its own sentence rather than reported as a resource that is missing. A
+//! client that retries a `NotFound` as eventual consistency therefore never loops on input it
+//! should have been told is unreadable.
+//!
+//! HOW MUCH of the value a delete reads is a fact of the kind, recorded with it: the two
+//! VPC-plane deletes DECODE the identifier — the long EC2 id form is an obfuscated identifier
+//! the service reads rather than free text — so every value the mint never issued is unreadable
+//! to them, while the FPGA-image delete reads the id by the FORM its kind publishes and answers
+//! its `NotFound` for a value of that form the account holds no AFI under
+//! ([`Delete::reads_as_unreadable`]).
 //!
 //! Driven through three deletes of three different resource kinds — a DHCP options set, an
 //! internet gateway and an Amazon FPGA Image — because the rule is about the delete and not
@@ -24,9 +29,10 @@
 //! Every expected code and sentence is written out here, independently of the service.
 
 use ec2::state::{
-    INVALID_DHCP_OPTIONS_ID_MALFORMED, INVALID_DHCP_OPTION_ID_NOT_FOUND,
-    INVALID_FPGA_IMAGE_ID_MALFORMED, INVALID_FPGA_IMAGE_ID_NOT_FOUND,
-    INVALID_INTERNET_GATEWAY_ID_MALFORMED, INVALID_INTERNET_GATEWAY_ID_NOT_FOUND,
+    fpga_image_id_is_well_formed, INVALID_DHCP_OPTIONS_ID_MALFORMED,
+    INVALID_DHCP_OPTION_ID_NOT_FOUND, INVALID_FPGA_IMAGE_ID_MALFORMED,
+    INVALID_FPGA_IMAGE_ID_NOT_FOUND, INVALID_INTERNET_GATEWAY_ID_MALFORMED,
+    INVALID_INTERNET_GATEWAY_ID_NOT_FOUND,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -70,6 +76,19 @@ impl Delete {
             "DeleteDhcpOptions" => format!("The dhcpOption ID '{id}' does not exist"),
             "DeleteFpgaImage" => format!("Image ID '{id}' not found."),
             _ => format!("The internetGateway ID '{id}' does not exist"),
+        }
+    }
+
+    /// Does this delete read `id` as a value it cannot decode at all?
+    ///
+    /// The two VPC-plane deletes decode the identifier, so every value the mint never issued is
+    /// unreadable to them. The FPGA-image delete reads the id by the FORM its kind publishes —
+    /// `afi-` and one of the two issued digit counts, the all-zero placeholder excepted — so a
+    /// value of that form the account holds no AFI under is a resource that is missing to it.
+    fn reads_as_unreadable(&self, id: &str) -> bool {
+        match self.action {
+            "DeleteFpgaImage" => !fpga_image_id_is_well_formed(id),
+            _ => true,
         }
     }
 
@@ -118,8 +137,9 @@ const UNISSUED_SUFFIXES: [(&str, &str); 5] = [
     ("the prefix alone", "-"),
 ];
 
-/// RULE: every value the mint never issued is refused with the kind's malformed code and its
-/// own sentence, by each of the three deletes.
+/// RULE: a value the delete cannot read is refused with the kind's malformed code and its own
+/// sentence, by each of the three deletes — and a value the delete DOES read that names no
+/// resource is that kind's not-found refusal instead.
 #[tokio::test]
 async fn a_delete_refuses_an_identifier_no_issue_ever_produced() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -128,6 +148,11 @@ async fn a_delete_refuses_an_identifier_no_issue_ever_produced() {
         for (case, suffix) in UNISSUED_SUFFIXES {
             let id = format!("{prefix}{suffix}", prefix = delete.prefix);
             let row = format!("{} with {case}", delete.action);
+            let (expected_code, expected_message) = if delete.reads_as_unreadable(&id) {
+                (delete.malformed_code, delete.malformed_message(&id))
+            } else {
+                (delete.not_found_code, delete.not_found_message(&id))
+            };
             let (status, body) = delete.invoke(&router, &id).await;
             assert_eq!(
                 status, REFUSAL_STATUS,
@@ -136,11 +161,10 @@ async fn a_delete_refuses_an_identifier_no_issue_ever_produced() {
             );
             let code = error_code(&body);
             assert_eq!(
-                code, delete.malformed_code,
-                "case {row:?}: expected the code {:?} for {id:?}, got {code:?} in {body}",
-                delete.malformed_code
+                code, expected_code,
+                "case {row:?}: expected the code {expected_code:?} for {id:?}, got {code:?} in \
+                 {body}"
             );
-            let expected_message = delete.malformed_message(&id);
             let message = error_message(&body);
             assert_eq!(
                 message, expected_message,
@@ -148,8 +172,8 @@ async fn a_delete_refuses_an_identifier_no_issue_ever_produced() {
             );
         }
 
-        // Another kind's prefix is the same judgement: the value is no identifier of the kind
-        // this delete resolves.
+        // Another kind's prefix is the same judgement for all three: the value is no identifier
+        // of the kind this delete resolves, whichever way that delete reads one.
         let foreign = "vpc-0123456789abcdef0";
         let row = format!("{} with another kind's prefix", delete.action);
         let (status, body) = delete.invoke(&router, foreign).await;

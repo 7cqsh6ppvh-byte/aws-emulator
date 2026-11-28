@@ -173,13 +173,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The value the request DID send is READ before the parameter it left out: a value that
+        // is no address range at all names nothing this action could bring, whatever else the
+        // request carries, so it is answered with the BYOIP surface's own sentence for an
+        // unreadable range ([`state::invalid_byoip_cidr`]). Read through the one reader of a
+        // BYOIP range this crate has, so "this is not a range" means the same here as it does
+        // on every other operation that takes one.
+        if state::canonical_byoip_cidr(requested).is_err() {
+            return Err(state::invalid_byoip_cidr(requested));
+        }
+
         // `CidrAuthorizationContext` is "a signed document that proves that you are authorized
         // to bring the specified IP address range to Amazon using BYOIP"
         // (`ProvisionByoipCidrRequest$CidrAuthorizationContext`): the proof of authorization
         // the service takes a range on, which it requires of every provision — so a request
-        // that carries none is answered as the MISSING PARAMETER it is, before the value of
-        // any other member is judged. A request that is wrong in two ways is told about the
-        // parameter it left out rather than about the range it did send.
+        // that carries none is answered as the MISSING PARAMETER it is, the model's `optional`
+        // on the member notwithstanding, because the requirement is the service's rather than
+        // the shape's.
+        //
+        // Answered before the range is held to the bounds a provisionable one meets: that
+        // document is the proof of the range's OWNERSHIP, so a request that carries no proof
+        // for a readable range is told what it left out rather than judged on a range it has
+        // not shown it holds. The two faults therefore stay distinguishable classes.
         let Some(authorization) = input.cidr_authorization_context.as_ref() else {
             return Err(state::missing_parameter(
                 "You must provide a CidrAuthorizationContext parameter.",
@@ -211,13 +226,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .publicly_advertisable
             .unwrap_or(state::DEFAULT_PUBLICLY_ADVERTISABLE);
 
-        // The range itself, read the one way this crate reads a CIDR block and held to the
-        // bounds that member publishes: "The most specific IPv4 prefix that you can specify
-        // is /24. The most specific IPv6 address range that you can bring is /48 for CIDRs
-        // that are publicly advertisable and /56 for CIDRs that are not publicly
-        // advertisable."
+        // The range held to the bounds that member publishes: "The most specific IPv4 prefix
+        // that you can specify is /24. The most specific IPv6 address range that you can bring
+        // is /48 for CIDRs that are publicly advertisable and /56 for CIDRs that are not
+        // publicly advertisable."
         let block = match state::provisionable_byoip_cidr(requested, publicly_advertisable) {
             Ok(block) => block,
+            // Screened above, under the same reader, so this arm is reachable only if the two
+            // ever disagree — in which case the unreadable range is still what it is.
             Err(state::ByoipCidrProblem::Malformed) => {
                 return Err(state::invalid_byoip_cidr(requested));
             }
@@ -234,6 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )))
             }
         };
+
 
         let region = state::request_region(ctx.parts());
         // "If you have Local Zones enabled, you can choose a network border group for

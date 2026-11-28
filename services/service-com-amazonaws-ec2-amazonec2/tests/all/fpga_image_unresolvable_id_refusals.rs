@@ -16,12 +16,12 @@
 //!    * `DescribeFpgaImages` makes the SAME answer as for a value that is no AFI id at all:
 //!      it reports on "the AFIs available to you", so it judges the id it was given rather
 //!      than resolving one resource of the account's own Region;
-//!    * `CopyFpgaImage` resolves the id it READ, so an id of the printed form it holds no AFI
-//!      under names a resource that is missing: `InvalidFpgaImageID.NotFound` with `Image ID
-//!      '<id>' not found.`;
-//!    * `DeleteFpgaImage` and `ResetFpgaImageAttribute` answer the unreadable-id refusal:
-//!      EC2's long id form is an obfuscated identifier they decode before the lookup, so a
-//!      value no issue of this kind ever produced is one they cannot read — their
+//!    * `CopyFpgaImage` and `DeleteFpgaImage` resolve the id they READ, so an id of the printed
+//!      form they hold no AFI under names a resource that is missing:
+//!      `InvalidFpgaImageID.NotFound` with `Image ID '<id>' not found.`;
+//!    * `ResetFpgaImageAttribute` answers the unreadable-id refusal:
+//!      EC2's long id form is an obfuscated identifier it decodes before the lookup, so a
+//!      value no issue of this kind ever produced is one it cannot read — its
 //!      `InvalidFpgaImageID.NotFound` is reserved for an identifier this service DID issue,
 //!      which rule 3 drives;
 //!    * `DescribeFpgaImageAttribute` answers the not-found code with EC2's common missing-id
@@ -100,7 +100,7 @@ fn unreadable_message(fpga_image_id: &str) -> String {
 const RESOLVERS: [(&str, Unresolved); 5] = [
     ("CopyFpgaImage", Unresolved::NotFoundImageId),
     ("DescribeFpgaImages", Unresolved::Unreadable),
-    ("DeleteFpgaImage", Unresolved::Unreadable),
+    ("DeleteFpgaImage", Unresolved::NotFoundImageId),
     ("ResetFpgaImageAttribute", Unresolved::Unreadable),
     ("DescribeFpgaImageAttribute", Unresolved::NotFoundResourceType),
 ];
@@ -249,8 +249,8 @@ async fn a_value_outside_the_issued_afi_id_form_is_refused_the_same_way_everywhe
 
 /// RULE 2: a value in the printed id form that the account holds no AFI under is answered by
 /// the OPERATION's own refusal — the unreadable-id refusal from the ones that judge or decode
-/// the id they were given, the not-found code with its own sentence from the copy, which
-/// resolves the value it read, and from the attribute describe.
+/// the id they were given, and the not-found code with its own sentence from the copy and the
+/// delete, which resolve the value they read, and from the attribute describe.
 #[tokio::test]
 async fn an_unresolved_afi_id_is_answered_by_each_operations_own_refusal() {
     let (router, engine) = emulator();

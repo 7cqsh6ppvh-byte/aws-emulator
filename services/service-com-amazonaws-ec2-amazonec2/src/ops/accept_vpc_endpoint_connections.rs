@@ -164,13 +164,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The service id's own form next: an id that is not a VPC endpoint service id at
         // all is refused as malformed, so "not an id of this kind" never reads as "no such
-        // service" and is never answered by the DryRun arm below either.
+        // service" and is never answered by the DryRun arm below either. The sentence is this
+        // operation's own, read off its recorded refusal — it names the id form expected and
+        // the character rule behind it
+        // (`state::invalid_vpc_endpoint_service_id_malformed_expecting_vpce_svc`), where the
+        // other validators of this id space answer the shorter `Invalid id: "<value>"`.
         let service_id = input.service_id.as_str();
-        state::require_well_formed_id(
-            state::VPC_ENDPOINT_SERVICE_ID_PREFIX,
-            service_id,
-            state::INVALID_VPC_ENDPOINT_SERVICE_ID_MALFORMED,
-        )?;
+        if !state::prefixed_id_is_well_formed(state::VPC_ENDPOINT_SERVICE_ID_PREFIX, service_id) {
+            return Err(
+                state::invalid_vpc_endpoint_service_id_malformed_expecting_vpce_svc(service_id),
+            );
+        }
 
         let state_handle = state::require_service_state(&*self.engine)?;
         let mut store = state_handle.lock();

@@ -5,12 +5,18 @@
 //! service actually speaks, through the crate's shared [`super::ec2_query`] harness.
 //!
 //! RULE: a request is answered for the FIRST thing the service has to say about it, and that
-//! order is fixed — the request's own form and the parameters it left out come before the
-//! VALUE of any other parameter, and both come before any resource the request names is
-//! resolved against state; and once that order has chosen a condition, the refusal carries
-//! the CLASS of that condition rather than of a later one. So a caller is never told a
-//! resource is missing because of a value it mistyped, nor told to correct a value when it
-//! left a parameter out.
+//! order is fixed — the request's own form and the values it carries come before any resource
+//! the request names is resolved against state; and once that order has chosen a condition, the
+//! refusal carries the CLASS of that condition rather than of a later one. So a caller is never
+//! told a resource is missing because of a value it mistyped, nor told to correct a value when
+//! it left a parameter out.
+//!
+//! Which of the two REQUEST-level faults comes first — a parameter the request left out, or the
+//! value of one it did send — is a fact of the OPERATION, recorded with it:
+//! `CreateCapacityReservationFleet` answers the parameter it was not given before it judges the
+//! value it was, while `ProvisionByoipCidr` reads the FORM of the range it was sent, then the
+//! authorization document it was not given, and only then holds that range to the bounds a
+//! provisionable one meets.
 //!
 //! The suites that own each operation assert what it does with a request that is wrong in
 //! ONE way; this one asserts the order and the class when two faults are in the request at
@@ -316,15 +322,17 @@ async fn a_tag_key_outside_the_published_lengths_is_the_validation_layers_refusa
 }
 
 // ---------------------------------------------------------------------------
-// ProvisionByoipCidr: the parameter left out before the range's value
+// ProvisionByoipCidr: the range's FORM, then the parameter left out, then the
+// bounds a provisionable range meets
 // ---------------------------------------------------------------------------
 
 /// What one refusal carries: the EC2 error code and the sentence worded with it.
 type Refusal = (&'static str, String);
 
-/// One row of the provision table: the case, the range it names, and what the provision
-/// answers once the authorization document is given — `None` where it is served.
-type ProvisionRow = (&'static str, &'static str, Option<Refusal>);
+/// One row of the provision table: the case, the range it names, what the provision answers
+/// for it with NO authorization document, and what it answers once the document is given —
+/// `None` where the range is one it then brings.
+type ProvisionRow = (&'static str, &'static str, Refusal, Option<Refusal>);
 
 /// One row of the Fleet table: the case, the allocation strategy it names (`None` where it
 /// names none), and what the create answers once the matching criteria are given — `None`
@@ -348,24 +356,35 @@ fn provision_params(cidr: &str, authorized: bool) -> Params {
     params
 }
 
-/// RULE for `ProvisionByoipCidr`: the authorization document the provision requires is a
-/// PARAMETER, so a request that left it out is told so before the range it did send is
-/// judged — and with the document in hand the range's own value decides the answer.
+/// RULE for `ProvisionByoipCidr`: the FORM of the range the request sent is read first — a
+/// value that is no address range at all names nothing the action could bring — then the
+/// authorization document the provision requires, which is the proof that the range is the
+/// caller's, and only then is the range held to the bounds a provisionable one meets. So the
+/// three faults a request can carry stay three distinguishable classes, and a caller is never
+/// judged on a range it has not shown it holds.
 ///
 /// The rows span the ways the range can be at fault — a range outside public space, one more
 /// specific than the family admits, a value that is no address range at all, and a range
 /// there is nothing wrong with — each asked without the document and with it, so the first
-/// column shows the order and the second shows that the order did not swallow the range's
-/// own refusal.
+/// column shows the order and the second shows that the order did not swallow either refusal.
 #[tokio::test]
-async fn the_authorization_document_is_required_before_the_range_is_judged() {
+async fn the_range_form_the_missing_document_and_the_published_bounds_are_three_classes() {
     let router = emulator();
 
-    // (case, the range, the code and message it is answered WITH the document)
+    // (case, the range, what it is answered with NO document, what it is answered WITH one)
+    let missing_document: Refusal = (
+        ec2::state::MISSING_PARAMETER,
+        "You must provide a CidrAuthorizationContext parameter.".to_string(),
+    );
+    let unreadable_range: Refusal = (
+        "InvalidParameterValue",
+        "The CIDR (not-a-cidr) is not valid.".to_string(),
+    );
     let rows: [ProvisionRow; 4] = [
         (
             "a range outside public space",
             "203.0.113.0/24",
+            missing_document.clone(),
             Some((
                 "InvalidParameterValue",
                 "Value (203.0.113.0/24) for parameter cidr is invalid. Only a public address \
@@ -376,6 +395,7 @@ async fn the_authorization_document_is_required_before_the_range_is_judged() {
         (
             "a range more specific than the family admits",
             "81.2.69.0/25",
+            missing_document.clone(),
             Some((
                 "InvalidParameterValue",
                 "Value (81.2.69.0/25) for parameter cidr is invalid. The most specific prefix \
@@ -383,27 +403,33 @@ async fn the_authorization_document_is_required_before_the_range_is_judged() {
                     .to_string(),
             )),
         ),
+        // A value that is no address range at all is answered for its FORM whether the
+        // document is there or not: there is nothing the document could prove about it.
         (
             "a value that is no address range at all",
             "not-a-cidr",
-            Some((
-                "InvalidParameterValue",
-                "The CIDR (not-a-cidr) is not valid.".to_string(),
-            )),
+            unreadable_range.clone(),
+            Some(unreadable_range),
         ),
-        // A range there is nothing wrong with: without the document it is still refused for
-        // the parameter it left out, and with it the provision is served.
-        ("a public range", "81.2.69.0/24", None),
+        // A range there is nothing wrong with: the document is what it is refused for, and
+        // with the document the provision is served.
+        (
+            "a public range",
+            "81.2.69.0/24",
+            missing_document,
+            None,
+        ),
     ];
 
-    for (case, cidr, with_document) in rows {
+    for (case, cidr, without_document, with_document) in rows {
+        let (code, message) = &without_document;
         assert_refusal(
             &format!("{case}, with no authorization document"),
             &router,
             "ProvisionByoipCidr",
             &provision_params(cidr, false),
-            ec2::state::MISSING_PARAMETER,
-            "You must provide a CidrAuthorizationContext parameter.",
+            code,
+            message,
         )
         .await;
         match with_document {
