@@ -55,6 +55,9 @@ base64 = "0.22"
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so a suite is compiled by being there
+# rather than by a hand-written `mod` list.
+automod = { workspace = true }
 # The data-plane suite presents the `Authorization: Basic` credential an InfluxDB client
 # presents, which it encodes with the same codec the plane decodes it with.
 base64 = "0.22"

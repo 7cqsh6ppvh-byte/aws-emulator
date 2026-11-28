@@ -17,7 +17,7 @@
 //! and the name's length.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -798,19 +798,20 @@ async fn a_cluster_is_available_only_after_the_nodes_it_provisions_are() {
     assert_eq!(
         created["dbClusterStatus"].as_str(),
         Some("CREATING"),
-        "case {case:?}: the span must not be zero, got {:?}",
+        "case {case:?}: the call that provisions a cluster reports it coming up, got {:?}",
         created["dbClusterStatus"]
     );
 
-    // The cluster and the nodes it provisioned are all coming up, and the cluster's own
-    // settle falls due AFTER every node's: a composite is ready only once what it
-    // provisions is. Both are read from the store (see [`router_and_store`]) and compared
-    // as the instants the clock owes them, so the ordering asserted is the records' own
-    // rather than a sampling of the wall clock.
-    {
+    // The cluster and the nodes it provisioned are all coming up, and the cluster's settle
+    // WAITS for its nodes: a composite is ready only once what it provisions is. Asserted
+    // by holding one node's settle back in the store (see [`router_and_store`]) and then
+    // reading the cluster over the wire — that read materialises every settle the clock has
+    // made due, so a cluster reporting AVAILABLE with a node still coming up is a composite
+    // reported ready before its parts.
+    let held_node = {
         let state = influxdb::state::service_state(&*engine)
             .expect("the shared engine holds this service's store");
-        let store = state.lock();
+        let mut store = state.lock();
         let cluster = store
             .db_clusters
             .get(&id)
@@ -821,41 +822,63 @@ async fn a_cluster_is_available_only_after_the_nodes_it_provisions_are() {
             "case {case:?}: a freshly created cluster is provisioning, got {:?}",
             cluster.status
         );
-        let cluster_due = cluster
-            .settles_at
-            .unwrap_or_else(|| panic!("case {case:?}: the cluster owes no settle"));
-        let nodes: Vec<&influxdb::state::DbInstance> = cluster
-            .db_instance_ids
-            .iter()
-            .filter_map(|node_id| store.db_instances.get(node_id))
-            .collect();
-        assert_eq!(
-            nodes.len(),
-            cluster.db_instance_ids.len(),
-            "case {case:?}: every node the cluster reports must be stored, got {} of {}",
-            nodes.len(),
-            cluster.db_instance_ids.len()
-        );
         assert!(
-            !nodes.is_empty(),
+            cluster.settles_at.is_some(),
+            "case {case:?}: the cluster owes no settle"
+        );
+        let node_ids = cluster.db_instance_ids.clone();
+        assert!(
+            !node_ids.is_empty(),
             "case {case:?}: a cluster provisions at least one node"
         );
-        for node in nodes {
+        for node_id in &node_ids {
+            let node = store.db_instances.get(node_id).unwrap_or_else(|| {
+                panic!("case {case:?}: node {node_id} the cluster reports is not stored")
+            });
             assert_eq!(
                 node.status,
                 influxdb::state::STATUS_CREATING,
                 "case {case:?}: the nodes are provisioning too, got {:?}",
                 node.status
             );
-            let node_due = node
-                .settles_at
-                .unwrap_or_else(|| panic!("case {case:?}: node {} owes no settle", node.id));
             assert!(
-                node_due < cluster_due,
-                "case {case:?}: the cluster's settle falls due at {cluster_due:?}, not \
-                 after its node's at {node_due:?}"
+                node.settles_at.is_some(),
+                "case {case:?}: node {node_id} owes no settle"
             );
         }
+        // One node is left coming up for longer than the cluster: its settle is dated far
+        // enough ahead that no read this test makes can have made it due.
+        let held = node_ids[0].clone();
+        let node = store
+            .db_instances
+            .get_mut(&held)
+            .unwrap_or_else(|| panic!("case {case:?}: node {held} is not stored"));
+        node.settles_at = Some(SystemTime::now() + Duration::from_secs(3_600));
+        held
+    };
+
+    let while_a_node_comes_up = ok(
+        case,
+        call(&router, "GetDbCluster", json!({ "dbClusterId": &id })).await,
+    );
+    assert_eq!(
+        while_a_node_comes_up["status"].as_str(),
+        Some("CREATING"),
+        "case {case:?}: a cluster with a node still coming up must not report itself \
+         ready, got {while_a_node_comes_up}"
+    );
+
+    // With that node's settle due again, the clock owes the whole composite its settled
+    // status.
+    {
+        let state = influxdb::state::service_state(&*engine)
+            .expect("the shared engine holds this service's store");
+        let mut store = state.lock();
+        let node = store
+            .db_instances
+            .get_mut(&held_node)
+            .unwrap_or_else(|| panic!("case {case:?}: node {held_node} is not stored"));
+        node.settles_at = Some(SystemTime::now());
     }
 
     // The clock settles both, and a client that polls observes it: looked at again until

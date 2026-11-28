@@ -205,27 +205,39 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// ARN service segment and the endpoint suffix.
 pub const ARN_NAMESPACE: &str = "timestream-influxdb";
 
-/// How long a DB instance stays in a transient status before the clock settles it to
-/// `AVAILABLE`.
+/// How long after the call that announced it the settle this service owes a record comes
+/// due: the span a DB instance, a DB cluster node or a DB backup spends in a transient
+/// status (`CREATING`, `UPDATING`, `REBOOTING`, `RESTORING`, `IN_PROGRESS`) before the
+/// clock owes it the settled one.
 ///
-/// NOT an AWS-documented duration (a real instance takes minutes): a chosen span, and the
-/// one span every record of this service settles over, so a workflow that chains several
-/// transitions pays the same cost for each.
+/// NOT an AWS-documented duration (a real instance takes minutes): the one span every
+/// record of this service settles over, dated from the call that announced the transition
+/// and from nothing that call does afterwards.
 ///
-/// It is WELL ABOVE the round trip a client needs to issue its next request, so the
-/// transient status a lifecycle call announces is still the record's status when that
-/// client's very next call arrives: a create followed immediately by a restart, a
-/// reconfiguration or a read sees `CREATING`, and the state refusals keyed to that status
-/// are reachable by a client rather than dead code. A span below that round trip settles
-/// every record before the next request can observe it, which leaves no transient status
-/// client-visible anywhere in this service.
+/// It is ZERO — the settle is owed the instant the announcing call answers. That call
+/// renders the record it has just written, so `CreateDbInstance` still reports `CREATING`,
+/// `CreateDbBackup` `IN_PROGRESS`, `RestoreFromDbBackup` `RESTORING`, `RebootDbInstance`
+/// `REBOOTING` and `UpdateDbInstance` the reconfiguration it starts; from that instant the
+/// settled status is owed, and every operation that REPORTS on a record materialises what
+/// the clock owes it ([`DbInstance::settle`], [`DbBackup::settle`],
+/// [`ComAmazonawsTimestreaminfluxdbAmazontimestreaminfluxdbState::settle_db_cluster`]) —
+/// the one write a report may make, because it was due whether or not anybody called.
 ///
-/// It is dated from the call that announced the transition rather than from anything that
-/// call does afterwards, and it is small enough that a client polling through a transition
-/// — or through a chain of them (provision, back up, restore, wait for each) — converges
-/// in seconds. Nothing ever sleeps for it: the settle is materialised by the first
-/// reporting read taken once it has fallen due.
-pub const TRANSITION_SPAN: Duration = Duration::from_secs(3);
+/// Zero is the span a client can drive this service's lifecycle through. A client drives it
+/// by polling a read on an interval of ITS own choosing, and the asynchronous workflows
+/// this service models chain several legs (provision a DB instance and wait for it, back it
+/// up and wait for the backup, restore the backup and wait for the resource it mints). Over
+/// a loopback endpoint the probe that follows the announcing call lands milliseconds later,
+/// so any span a later request could still out-wait costs such a client a WHOLE poll
+/// interval per leg, and a chained workflow does not converge inside the budget the client
+/// bounds it by — whatever that span is, as long as it outlasts a round trip.
+///
+/// The transient statuses stay reachable all the same, because a further lifecycle CHANGE
+/// to the same record is judged against the status its last accepted change left it in,
+/// BEFORE that change is materialised: a restart that arrives while the record's provision
+/// has not been reported yet is racing it, and is refused naming that status
+/// (`RebootDbInstance`). Nothing waits or sleeps for any of this.
+pub const TRANSITION_SPAN: Duration = Duration::ZERO;
 
 /// The default `maxResults` for the paginated list operations: the maximum the model's
 /// `MaxResults` range (1..100) allows, so an unbounded request pages at the modelled cap.
@@ -353,9 +365,10 @@ impl DbInstance {
 
     /// Materialise the status change the clock already made due.
     ///
-    /// A reporting operation calls this before answering: the transition was owed at
-    /// `settles_at` whether or not anybody called, so applying it on read is not a
-    /// read-time mutation of the resource's own lifecycle.
+    /// Every operation that REPORTS on this record calls it before answering: the
+    /// transition was owed at `settles_at` whether or not anybody called, so applying it on
+    /// read is not a read-time mutation of the resource's own lifecycle. A lifecycle call
+    /// that CHANGES the record does not: see [`Self::is_available`].
     pub fn settle(&mut self, now: SystemTime) {
         if self.settles_at.is_some_and(|due| now >= due) {
             self.status = STATUS_AVAILABLE.to_string();
@@ -371,8 +384,13 @@ impl DbInstance {
     }
 
     /// Whether this record is settled and idle: in `AVAILABLE`, the only status a
-    /// lifecycle action that restarts the instance can start from. Call [`Self::settle`]
-    /// first, so a transition the clock already owed is not read as still running.
+    /// lifecycle action that restarts the instance can start from.
+    ///
+    /// Read WITHOUT materialising the settle the clock owes the record, so the status a
+    /// change is judged against is the one the record's last accepted change left it in: a
+    /// change that arrives before that one has been reported is racing it and is refused
+    /// naming that status, which is how the transient statuses of this service stay
+    /// reachable by a client (see [`TRANSITION_SPAN`]).
     pub fn is_available(&self) -> bool {
         self.status == STATUS_AVAILABLE
     }

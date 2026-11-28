@@ -224,16 +224,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The transition the clock already owed this record is materialised first, so an
-        // instance whose provision or update came due is rebooted rather than refused for
-        // a status it has already left.
-        record.settle(now);
-
         // A reboot restarts the InfluxDB process of an instance that is RUNNING: an
-        // instance still being provisioned, reconfigured or deleted is busy with a change
-        // of its own, so such a request is refused and the record is left untouched. The
-        // refusal states the rebootable-state rule and names the account that owns the
-        // record, which is the one this service reads out of the record's own ARN.
+        // instance still being provisioned, reconfigured, restored or deleted is busy with
+        // a change of its own, so such a request is refused and the record is left
+        // untouched. The status it is judged against is the one the record's last accepted
+        // change left it in, BEFORE the settle the clock owes it is materialised — a
+        // restart that arrives while that change has not been reported yet is racing it —
+        // which is why this call materialises nothing. The refusal states the
+        // rebootable-state rule and names the account that owns the record, which is the
+        // one this service reads out of the record's own ARN.
         if !record.is_available() {
             let refusal = st::resource_not_rebootable(
                 st::NAMED_DB_INSTANCE,

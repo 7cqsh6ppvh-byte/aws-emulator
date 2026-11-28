@@ -1304,29 +1304,37 @@ const CLIENT_ROUND_TRIP_ORDER: Duration = Duration::from_millis(10);
 /// for each) converging in seconds.
 const POLLING_CLIENT_PATIENCE: Duration = Duration::from_secs(10);
 
+/// RULE: the settle this service owes a record is dated from the call that announced the
+/// transition and is DUE by the time the probe a polling client issues once that call
+/// answers arrives.
+///
+/// A span a later request could still out-wait leaves that probe reading the transient
+/// status, after which the client sleeps a whole poll interval of its OWN choosing — so a
+/// workflow that chains several transitions (provision, back up, restore, wait for each)
+/// does not converge inside the budget the client bounds it by, whatever that span is. The
+/// transient statuses stay reachable all the same, because a lifecycle CHANGE is judged
+/// against the status the record's last accepted change left it in, before the owed settle
+/// is materialised: see
+/// [`the_transient_status_a_call_announces_refuses_a_racing_change_until_it_is_reported`].
 #[test]
-fn the_clock_owed_transition_span_outlasts_a_clients_next_request() {
+fn the_clock_owed_settle_is_due_before_the_probe_that_follows_the_announcing_call() {
     let span = influxdb::state::TRANSITION_SPAN;
-    // An ORDER OF MAGNITUDE ABOVE that round trip: the transient status a lifecycle call
-    // announces is still the record's status when the client's very next request arrives,
-    // so the state refusals keyed to it (a restart of an instance that is still coming up,
-    // say) are reachable by a client and not only by a test that writes the store. A span
-    // below the round trip settles every record before the next request can observe it.
     assert!(
-        span >= CLIENT_ROUND_TRIP_ORDER * 10,
-        "case \"transition span\": a transient status must outlast a client's round trip \
-         ({CLIENT_ROUND_TRIP_ORDER:?}) by an order of magnitude, got {span:?}"
+        span < CLIENT_ROUND_TRIP_ORDER,
+        "case \"transition span\": the settle must be due before the probe that follows \
+         the announcing call ({CLIENT_ROUND_TRIP_ORDER:?} after it), got {span:?}"
     );
-    // And bounded above, so a client that polls through a transition — or a chain of
-    // them — converges in seconds.
+    // So a client that polls through a transition — or through a chain of them — is never
+    // left waiting on this service's own clock.
     assert!(
         span <= POLLING_CLIENT_PATIENCE,
         "case \"transition span\": a transient status must settle inside a polling \
          client's patience ({POLLING_CLIENT_PATIENCE:?}), got {span:?}"
     );
     // The composite span a DB cluster settles over is this same span once per dependency
-    // level (its nodes, then the cluster itself), so a cluster's own transient status is
-    // observable just as long.
+    // level (its nodes, then the cluster itself); the ORDER that dependency imposes is the
+    // cluster's settle waiting for its nodes, asserted in
+    // `crate::db_cluster_lifecycle::a_cluster_is_available_only_after_the_nodes_it_provisions_are`.
     assert_eq!(
         influxdb::state::CLUSTER_TRANSITION_SPAN,
         span * 2,
@@ -1395,20 +1403,21 @@ fn window_cases() -> Vec<WindowCase> {
     ]
 }
 
-/// RULE: the transient status a lifecycle call announces is still the record's status when
-/// the client's VERY NEXT request arrives — the window the clock settles it over outlasts
-/// a client's round trip — and the clock closes that window on its own, changing nothing
+/// RULE: the transient status a lifecycle call announces is the status THAT CALL reports,
+/// and the status the record is kept in until the settle the clock owes it is materialised
+/// — so a lifecycle CHANGE arriving as the client's very next request is refused for that
+/// status, while the first REPORT of the record materialises the settle, changing nothing
 /// but the status.
 ///
-/// Asserted with nothing but the wire: no test here writes the store or waits out a span,
-/// so what each row observes is what a client observes. The rows span the calls that
-/// announce a transient status and the statuses they announce, and each one is read back
-/// through both reporting paths (the reader and the listing).
+/// Asserted with nothing but the wire and the store that wire wrote: no row waits out a
+/// span or writes the store, so what each one observes is what a client observes. The rows
+/// span the calls that announce a transient status and the statuses they announce, and each
+/// settled record is read back through both reporting paths (the reader and the listing).
 #[tokio::test]
-async fn the_transient_status_a_call_announces_is_what_the_clients_next_request_reads() {
+async fn the_transient_status_a_call_announces_refuses_a_racing_change_until_it_is_reported() {
     for case in window_cases() {
         // One router per row, so what the row asserts is about its own state alone.
-        let router = router();
+        let (router, engine) = router_and_engine();
         let created = ok(
             case.label,
             call(&router, "CreateDbInstance", minimal_create(case.name)).await,
@@ -1430,20 +1439,68 @@ async fn the_transient_status_a_call_announces_is_what_the_clients_next_request_
             case.status
         );
 
-        // THE VERY NEXT REQUEST: no poll, no sleep, no store surgery.
+        // The record that call left behind is KEPT in that status, with the settle the
+        // clock owes it still to be materialised: read from the store, which holds both
+        // until a reporting operation applies it.
+        {
+            let state = influxdb::state::service_state(&*engine)
+                .expect("the shared engine holds this service's store");
+            let store = state.lock();
+            let record = store.db_instances.get(&id).unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the announced instance {id} is not stored",
+                    case.label
+                )
+            });
+            assert_eq!(
+                record.status, case.status,
+                "case {:?}: the stored record must be kept in {}, got {:?}",
+                case.label, case.status, record.status
+            );
+            assert!(
+                record.settles_at.is_some(),
+                "case {:?}: the clock must owe the record its settle, got {:?}",
+                case.label,
+                record.settles_at
+            );
+        }
+
+        // THE VERY NEXT REQUEST, and a CHANGE rather than a report: the record is still
+        // busy with the change the announcing call started, so a restart of it is refused.
+        // The state refusals keyed to a transient status are reachable by a client, not
+        // only by a test that writes the store.
+        let (status, refusal) =
+            call(&router, "RebootDbInstance", json!({ "identifier": &id })).await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: a restart racing the change that announced {} must be refused, \
+             got {status} with {refusal}",
+            case.label, case.status
+        );
+        assert!(
+            refusal["__type"]
+                .as_str()
+                .unwrap_or_default()
+                .ends_with("ValidationException"),
+            "case {:?}: expected a ValidationException, got {refusal}",
+            case.label
+        );
+
+        // And the first REPORT of the record materialises the settle the clock owed it:
+        // no poll, no sleep, no store surgery.
         let next = ok(
             case.label,
             call(&router, "GetDbInstance", json!({ "identifier": &id })).await,
         );
         assert_eq!(
             next["status"].as_str(),
-            Some(case.status),
-            "case {:?}: a client's next request must still read {}, got {next}",
-            case.label,
-            case.status
+            Some("AVAILABLE"),
+            "case {:?}: the report that follows the announcing call must materialise the \
+             owed settle, got {next}",
+            case.label
         );
         // The listing reads the same records the reader does, so it reports the same
-        // window.
+        // settled status.
         let listed = ok(case.label, call(&router, "ListDbInstances", json!({})).await);
         let summary = listed["items"]
             .as_array()
@@ -1456,25 +1513,23 @@ async fn the_transient_status_a_call_announces_is_what_the_clients_next_request_
             .clone();
         assert_eq!(
             summary["status"].as_str(),
-            Some(case.status),
-            "case {:?}: the listing must report {} too, got {summary}",
-            case.label,
-            case.status
+            Some("AVAILABLE"),
+            "case {:?}: the listing must report the settled status too, got {summary}",
+            case.label
         );
 
-        // And the window closes on the CLOCK: the record settles to AVAILABLE on its own,
-        // with every member but the status left as the announcing call reported it.
-        let settled = poll_to_status(&router, &id, "AVAILABLE", case.label).await;
+        // The settle changed the status and nothing else: every other member is what the
+        // announcing call reported.
         for (member, value) in announced.as_object().expect("an object response") {
             if member == "status" {
                 continue;
             }
             assert_eq!(
-                settled.get(member),
+                next.get(member),
                 Some(value),
                 "case {:?}: the settle must change {member} for nothing, got {:?}",
                 case.label,
-                settled.get(member)
+                next.get(member)
             );
         }
     }

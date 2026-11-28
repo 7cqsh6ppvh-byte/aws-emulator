@@ -264,7 +264,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
-            record.settle(now);
+            // The settle the clock owes this record is NOT materialised here: this call is
+            // a change of its own, and the transient status it announces below supersedes
+            // the one it found (see [`crate::state::TRANSITION_SPAN`]).
 
             // Which transient status the change moves through: the modeled `Status` enum
             // names the instance-type and deployment-type reconfigurations separately from

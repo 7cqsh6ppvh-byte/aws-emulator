@@ -85,14 +85,17 @@ pub const DEFAULT_PORT_INFLUXDB_V3: i32 = 8181;
 /// is the least storage the service accepts for a node.
 pub const DEFAULT_ALLOCATED_STORAGE: i32 = 20;
 
-/// How long a DB cluster stays in a transient status before the clock settles it.
+/// How long after the call that announced it the settle a DB cluster owes comes due.
 ///
-/// A cluster is composite: it is ready only once the DB instances it provisions are, so
-/// it owes one [`TRANSITION_SPAN`] for its nodes and one more for itself — a caller that
-/// reads straight after its nodes settled still sees the cluster coming up.
+/// A cluster is composite: it is ready only once the DB instances it provisions are, so it
+/// owes one [`TRANSITION_SPAN`] for its nodes and one more for itself — one span per level
+/// of the resources it depends on, derived from the one span this service settles a DB
+/// instance over rather than restating it.
 ///
-/// Derived from the one span this service settles a DB instance over rather than restating
-/// it: one span per level of the resources a cluster depends on.
+/// The ORDER that dependency imposes is not left to those instants, which a span of zero
+/// ([`TRANSITION_SPAN`]) makes equal: the cluster's own settle WAITS for its nodes
+/// ([`ComAmazonawsTimestreaminfluxdbAmazontimestreaminfluxdbState::settle_db_cluster`]), so
+/// a cluster is never reported ready before the node set it provisioned is.
 pub const CLUSTER_TRANSITION_SPAN: Duration = TRANSITION_SPAN.saturating_mul(2);
 
 /// How many DB clusters the store holds before `CreateDbCluster` refuses with the
@@ -744,20 +747,26 @@ impl ComAmazonawsTimestreaminfluxdbAmazontimestreaminfluxdbState {
     /// Materialise the status changes the clock already made due for the cluster `id`
     /// and the DB instances it provisioned.
     ///
-    /// The nodes settle first and the cluster after them, which is the order their due
-    /// instants were recorded in: a composite resource is ready only once what it
-    /// provisions is.
+    /// The nodes settle first and the cluster only after every one of them has: a composite
+    /// resource is ready only once what it provisions is, so a cluster with a node still
+    /// coming up keeps the transient status it was announced in however its own settle has
+    /// fallen due.
     pub fn settle_db_cluster(&mut self, id: &str, now: SystemTime) {
         let Some(node_ids) = self.db_clusters.get(id).map(|c| c.db_instance_ids.clone()) else {
             return;
         };
-        for node_id in node_ids {
-            if let Some(node) = self.db_instances.get_mut(&node_id) {
+        let mut nodes_up = true;
+        for node_id in &node_ids {
+            // A node the store no longer holds is one nothing is waiting for.
+            if let Some(node) = self.db_instances.get_mut(node_id) {
                 node.settle(now);
+                nodes_up &= node.is_available();
             }
         }
-        if let Some(cluster) = self.db_clusters.get_mut(id) {
-            cluster.settle(now);
+        if nodes_up {
+            if let Some(cluster) = self.db_clusters.get_mut(id) {
+                cluster.settle(now);
+            }
         }
     }
 }
