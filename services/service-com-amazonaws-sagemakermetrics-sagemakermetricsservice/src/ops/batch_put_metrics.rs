@@ -36,20 +36,19 @@
 //! * `METRIC_LIMIT_EXCEEDED` — the point would take the store past
 //!   [`crate::state::MAX_TRIAL_COMPONENTS`], the trial component past
 //!   [`crate::state::MAX_METRIC_NAMES_PER_TRIAL_COMPONENT`] or the series past
-//!   [`crate::state::MAX_DATA_POINTS_PER_SERIES`].
+//!   [`crate::state::MAX_DATA_POINTS_PER_SERIES`], or it names a trial component or a
+//!   metric longer than [`crate::state::MAX_NAME_BYTES`], which is more name than this
+//!   store holds.
 //!
 //! `VALIDATION_ERROR`, the fourth modelled code, is reported for no point: this service
-//! validates nothing about a point it can store. An INFINITE `Value` is a number and is
-//! stored as one; a `MetricName` is otherwise an opaque series key, so a point is stored
-//! under the name as sent — however long, whatever it holds — and read back under that same
+//! judges nothing about a point it can store. An INFINITE `Value` is a number and is
+//! stored as one; a `MetricName` is otherwise an opaque series key, so a point whose name
+//! states a value within that byte cap is stored under the name as sent — at whatever
+//! length, in whatever characters, surrounding blanks kept — and read back under that same
 //! name; a `Step` is stored as sent; and every instant the modelled `Timestamp` can hold is
-//! stored at the instant it names.
-//!
-//! `VALIDATION_ERROR`, the fourth modelled code, is reported for no point: this service
-//! validates nothing about a point it can store. A `MetricName` is an opaque series key,
-//! so a point is stored under the name as sent — blank, long or absent — and read back
-//! under that same name; and every instant the modelled `Timestamp` can hold is stored at
-//! the instant it names.
+//! stored at the instant it names. The only two names NOT stored are the ones the codes
+//! above already own: a name stating no value at all is `INTERNAL_ERROR`, and a name past
+//! the byte cap is `METRIC_LIMIT_EXCEEDED`.
 //!
 //! ## Reaching this service's state
 //!
@@ -229,9 +228,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // stored at a coordinate nor aggregated) and a `MetricName` with nothing in it
             // (it names no series to store the point in — `crate::service::member_text` is
             // this service's one reading of whether a member's text states anything). Nothing else about a point is
-            // judged — an infinite value is a number, a name is otherwise an opaque series
-            // key stored as sent, and every instant the modelled timestamp can hold is
-            // stored.
+            // judged HERE — an infinite value is a number, a name that states a value is an
+            // opaque series key stored as sent, and every instant the modelled timestamp can
+            // hold is stored; the store's own name-byte cap is the one further refusal, and
+            // it arrives below as `METRIC_LIMIT_EXCEEDED`.
             if raw.value.is_nan()
                 || crate::service::member_text::states_no_value(&raw.metric_name)
             {

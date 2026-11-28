@@ -35,6 +35,8 @@ service-com-amazonaws-sagemaker-sagemaker = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs` from this crate's `tests/all/main.rs`.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # The services a caller's own identity is made with: the authorization suite creates roles
