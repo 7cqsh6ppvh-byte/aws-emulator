@@ -106,12 +106,14 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::vpc_association_authority::caller_arn;
 use crate::state::{
-    alias_target_zone_problem, canonical_dns_name, dns_name_fault, dns_name_fault_clause,
-    dns_sort_key, name_is_in_zone, name_not_permitted_in_zone_message, no_such_health_check,
-    no_such_hosted_zone, normalize_zone_id, record_set_already_exists_message, record_set_label,
-    reported_target_dns_name, zone_record_set_limit_message, DnsNameKey, RecordKey,
-    MAX_CHANGES_PER_BATCH, MAX_RECORD_SETS_PER_ZONE, MAX_REPORTED_CHANGE_PROBLEMS,
+    alias_target_zone_problem, canonical_dns_name, change_history, change_ledger, dns_name_fault,
+    dns_name_fault_clause, dns_sort_key, name_is_in_zone, name_not_permitted_in_zone_message,
+    no_such_health_check, no_such_hosted_zone, normalize_zone_id, record_set_already_exists_message,
+    record_set_label, record_set_protection, reported_target_dns_name,
+    zone_record_set_limit_message, DnsNameKey, RecordKey, MAX_CHANGES_PER_BATCH,
+    MAX_RECORD_SETS_PER_ZONE, MAX_REPORTED_CHANGE_PROBLEMS,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -677,7 +679,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // Unreachable under the router, which always mounts this service on
@@ -725,6 +727,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // WHO submitted this batch, for the zone's change history: the principal the
+        // request speaks for, as the token service reports it. Resolved BEFORE this
+        // service's store is locked, because no handler holds two services' locks at once.
+        let submitted_by = Some(caller_arn(&*self.engine, ctx));
 
         let mut store = state.lock();
         let zone = store.zones.get(&zone_id).ok_or_else(|| {
@@ -782,6 +789,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a zone cannot be stripped of them through a change batch.
         let apex = dns_sort_key(&zone_name);
         let mut staged: BTreeMap<RecordKey, Option<ResourceRecordSet>> = BTreeMap::new();
+        // The changes that were APPLIED, in the order the batch carried them — what the
+        // zone's change history retains for this batch, and what
+        // `ListResourceRecordSetChanges` reports change by change. Recorded only once the
+        // whole batch has validated, with the overlay below, because a refused batch
+        // changed nothing and so is no part of the zone's history.
+        let mut recorded: Vec<change_history::RecordedChange> = Vec::new();
         let mut problems = Problems::default();
         let mut record_count = zone.records.len();
 
@@ -820,6 +833,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             if !name_is_in_zone(&record.name, &zone_name) {
                 problems.push(name_not_permitted_in_zone_message(&record.name, &zone_name));
+                continue;
+            }
+
+            // A PROTECTED record set is one the zone holds a protection for: "While the
+            // protection exists, Route 53 rejects ChangeResourceRecordSets requests that
+            // create, update, or delete those resource record sets"
+            // (`ResourceRecordSetProtection`), so the change is refused whatever its
+            // action is — all three write the record sets with that name and type.
+            if let Some(problem) =
+                record_set_protection::change_problem(zone, &record.name, &record.r#type)
+            {
+                problems.push(problem);
                 continue;
             }
 
@@ -898,6 +923,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ));
                     } else {
                         record_count += 1;
+                        recorded.push(change_history::RecordedChange {
+                            action: action.to_string(),
+                            record: record.clone(),
+                        });
                         staged.insert(key, Some(record));
                     }
                 }
@@ -905,6 +934,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     if current.is_none() {
                         record_count += 1;
                     }
+                    recorded.push(change_history::RecordedChange {
+                        action: action.to_string(),
+                        record: record.clone(),
+                    });
                     staged.insert(key, Some(record));
                 }
                 CHANGE_ACTION_DELETE => match &current {
@@ -919,6 +952,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some(stored) => {
                         if delete_names_stored(stored, &record) {
                             record_count -= 1;
+                            recorded.push(change_history::RecordedChange {
+                                action: action.to_string(),
+                                record: record.clone(),
+                            });
                             staged.insert(key, None);
                         } else {
                             problems.push(format!(
@@ -1037,7 +1074,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         }
-        let change = store.submit_change(input.change_batch.comment.clone());
+        // The batch is persisted as the zone's own change record: `GetChange` reports it,
+        // and the zone's change history retains it.
+        //
+        // BOUNDED STORE GROWTH. The batch appended here is at most
+        // `MAX_CHANGES_PER_BATCH` changes long (clamped above, before any work), and a
+        // zone retains at most `change_ledger::MAX_RETAINED_CHANGE_BATCHES` batches:
+        // `change_ledger::record`, which `submit_zone_change` appends through, pops the
+        // oldest past the retention this call passes it. So the history one caller can grow
+        // is bounded by (batches x changes per batch) per zone, however many requests it
+        // sends, and the zones themselves are bounded by `MAX_HOSTED_ZONES`.
+        let change = store.submit_zone_change(
+            &zone_id,
+            change_history::OPERATION_CHANGE_RESOURCE_RECORD_SETS,
+            input.change_batch.comment.clone(),
+            submitted_by,
+            recorded,
+            // The retention that bounds the growth: past this many batches the append drops
+            // the zone's oldest (`state::change_ledger`).
+            change_ledger::MAX_RETAINED_CHANGE_BATCHES,
+        );
 
         Ok(ChangeResourceRecordSetsOutput {
             change_info: change.to_change_info(),

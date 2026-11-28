@@ -83,15 +83,24 @@ const SETTLE_POLL: Duration = Duration::from_millis(25);
 /// `smithy_query(query="shape", shape="com.amazonaws.route53#HostedZoneFeatures")`:
 /// the accelerated-recovery status and the failure reasons of a features
 /// change, neither of which a zone has a status for until a features update
-/// configures one, plus the public-DNS fallback status every zone has.
+/// configures one, the public-DNS fallback status every zone has, and the
+/// Change History feature the zone's TIER decides.
 ///
 /// `pub(crate)` so a sibling suite holding a listed zone's container to the
 /// MODELLED member set names the same one rather than growing a second copy.
-pub(crate) const FEATURES_MEMBERS: [&str; 3] = [
+pub(crate) const FEATURES_MEMBERS: [&str; 4] = [
     "AcceleratedRecoveryStatus",
     "FailureReasons",
     PUBLIC_DNS_FALLBACK_STATUS,
+    "ChangeHistory",
 ];
+
+/// The elements the Change History feature inside the container is serialised as: the
+/// container of the feature and the two members an entry of it carries. Named here for the
+/// same reason [`CHANGE_GUARDRAIL_ELEMENTS`] is: they are members of the `Features`
+/// container as much as the flat ones are, so a container carrying them is not carrying
+/// something foreign.
+const CHANGE_HISTORY_ELEMENTS: [&str; 3] = ["ChangeHistory", "Status", "RetentionStartsAt"];
 
 /// The elements the per-guardrail set inside the container is serialised as: the
 /// container of the set, one entry, and the two elements an entry carries. The set itself
@@ -220,7 +229,9 @@ fn assert_features(case: &str, block: &str, status: Option<&str>, fallback: Opti
     // Nothing but a member of the container is serialised inside it.
     for element in element_names(block) {
         assert!(
-            FEATURES_MEMBERS.contains(&element) || CHANGE_GUARDRAIL_ELEMENTS.contains(&element),
+            FEATURES_MEMBERS.contains(&element)
+                || CHANGE_GUARDRAIL_ELEMENTS.contains(&element)
+                || CHANGE_HISTORY_ELEMENTS.contains(&element),
             "case {case:?}: {element:?} is not a HostedZoneFeatures member; container {block:?}"
         );
     }

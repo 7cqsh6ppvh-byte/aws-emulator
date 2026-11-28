@@ -47,9 +47,15 @@
 //!
 //! ## Input
 //!
+//! * `ChangeGuardrails` (ChangeGuardrails, len 1..) — The Change Guardrails to turn on or off
+//!   for the hosted zone, each with the status to give it.
+//! * `DryRun` (DryRun, default false) — Specifies whether to validate the request without
+//!   changing the features.
 //! * `EnableAcceleratedRecovery` (AcceleratedRecoveryEnabled) — Specifies whether to enable
 //!   accelerated recovery for the hosted zone. Set to true to enable accelerated recovery, or
 //!   false to disable it.
+//! * `EnablePublicDNSFallback` (PublicDNSFallbackEnabled) — Specifies whether to enable public
+//!   DNS fallback for the hosted zone.
 //! * `HostedZoneId` (ResourceId, len 0..32) **required** — The ID of the hosted zone for
 //!   which you want to update features. This is the unique identifier for your hosted zone.
 //!
@@ -72,12 +78,17 @@ use super::types::*;
 use std::time::Instant;
 
 use crate::state::{
-    no_such_hosted_zone, normalize_zone_id, AcceleratedRecovery, ACCELERATED_RECOVERY_PROPAGATION,
+    change_guardrails, no_such_hosted_zone, normalize_zone_id, AcceleratedRecovery,
+    ACCELERATED_RECOVERY_PROPAGATION,
 };
 
-/// How the service words the refusal of a request that carries no setting for
-/// the one feature this operation configures.
-const NO_SETTING_REFUSAL: &str = "The request must specify EnableAcceleratedRecovery";
+/// How the service words the refusal of a request that carries no setting for any feature
+/// this operation configures.
+///
+/// An update asks the zone to CHANGE a feature's setting, so a request that names no
+/// feature at all asks for nothing.
+const NO_SETTING_REFUSAL: &str = "The request must specify EnableAcceleratedRecovery, \
+                                  EnablePublicDNSFallback or ChangeGuardrails";
 
 /// How the service words the refusal of an enable against a private hosted
 /// zone: accelerated recovery serves a PUBLIC zone's records, so a private zone
@@ -187,19 +198,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
-        // Accelerated recovery is the only feature this operation configures, so
-        // a request that carries no setting for it asks for no change at all.
-        let enable = input.enable_accelerated_recovery.ok_or_else(|| {
-            UpdateHostedZoneFeaturesErrorModeled::InvalidInput(InvalidInput {
-                message: Some(NO_SETTING_REFUSAL.to_string()),
-            })
-        })?;
+        // Accelerated recovery is one of the features this operation configures, and a
+        // request that names none of them asks for no change at all.
+        if input.enable_accelerated_recovery.is_none()
+            && input.enable_public_dns_fallback.is_none()
+            && input.change_guardrails.is_none()
+        {
+            return Err(UpdateHostedZoneFeaturesErrorModeled::InvalidInput(
+                InvalidInput {
+                    message: Some(NO_SETTING_REFUSAL.to_string()),
+                },
+            )
+            .into());
+        }
 
         // Accelerated recovery lets a caller "update DNS records in your public
         // hosted zone even when the us-east-1 region is unavailable" (this
         // operation's own documentation), so it is a feature of a PUBLIC zone
         // and cannot be turned on for a private one.
-        if enable && zone.private_zone {
+        if input.enable_accelerated_recovery == Some(true) && zone.private_zone {
             return Err(UpdateHostedZoneFeaturesErrorModeled::InvalidInput(
                 InvalidInput {
                     message: Some(PRIVATE_ZONE_REFUSAL.to_string()),
@@ -213,30 +230,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to — asks for nothing and is not a valid request. This is what makes a
         // disable on a zone whose accelerated recovery is off a refusal rather
         // than a no-op success.
-        if zone.accelerated_recovery_enabled() == enable {
-            return Err(UpdateHostedZoneFeaturesErrorModeled::InvalidInput(
-                InvalidInput {
-                    message: Some(
-                        if enable {
-                            ALREADY_ENABLED_REFUSAL
-                        } else {
-                            ALREADY_DISABLED_REFUSAL
-                        }
-                        .to_string(),
-                    ),
-                },
-            )
-            .into());
+        if let Some(enable) = input.enable_accelerated_recovery {
+            if zone.accelerated_recovery_enabled() == enable {
+                return Err(UpdateHostedZoneFeaturesErrorModeled::InvalidInput(
+                    InvalidInput {
+                        message: Some(
+                            if enable {
+                                ALREADY_ENABLED_REFUSAL
+                            } else {
+                                ALREADY_DISABLED_REFUSAL
+                            }
+                            .to_string(),
+                        ),
+                    },
+                )
+                .into());
+            }
         }
 
-        // The write this operation exists for. The zone starts MOVING to the
-        // requested setting (`ENABLING`/`DISABLING`) and reaches it
-        // (`ENABLED`/`DISABLED`) once the propagation span is up, so a caller
-        // that reads the zone straight back sees the transition it started.
-        zone.accelerated_recovery = Some(AcceleratedRecovery {
-            enabled: enable,
-            settles_at: Instant::now() + ACCELERATED_RECOVERY_PROPAGATION,
-        });
+        // The guardrail statuses the request asks for, applied to the set the zone holds
+        // through the ONE helper the create applies them with: a guardrail the request does
+        // not name keeps the status it had, and a request naming one unusable entry leaves
+        // the zone's whole set as it was.
+        let mut enabled_change_guardrails = zone.enabled_change_guardrails.clone();
+        if let Some(requested) = input.change_guardrails.as_deref() {
+            change_guardrails::apply(&mut enabled_change_guardrails, requested).map_err(
+                |problem| {
+                    UpdateHostedZoneFeaturesErrorModeled::InvalidInput(InvalidInput {
+                        message: Some(problem),
+                    })
+                },
+            )?;
+        }
+
+        // "Specifies whether to validate the request without changing the features": every
+        // refusal above has been answered by now, so a dry run is served here, before the
+        // writes. The same rule `UpdateHostedZoneTier` applies to its own `DryRun`.
+        if input.dry_run {
+            return Ok(UpdateHostedZoneFeaturesOutput {});
+        }
+
+        // The writes this operation exists for, applied together once every setting the
+        // request carries has been accepted.
+        if let Some(enable) = input.enable_accelerated_recovery {
+            // The zone starts MOVING to the requested setting
+            // (`ENABLING`/`DISABLING`) and reaches it (`ENABLED`/`DISABLED`) once the
+            // propagation span is up, so a caller that reads the zone straight back sees
+            // the transition it started.
+            zone.accelerated_recovery = Some(AcceleratedRecovery {
+                enabled: enable,
+                settles_at: Instant::now() + ACCELERATED_RECOVERY_PROPAGATION,
+            });
+        }
+        if let Some(enable) = input.enable_public_dns_fallback {
+            zone.public_dns_fallback_enabled = enable;
+        }
+        zone.enabled_change_guardrails = enabled_change_guardrails;
 
         // `UpdateHostedZoneFeaturesResponse` models no members: what the update
         // left is read back through a hosted-zone read's `Features`.

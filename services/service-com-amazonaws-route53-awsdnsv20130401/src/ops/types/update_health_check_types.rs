@@ -31,6 +31,7 @@ pub struct UpdateHealthCheckInput {
     pub alarm_identifier: Option<AlarmIdentifier>,
     pub insufficient_data_health_status: Option<String>,
     pub reset_elements: Option<Vec<String>>,
+    pub health_check_source_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#UpdateHealthCheckResponse")]

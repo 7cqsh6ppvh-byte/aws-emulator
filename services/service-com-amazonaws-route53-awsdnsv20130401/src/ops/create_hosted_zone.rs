@@ -76,6 +76,10 @@
 //!   of executing the operation twice. You must use a unique CallerReference string every
 //!   time you submit a CreateHostedZone request. CallerReference can be any unique string,
 //!   for example, a date/time stamp.
+//! * `ChangeGuardrails` (ChangeGuardrails, len 1..) — The Change Guardrails to turn on or off
+//!   for the new hosted zone, each with the status to give it.
+//! * `EnablePublicDNSFallback` (PublicDNSFallbackEnabled) — Specifies whether to enable public
+//!   DNS fallback for the new hosted zone.
 //! * `DelegationSetId` (ResourceId, len 0..32) — If you want to associate a reusable
 //!   delegation set with this hosted zone, the ID that Amazon Route 53 assigned to the
 //!   reusable delegation set when you created it. For more information about reusable
@@ -154,13 +158,15 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::vpc_association_authority::caller_arn;
 use crate::state::{
-    canonical_dns_name, invalid_domain_name_message, no_such_delegation_set,
-    normalize_delegation_set_id, resource_location, vpc_id_is_well_formed, vpc_region_is_modelled,
-    RecordKey, StoredZone, HOSTED_ZONE_ALREADY_EXISTS_MESSAGE, HOSTED_ZONE_TIER_STANDARD,
-    MAX_HOSTED_ZONES, MAX_HOSTED_ZONES_PER_DELEGATION_SET,
+    canonical_dns_name, change_guardrails, change_history, change_ledger,
+    invalid_domain_name_message, no_such_delegation_set, normalize_delegation_set_id, now_millis,
+    resource_location, vpc_id_is_well_formed, vpc_region_is_modelled, RecordKey, StoredZone,
+    HOSTED_ZONE_ALREADY_EXISTS_MESSAGE, HOSTED_ZONE_TIER_STANDARD, MAX_HOSTED_ZONES,
+    MAX_HOSTED_ZONES_PER_DELEGATION_SET,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The TTL, in seconds, of the NS record Route 53 creates at a new zone's apex.
 ///
@@ -436,6 +442,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The guardrail statuses the create asks for, applied to the set a new zone starts
+        // with: every guardrail off. Decided from the request alone, so it is settled
+        // before the shared state lock is taken.
+        let mut enabled_change_guardrails = BTreeSet::new();
+        if let Some(requested) = input.change_guardrails.as_deref() {
+            change_guardrails::apply(&mut enabled_change_guardrails, requested).map_err(
+                |problem| {
+                    CreateHostedZoneErrorModeled::InvalidInput(InvalidInput {
+                        message: Some(problem),
+                    })
+                },
+            )?;
+        }
+
+        // WHO submitted the change batch this create records in the zone's change history:
+        // the principal the request speaks for, as the token service reports it. Resolved
+        // BEFORE this service's store is locked, because no handler holds two services'
+        // locks at once.
+        let submitted_by = Some(caller_arn(&*self.engine, ctx));
+
         let mut store = state.lock();
         // The account's own quota: a caller chooses `CallerReference` freely, so
         // without this the store would grow for every distinct one it sends.
@@ -534,33 +560,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // through CreateKeySigningKey.
             dnssec_signing_enabled: false,
             key_signing_keys: BTreeMap::new(),
-            // A zone is created without deletion protection; nothing in this
-            // API version turns it on.
-            deletion_protection_enabled: false,
             delegation_set_id,
             // CreateHostedZone carries no features input, so a zone is created
             // with accelerated recovery off and no status for it yet;
             // UpdateHostedZoneFeatures is what configures it afterwards.
             accelerated_recovery: None,
-            // A zone is created with public DNS fallback off; nothing in this
-            // API version turns it on.
-            public_dns_fallback_enabled: false,
-            // CreateHostedZone names no tier, and this API version carries no
-            // operation that moves a zone between tiers, so a zone is created in
-            // the ordinary one.
+            // "Specifies whether to enable public DNS fallback for the hosted zone"
+            // (`CreateHostedZone$EnablePublicDNSFallback`): the posture the create asks for,
+            // and off for a request that asks for nothing.
+            public_dns_fallback_enabled: input.enable_public_dns_fallback.unwrap_or(false),
+            // `CreateHostedZone` names no tier, so a zone is created in the one every new
+            // zone is in: "If you don't specify a tier when you create a hosted zone,
+            // Route 53 uses STANDARD" (`HostedZoneConfig$HostedZoneTier`).
+            // `UpdateHostedZoneTier` is what moves it afterwards.
             tier: HOSTED_ZONE_TIER_STANDARD.to_string(),
-            // CreateHostedZone carries no guardrail input, so a zone is created
-            // with every change guardrail off; nothing in this API version turns
-            // one on.
-            enabled_change_guardrails: BTreeSet::new(),
+            created_at_millis: now_millis(),
+            // The guardrail statuses the create asks for, over the set a new zone starts
+            // with: every guardrail off.
+            enabled_change_guardrails,
+            // `CreateHostedZone` carries no protection input; a record set is protected
+            // afterwards, through `CreateResourceRecordSetProtections`.
+            protections: BTreeMap::new(),
+            // The zone's change history starts empty and is appended to by every change
+            // batch submitted against it, this create's own included. Bounded: a zone
+            // retains at most `change_ledger::MAX_RETAINED_CHANGE_BATCHES` batches, the
+            // oldest evicted by `change_ledger::record`.
+            change_batches: VecDeque::new(),
         };
 
-        let change = store.submit_change(None);
         store
             .zone_by_caller_reference
-            .insert(input.caller_reference, id.clone());
+            .insert(input.caller_reference.clone(), id.clone());
         store.zones.insert(id.clone(), zone);
-
+        let change = store.submit_zone_change(
+            &id,
+            change_history::OPERATION_CREATE_HOSTED_ZONE,
+            None,
+            submitted_by,
+            // "For CreateHostedZone, the value is 0" (`ChangeBatchSummary$ChangeCount`):
+            // the batch this create submits changes no record set of the zone's.
+            Vec::new(),
+            // The retention that bounds the zone's history: past this many batches the
+            // append drops the oldest (`state::change_ledger`).
+            change_ledger::MAX_RETAINED_CHANGE_BATCHES,
+        );
         // Read the response back out of the store, so what the caller is told
         // is what a later GetHostedZone will tell it.
         let stored = store

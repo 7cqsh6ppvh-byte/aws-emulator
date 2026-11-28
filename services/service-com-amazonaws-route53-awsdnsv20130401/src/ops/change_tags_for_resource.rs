@@ -75,9 +75,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::health_check_source::no_such_health_check_source;
 use crate::state::{
     apply_tag_changes, no_such_health_check, no_such_hosted_zone, normalize_zone_id,
-    TAG_RESOURCE_TYPE_HEALTH_CHECK, TAG_RESOURCE_TYPE_HOSTED_ZONE,
+    TAG_RESOURCE_TYPE_HEALTH_CHECK, TAG_RESOURCE_TYPE_HEALTH_CHECK_SOURCE,
+    TAG_RESOURCE_TYPE_HOSTED_ZONE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -96,6 +98,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-route53-awsdnsv20130401
 pub enum ChangeTagsForResourceErrorModeled {
     InvalidInput(InvalidInput),
     NoSuchHealthCheck(NoSuchHealthCheck),
+    NoSuchHealthCheckSource(NoSuchHealthCheckSource),
     NoSuchHostedZone(NoSuchHostedZone),
     PriorRequestNotComplete(PriorRequestNotComplete),
     ThrottlingException(ThrottlingException),
@@ -201,6 +204,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })?;
                 apply_tag_changes(
                     &mut health_check.tags,
+                    input.add_tags.as_deref(),
+                    input.remove_tag_keys.as_deref(),
+                )
+                .map_err(|message| {
+                    ChangeTagsForResourceErrorModeled::InvalidInput(InvalidInput {
+                        message: Some(message),
+                    })
+                })?;
+                // The response carries nothing: the tag set is read back through
+                // `ListTagsForResource`.
+                Ok(ChangeTagsForResourceOutput {})
+            }
+            TAG_RESOURCE_TYPE_HEALTH_CHECK_SOURCE => {
+                // A health check source is addressed by the id
+                // `CreateHealthCheckSource` assigned it, which is the id the
+                // store is keyed by; tagging it is the same rule again, so it
+                // runs through the same helper. A source the delete has finished
+                // with is one the account no longer holds, so it is as missing
+                // here as one nothing ever created.
+                let mut store = state.lock();
+                if store.live_health_check_source(&input.resource_id).is_none() {
+                    return Err(
+                        ChangeTagsForResourceErrorModeled::NoSuchHealthCheckSource(
+                            no_such_health_check_source(&input.resource_id),
+                        )
+                        .into(),
+                    );
+                }
+                let source = store
+                    .health_check_sources
+                    .get_mut(&input.resource_id)
+                    .expect("the health check source resolved above must still be present");
+                apply_tag_changes(
+                    &mut source.tags,
                     input.add_tags.as_deref(),
                     input.remove_tag_keys.as_deref(),
                 )

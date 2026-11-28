@@ -19,6 +19,8 @@ pub struct CreateHostedZoneInput {
     pub caller_reference: String,
     pub hosted_zone_config: Option<HostedZoneConfig>,
     pub delegation_set_id: Option<String>,
+    pub enable_public_dns_fallback: Option<bool>,
+    pub change_guardrails: Option<Vec<ChangeGuardrail>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#CreateHostedZoneResponse")]

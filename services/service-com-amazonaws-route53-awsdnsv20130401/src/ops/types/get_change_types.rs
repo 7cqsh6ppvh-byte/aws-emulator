@@ -23,9 +23,3 @@ pub struct GetChangeOutput {
     pub change_info: ChangeInfo,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.route53#NoSuchChange")]
-#[derive(Debug, Clone, Default)]
-pub struct NoSuchChange {
-    pub message: Option<String>,
-}
-

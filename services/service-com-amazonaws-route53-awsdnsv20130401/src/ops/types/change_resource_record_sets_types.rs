@@ -18,20 +18,6 @@ pub struct ChangeResourceRecordSetsInput {
     pub change_batch: ChangeBatch,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.route53#ChangeBatch")]
-#[derive(Debug, Clone, Default)]
-pub struct ChangeBatch {
-    pub comment: Option<String>,
-    pub changes: Vec<Change>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.route53#Change")]
-#[derive(Debug, Clone, Default)]
-pub struct Change {
-    pub action: String,
-    pub resource_record_set: ResourceRecordSet,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#ChangeResourceRecordSetsResponse")]
 #[derive(Debug, Clone)]
 pub struct ChangeResourceRecordSetsOutput {

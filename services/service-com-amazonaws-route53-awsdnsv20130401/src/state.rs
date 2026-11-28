@@ -77,6 +77,26 @@ pub mod query_logging;
 /// not lie within that zone is refused with.
 pub mod alias_target_zones;
 
+/// The health check SOURCE a private health check's probes are sent from, and the lifecycle
+/// status one moves through.
+pub mod health_check_source;
+
+/// The protection a zone holds for the record sets with one name and type, and what a
+/// change to a protected record set is refused with.
+pub mod record_set_protection;
+
+/// The change batches a zone's history retains, and the tier feature that decides whether a
+/// caller may read them.
+pub mod change_history;
+
+/// The ledger a zone's change history is kept in: its retention, its one appender and the
+/// lazy walk a reader takes over it.
+pub mod change_ledger;
+
+/// Which change guardrails a zone has turned on, and how a request naming some of them is
+/// applied to that set.
+pub mod change_guardrails;
+
 pub use alias_target_zones::alias_target_zone_problem;
 
 use crate::ops::types::change_cidr_collection_types::{
@@ -86,18 +106,17 @@ use crate::ops::types::create_cidr_collection_types::CidrCollection;
 use crate::ops::types::list_cidr_blocks_types::CidrBlockSummary;
 use crate::ops::types::create_reusable_delegation_set_types::HostedZoneNotFound;
 use crate::ops::types::delete_vpc_association_authorization_types::VPCAssociationAuthorizationNotFound;
-use crate::ops::types::get_change_types::NoSuchChange;
-use crate::ops::types::hosted_zone_projection::{
-    ChangeGuardrail, HostedZoneFeatures, ProjectedHostedZoneConfig,
-};
 use crate::ops::types::shared_types::{
-    ChangeInfo, CloudWatchAlarmConfiguration, ConflictingDomainExists, DelegationSet, HealthCheck,
-    HealthCheckConfig,
+    ChangeGuardrail, ChangeInfo, CloudWatchAlarmConfiguration, ConflictingDomainExists,
+    DelegationSet, HealthCheck,
+    HealthCheckConfig, HostedZoneConfig, HostedZoneFeatures, NoSuchChange,
     HealthCheckObservation, HostedZone,
     InvalidInput,
     InvalidPaginationToken, InvalidTrafficPolicyDocument, KeySigningKey, NoSuchCidrCollectionException,
     NoSuchDelegationSet,
-    NoSuchHealthCheck, NoSuchHostedZone, NoSuchTrafficPolicy, NoSuchTrafficPolicyInstance,
+    NoSuchHealthCheck, NoSuchHealthCheckSource, NoSuchHostedZone, NoSuchTrafficPolicy,
+    NoSuchTrafficPolicyInstance,
+    AlarmIdentifier,
     GeoLocationDetails, QueryLoggingConfig,
     ResourceRecordSet, ResourceTagSet, StatusReport, Tag, TrafficPolicy, TrafficPolicyInstance, VPC,
     HEALTH_CHECK_REGION_VALUES, R_R_TYPE_VALUES, V_P_C_REGION_VALUES,
@@ -155,16 +174,24 @@ pub const ACCELERATED_RECOVERY_DISABLED: &str = "DISABLED";
 /// every projection already reports what was set.
 pub const HOSTED_ZONE_TIER_STANDARD: &str = "STANDARD";
 
+/// The tier that includes Change History.
+///
+/// `HostedZoneTier`'s own documentation: "`ADVANCED` is a tier that includes Change History
+/// and offers more optional features". `UpdateHostedZoneTier` is the operation that moves a
+/// zone into it, and the zone's own tier is what every projection and every change-history
+/// read is derived from ([`change_history::is_enabled`]).
+pub const HOSTED_ZONE_TIER_ADVANCED: &str = "ADVANCED";
+
 /// The change guardrails Route 53 defines, in the order a hosted-zone projection reports
 /// them in.
 ///
 /// A guardrail is a check Route 53 can apply to a change before it accepts it, and the set
-/// is the SERVICE's, not the caller's: it is not in the model (no `ChangeGuardrails`
-/// member or shape is declared), so the names and their order are read off the
-/// `ChangeGuardrails` container Route 53 answers a hosted-zone projection with — the
-/// published set, reported for every zone the guardrails apply to. Whether one is ON is
-/// per-ZONE state ([`StoredZone::enabled_change_guardrails`]); this is the catalog of what
-/// there is to report.
+/// is the SERVICE's, not the caller's: the names are the values of the model's
+/// `ChangeGuardrailName` enum, and the ORDER is the one Route 53 answers the
+/// `ChangeGuardrails` container of a hosted-zone projection in, which is not the order the
+/// enum declares them in. Whether one is ON is per-ZONE state
+/// ([`StoredZone::enabled_change_guardrails`]); this is the catalog of what there is to
+/// report.
 pub const CHANGE_GUARDRAILS: &[&str] = &[
     "NS_OCCLUSION_CHECK",
     "NS_DELEGATION_AUTHORITY_CHECK",
@@ -520,6 +547,10 @@ pub const ACCOUNT_LIMIT_MAX_TRAFFIC_POLICIES: &str = "MAX_TRAFFIC_POLICIES_BY_OW
 pub const ACCOUNT_LIMIT_MAX_TRAFFIC_POLICY_INSTANCES: &str =
     "MAX_TRAFFIC_POLICY_INSTANCES_BY_OWNER";
 
+/// The `AccountLimitType` naming the account's health-check-source quota
+/// (`AccountLimitType` enum).
+pub const ACCOUNT_LIMIT_MAX_HEALTH_CHECK_SOURCES: &str = "MAX_HEALTH_CHECK_SOURCES_BY_OWNER";
+
 /// The `HostedZoneLimitType` naming one zone's record-set quota
 /// (`HostedZoneLimitType` enum).
 pub const HOSTED_ZONE_LIMIT_MAX_RRSETS: &str = "MAX_RRSETS_BY_ZONE";
@@ -536,6 +567,8 @@ pub const REUSABLE_DELEGATION_SET_LIMIT_MAX_ZONES: &str = "MAX_ZONES_BY_REUSABLE
 pub const TAG_RESOURCE_TYPE_HOSTED_ZONE: &str = "hostedzone";
 /// The `TagResourceType` naming a health check (`TagResourceType` enum).
 pub const TAG_RESOURCE_TYPE_HEALTH_CHECK: &str = "healthcheck";
+/// The `TagResourceType` naming a health check source (`TagResourceType` enum).
+pub const TAG_RESOURCE_TYPE_HEALTH_CHECK_SOURCE: &str = "healthchecksource";
 
 /// The refusal text `CreateHostedZone` answers a `CallerReference` that already
 /// names a zone with (`HostedZoneAlreadyExists`, HTTP 409).
@@ -981,16 +1014,6 @@ pub struct StoredZone {
     /// adds one and `DeleteKeySigningKey` the one that removes it, and the zone
     /// holds at most [`MAX_KEY_SIGNING_KEYS_PER_ZONE`] of them.
     pub key_signing_keys: BTreeMap<String, KeySigningKey>,
-    /// Whether deletion protection is enabled for this zone, as a hosted-zone
-    /// read reports it.
-    ///
-    /// A zone is created WITHOUT deletion protection, and this API version
-    /// (2013-04-01) carries no operation that turns it on, so every zone this
-    /// store holds reports it off — exactly as Route 53 reports a zone created
-    /// without it. It is held on the zone rather than answered as a constant by
-    /// the read, so the day an operation can set it, the read already reports
-    /// what was set.
-    pub deletion_protection_enabled: bool,
     /// The bare id of the reusable delegation set this zone's name servers come
     /// from, when it was created in one (`CreateHostedZone$DelegationSetId`).
     ///
@@ -1042,6 +1065,29 @@ pub struct StoredZone {
     /// projection reports for one guardrail is derived from this set
     /// ([`StoredZone::change_guardrail_status`]).
     pub enabled_change_guardrails: BTreeSet<String>,
+    /// When this zone was created, in milliseconds since the Unix epoch: where its change
+    /// history begins, and the instant `RetentionStartsAt` reports for a zone whose tier
+    /// includes Change History.
+    ///
+    /// Every batch submitted against the zone is retained from here on
+    /// ([`StoredZone::change_batches`]), whatever tier the zone is in — the batch
+    /// `CreateHostedZone` itself submits included, which is why
+    /// `ChangeBatchSummary$Operation` can report that operation — and the tier decides only
+    /// whether a READ may report them ([`change_history`]).
+    pub created_at_millis: i64,
+    /// The protections this zone holds, keyed — and therefore ordered — by the (record name,
+    /// record type) pair each one protects (see [`record_set_protection`]).
+    ///
+    /// Held ON the zone, like the record sets and tags beside it, so deleting the zone takes
+    /// its protections with it and no second map can disagree about which zone they belong
+    /// to. Bounded by [`record_set_protection::MAX_PROTECTIONS_PER_ZONE`].
+    pub protections: BTreeMap<record_set_protection::ProtectionKey, record_set_protection::StoredProtection>,
+    /// The change batches submitted against this zone, oldest first — the ledger the
+    /// change-history reads report (see [`change_history`]).
+    ///
+    /// Appended to by every operation that submits a batch, whatever tier the zone is in,
+    /// and bounded by [`change_ledger::MAX_RETAINED_CHANGE_BATCHES`].
+    pub change_batches: VecDeque<change_history::StoredChangeBatch>,
 }
 
 impl StoredZone {
@@ -1103,8 +1149,8 @@ impl StoredZone {
     /// The `Config` a ROW of the account-wide listing reports for this zone: the comment
     /// it holds and its private flag, and no tier (see
     /// [`StoredZone::to_listed_hosted_zone`]).
-    pub fn to_listed_hosted_zone_config(&self) -> ProjectedHostedZoneConfig {
-        ProjectedHostedZoneConfig {
+    pub fn to_listed_hosted_zone_config(&self) -> HostedZoneConfig {
+        HostedZoneConfig {
             hosted_zone_tier: None,
             ..self.to_hosted_zone_config()
         }
@@ -1112,8 +1158,8 @@ impl StoredZone {
 
     /// The `Config` a single-zone projection reports for this zone: the comment it holds
     /// and its private flag, plus the tier it is in.
-    pub fn to_hosted_zone_config(&self) -> ProjectedHostedZoneConfig {
-        ProjectedHostedZoneConfig {
+    pub fn to_hosted_zone_config(&self) -> HostedZoneConfig {
+        HostedZoneConfig {
             comment: self.comment.clone(),
             private_zone: self.private_zone,
             // Read off the zone, so whatever puts a zone in a tier moves what every
@@ -1148,6 +1194,7 @@ impl StoredZone {
                 .map(str::to_string),
             failure_reasons: None,
             public_dns_fallback_status: Some(self.public_dns_fallback_posture().to_string()),
+            change_history: None,
             change_guardrails: None,
         })
     }
@@ -1173,6 +1220,12 @@ impl StoredZone {
             // Reported only for a zone the feature is turned ON for: see
             // [`StoredZone::public_dns_fallback_status`].
             public_dns_fallback_status: self.public_dns_fallback_status().map(str::to_string),
+            // The status of Change History, which the zone's TIER decides, and for a zone it
+            // is on for the instant its history can be read from. Reported only for a zone
+            // that is in a tier at all, for the same reason the statuses above are.
+            change_history: self
+                .hosted_zone_tier()
+                .map(|_| change_history::feature(self)),
             change_guardrails: self.to_change_guardrails(),
         }
     }
@@ -1876,6 +1929,47 @@ pub fn health_check_config_with_defaults(config: &HealthCheckConfig) -> HealthCh
     filled
 }
 
+/// Whether two `HealthCheckConfig`s describe the SAME health check, member by member.
+///
+/// `CreateHealthCheck` recognises a REPEATED request by its `CallerReference` plus "the same
+/// settings as a previous request", and tells it from one that reuses the reference with
+/// "one or more values that differ", so the two configurations have to be compared as
+/// wholes. Written out member by member rather than derived, because the modelled shapes
+/// carry only the traits the generator renders onto them: a member the model adds is a
+/// member this comparison has to be taught, and the compiler says so.
+pub fn health_check_config_eq(left: &HealthCheckConfig, right: &HealthCheckConfig) -> bool {
+    left.ip_address == right.ip_address
+        && left.port == right.port
+        && left.r#type == right.r#type
+        && left.resource_path == right.resource_path
+        && left.fully_qualified_domain_name == right.fully_qualified_domain_name
+        && left.search_string == right.search_string
+        && left.request_interval == right.request_interval
+        && left.failure_threshold == right.failure_threshold
+        && left.measure_latency == right.measure_latency
+        && left.inverted == right.inverted
+        && left.disabled == right.disabled
+        && left.health_threshold == right.health_threshold
+        && left.child_health_checks == right.child_health_checks
+        && left.enable_sni == right.enable_sni
+        && left.regions == right.regions
+        && alarm_identifier_eq(left.alarm_identifier.as_ref(), right.alarm_identifier.as_ref())
+        && left.insufficient_data_health_status == right.insufficient_data_health_status
+        && left.routing_control_arn == right.routing_control_arn
+        && left.endpoint_type == right.endpoint_type
+        && left.health_check_source_id == right.health_check_source_id
+}
+
+/// Whether two configurations name the same CloudWatch alarm, which is the one structured
+/// member of a `HealthCheckConfig`.
+fn alarm_identifier_eq(left: Option<&AlarmIdentifier>, right: Option<&AlarmIdentifier>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => left.region == right.region && left.name == right.name,
+        _ => false,
+    }
+}
+
 /// Whether a string member of a `HealthCheckConfig` carries a value at all.
 ///
 /// Every one of those members is modelled with a minimum length of 0, so an
@@ -2370,6 +2464,18 @@ pub struct ComAmazonawsRoute53Awsdnsv20130401State {
     /// listing pages over a stable total order of health-check ids. Bounded by
     /// [`MAX_HEALTH_CHECKS`].
     pub health_checks: BTreeMap<String, StoredHealthCheck>,
+    /// Every health check SOURCE of the account's, keyed by its id. A `BTreeMap` so a
+    /// listing pages over a stable total order of source ids. A record OUTLIVES the delete
+    /// that accepted it, because the source moves through the deleting phases before it is
+    /// gone ([`health_check_source::StoredHealthCheckSource::status`]); the sources the
+    /// account HOLDS are bounded by
+    /// [`health_check_source::MAX_HEALTH_CHECK_SOURCES`], and a record that has reached
+    /// `DELETE_COMPLETED` is released by the next write
+    /// ([`ComAmazonawsRoute53Awsdnsv20130401State::retain_live_health_check_sources`]).
+    pub health_check_sources: BTreeMap<String, health_check_source::StoredHealthCheckSource>,
+    /// `CallerReference` -> health-check-source id, the index `CreateHealthCheckSource`
+    /// recognises a repeated request by and answers `HealthCheckSourceAlreadyExists` from.
+    pub health_check_source_by_caller_reference: HashMap<String, String>,
     /// `CallerReference` -> health-check id, the index `CreateHealthCheck`
     /// recognises a repeated request by. An entry OUTLIVES the health check it
     /// names, because the reference of a deleted health check stays held; those
@@ -2437,6 +2543,8 @@ impl Default for ComAmazonawsRoute53Awsdnsv20130401State {
             deleted_traffic_policy_order: VecDeque::new(),
             traffic_policy_instances: BTreeMap::new(),
             health_checks: BTreeMap::new(),
+            health_check_sources: BTreeMap::new(),
+            health_check_source_by_caller_reference: HashMap::new(),
             health_check_by_caller_reference: HashMap::new(),
             deleted_health_check_references: VecDeque::new(),
             delegation_sets: BTreeMap::new(),
@@ -2498,6 +2606,120 @@ impl ComAmazonawsRoute53Awsdnsv20130401State {
                 return id;
             }
         }
+    }
+
+    /// Mint a health check SOURCE id: 8-4-4-4-12 lowercase hex, the form this service's
+    /// minted ids take (`HealthCheckSourceId` is `len 1..64`, which admits it). Retried
+    /// until it is unused, including against the sources a delete has finished with but
+    /// whose record is still held.
+    pub fn mint_health_check_source_id(&mut self) -> String {
+        loop {
+            let id = self.ids.mint_uuid();
+            if !self.health_check_sources.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+
+    /// The health check source `id` names, if the account still holds one under it.
+    ///
+    /// A source that has reached `DELETE_COMPLETED` is one Route 53 "has deleted", so it is
+    /// not reported by any read and this resolution does not find it — which is what makes
+    /// every source-addressed operation answer `NoSuchHealthCheckSource` for it.
+    pub fn live_health_check_source(
+        &self,
+        id: &str,
+    ) -> Option<&health_check_source::StoredHealthCheckSource> {
+        self.health_check_sources
+            .get(id)
+            .filter(|source| source.is_live())
+    }
+
+    /// Every health check source the account holds, in the order a listing reports them: by
+    /// source id, the stable total order the store is keyed by.
+    pub fn live_health_check_sources(
+        &self,
+    ) -> impl Iterator<Item = &health_check_source::StoredHealthCheckSource> {
+        self.health_check_sources
+            .values()
+            .filter(|source| source.is_live())
+    }
+
+    /// Every health check of the account's that is probed from the source `source_id`, in
+    /// the order a listing reports health checks in: by health-check id, the stable total
+    /// order the store is keyed by.
+    ///
+    /// The reference is the health check's own `HealthCheckConfig$HealthCheckSourceId`, read
+    /// off the checks themselves rather than tracked beside them, so a check that is created,
+    /// repointed or deleted moves this answer by itself.
+    pub fn health_checks_using_source<'a>(
+        &'a self,
+        source_id: &'a str,
+    ) -> impl Iterator<Item = &'a StoredHealthCheck> {
+        self.health_checks.values().filter(move |health_check| {
+            health_check.config.health_check_source_id.as_deref() == Some(source_id)
+        })
+    }
+
+    /// Release the records of the sources a delete has finished with, and the caller
+    /// references they held.
+    ///
+    /// Called from the WRITE paths that create and delete a source, never from a read, so
+    /// reading a source never changes what a later caller sees. A record is released only
+    /// once the source has reached `DELETE_COMPLETED` — the status at which "Route 53 has
+    /// deleted" it — so the deleting phases are still observable while they last.
+    pub fn retain_live_health_check_sources(&mut self) {
+        let gone: Vec<String> = self
+            .health_check_sources
+            .iter()
+            .filter(|(_, source)| !source.is_live())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone {
+            if let Some(source) = self.health_check_sources.remove(&id) {
+                self.health_check_source_by_caller_reference
+                    .remove(&source.caller_reference);
+            }
+        }
+    }
+
+    /// Record a newly submitted change against ONE hosted zone: the change `GetChange`
+    /// reports, and the batch that zone's change history retains.
+    ///
+    /// The ONE place a zone's history is appended to, so a batch cannot be reported by
+    /// `GetChange` and be missing from the history, or the other way round. The batch is
+    /// recorded whatever tier the zone is in: what happened to the zone is a fact, and the
+    /// tier decides only what a READ may report ([`change_history`]).
+    ///
+    /// `retained` is how many batches the zone's history keeps: the append drops the oldest
+    /// past it, so the store cannot be grown without end by submitting batches. The caller
+    /// states it ([`change_ledger::MAX_RETAINED_CHANGE_BATCHES`]) at the site that grows
+    /// the store.
+    pub fn submit_zone_change(
+        &mut self,
+        zone_id: &str,
+        operation: &str,
+        comment: Option<String>,
+        submitted_by: Option<String>,
+        changes: Vec<change_history::RecordedChange>,
+        retained: usize,
+    ) -> StoredChange {
+        let change = self.submit_change(comment.clone());
+        if let Some(zone) = self.zones.get_mut(zone_id) {
+            change_ledger::record(
+                &mut zone.change_batches,
+                change_history::StoredChangeBatch {
+                    change_id: change.id.clone(),
+                    operation: operation.to_string(),
+                    submitted_at_millis: change.submitted_at_millis,
+                    submitted_by,
+                    comment,
+                    changes,
+                },
+                retained,
+            );
+        }
+        change
     }
 
     /// Mint a CIDR collection id: 8-4-4-4-12 lowercase hex, which is the form
@@ -2857,6 +3079,13 @@ impl ComAmazonawsRoute53Awsdnsv20130401State {
             ACCOUNT_LIMIT_MAX_TRAFFIC_POLICY_INSTANCES => (
                 MAX_TRAFFIC_POLICY_INSTANCES,
                 self.traffic_policy_instances.len(),
+            ),
+            // The sources the account HOLDS, which is what the create's own quota counts:
+            // "every health check source that hasn't reached DELETE_COMPLETED status"
+            // (`TooManyHealthCheckSources`).
+            ACCOUNT_LIMIT_MAX_HEALTH_CHECK_SOURCES => (
+                health_check_source::MAX_HEALTH_CHECK_SOURCES,
+                self.live_health_check_sources().count(),
             ),
             _ => return None,
         };
@@ -3403,6 +3632,8 @@ pub enum MissingTagResource {
     HostedZone(NoSuchHostedZone),
     /// The id names no health check in this store.
     HealthCheck(NoSuchHealthCheck),
+    /// The id names no health check source in this store.
+    HealthCheckSource(NoSuchHealthCheckSource),
     /// The `ResourceType` names neither taggable resource type. Unreachable
     /// through the API — `TagResourceType` is a modelled enum, so a value
     /// outside it is refused at the request boundary — and carried here so the
@@ -3455,6 +3686,22 @@ pub fn resource_tag_set(
                 resource_type: Some(resource_type.to_string()),
                 resource_id: Some(health_check.id.clone()),
                 tags: Some(health_check.to_tag_list()),
+            })
+        }
+        TAG_RESOURCE_TYPE_HEALTH_CHECK_SOURCE => {
+            // A health check source is addressed by the id `CreateHealthCheckSource`
+            // assigned it, which is the id the store is keyed by. A source the delete has
+            // finished with is one the account no longer holds, so it is as missing here as
+            // one nothing ever created.
+            let source = store.live_health_check_source(resource_id).ok_or_else(|| {
+                MissingTagResource::HealthCheckSource(
+                    health_check_source::no_such_health_check_source(resource_id),
+                )
+            })?;
+            Ok(ResourceTagSet {
+                resource_type: Some(resource_type.to_string()),
+                resource_id: Some(source.id.clone()),
+                tags: Some(source.to_tag_list()),
             })
         }
         other => Err(MissingTagResource::UnknownResourceType(other.to_string())),

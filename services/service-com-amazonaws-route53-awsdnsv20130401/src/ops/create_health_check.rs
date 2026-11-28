@@ -102,10 +102,10 @@
 use super::types::*;
 
 use crate::state::{
-    health_check_config_problem, health_check_config_with_defaults, health_check_status,
-    monitored_alarm, now_millis, repeats_a_child_health_check, resource_location,
-    StoredHealthCheck, DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE, FIRST_HEALTH_CHECK_VERSION,
-    MAX_HEALTH_CHECKS,
+    health_check_config_eq, health_check_config_problem, health_check_config_with_defaults,
+    health_check_source, health_check_status, monitored_alarm, now_millis,
+    repeats_a_child_health_check, resource_location, StoredHealthCheck,
+    DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE, FIRST_HEALTH_CHECK_VERSION, MAX_HEALTH_CHECKS,
 };
 use std::collections::BTreeMap;
 
@@ -247,6 +247,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
+            // A PRIVATE health check reaches its endpoint from the network interfaces a
+            // health check SOURCE owns, so the `EndpointType`/`HealthCheckSourceId` pair
+            // goes through the ONE gate both the create and the update apply: only a
+            // private check names a source, and a named source has to be one the account
+            // holds and one that is ready to use.
+            if let Some(problem) = health_check_source::endpoint_source_problem(
+                &store,
+                config.endpoint_type.as_deref(),
+                config.health_check_source_id.as_deref(),
+            ) {
+                return Err(CreateHealthCheckErrorModeled::InvalidInput(InvalidInput {
+                    message: Some(format!("Invalid request: {problem}")),
+                })
+                .into());
+            }
+
             // `CallerReference` is the idempotency token. "If you send a
             // CreateHealthCheck request with the same CallerReference and settings
             // as a previous request, and if the health check doesn't exist, Amazon
@@ -266,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The same request again: the health check it asked for is
                     // already there, so it is reported rather than duplicated —
                     // nothing is created and no version moves.
-                    Some(existing) if existing.config == config => {
+                    Some(existing) if health_check_config_eq(&existing.config, &config) => {
                         let location =
                             resource_location(ctx, &format!("healthcheck/{}", existing.id));
                         // The guard goes before the alarm read: the configuration

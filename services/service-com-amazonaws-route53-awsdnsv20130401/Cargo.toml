@@ -74,6 +74,8 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares tests/all/main.rs's suite modules, one per tests/all/<name>.rs.
+automod = { workspace = true }
 # The bounded generator the traffic-policy not-found suite draws its `(Id, Version)`
 # pairs from: the refusal's sentence has no variable part, which is an invariant over
 # the pair a request names rather than a property of any one pair. A maintained RNG,

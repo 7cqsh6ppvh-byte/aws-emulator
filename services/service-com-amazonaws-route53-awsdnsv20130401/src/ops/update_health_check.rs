@@ -168,8 +168,8 @@ use super::types::*;
 
 use crate::state::{
     health_check_config_problem, health_check_config_with_defaults, health_check_member_given,
-    health_check_status, monitored_alarm, no_such_health_check, repeats_a_child_health_check,
-    StoredHealthCheck, DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE,
+    health_check_source, health_check_status, monitored_alarm, no_such_health_check,
+    repeats_a_child_health_check, StoredHealthCheck, DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE,
 };
 
 /// The refusal text this operation answers a `HealthCheckVersion` that is not
@@ -290,6 +290,15 @@ fn configuration_after(
     }
     if let Some(status) = input.insufficient_data_health_status.clone() {
         config.insufficient_data_health_status = Some(status);
+    }
+    // "You can change HealthCheckSourceId on an existing private health check"
+    // (`HealthCheckConfig$HealthCheckSourceId`), so the source a private check is probed
+    // from is one of the settings an update reaches. `EndpointType` is not in this
+    // operation's input — "You can't change the value of EndpointType after you create a
+    // health check" — so an update moves the source of a check that already has one and
+    // cannot turn a public check into a private one.
+    if let Some(source_id) = input.health_check_source_id.clone() {
+        config.health_check_source_id = Some(source_id);
     }
     // The same defaults a create fills in, applied to what the update leaves
     // behind: a member this update cleared is reported with the value the
@@ -484,6 +493,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         "Invalid request: ChildHealthChecks names no health check of this \
                          account: {missing}"
                     )),
+                })
+                .into());
+            }
+            // The source a PRIVATE health check is probed from goes through the same gate
+            // the create applies, so an update cannot leave a health check naming a source
+            // the create would have refused.
+            if let Some(problem) = health_check_source::endpoint_source_problem(
+                &store,
+                config.endpoint_type.as_deref(),
+                config.health_check_source_id.as_deref(),
+            ) {
+                return Err(UpdateHealthCheckErrorModeled::InvalidInput(InvalidInput {
+                    message: Some(format!("Invalid request: {problem}")),
                 })
                 .into());
             }

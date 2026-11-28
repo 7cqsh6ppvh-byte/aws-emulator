@@ -91,6 +91,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-route53-awsdnsv20130401
 pub enum ListTagsForResourcesErrorModeled {
     InvalidInput(InvalidInput),
     NoSuchHealthCheck(NoSuchHealthCheck),
+    NoSuchHealthCheckSource(NoSuchHealthCheckSource),
     NoSuchHostedZone(NoSuchHostedZone),
     PriorRequestNotComplete(PriorRequestNotComplete),
     ThrottlingException(ThrottlingException),
@@ -178,6 +179,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         }
                         MissingTagResource::HealthCheck(error) => {
                             ListTagsForResourcesErrorModeled::NoSuchHealthCheck(error)
+                        }
+                        MissingTagResource::HealthCheckSource(error) => {
+                            ListTagsForResourcesErrorModeled::NoSuchHealthCheckSource(error)
                         }
                         // Unreachable: `ResourceType` is a modelled enum, so a
                         // value outside `TagResourceType` is refused before

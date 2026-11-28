@@ -16,6 +16,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-route53-awsdnsv20130401
 pub struct UpdateHostedZoneFeaturesInput {
     pub hosted_zone_id: String,
     pub enable_accelerated_recovery: Option<bool>,
+    pub enable_public_dns_fallback: Option<bool>,
+    pub change_guardrails: Option<Vec<ChangeGuardrail>>,
+    pub dry_run: bool,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#UpdateHostedZoneFeaturesResponse")]

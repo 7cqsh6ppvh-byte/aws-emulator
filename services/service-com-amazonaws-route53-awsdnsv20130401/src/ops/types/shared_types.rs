@@ -99,6 +99,20 @@ pub struct NoSuchCidrCollectionException {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#ChangeBatch")]
+#[derive(Debug, Clone, Default)]
+pub struct ChangeBatch {
+    pub comment: Option<String>,
+    pub changes: Vec<Change>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#Change")]
+#[derive(Debug, Clone, Default)]
+pub struct Change {
+    pub action: String,
+    pub resource_record_set: ResourceRecordSet,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#ResourceRecordSet")]
 #[derive(Debug, Clone, Default)]
 pub struct ResourceRecordSet {
@@ -117,6 +131,7 @@ pub struct ResourceRecordSet {
     pub traffic_policy_instance_id: Option<String>,
     pub cidr_routing_config: Option<CidrRoutingConfig>,
     pub geo_proximity_location: Option<GeoProximityLocation>,
+    pub az_affinity: Option<AZAffinity>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#GeoLocation")]
@@ -164,6 +179,13 @@ pub struct Coordinates {
     pub longitude: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#AZAffinity")]
+#[derive(Debug, Clone, Default)]
+pub struct AZAffinity {
+    pub location_type: Option<String>,
+    pub location_id: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#NoSuchHealthCheck")]
 #[derive(Debug, Clone, Default)]
 pub struct NoSuchHealthCheck {
@@ -177,18 +199,20 @@ pub struct Tag {
     pub value: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#NoSuchHealthCheckSource")]
+#[derive(Debug, Clone, Default)]
+pub struct NoSuchHealthCheckSource {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#ThrottlingException")]
 #[derive(Debug, Clone, Default)]
 pub struct ThrottlingException {
     pub message: Option<String>,
 }
 
-// `PartialEq`/`Eq` beyond the generated derives: `CreateHealthCheck`'s
-// `CallerReference` rule turns on whether a repeated request carries the SAME
-// settings as the health check that reference already names, which is a
-// comparison of two whole configurations.
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#HealthCheckConfig")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct HealthCheckConfig {
     pub ip_address: Option<String>,
     pub port: Option<i32>,
@@ -208,12 +232,12 @@ pub struct HealthCheckConfig {
     pub alarm_identifier: Option<AlarmIdentifier>,
     pub insufficient_data_health_status: Option<String>,
     pub routing_control_arn: Option<String>,
+    pub endpoint_type: Option<String>,
+    pub health_check_source_id: Option<String>,
 }
 
-// `PartialEq`/`Eq` so a `HealthCheckConfig` carrying one can be compared whole
-// (see the note on `HealthCheckConfig`).
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#AlarmIdentifier")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct AlarmIdentifier {
     pub region: String,
     pub name: String,
@@ -257,15 +281,34 @@ pub struct Dimension {
     pub value: String,
 }
 
-/// The `HostedZoneConfig` a REQUEST carries. The config a hosted-zone projection is
-/// answered with is `types::hosted_zone_projection::ProjectedHostedZoneConfig`, which
-/// carries one member more than the on-disk model declares; that module's docs carry the
-/// reason the two are separate types.
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#HealthCheckSourceConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct HealthCheckSourceConfig {
+    pub vpc_id: String,
+    pub subnet_configuration_list: Vec<SubnetConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#SubnetConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SubnetConfiguration {
+    pub subnet_id: String,
+    pub availability_zone_id: String,
+    pub security_group_id_list: Vec<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#HostedZoneConfig")]
 #[derive(Debug, Clone, Default)]
 pub struct HostedZoneConfig {
     pub comment: Option<String>,
     pub private_zone: bool,
+    pub hosted_zone_tier: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#ChangeGuardrail")]
+#[derive(Debug, Clone, Default)]
+pub struct ChangeGuardrail {
+    pub name: String,
+    pub status: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#HostedZone")]
@@ -274,10 +317,27 @@ pub struct HostedZone {
     pub id: String,
     pub name: String,
     pub caller_reference: String,
-    pub config: Option<ProjectedHostedZoneConfig>,
+    pub config: Option<HostedZoneConfig>,
     pub resource_record_set_count: Option<i64>,
     pub linked_service: Option<LinkedService>,
     pub features: Option<HostedZoneFeatures>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#HostedZoneFeatures")]
+#[derive(Debug, Clone, Default)]
+pub struct HostedZoneFeatures {
+    pub accelerated_recovery_status: Option<String>,
+    pub public_dns_fallback_status: Option<String>,
+    pub change_history: Option<ChangeHistoryFeature>,
+    pub failure_reasons: Option<HostedZoneFailureReasons>,
+    pub change_guardrails: Option<Vec<ChangeGuardrail>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#ChangeHistoryFeature")]
+#[derive(Debug, Clone, Default)]
+pub struct ChangeHistoryFeature {
+    pub status: Option<String>,
+    pub retention_starts_at: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#HostedZoneFailureReasons")]
@@ -353,6 +413,22 @@ pub struct QueryLoggingConfig {
     pub cloud_watch_logs_log_group_arn: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#InvalidResourceRecordSetProtectionBatch")]
+#[derive(Debug, Clone, Default)]
+pub struct InvalidResourceRecordSetProtectionBatch {
+    pub message: Option<String>,
+    pub errors: Vec<ProtectionError>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#ProtectionError")]
+#[derive(Debug, Clone, Default)]
+pub struct ProtectionError {
+    pub record_name: String,
+    pub record_type: String,
+    pub code: String,
+    pub message: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#TrafficPolicy")]
 #[derive(Debug, Clone, Default)]
 pub struct TrafficPolicy {
@@ -414,6 +490,12 @@ pub struct DNSSECNotFound {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#NoSuchChange")]
+#[derive(Debug, Clone, Default)]
+pub struct NoSuchChange {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#GeoLocationDetails")]
 #[derive(Debug, Clone, Default)]
 pub struct GeoLocationDetails {
@@ -446,6 +528,34 @@ pub struct StatusReport {
     pub checked_time: Option<::aws_smithy_types::DateTime>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#HealthCheckSource")]
+#[derive(Debug, Clone, Default)]
+pub struct HealthCheckSource {
+    pub health_check_source_id: String,
+    pub health_check_source_status: String,
+    pub health_check_source_config: HealthCheckSourceConfig,
+    pub status_reason_code: Option<String>,
+    pub status_reason: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#ChangeBatchSummary")]
+#[derive(Debug, Clone)]
+pub struct ChangeBatchSummary {
+    pub change_id: String,
+    pub operation: String,
+    pub submitted_at: ::aws_smithy_types::DateTime,
+    pub submitted_by: Option<String>,
+    pub request_id: Option<String>,
+    pub comment: Option<String>,
+    pub change_count: i64,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.route53#FeatureNotEnabled")]
+#[derive(Debug, Clone, Default)]
+pub struct FeatureNotEnabled {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.route53#InvalidPaginationToken")]
 #[derive(Debug, Clone, Default)]
 pub struct InvalidPaginationToken {
@@ -460,16 +570,36 @@ pub struct ResourceTagSet {
     pub tags: Option<Vec<Tag>>,
 }
 
+/// The values `AZAffinityLocationType` accepts on the wire.
+pub const A_Z_AFFINITY_LOCATION_TYPE_VALUES: &[&str] = &["AvailabilityZone", "AvailabilityZoneGroup", "Global", "Partition", "Region"];
+
+
 /// The values `AcceleratedRecoveryStatus` accepts on the wire.
 pub const ACCELERATED_RECOVERY_STATUS_VALUES: &[&str] = &["DISABLED", "DISABLE_FAILED", "DISABLING", "DISABLING_HOSTED_ZONE_LOCKED", "ENABLED", "ENABLE_FAILED", "ENABLING", "ENABLING_HOSTED_ZONE_LOCKED"];
 
 
 /// The values `AccountLimitType` accepts on the wire.
-pub const ACCOUNT_LIMIT_TYPE_VALUES: &[&str] = &["MAX_HEALTH_CHECKS_BY_OWNER", "MAX_HOSTED_ZONES_BY_OWNER", "MAX_REUSABLE_DELEGATION_SETS_BY_OWNER", "MAX_TRAFFIC_POLICIES_BY_OWNER", "MAX_TRAFFIC_POLICY_INSTANCES_BY_OWNER"];
+pub const ACCOUNT_LIMIT_TYPE_VALUES: &[&str] = &["MAX_HEALTH_CHECKS_BY_OWNER", "MAX_HEALTH_CHECK_SOURCES_BY_OWNER", "MAX_HOSTED_ZONES_BY_OWNER", "MAX_REUSABLE_DELEGATION_SETS_BY_OWNER", "MAX_TRAFFIC_POLICIES_BY_OWNER", "MAX_TRAFFIC_POLICY_INSTANCES_BY_OWNER"];
 
 
 /// The values `ChangeAction` accepts on the wire.
 pub const CHANGE_ACTION_VALUES: &[&str] = &["CREATE", "DELETE", "UPSERT"];
+
+
+/// The values `ChangeGuardrailName` accepts on the wire.
+pub const CHANGE_GUARDRAIL_NAME_VALUES: &[&str] = &["ACTIVE_DELEGATION_CHECK", "ACTIVE_RECORD_CHECK", "ALIAS_TARGET_CHECK", "NS_DELEGATION_AUTHORITY_CHECK", "NS_FORMAT_CHECK", "NS_OCCLUSION_CHECK"];
+
+
+/// The values `ChangeGuardrailStatus` accepts on the wire.
+pub const CHANGE_GUARDRAIL_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `ChangeHistoryOperation` accepts on the wire.
+pub const CHANGE_HISTORY_OPERATION_VALUES: &[&str] = &["ChangeResourceRecordSets", "CreateHostedZone", "DeleteHostedZone"];
+
+
+/// The values `ChangeHistorySortOrder` accepts on the wire.
+pub const CHANGE_HISTORY_SORT_ORDER_VALUES: &[&str] = &["ASCENDING", "DESCENDING"];
 
 
 /// The values `ChangeStatus` accepts on the wire.
@@ -488,8 +618,28 @@ pub const CLOUD_WATCH_REGION_VALUES: &[&str] = &["af-south-1", "ap-east-1", "ap-
 pub const COMPARISON_OPERATOR_VALUES: &[&str] = &["GreaterThanOrEqualToThreshold", "GreaterThanThreshold", "LessThanOrEqualToThreshold", "LessThanThreshold"];
 
 
+/// The values `EndpointType` accepts on the wire.
+pub const ENDPOINT_TYPE_VALUES: &[&str] = &["PRIVATE", "PUBLIC"];
+
+
+/// The values `FeatureEnablement` accepts on the wire.
+pub const FEATURE_ENABLEMENT_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `FeatureStatus` accepts on the wire.
+pub const FEATURE_STATUS_VALUES: &[&str] = &["DISABLED", "DISABLING", "ENABLED", "ENABLING"];
+
+
 /// The values `HealthCheckRegion` accepts on the wire.
 pub const HEALTH_CHECK_REGION_VALUES: &[&str] = &["ap-northeast-1", "ap-southeast-1", "ap-southeast-2", "eu-west-1", "sa-east-1", "us-east-1", "us-west-1", "us-west-2"];
+
+
+/// The values `HealthCheckSourceStatus` accepts on the wire.
+pub const HEALTH_CHECK_SOURCE_STATUS_VALUES: &[&str] = &["CREATE_COMPLETED", "CREATE_FAILED", "CREATE_IN_PROGRESS", "CREATE_PENDING", "DELETE_COMPLETED", "DELETE_FAILED", "DELETE_IN_PROGRESS", "DELETE_PENDING"];
+
+
+/// The values `HealthCheckSourceStatusReasonCode` accepts on the wire.
+pub const HEALTH_CHECK_SOURCE_STATUS_REASON_CODE_VALUES: &[&str] = &["EC2_LIMIT_EXCEEDED", "INSUFFICIENT_SUBNET_IPS", "INTERNAL_ERROR", "INVALID_CONFIGURATION", "INVALID_SECURITY_GROUP", "INVALID_SUBNET", "SLR_MISSING_OR_NOT_ASSUMABLE"];
 
 
 /// The values `HealthCheckType` accepts on the wire.
@@ -498,6 +648,10 @@ pub const HEALTH_CHECK_TYPE_VALUES: &[&str] = &["CALCULATED", "CLOUDWATCH_METRIC
 
 /// The values `HostedZoneLimitType` accepts on the wire.
 pub const HOSTED_ZONE_LIMIT_TYPE_VALUES: &[&str] = &["MAX_RRSETS_BY_ZONE", "MAX_VPCS_ASSOCIATED_BY_ZONE"];
+
+
+/// The values `HostedZoneTier` accepts on the wire.
+pub const HOSTED_ZONE_TIER_VALUES: &[&str] = &["ADVANCED", "STANDARD"];
 
 
 /// The values `HostedZoneType` accepts on the wire.
@@ -533,7 +687,7 @@ pub const STATISTIC_VALUES: &[&str] = &["Average", "Maximum", "Minimum", "Sample
 
 
 /// The values `TagResourceType` accepts on the wire.
-pub const TAG_RESOURCE_TYPE_VALUES: &[&str] = &["healthcheck", "hostedzone"];
+pub const TAG_RESOURCE_TYPE_VALUES: &[&str] = &["healthcheck", "healthchecksource", "hostedzone"];
 
 
 /// The values `VPCRegion` accepts on the wire.
