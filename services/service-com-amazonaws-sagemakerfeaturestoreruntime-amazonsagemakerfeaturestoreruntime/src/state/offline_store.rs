@@ -201,8 +201,9 @@ pub enum Replicated {
     Withheld,
     /// Nothing was written and the reason is not a permission: the location could not be
     /// read, the bytes could not be laid out, or Amazon S3 refused the write (no such
-    /// bucket, say). Traced, never reported to the ingesting client, which AWS answers
-    /// before the replication is made at all.
+    /// bucket, say). Traced — on every path that reaches it, by [`failed`], which is the
+    /// one place this outcome is built — and never reported to the ingesting client, which
+    /// AWS answers before the replication is made at all.
     Failed(String),
 }
 
@@ -216,6 +217,11 @@ pub enum Replicated {
 /// Amazon S3 is reached the way any emulated service reaches another: the AWS SDK over the
 /// emulator's own in-process callback ([`::service_common::s3_client`]), so no socket is
 /// opened and nothing outside this process is reachable from it.
+///
+/// A delivery that is not made leaves its trace here, where the outcome arises ([`failed`]
+/// and the withheld branch below), rather than at a caller: the answer to the ingesting
+/// client does not depend on it, so an ingestion drops the value it reads back — and a
+/// replication that lands nowhere still names the feature group and the reason in the log.
 pub async fn replicate(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -225,11 +231,15 @@ pub async fn replicate(
     written_at: SystemTime,
 ) -> Replicated {
     let Some(location) = OfflineStoreLocation::parse(&delivery.resolved_output_s3_uri) else {
-        return Replicated::Failed(format!(
-            "the offline store of feature group '{group_name}' is at \
-             '{}', which names no Amazon S3 location",
-            delivery.resolved_output_s3_uri
-        ));
+        return failed(
+            group_name,
+            None,
+            format!(
+                "the offline store of feature group '{group_name}' is at \
+                 '{}', which names no Amazon S3 location",
+                delivery.resolved_output_s3_uri
+            ),
+        );
     };
     // The partition is the record's own event time, which is what the offline store is
     // partitioned by; a record carrying no event time has only the instant it was ingested
@@ -259,7 +269,7 @@ pub async fn replicate(
     }
     let body = match record_parquet_bytes(group_name, record, written_at) {
         Ok(body) => body,
-        Err(error) => return Replicated::Failed(error),
+        Err(error) => return failed(group_name, Some((&location.bucket, &key)), error),
     };
     let written = ::service_common::s3_client::s3_client(callback, region)
         .put_object()
@@ -274,16 +284,28 @@ pub async fn replicate(
             let reported = ::aws_sdk_s3::error::ProvideErrorMetadata::code(&error)
                 .unwrap_or("the write failed")
                 .to_string();
-            ::tracing::debug!(
-                feature_group = group_name,
-                bucket = location.bucket,
-                key = key,
-                error = reported,
-                "the record could not be written to the offline store"
-            );
-            Replicated::Failed(reported)
+            failed(group_name, Some((&location.bucket, &key)), reported)
         }
     }
+}
+
+/// One replication that could NOT be made, as [`Replicated::Failed`]: TRACED here, naming
+/// the feature group and the reason, whichever of the failures arose.
+///
+/// `object` is the destination the attempt had reached — `None` for a failure that arose
+/// before the location was read at all, which is the one case there is no destination to
+/// name. Every path that fails goes through this function, so no delivery can be lost
+/// without a record of it, however the value it answers is used.
+fn failed(group_name: &str, object: Option<(&str, &str)>, reason: String) -> Replicated {
+    let (bucket, key) = object.unwrap_or_default();
+    ::tracing::debug!(
+        feature_group = group_name,
+        bucket = bucket,
+        key = key,
+        error = reason,
+        "the record could not be written to the offline store"
+    );
+    Replicated::Failed(reason)
 }
 
 /// The bytes of the Parquet file holding `record`: one row group, one row, one OPTIONAL leaf

@@ -42,6 +42,8 @@ parquet = { version = "60.2", default-features = false, features = ["snap"] }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares tests/all/main.rs's suite modules, one per tests/all/<name>.rs.
+automod = { workspace = true }
 # The SageMaker CONTROL plane, mounted beside this data plane on one shared engine by the
 # offline-store suite: a feature group with an `OfflineStoreConfig` is created through its
 # own `CreateFeatureGroup` and its `OfflineStoreStatus` read back through its
@@ -59,6 +61,9 @@ quick-xml = "0.41"
 # The `application/x-www-form-urlencoded` encoding IAM's awsQuery requests carry their
 # parameters in, from the maintained encoder.
 percent-encoding = "2"
+# A capturing subscriber, so a test can read back the trace an offline-store delivery that
+# could not be made leaves.
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true
