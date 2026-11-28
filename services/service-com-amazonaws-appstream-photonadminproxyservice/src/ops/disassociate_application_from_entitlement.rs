@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateApplicationFromEntitlement
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateApplicationFromEntitlement`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateApplicationFromEntitlement::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the `(StackName, EntitlementName, ApplicationIdentifier)` edge this service's
+//! state holds for an entitlement; `AssociateApplicationToEntitlement` writes those same
+//! edges and `ListEntitledApplications` reads them back.
 //!
 //! ## Shape of an operation
 //!
@@ -137,20 +132,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateApplicationFromEntitlement` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateApplicationFromEntitlementErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateApplicationFromEntitlement"))
+        // See `create_stack.rs` for why an engine without this service's store answers
+        // "not written for that engine" rather than a fabricated success.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::scaffolded::Scaffolded::not_implemented(
+                "DisassociateApplicationFromEntitlement",
+            )
+        })?;
+        let mut state = state.lock();
+
+        // An entitlement is identified by "the stack with which the entitlement is
+        // associated", so a request naming no stored stack addresses no entitlement at
+        // all — the refusal every other entitlement operation answers a stack this account
+        // holds none of with.
+        if !state.stacks.contains_key(&input.stack_name) {
+            return Err(
+                DisassociateApplicationFromEntitlementErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            crate::state::STACK_KIND,
+                            &input.stack_name,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The entitlement is the resource the edge hangs off, so it has to exist: a name
+        // the stack holds no entitlement under is an entitlement that can't be found.
+        if state
+            .entitlement(&input.stack_name, &input.entitlement_name)
+            .is_none()
+        {
+            return Err(
+                DisassociateApplicationFromEntitlementErrorModeled::EntitlementNotFoundException(
+                    EntitlementNotFoundException {
+                        message: Some(crate::state::entitlement_not_found_message()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The application side is not required to exist: the outcome this operation asks
+        // for — the entitlement not entitling that application — holds whether or not the
+        // edge was there, so removing one the store does not hold changes nothing and is
+        // answered the same way. An identifier that DOES address a stored application is
+        // resolved the way the associate resolved it, so either form clears the edge
+        // whichever form wrote it; one that addresses none can only name the edge by the
+        // text it carries, which is also what lets an edge be cleared after the
+        // application it names is gone.
+        let identifier = match state.application_by_identifier(&input.application_identifier) {
+            Some(application) => crate::state::canonical_application_identifier(application),
+            None => input.application_identifier.clone(),
+        };
+        state
+            .entitled_applications
+            .remove(&crate::state::entitled_application_key(
+                &input.stack_name,
+                &input.entitlement_name,
+                &identifier,
+            ));
+
+        // The modelled result carries no members: what the entitlement still entitles is
+        // read back through `ListEntitledApplications`.
+        Ok(DisassociateApplicationFromEntitlementOutput {})
     }
 }

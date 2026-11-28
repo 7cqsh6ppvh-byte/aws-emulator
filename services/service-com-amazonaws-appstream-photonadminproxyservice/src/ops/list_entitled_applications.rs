@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListEntitledApplications
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListEntitledApplications`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListEntitledApplications::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the applications the entitlement this read names entitles, a page at a time,
+//! from the edges `AssociateApplicationToEntitlement` wrote and
+//! `DisassociateApplicationFromEntitlement` removes.
 //!
 //! ## Shape of an operation
 //!
@@ -144,20 +139,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListEntitledApplications` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListEntitledApplicationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListEntitledApplications"))
+        // The records one page carries, as [`crate::state::page_size`] decides it from
+        // the `MaxResults` the request asked for and this read's own page ceiling.
+        let page_size = crate::state::page_size(
+            input.max_results,
+            crate::state::ENTITLED_APPLICATION_PAGE_SIZE,
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        // See `create_stack.rs` for why an engine without this service's store answers
+        // "not written for that engine" rather than a fabricated success.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::scaffolded::Scaffolded::not_implemented("ListEntitledApplications")
+        })?;
+        // A read: the guard is only ever read through, so this read can never change what
+        // a later caller sees.
+        let state = state.lock();
+
+        // An entitlement is identified by "the stack with which the entitlement is
+        // associated", so a read naming no stored stack addresses no entitlement at all —
+        // the refusal every other entitlement operation answers a stack this account holds
+        // none of with.
+        if !state.stacks.contains_key(&input.stack_name) {
+            return Err(ListEntitledApplicationsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        crate::state::STACK_KIND,
+                        &input.stack_name,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // The entitlement the read is about has to exist: a name the stack holds no
+        // entitlement under is an entitlement that can't be found rather than an
+        // entitlement entitling nothing.
+        if state
+            .entitlement(&input.stack_name, &input.entitlement_name)
+            .is_none()
+        {
+            return Err(
+                ListEntitledApplicationsErrorModeled::EntitlementNotFoundException(
+                    EntitlementNotFoundException {
+                        message: Some(crate::state::entitlement_not_found_message()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let entitled =
+            state.entitled_application_identifiers(&input.stack_name, &input.entitlement_name);
+        let page = crate::state::paginate_sized(&entitled, input.next_token.as_deref(), page_size)
+            .ok_or_else(|| {
+                crate::scaffolded::Scaffolded::validation(
+                    "NextToken is not a pagination token this service issued",
+                )
+            })?;
+
+        Ok(ListEntitledApplicationsOutput {
+            entitled_applications: Some(
+                page.names
+                    .into_iter()
+                    .map(|application_identifier| EntitledApplication {
+                        application_identifier,
+                    })
+                    .collect(),
+            ),
+            next_token: page.next_token,
+        })
     }
 }

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateApplicationToEntitlement
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateApplicationToEntitlement`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateApplicationToEntitlement::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records the `(StackName, EntitlementName, ApplicationIdentifier)` edge this service's
+//! state holds for an entitlement, once both endpoints exist: `ListEntitledApplications`
+//! reports those same edges and `DisassociateApplicationFromEntitlement` removes one.
 //!
 //! ## Shape of an operation
 //!
@@ -140,20 +135,103 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateApplicationToEntitlement` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateApplicationToEntitlementErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateApplicationToEntitlement"))
+        // See `create_stack.rs` for why an engine without this service's store answers
+        // "not written for that engine" rather than a fabricated success.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::scaffolded::Scaffolded::not_implemented("AssociateApplicationToEntitlement")
+        })?;
+        let mut state = state.lock();
+
+        // An entitlement is identified by "the stack with which the entitlement is
+        // associated", so a request naming no stored stack addresses no entitlement at
+        // all — the refusal every other entitlement operation answers a stack this account
+        // holds none of with.
+        if !state.stacks.contains_key(&input.stack_name) {
+            return Err(
+                AssociateApplicationToEntitlementErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            crate::state::STACK_KIND,
+                            &input.stack_name,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The entitlement is the resource the edge hangs off, so it has to exist: a name
+        // the stack holds no entitlement under is an entitlement that can't be found.
+        if state
+            .entitlement(&input.stack_name, &input.entitlement_name)
+            .is_none()
+        {
+            return Err(
+                AssociateApplicationToEntitlementErrorModeled::EntitlementNotFoundException(
+                    EntitlementNotFoundException {
+                        message: Some(crate::state::entitlement_not_found_message()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The other endpoint has to exist as well, which is what keeps an edge from naming
+        // an application nothing created: "the identifier of the application" addresses one
+        // by the ARN it carries or by the name it was created under, and an identifier
+        // addressing neither is a resource that was not found. The refusal happens BEFORE
+        // the store is touched, so nothing is recorded for it.
+        let Some(application) = state.application_by_identifier(&input.application_identifier)
+        else {
+            return Err(
+                AssociateApplicationToEntitlementErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::application_identifier_not_found_message(
+                            &input.application_identifier,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        // The edge is keyed by the application the request resolved to and not by the text
+        // it was addressed with, so the two forms of one application's identifier name ONE
+        // entitled application rather than two
+        // ([`crate::state::canonical_application_identifier`]).
+        let identifier = crate::state::canonical_application_identifier(application);
+
+        // The store must not grow per request without a ceiling, so an edge past it is
+        // refused with the modelled error AWS uses for an account's limit. An edge the
+        // store already holds inserts nothing, so it is never refused: entitling the same
+        // application again leaves the entitlement entitling it exactly once.
+        if !state.entitles_application(&input.stack_name, &input.entitlement_name, &identifier)
+            && state.entitled_applications.len() >= crate::state::MAX_RECORDS_PER_STORE
+        {
+            return Err(
+                AssociateApplicationToEntitlementErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(crate::state::limit_exceeded_message(
+                            "entitled applications",
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        state
+            .entitled_applications
+            .insert(crate::state::entitled_application_key(
+                &input.stack_name,
+                &input.entitlement_name,
+                &identifier,
+            ));
+
+        // The modelled result carries no members: that the edge is recorded is read back
+        // through `ListEntitledApplications`, which reports the identifier this call
+        // persisted.
+        Ok(AssociateApplicationToEntitlementOutput {})
     }
 }
+

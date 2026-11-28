@@ -93,7 +93,12 @@
 //! writes one [`EntitlementRecord`] under the `(StackName, Name)` identity it is created
 //! with ([`EntitlementKey`]), `DescribeEntitlements` renders that stack's stored records
 //! back — one of them, when the read names it — a page at a time, and deleting the stack
-//! removes the entitlements it owns.
+//! removes the entitlements it owns. Which applications an entitlement entitles lives in
+//! that module too: `AssociateApplicationToEntitlement` writes the
+//! `(StackName, EntitlementName, ApplicationIdentifier)` edge ([`EntitledApplicationKey`]),
+//! `ListEntitledApplications` reports one entitlement's edges a page at a time,
+//! `DisassociateApplicationFromEntitlement` removes one, and deleting the entitlement — or
+//! the stack it belongs to — removes them all.
 //!
 //! Image builders live here as well, in their own module ([`image_builders`]):
 //! `CreateImageBuilder` resolves the image the request selects against the stored image
@@ -1972,6 +1977,15 @@ pub struct ComAmazonawsAppstreamPhotonadminproxyserviceState {
     /// stack can be given entitlements without limit unless the store is capped, so
     /// `CreateEntitlement` refuses a record past that ceiling as an account limit.
     pub entitlements: BTreeMap<EntitlementKey, EntitlementRecord>,
+    /// `(StackName, EntitlementName, ApplicationIdentifier)` edges written by
+    /// `AssociateApplicationToEntitlement` — which applications one entitlement entitles.
+    /// `BTreeSet` so every page of a read walks a stable order, and so one entitlement's
+    /// edges form a contiguous range.
+    ///
+    /// Bounded by [`MAX_RECORDS_PER_STORE`] like every other store a request can grow: one
+    /// entitlement can be given applications without limit unless the store is capped, so
+    /// an associate past that ceiling is refused as an account limit.
+    pub entitled_applications: BTreeSet<EntitledApplicationKey>,
 }
 
 /// A fresh store holds no caller-created resource and the WHOLE published image catalog:
@@ -1997,6 +2011,7 @@ impl Default for ComAmazonawsAppstreamPhotonadminproxyserviceState {
             pending_users: BTreeMap::new(),
             user_stack_associations: BTreeMap::new(),
             entitlements: BTreeMap::new(),
+            entitled_applications: BTreeSet::new(),
         }
     }
 }

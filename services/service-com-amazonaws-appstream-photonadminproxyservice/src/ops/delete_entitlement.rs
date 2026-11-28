@@ -182,6 +182,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The modelled result carries no members: that the record is gone is read back
         // through `DescribeEntitlements`, which refuses the removed name with the same
         // sentence this operation refuses it with.
+        //
+        // The applications the entitlement entitled go with it: those edges hang off the
+        // entitlement, so an entitlement later created under this identity entitles none
+        // of them.
+        state.remove_entitled_applications(&input.stack_name, &input.name);
+
         Ok(DeleteEntitlementOutput {})
     }
 }

@@ -9,6 +9,17 @@
 //! of the same name. Everything about the record lives here — the identity, the stored
 //! members, how one is rendered on the wire, and how one stack's entitlements are read —
 //! so a create and a read can never disagree about any of it.
+//!
+//! Which applications an entitlement entitles lives here too, as the
+//! `(StackName, EntitlementName, ApplicationIdentifier)` edges
+//! ([`EntitledApplicationKey`]) `AssociateApplicationToEntitlement` writes,
+//! `ListEntitledApplications` reports a page at a time and
+//! `DisassociateApplicationFromEntitlement` removes. An edge is keyed by the application
+//! the request resolved to rather than by the text it was addressed with
+//! ([`canonical_application_identifier`]), so one application is entitled once however a
+//! request names it; and an edge hangs off the entitlement it belongs to, so it does not
+//! outlive it
+//! ([`super::ComAmazonawsAppstreamPhotonadminproxyserviceState::remove_entitled_applications`]).
 
 use ::std::collections::BTreeSet;
 
@@ -58,6 +69,67 @@ pub type EntitlementKey = (String, String);
 /// The identity the `(StackName, Name)` pair of a request names.
 pub fn entitlement_key(stack_name: &str, name: &str) -> EntitlementKey {
     (stack_name.to_string(), name.to_string())
+}
+
+/// The identity one entitled-application edge is stored under: the entitlement it belongs
+/// to — the `(StackName, EntitlementName)` pair the entitlement itself is keyed by
+/// ([`EntitlementKey`]) — and then the identifier of the application it entitles, as
+/// [`canonical_application_identifier`] states it.
+///
+/// In that order, so one entitlement's entitled applications form a contiguous range of
+/// the store and a read of that entitlement walks them without scanning the others.
+pub type EntitledApplicationKey = (String, String, String);
+
+/// The identity the `(StackName, EntitlementName, ApplicationIdentifier)` triple of a
+/// request names.
+pub fn entitled_application_key(
+    stack_name: &str,
+    entitlement_name: &str,
+    application_identifier: &str,
+) -> EntitledApplicationKey {
+    (
+        stack_name.to_string(),
+        entitlement_name.to_string(),
+        application_identifier.to_string(),
+    )
+}
+
+/// How many entitled applications one `ListEntitledApplications` page carries.
+///
+/// The model declares `MaxResults` and `NextToken` on that read but publishes no page
+/// limit, so this ceiling is the emulator's own, the same one a page of a stack's
+/// entitlements holds ([`ENTITLEMENT_PAGE_SIZE`]); what matters on the wire is that a
+/// caller who follows `NextToken` sees every entitled application of the entitlement
+/// exactly once, in a stable order.
+pub const ENTITLED_APPLICATION_PAGE_SIZE: usize = 25;
+
+/// The `ApplicationIdentifier` an entitled application is stored and reported under: the
+/// ARN of the application, the address that names it in full.
+///
+/// A request may address an application by either form
+/// ([`super::ComAmazonawsAppstreamPhotonadminproxyserviceState::application_by_identifier`]),
+/// so the identifier is read off the resolved application rather than taken from the
+/// request: one application is then entitled exactly once however it was named, and a
+/// disassociate clears the edge an associate wrote whichever form each of them used. The
+/// ARN is the form AWS itself reports — a recorded AppStream `ListEntitledApplications`
+/// after an associate answers the application's ARN.
+pub fn canonical_application_identifier(application: &super::ApplicationRecord) -> String {
+    application.arn.clone()
+}
+
+/// AWS's `ResourceNotFoundException` sentence for an `ApplicationIdentifier` that
+/// addresses no application this account holds.
+///
+/// The same `The <kind> <name> for account <account id> does not exist.` template every
+/// named resource is refused with, read out of the identifier: out of the ARN when the
+/// identifier is a well-formed one ([`super::tagged_resource_not_found_message`]), and
+/// out of the name it is otherwise.
+pub fn application_identifier_not_found_message(application_identifier: &str) -> String {
+    if ::service_common::arn::parse(application_identifier).is_some() {
+        super::tagged_resource_not_found_message(application_identifier)
+    } else {
+        super::resource_not_found_message(super::APPLICATION_KIND, application_identifier)
+    }
 }
 
 /// A persisted AppStream entitlement: which applications of one stack a federated user
@@ -127,6 +199,73 @@ impl super::ComAmazonawsAppstreamPhotonadminproxyserviceState {
     pub fn remove_entitlements_for_stack(&mut self, stack_name: &str) {
         for name in self.entitlement_names_for_stack(stack_name) {
             self.entitlements.remove(&entitlement_key(stack_name, &name));
+            self.remove_entitled_applications(stack_name, &name);
+        }
+    }
+
+    /// The application the `ApplicationIdentifier` of a request addresses; `None` when
+    /// this account holds none.
+    ///
+    /// "The identifier of the application" is how a request names an application to an
+    /// entitlement, which is either the ARN that addresses it
+    /// ([`Self::application_by_arn`]) or the name it was created under — the identity the
+    /// store keys it by.
+    pub fn application_by_identifier(
+        &self,
+        application_identifier: &str,
+    ) -> Option<&super::ApplicationRecord> {
+        self.application_by_arn(application_identifier)
+            .or_else(|| self.applications.get(application_identifier))
+    }
+
+    /// Whether the named entitlement already entitles the application the identifier
+    /// names — the edge a further associate of the same triple writes nothing for.
+    pub fn entitles_application(
+        &self,
+        stack_name: &str,
+        entitlement_name: &str,
+        application_identifier: &str,
+    ) -> bool {
+        self.entitled_applications
+            .contains(&entitled_application_key(
+                stack_name,
+                entitlement_name,
+                application_identifier,
+            ))
+    }
+
+    /// The identifiers of the applications the named entitlement entitles, in the stable
+    /// order a page of `ListEntitledApplications` walks.
+    ///
+    /// Read straight from the stored edges, so the identifiers are exactly the ones the
+    /// store holds for that entitlement — there is no second index that could miss one.
+    pub fn entitled_application_identifiers(
+        &self,
+        stack_name: &str,
+        entitlement_name: &str,
+    ) -> BTreeSet<String> {
+        self.entitled_applications
+            .range(entitled_application_key(stack_name, entitlement_name, "")..)
+            .take_while(|(stored_stack, stored_entitlement, _)| {
+                stored_stack == stack_name && stored_entitlement == entitlement_name
+            })
+            .map(|(_, _, application_identifier)| application_identifier.clone())
+            .collect()
+    }
+
+    /// Drop every entitled-application edge the named entitlement holds.
+    ///
+    /// An edge hangs off the entitlement it was written for, so it cannot outlive it: an
+    /// entitlement later created under the same identity starts entitling no application.
+    pub fn remove_entitled_applications(&mut self, stack_name: &str, entitlement_name: &str) {
+        for application_identifier in
+            self.entitled_application_identifiers(stack_name, entitlement_name)
+        {
+            self.entitled_applications.remove(&entitled_application_key(
+                stack_name,
+                entitlement_name,
+                &application_identifier,
+            ));
         }
     }
 }
