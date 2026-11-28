@@ -198,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Reclaim what the clock has already made due before testing the
         // store's bound, so the bound is only ever reached by that many tokens
         // that are all still live.
-        store.purge_expired_tokens(now);
+        store.purge_expired(now);
         if !store.has_room_for_token() {
             return Err(CreateOAuth2TokenWithIAMErrorModeled::TooManyRequestsError(
                 crate::state::token_quota_exceeded(),
@@ -220,9 +220,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 expires_in: crate::state::ACCESS_TOKEN_EXPIRES_IN,
                 // This token heads its own chain: the client-credentials grant
                 // issues no refresh token, so nothing can revoke it as part of
-                // another chain.
+                // another chain. It therefore OPENS the sign-in session it is
+                // bound to, which is the one `GetSession` and `ListSessions`
+                // report and `BatchRevokeSessions` revokes.
                 chain: None,
                 session_arn: None,
+                user_agent: crate::state::request_user_agent(ctx.parts()),
             },
             now,
         );

@@ -25,6 +25,13 @@ pub struct InternalServerException {
     pub message: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.signin#ResourceNotFoundException")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceNotFoundException {
+    pub error: String,
+    pub message: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.signin#TooManyRequestsError")]
 #[derive(Debug, Clone, Default)]
 pub struct TooManyRequestsError {
@@ -39,13 +46,6 @@ pub struct ValidationException {
     pub message: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.signin#ResourceNotFoundException")]
-#[derive(Debug, Clone, Default)]
-pub struct ResourceNotFoundException {
-    pub error: String,
-    pub message: String,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.signin#ConflictException")]
 #[derive(Debug, Clone, Default)]
 pub struct ConflictException {
@@ -53,7 +53,15 @@ pub struct ConflictException {
     pub message: String,
 }
 
+/// The values `ClientType` accepts on the wire.
+pub const CLIENT_TYPE_VALUES: &[&str] = &["CLI", "MCP"];
+
+
 /// The values `OAuth2ErrorCode` accepts on the wire.
-pub const O_AUTH2_ERROR_CODE_VALUES: &[&str] = &["AUTHCODE_EXPIRED", "CONFLICT", "INSUFFICIENT_PERMISSIONS", "INVALID_REQUEST", "RESOURCE_NOT_FOUND", "SERVICE_QUOTA_EXCEEDED", "TOKEN_EXPIRED", "USER_CREDENTIALS_CHANGED", "server_error"];
+pub const O_AUTH2_ERROR_CODE_VALUES: &[&str] = &["AUTHCODE_EXPIRED", "CONFLICT", "INSUFFICIENT_PERMISSIONS", "INVALID_REQUEST", "RESOURCE_NOT_FOUND", "SERVICE_QUOTA_EXCEEDED", "TOKEN_EXPIRED", "USER_CREDENTIALS_CHANGED", "invalid_client", "invalid_grant", "invalid_request", "invalid_scope", "invalid_target", "rate_exceeded", "server_error", "service_unavailable", "unsupported_grant_type"];
+
+
+/// The values `SessionStatus` accepts on the wire.
+pub const SESSION_STATUS_VALUES: &[&str] = &["ACTIVE", "REVOKED"];
 
 

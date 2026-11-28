@@ -868,7 +868,7 @@ async fn a_pattern_constrained_member_quotes_the_pattern_without_its_anchors() {
             "/put-resource-permission-statement",
             json!({"excludedPrincipal": "arn:aws:iam::123456789012:group/Admins"}),
             "excludedPrincipal",
-            "arn:aws:((iam::[0-9]{12}:role/[a-zA-Z0-9_+=,.@-]{1,64})|(iam::[0-9]{12}:user/[a-zA-Z0-9_+=,.@-]{1,64})|(sts::[0-9]{12}:federated-user/[a-zA-Z0-9_+=,.@-]{2,193})|(iam::[0-9]{12}:root))",
+            "arn:aws(-[a-z]+)*:((iam::[0-9]{12}:role/[a-zA-Z0-9_+=,.@-]{1,64})|(iam::[0-9]{12}:user/[a-zA-Z0-9_+=,.@-]{1,64})|(sts::[0-9]{12}:federated-user/[a-zA-Z0-9_+=,.@-]{2,193})|(iam::[0-9]{12}:root))",
         ),
         (
             "a continuation token with a character the token alphabet excludes",

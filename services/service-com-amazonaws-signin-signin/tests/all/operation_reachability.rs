@@ -33,6 +33,18 @@ const UNMINTED_STATEMENT_ID: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 /// minted.
 const UNMINTED_ACCESS_TOKEN: &str = "ASOAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+/// A well-formed `SessionArn` of this account that no grant of this service opened, so a
+/// session read reaches its own not-found answer rather than a boundary refusal.
+const UNOPENED_SESSION_ARN: &str =
+    "arn:aws:signin:us-east-1:000000000000:session/00000000-0000-4000-8000-000000000000";
+
+/// The two grants `TokenExchangeGrantType` admits, of which the rows below drive the RFC
+/// 8693 one.
+const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+
+/// The one `subjectTokenType` that exchange reads.
+const JWT_SUBJECT_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:jwt";
+
 /// The two routing failures the multi-service router answers with. Neither is an answer
 /// from a service, so neither may appear in any row.
 const ROUTING_FAILURES: [&str; 2] = ["UnknownService", "AmbiguousService"];
@@ -68,15 +80,19 @@ const SERVED_OR_REFUSED_BY_THIS_SERVICE: &[(u16, Option<&str>)] = &[
 /// Every operation the model binds, in an order each one's own answer is determined in:
 /// each reader runs before the write that changes what it reports.
 ///
-/// Source: the service's 11 bound operations and their `@http` routes, as
-/// `OPERATIONS.md` lists them — 12 rows, because `GetConsoleAuthorizationConfiguration`
+/// Source: the service's 16 bound operations and their `@http` routes, as
+/// `OPERATIONS.md` lists them — 17 rows, because `GetConsoleAuthorizationConfiguration`
 /// is called on both sides of the put. `CreateOAuth2Token` (the anonymous `/v1/token`
 /// route) is reached with a refresh token this service never issued, so the answer it
 /// owes is its own modelled `AccessDeniedException`, at the HTTP 401 that shape's
 /// documentation maps `TOKEN_EXPIRED` to. The resource-policy rows owe a modelled REFUSAL rather than a
 /// success: the account has no SignIn resource-based policy (both readers answer 404)
 /// and writing one is an action AWS grants no caller (the put answers
-/// `AccessDeniedException`). Each is this service answering, which is the rule here.
+/// `AccessDeniedException`). The session rows are reached before any grant has opened a
+/// session, so the read owes its own `ResourceNotFoundException` and the list an empty
+/// page, and the token exchange is reached with an opaque subject token, which is a grant
+/// it cannot act on (`InvalidGrantException`). Each is this service answering, which is the
+/// rule here.
 fn sequence() -> Vec<Call<'static>> {
     vec![
         Call {
@@ -152,6 +168,39 @@ fn sequence() -> Vec<Call<'static>> {
                          "grantType": "refresh_token",
                          "refreshToken": "ASORaaaaaaaaaaaaaaaaaaaa"}),
             accepted: &[(401, Some("AccessDeniedException"))],
+        },
+        Call {
+            operation: "GetSession (a session no grant opened)",
+            uri: "/get-session",
+            body: json!({"sessionArn": UNOPENED_SESSION_ARN}),
+            accepted: &[(404, Some("ResourceNotFoundException"))],
+        },
+        Call {
+            operation: "ListSessions",
+            uri: "/list-sessions",
+            body: json!({"maxResults": 25}),
+            accepted: SERVED,
+        },
+        Call {
+            operation: "BatchRevokeSessions (a session no grant opened)",
+            uri: "/batch-revoke-sessions",
+            body: json!({"sessionArns": [UNOPENED_SESSION_ARN]}),
+            accepted: SERVED,
+        },
+        Call {
+            operation: "CreateBearerToken",
+            uri: "/v1/token?x-amz-token-request-type=bearer",
+            body: json!({"grant_type": "client_credentials", "resource": "ecr.amazonaws.com"}),
+            accepted: SERVED,
+        },
+        Call {
+            operation: "CreateOAuth2TokenWithTokenExchange (an opaque subject token)",
+            uri: "/v1/token?x-amz-oauth-token-method=token-exchange",
+            body: json!({"grant_type": TOKEN_EXCHANGE_GRANT,
+                         "subject_token": "an-opaque-token-value",
+                         "subject_token_type": JWT_SUBJECT_TOKEN_TYPE,
+                         "resource": "glue.amazonaws.com"}),
+            accepted: &[(400, Some("InvalidGrantException"))],
         },
     ]
 }

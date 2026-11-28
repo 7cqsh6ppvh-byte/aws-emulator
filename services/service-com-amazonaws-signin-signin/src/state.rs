@@ -2,7 +2,7 @@
 
 //! Engine state for the com-amazonaws-signin-signin service.
 //!
-//! Three resources live here, and every implemented handler of this service
+//! Four resources live here, and every implemented handler of this service
 //! reads and writes exactly these records:
 //!
 //! * the **resource-permission statement** — a statement of the account's SignIn
@@ -16,10 +16,18 @@
 //!   `PutConsoleAuthorizationConfiguration` persists one per target,
 //!   `GetConsoleAuthorizationConfiguration` reports it back and
 //!   `DeleteConsoleAuthorizationConfiguration` releases it;
-//! * the **OAuth 2.0 token** — `CreateOAuth2TokenWithIAM` mints an access
-//!   token, `IntrospectOAuth2TokenWithIAM` reports the claims of an access or
+//! * the **OAuth 2.0 token** — `CreateOAuth2TokenWithIAM`, `CreateBearerToken`
+//!   and `CreateOAuth2TokenWithTokenExchange` mint an access token,
+//!   `IntrospectOAuth2TokenWithIAM` reports the claims of an access or
 //!   refresh token the service issued and `RevokeOAuth2TokenWithIAM` revokes a
-//!   refresh token together with the whole chain minted from it.
+//!   refresh token together with the whole chain minted from it;
+//! * the **sign-in session** — the record a grant OPENS and every token it mints
+//!   is bound to: `GetSession` reports one, `ListSessions` enumerates them and
+//!   `BatchRevokeSessions` revokes them. It lives in [`sessions`].
+
+pub mod sessions;
+
+pub use sessions::*;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -257,9 +265,9 @@ pub const DEVTOOLS_CLIENT_IDS: [&str; 2] = [
     "arn:aws:signin:::devtools/same-device",
 ];
 
-/// The OAuth 2.0 client of the IAM client-credentials grant
-/// (`CreateOAuth2TokenWithIAM`), reported as the `clientId` claim of every token
-/// that grant mints.
+/// The OAuth 2.0 client of this service's client-credentials grants
+/// (`CreateOAuth2TokenWithIAM` and `CreateBearerToken`), reported as the `clientId`
+/// claim of every token they mint.
 ///
 /// Like [`DEVTOOLS_CLIENT_IDS`] it carries neither account nor region: it
 /// identifies the grant itself — the one whose client is authenticated by the
@@ -286,6 +294,28 @@ pub const MAX_RESOURCE_LENGTH: usize = 2048;
 /// `TokenExpiresIn` is `@range(min: 1, max: 3600)`. This emulator's sign-in
 /// sessions do not expire sooner than an hour, so the minimum is the hour.
 pub const ACCESS_TOKEN_EXPIRES_IN: i64 = 3600;
+
+/// The longest lifetime, in seconds, `CreateBearerToken` mints a bearer token
+/// for, and the lifetime of one the request states no `durationSeconds` for.
+///
+/// One constant for both because the operation documents one value for both:
+/// "By default, the token is valid for 12 hours", and `durationSeconds` is "from
+/// 300 (5 minutes) up to the maximum allowed for the service, currently 43200 (12
+/// hours)". The floor is `TokenDuration`'s own `@range(min: 300)`, which the
+/// boundary validator applies; the ceiling is not modelled, so the handler states
+/// it.
+pub const BEARER_TOKEN_MAX_DURATION: i64 = 43_200;
+
+/// The lifetime, in seconds, of an access token
+/// `CreateOAuth2TokenWithTokenExchange` mints, when the token the grant presents
+/// does not run out sooner.
+///
+/// `CreateOAuth2TokenWithTokenExchangeResponse$expiresIn` documents "The token
+/// lifetime in seconds. Value is the minimum of the provided token's validity and
+/// 1 hour (3600 seconds)" over `TokenExpiresIn`'s `@range(min: 1, max: 3600)`, so
+/// the hour is the ceiling and the presented token's remaining validity is what
+/// can lower it.
+pub const EXCHANGED_TOKEN_EXPIRES_IN: i64 = 3600;
 
 /// The lifetime, in seconds, of the scoped-down AWS credentials the anonymous
 /// `/v1/token` endpoint vends.
@@ -678,8 +708,12 @@ pub struct NewToken {
     /// from an IAM principal does.
     pub chain: Option<String>,
     /// The sign-in session ARN to bind to, when the token joins the session of
-    /// the chain it was minted from. `None` mints a fresh session.
+    /// the chain it was minted from. `None` opens a fresh session.
     pub session_arn: Option<String>,
+    /// The user agent of the request being served, when it carries one: a session
+    /// reports the one captured when it was opened or last refreshed
+    /// ([`sessions::SigninSession::user_agent`]).
+    pub user_agent: Option<String>,
 }
 
 /// The inactive-token response, which RFC 7662 §2.2 — quoted by
@@ -723,6 +757,12 @@ pub struct ComAmazonawsSigninSigninState {
     /// token up by. Bounded by [`OAUTH_TOKEN_QUOTA`], with every expired record
     /// reclaimed before a new token is minted.
     pub oauth_tokens: HashMap<String, OAuth2Token>,
+    /// Every sign-in session this service opened, keyed by the session's own id —
+    /// the last segment of its ARN. Ids give a `BTreeMap` the stable total order
+    /// `ListSessions`' pagination token indexes into. Bounded with the token
+    /// store: a session is opened only with a token and expires no sooner than
+    /// the last token bound to it ([`ComAmazonawsSigninSigninState::purge_expired_sessions`]).
+    pub sessions: BTreeMap<String, sessions::SigninSession>,
     /// The counter statement ids are minted from.
     pub statement_id_seq: u64,
 }
@@ -739,6 +779,7 @@ impl std::fmt::Debug for ComAmazonawsSigninSigninState {
             .field("deletion_token_order", &self.deletion_token_order)
             .field("console_auth_configs", &self.console_auth_configs)
             .field("oauth_tokens", &self.oauth_tokens.len())
+            .field("sessions", &self.sessions)
             .field("statement_id_seq", &self.statement_id_seq)
             .finish()
     }
@@ -848,12 +889,31 @@ impl ComAmazonawsSigninSigninState {
         self.oauth_tokens.len() < OAUTH_TOKEN_QUOTA
     }
 
+    /// Reclaims everything the clock has already made due: every token past its
+    /// own lifetime, and every session past its own
+    /// ([`ComAmazonawsSigninSigninState::purge_expired_sessions`]).
+    ///
+    /// Called by each grant before it mints, so the store's bound is only ever
+    /// reached by that many tokens that are all still live, and the session store
+    /// holds no record of a sign-in that is over.
+    pub fn purge_expired(&mut self, now: SystemTime) {
+        self.purge_expired_tokens(now);
+        self.purge_expired_sessions(now);
+    }
+
     /// Mints and persists a token, and hands back the record as stored.
     ///
     /// The token value and the identifiers are drawn from the system random
     /// source, never from the request, so a value is unguessable and no two
     /// tokens collide; the subject principal is the identity this emulator
     /// attributes the request to ([`ambient_subject`]).
+    ///
+    /// The token is bound to a SIGN-IN SESSION, which is what
+    /// `IntrospectOAuth2TokenWithIAM` reports as its `signinSession` claim and what
+    /// `GetSession`, `ListSessions` and `BatchRevokeSessions` serve: a token that
+    /// heads its own chain OPENS one ([`ComAmazonawsSigninSigninState::open_session`]),
+    /// and one minted into an existing chain JOINS and so refreshes that chain's
+    /// session ([`ComAmazonawsSigninSigninState::join_session`]).
     pub fn issue_token(&mut self, new: NewToken, now: SystemTime) -> OAuth2Token {
         let prefix = if new.token_type == TOKEN_TYPE_REFRESH {
             REFRESH_TOKEN_PREFIX
@@ -861,6 +921,15 @@ impl ComAmazonawsSigninSigninState {
             ACCESS_TOKEN_PREFIX
         };
         let jti = random_uuid();
+        let expires_at =
+            now + Duration::from_secs(u64::try_from(new.expires_in.max(0)).unwrap_or(0));
+        let session_arn = match new.session_arn.clone() {
+            Some(session_arn) => {
+                self.join_session(&session_arn, expires_at, now, new.user_agent.clone());
+                session_arn
+            }
+            None => self.open_session(&new, expires_at, now),
+        };
         let token = OAuth2Token {
             token: self.fresh_token_value(prefix),
             token_type: new.token_type.to_string(),
@@ -869,9 +938,7 @@ impl ComAmazonawsSigninSigninState {
             account_id: ::engine::emulator_account_id().to_string(),
             user_id: ambient_user_id(),
             subject: ambient_subject(),
-            session_arn: new
-                .session_arn
-                .unwrap_or_else(|| signin_session_arn(&new.region, &random_uuid())),
+            session_arn,
             chain: new.chain.unwrap_or_else(|| jti.clone()),
             jti,
             issued_at: now,
@@ -1155,6 +1222,21 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
         .map_or_else(|| DEFAULT_REGION.to_string(), |scope| scope.region)
 }
 
+/// The user agent of this request, when it carries one: the `User-Agent` header,
+/// which is where an HTTP client states it.
+///
+/// The header reading is `service_common`'s own — the one every service in this
+/// tree records a caller's user agent with — so this service holds no second
+/// copy of it; what it adds is the empty-value rule: a session reports the agent
+/// captured when it was opened or last refreshed (`GetSessionOutput$userAgent`),
+/// and a request that states an EMPTY one has stated none, so the member is left
+/// unreported rather than carrying a blank value.
+pub fn request_user_agent(parts: &::http::request::Parts) -> Option<String> {
+    ::service_common::management_events::recorded_user_agent(parts)
+        .map(|agent| agent.trim().to_string())
+        .filter(|agent| !agent.is_empty())
+}
+
 /// A sign-in session ARN:
 /// `IntrospectOAuth2TokenWithIAMResponse$signinSession` documents the form
 /// `arn:aws:signin:{region}:{account}:session/{uuid}`. The account segment
@@ -1197,6 +1279,27 @@ pub fn unique_id(prefix: &str, seed: &str) -> String {
         .take(UNIQUE_ID_SUFFIX_LEN)
         .map(|byte| char::from(UNIQUE_ID_ALPHABET[usize::from(*byte) % UNIQUE_ID_ALPHABET.len()]));
     prefix.chars().chain(suffix).collect()
+}
+
+/// The web identity tokens THIS EMULATOR issued, in the one shared registry the
+/// service that issues one writes and the service that redeems one reads
+/// (`service_common::web_identity_tokens`).
+///
+/// It is reached the same way this service's own store is — by TYPE out of the one
+/// shared engine — so no copy of it lives here: a token recorded by the service
+/// that minted it is the token this service's token exchange can vouch for.
+///
+/// Answer `None` with a modelled refusal, never with a fresh registry.
+pub fn issued_web_identity_tokens<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<
+    ::engine::ServiceState<::service_common::web_identity_tokens::IssuedWebIdentityTokens>,
+> {
+    (engine as &dyn ::std::any::Any)
+        .downcast_ref::<::engine::InMemoryEngine>()
+        .map(::engine::InMemoryEngine::state::<
+            ::service_common::web_identity_tokens::IssuedWebIdentityTokens,
+        >)
 }
 
 /// `at` as whole seconds since the Unix epoch — the NumericDate the `exp`,

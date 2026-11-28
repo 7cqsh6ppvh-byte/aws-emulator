@@ -14,23 +14,34 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
+pub mod batch_revoke_sessions_types;
+pub mod create_bearer_token_types;
 pub mod create_o_auth2_token_types;
 pub mod create_o_auth2_token_with_iam_types;
+pub mod create_o_auth2_token_with_token_exchange_types;
 pub mod delete_console_authorization_configuration_types;
 pub mod delete_resource_permission_statement_types;
 pub mod get_console_authorization_configuration_types;
 pub mod get_resource_policy_types;
+pub mod get_session_types;
 pub mod introspect_o_auth2_token_with_iam_types;
 pub mod list_resource_permission_statements_types;
+pub mod list_sessions_types;
 pub mod put_console_authorization_configuration_types;
 pub mod put_resource_permission_statement_types;
 pub mod revoke_o_auth2_token_with_iam_types;
 pub mod shared_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_revoke_sessions_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_bearer_token_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_o_auth2_token_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_o_auth2_token_with_iam_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_o_auth2_token_with_token_exchange_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_console_authorization_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -40,9 +51,13 @@ pub use get_console_authorization_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_resource_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_session_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use introspect_o_auth2_token_with_iam_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_resource_permission_statements_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_sessions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_console_authorization_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
