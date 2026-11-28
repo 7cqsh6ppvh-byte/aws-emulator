@@ -3348,7 +3348,18 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// `InstanceRefresh` due while "`InstanceRefreshEnabled`: enable weekly
     /// instance replacement" is set, one period after the instances it runs now
     /// were launched. Each is scheduled in the first maintenance window that
-    /// opens at or after the moment it comes due.
+    /// opens after the moment it came due.
+    ///
+    /// That moment is the stored environment's own — when it started running a
+    /// release its branch has superseded, and when the instances a replacement
+    /// replaces were launched — never the reading caller's clock, so the window
+    /// an action was discovered in is the window it is still reported in once
+    /// that window has opened and the action is `Pending`
+    /// ([`window_driven_status`]). A window derived from the reading instant
+    /// would move forward exactly as it opened, which would report the same
+    /// maintenance as a fresh action of the NEXT window
+    /// ([`managed_action_id`], which derives the id from the window) and leave
+    /// an action waiting for a window that never arrives.
     ///
     /// A terminated environment runs nothing, so there is nothing left to
     /// maintain and nothing is due for it.
@@ -3379,17 +3390,22 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         }
         let window = maintenance_window(&settings);
         let launched = environment.date_created.secs();
-        // The first window still TO COME: a window that opened at this very
-        // instant is one the service is running an action in now, not one an
-        // upcoming action waits for.
-        let next = now().secs().saturating_add(1);
+        // An environment whose configuration states no window is maintained in
+        // the week of its own launch, so the first window TO COME for it is the
+        // one a whole period after that launch: the opening at the launch itself
+        // is not a window the service could have maintained it in.
+        let after_launch = launched.saturating_add(1);
         let mut due = Vec::new();
         if let Some(update) = self.available_platform_update(environment, &settings) {
             due.push(ScheduledManagedAction::scheduled(
                 environment_id,
                 ACTION_TYPE_PLATFORM_UPDATE,
                 update.description(),
-                next_maintenance_window(window, launched, next),
+                // A platform update is due from the moment the environment
+                // started running a release its branch has superseded, which is
+                // its launch: the window it is applied in is the first one that
+                // opens after that.
+                next_maintenance_window(window, launched, after_launch),
                 // The release the update moves to is what makes this update the
                 // one that is due.
                 &update.to_version,
@@ -3409,9 +3425,7 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             // period after the instances the environment runs now were
             // launched, and then in the first window that opens.
             let launched_instances = environment.instances_replaced_at.secs();
-            let replaceable = launched_instances
-                .saturating_add(MAINTENANCE_WINDOW_PERIOD)
-                .max(next);
+            let replaceable = launched_instances.saturating_add(MAINTENANCE_WINDOW_PERIOD);
             due.push(ScheduledManagedAction::scheduled(
                 environment_id,
                 ACTION_TYPE_INSTANCE_REFRESH,

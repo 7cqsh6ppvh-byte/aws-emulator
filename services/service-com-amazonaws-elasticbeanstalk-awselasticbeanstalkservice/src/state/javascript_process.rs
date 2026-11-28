@@ -128,10 +128,12 @@ pub(super) async fn served_by_the_javascript_process(
     drop(permit);
     match waited {
         Ok(Ok(run)) => {
-            // What the process wrote OUTSIDE the serving of one request — starting
-            // the application — is what the instance's standard-output log file
-            // carries, so it is kept for as long as the process stands.
-            record_process_log(&key, application_log_lines(&run));
+            // The instance holds ONE standard-output log file, so every line the
+            // run wrote is appended to it — what the application wrote while
+            // starting, and what it wrote while serving the request this run
+            // carried ([`instance_log_lines`]) — and it is kept for as long as
+            // the process stands.
+            record_process_log(&key, instance_log_lines(&run));
             Some(run)
         }
         _ => {

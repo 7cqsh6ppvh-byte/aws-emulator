@@ -553,12 +553,42 @@ impl DeployedApplication {
     }
 }
 
-/// The lines one run of the application wrote to its own log: its standard output
-/// then its standard error, with the empty trailing line a text stream ends in
-/// dropped — byte for byte as the application wrote them, so non-ASCII text
-/// survives unchanged.
+/// The lines one run of the application wrote OUTSIDE the serving of a request:
+/// its standard output then its standard error, with the empty trailing line a
+/// text stream ends in dropped — byte for byte as the application wrote them, so
+/// non-ASCII text survives unchanged.
+///
+/// What STARTING the application wrote ([`DeployedApplication::startup_output`]),
+/// which is the output a deployment delivers; the whole of what one run appended
+/// to the instance's log file is [`instance_log_lines`].
 pub fn application_log_lines(run: &GuestRun) -> Vec<&str> {
-    [run.stdout.as_str(), run.stderr.as_str()]
+    log_lines([run.stdout.as_str(), run.stderr.as_str()])
+}
+
+/// Everything one run appended to the instance's standard-output LOG FILE: what
+/// it wrote while starting the application, and what it wrote while serving the
+/// request it carried ([`GuestRun::served`]), in that order.
+///
+/// An instance holds ONE such file ([`APPLICATION_STDOUT_LOG`]), so every line
+/// the application wrote is in it however the run was produced: a line written
+/// while answering a request is attributable to that request — which is what the
+/// per-request output an environment streams is read off — and it is also a line
+/// of the file the environment information a `RequestEnvironmentInfo` compiles
+/// carries. The two readings cover the same bytes once each: a run reports what
+/// it wrote while serving in [`GuestRun::served`] alone, never also in the
+/// streams above.
+pub fn instance_log_lines(run: &GuestRun) -> Vec<&str> {
+    log_lines([
+        run.stdout.as_str(),
+        run.stderr.as_str(),
+        run.served.as_str(),
+    ])
+}
+
+/// The log lines `streams` carry, in order: each stream split into lines, with
+/// the empty trailing line a text stream ends in dropped.
+fn log_lines<const N: usize>(streams: [&str; N]) -> Vec<&str> {
+    streams
         .into_iter()
         .flat_map(|stream| stream.split_inclusive('\n'))
         .map(|line| line.strip_suffix('\n').unwrap_or(line))

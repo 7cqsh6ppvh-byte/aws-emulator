@@ -99,12 +99,17 @@ impl ManagedActionRecord {
 // `ApplyEnvironmentManagedAction` started, and the record of one that has
 // finished — is stored.
 //
-// Nothing RUNS a scheduled action when its window comes round: the service's own
-// maintenance scheduler is not emulated, so an action is carried out only when a
-// caller applies it. A window is days away, so inside one run an action stays
-// upcoming; over a longer-lived store the same maintenance is reported in the
-// next window once the one it named has passed, under the id that window gives
-// it.
+// The WINDOW an action is scheduled in is the first one that opens after the
+// maintenance came DUE, and it does not move while the action waits in it, so an
+// action is reported under one id and one `WindowStartTime` from the moment it
+// is discovered. What the clock then changes is its STATUS
+// ([`window_driven_status`]): `Scheduled` while that window is still to come,
+// and `Pending` from the instant it opens.
+//
+// Nothing RUNS a pending action: the service's own maintenance scheduler is not
+// emulated, so the work is carried out when a caller applies it — which only a
+// `Scheduled` action can be, exactly as the model documents ("a managed action
+// can be applied only if its status is Scheduled").
 // ---------------------------------------------------------------------------
 
 /// The configuration-option namespace Elastic Beanstalk's published option
@@ -185,9 +190,42 @@ pub(super) const MAINTENANCE_WINDOW_PERIOD: i64 = DAYS_PER_WEEK * SECONDS_PER_DA
 /// modelled value set, so this service reports no status the model does not
 /// declare.
 pub const ACTION_STATUS_SCHEDULED: &str = ACTION_STATUS_VALUES[2];
+/// The `ActionStatus` of an action whose maintenance window HAS OPENED and that
+/// has not been carried out yet. See [`window_driven_status`] and
+/// [`ACTION_STATUS_SCHEDULED`].
+pub const ACTION_STATUS_PENDING: &str = ACTION_STATUS_VALUES[0];
 /// The `ActionStatus` of an action that is being carried out now. See
 /// [`ACTION_STATUS_SCHEDULED`].
 pub const ACTION_STATUS_RUNNING: &str = ACTION_STATUS_VALUES[1];
+
+/// The `ActionStatus` an action the service has not carried out yet reports, as
+/// the CLOCK decides it: `Scheduled` while the maintenance window it will
+/// execute in is still to come, and `Pending` from the instant that window
+/// opens.
+///
+/// `ManagedAction$Status` is "the status of the managed action. If the action is
+/// `Scheduled`, you can apply it immediately with
+/// `ApplyEnvironmentManagedAction`" and `ManagedAction$WindowStartTime` is "the
+/// start time of the maintenance window in which the managed action will
+/// execute", so the two members are one statement: an action is `Scheduled`
+/// while it is waiting for its window — which is when a caller can bring it
+/// forward — and once that window has opened it is no longer waiting, it is
+/// maintenance the service is about to carry out, which is what the remaining
+/// not-yet-running status of the modelled set says.
+///
+/// The change is the clock's alone: it comes due at `window_start` whether or
+/// not anybody calls, and the window an action sits in does not move while it
+/// waits in it ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::due_managed_actions`]),
+/// so the same `ActionId` and the same `WindowStartTime` are reported on either
+/// side of it.
+#[must_use]
+pub fn window_driven_status(window_start: i64) -> &'static str {
+    if window_start > now().secs() {
+        ACTION_STATUS_SCHEDULED
+    } else {
+        ACTION_STATUS_PENDING
+    }
+}
 
 /// The `ActionType` of a managed platform update, and of a managed replacement
 /// of the environment's Amazon EC2 instances. Read from the modelled value set
@@ -424,7 +462,9 @@ impl ScheduledManagedAction {
             environment_id: environment_id.to_string(),
             action_type: action_type.to_string(),
             action_description,
-            status: ACTION_STATUS_SCHEDULED.to_string(),
+            // Not started yet, so WHICH not-started status it reports is the
+            // clock's to say ([`window_driven_status`]).
+            status: window_driven_status(window_start).to_string(),
             window_start_time: ::aws_smithy_types::DateTime::from_secs(window_start),
             target,
         }

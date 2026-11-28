@@ -104,11 +104,11 @@ pub struct GuestRun {
     /// the lines the instance's log file gains from that one request, and empty
     /// for a run that served none.
     ///
-    /// A run that serves a request STARTS the application first (this emulator
-    /// runs the deployment per request rather than keeping a process standing),
-    /// so what the application wrote while starting is in the streams above and
-    /// only what it wrote while serving is here: the output a request produced is
-    /// attributable to that request.
+    /// DISJOINT from the two streams above: what the application wrote while
+    /// being started is in those, and what it wrote from the moment it was
+    /// handed its request is here, so the output one request produced is
+    /// attributable to that request and the instance's log file is the two
+    /// together ([`super::deployed_application::instance_log_lines`]).
     pub served: String,
     pub response: Option<GuestResponse>,
     /// The uncaught exception that ended the run, if one did.
@@ -132,6 +132,12 @@ impl Capture {
     /// Append `text` to one of the streams, inside what is left of
     /// [`MAX_CAPTURED_BYTES`] for it and on a character boundary, so a capped
     /// stream is still a string.
+    ///
+    /// What is written while the application is SERVING a request goes to
+    /// [`Capture::served`] ALONE: the output one request produced is
+    /// attributable to it, and the instance's log file is the whole of what the
+    /// run wrote ([`super::deployed_application::instance_log_lines`]), so
+    /// nothing is captured twice.
     fn write(&mut self, error_stream: bool, text: &str) {
         if self.serving {
             let room = MAX_CAPTURED_BYTES.saturating_sub(self.served.len());
@@ -140,6 +146,7 @@ impl Capture {
                 end -= 1;
             }
             self.served.push_str(&text[..end]);
+            return;
         }
         let stream = if error_stream {
             &mut self.stderr

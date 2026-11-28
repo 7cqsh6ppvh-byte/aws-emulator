@@ -183,11 +183,12 @@ pub async fn served_by_the_process(
     });
     match ::tokio::time::timeout(PYTHON_APPLICATION_HOST_WAIT, performed).await {
         Ok(Ok(run)) => {
-            // What the process wrote OUTSIDE the serving of one request — starting
-            // the application, and anything it writes from a thread of its own —
-            // is what the instance's standard-output log file carries, so it is
-            // kept for as long as the process stands.
-            record_process_log(&key, application_log_lines(&run));
+            // The instance holds ONE standard-output log file, so every line the
+            // run wrote is appended to it — what the application wrote while
+            // starting, and what it wrote while serving the request this run
+            // carried ([`instance_log_lines`]) — and it is kept for as long as
+            // the process stands.
+            record_process_log(&key, instance_log_lines(&run));
             Some(run)
         }
         // The run has still not answered a grace period past the spans the engine
@@ -205,8 +206,8 @@ pub async fn served_by_the_process(
 }
 
 /// The instance's own standard-output log file, as the process `process` has
-/// written it: every line that process wrote outside the serving of one request,
-/// in order, up to the tail this emulator keeps ([`MAX_PROCESS_LOG_LINES`]).
+/// written it: every line that process wrote, in order, up to the tail this
+/// emulator keeps ([`MAX_PROCESS_LOG_LINES`]).
 ///
 /// Empty for a process that has written nothing and for one that was never
 /// started: a file that holds no line is what an instance running no application
