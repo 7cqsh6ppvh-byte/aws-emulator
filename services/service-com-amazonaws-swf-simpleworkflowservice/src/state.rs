@@ -182,6 +182,17 @@ pub const MAX_POLLERS_PER_TASK_LIST: usize = 1_000;
 pub const POLLER_LIMIT_EXCEEDED_MESSAGE: &str =
     "Limit on maximum concurrent poll requests per task list reached";
 
+/// The `ValidationException` message every refusal of a `nextPageToken` this service
+/// cannot resolve carries, whichever operation was paginated.
+///
+/// Amazon SWF reports this condition with one fixed sentence: nothing of the request or of
+/// the store is interpolated into it — not the token, not the operation, not the ordering
+/// the token was issued under — so a client that tells an unusable cursor from every other
+/// bad request reads the same text byte for byte from every paginated operation. The only
+/// token wording the model carries is the `nextPageToken` member's own note about the
+/// 24-hour expiry, which is a different condition and a different sentence.
+pub const INVALID_PAGE_TOKEN_MESSAGE: &str = "Invalid token";
+
 /// How long a long poll holds its answer open while its task list is empty. Both polling
 /// operations document the same hold: `PollForDecisionTask`'s "If no decision task is
 /// available in the specified task list before the timeout of 60 seconds expires, an
@@ -3892,13 +3903,7 @@ pub fn decode_decision_task_page_token(
     token: &str,
     reverse_order: bool,
 ) -> Result<DecisionTaskPage, String> {
-    let rejected = || {
-        format!(
-            "nextPageToken {token:?} was not issued for a reverseOrder={reverse_order} \
-             PollForDecisionTask; pass the token back unchanged, with every other argument \
-             unchanged"
-        )
-    };
+    let rejected = || INVALID_PAGE_TOKEN_MESSAGE.to_string();
     let payload = token
         .strip_prefix(decision_task_order_tag(reverse_order))
         .and_then(|encoded| ::hex::decode(encoded).ok())
@@ -3964,12 +3969,7 @@ pub fn decode_history_page_token(token: &str, reverse_order: bool) -> Result<i64
     let event_id = token
         .strip_prefix(expected)
         .and_then(|event_id| event_id.parse::<i64>().ok());
-    event_id.ok_or_else(|| {
-        format!(
-            "nextPageToken {token:?} was not issued for a reverseOrder={reverse_order} read of \
-             this execution's history; pass the token back with the same reverseOrder"
-        )
-    })
+    event_id.ok_or_else(|| INVALID_PAGE_TOKEN_MESSAGE.to_string())
 }
 
 /// A timestamp as an orderable pair of whole seconds and nanoseconds.
@@ -4013,12 +4013,7 @@ pub fn history_page(
             .iter()
             .position(|record| record.event_id == event_id)
             .map(|position| position + 1)
-            .ok_or_else(|| {
-                format!(
-                    "nextPageToken resumes after event {event_id}, which this execution's \
-                     history does not hold"
-                )
-            })?,
+            .ok_or_else(|| INVALID_PAGE_TOKEN_MESSAGE.to_string())?,
         None => 0,
     };
     let end = (start + page_size).min(total);
@@ -4199,17 +4194,7 @@ pub fn decode_execution_page_token(
     reverse_order: bool,
     basis: ExecutionTimeBasis,
 ) -> Result<ExecutionOrderKey, String> {
-    let rejected = || {
-        format!(
-            "nextPageToken {token:?} was not issued for a reverseOrder={reverse_order} listing \
-             of this domain's workflow executions ordered by {}; pass the token back \
-             unchanged, with every other argument unchanged",
-            match basis {
-                ExecutionTimeBasis::StartTime => "start time",
-                ExecutionTimeBasis::CloseTime => "close time",
-            }
-        )
-    };
+    let rejected = || INVALID_PAGE_TOKEN_MESSAGE.to_string();
     let payload = token
         .strip_prefix(execution_order_tag(reverse_order, basis))
         .and_then(|encoded| ::hex::decode(encoded).ok())
@@ -4279,13 +4264,7 @@ pub fn encode_type_page_token(reverse_order: bool, key: &TypeOrderKey) -> String
 /// The [`TypeOrderKey`] a `nextPageToken` resumes AFTER, for a listing in
 /// `reverse_order`.
 pub fn decode_type_page_token(token: &str, reverse_order: bool) -> Result<TypeOrderKey, String> {
-    let rejected = || {
-        format!(
-            "nextPageToken {token:?} was not issued for a reverseOrder={reverse_order} listing \
-             of this domain's registered types; pass the token back unchanged, with every \
-             other argument unchanged"
-        )
-    };
+    let rejected = || INVALID_PAGE_TOKEN_MESSAGE.to_string();
     let payload = token
         .strip_prefix(type_order_tag(reverse_order))
         .and_then(|encoded| ::hex::decode(encoded).ok())
@@ -4332,13 +4311,7 @@ pub fn encode_domain_page_token(reverse_order: bool, name: &str) -> String {
 
 /// The domain `name` a `nextPageToken` resumes AFTER, for a listing in `reverse_order`.
 pub fn decode_domain_page_token(token: &str, reverse_order: bool) -> Result<String, String> {
-    let rejected = || {
-        format!(
-            "nextPageToken {token:?} was not issued for a reverseOrder={reverse_order} listing \
-             of this account's domains; pass the token back unchanged, with every other \
-             argument unchanged"
-        )
-    };
+    let rejected = || INVALID_PAGE_TOKEN_MESSAGE.to_string();
     token
         .strip_prefix(domain_order_tag(reverse_order))
         .and_then(|encoded| ::hex::decode(encoded).ok())

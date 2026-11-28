@@ -7,11 +7,12 @@ there would be invisible to a reader of the crate's source and lost on the next 
 the snapshot.
 
 AWS answers six of this service's shapes WIDER than that snapshot declares: a member the
-recorded response carries is absent from the snapshot's member list. Such a shape is
-declared in this crate's own source instead, from a small overlay model beside the
-snapshot (`local-additions.json`), so the declaration is generated the same way every
-modelled shape is — one member list, one set of constraint traits, no hand-written schema
-and no hand-written serializer. The same mechanism is used by
+recorded response carries is absent from the snapshot's member list. It answers two others
+NARROWER: a member the snapshot marks `@required` is absent from the recorded response
+altogether. Such a shape is declared in this crate's own source instead, from a small
+overlay model beside the snapshot (`local-additions.json`), so the declaration is generated
+the same way every modelled shape is — one member list, one set of constraint traits, no
+hand-written schema and no hand-written serializer. The same mechanism is used by
 `services/service-com-amazonaws-pcs-awsparallelcomputingservice`
 (`smithy-model/local-additions.json` + `src/ops/types/resource_not_found_wire.rs`), by
 `services/service-com-amazonaws-gameliftstreams-gameliftstreams` and by
@@ -21,9 +22,11 @@ Each of those shapes is declared in a module named `overlay` beside a module nam
 `snapshot` that declares the shapes of the same generated path as the snapshot spells
 them. Two modules rather than one file because `smithy_macros::smithy_model!` defines the
 local `smithy!` macro `#[smithy]` expands into, and that definition covers the whole file
-it appears in, so one file cannot name two models. Both module roots
-(`src/ops/types/shared_types.rs` and `src/ops/types/start_workflow_execution_types.rs`)
-are hand-written at a generated path and therefore left as they are by a model refresh.
+it appears in, so one file cannot name two models. All four module roots
+(`src/ops/types/shared_types.rs`, `src/ops/types/start_workflow_execution_types.rs`,
+`src/ops/types/poll_for_activity_task_types.rs` and
+`src/ops/types/poll_for_decision_task_types.rs`) are hand-written at a generated path and
+therefore left as they are by a model refresh.
 
 ## `ResourceTag.__type`
 
@@ -83,19 +86,40 @@ are hand-written at a generated path and therefore left as they are by a model r
 - **What the member carries**: the requested `workflowId` with the `runId` this service's
   own open-run index holds for it (`src/ops/start_workflow_execution.rs`).
 
+## `ActivityTask` and `DecisionTask`: the members an empty poll leaves out
+
+- **What AWS does**: a long poll that finds nothing assignable answers the documented
+  EMPTY result — "an ActivityTask is returned, but ... the value of taskToken is an empty
+  string" — and that answer carries no task: `startedEventId` is the modelled `0` and the
+  members that identify a task are not present at all.
+- **What the snapshot declares**: `ActivityTask` with `activityId`, `activityType` and
+  `workflowExecution` `@required`, and `DecisionTask` with `workflowExecution` and
+  `workflowType` `@required`. Each of those is built from members constrained to
+  `@length(min: 1)`, so the zero-length value a `@required` field would be filled with is
+  not a value the member may legally carry.
+- **Where they are declared**: `src/ops/types/poll_for_activity_task_types/overlay.rs` and
+  `src/ops/types/poll_for_decision_task_types/overlay.rs`. Every other member, target and
+  constraint trait is restated exactly as the snapshot spells it, `@required` included, so
+  only those five members become optional.
+- **What the members carry**: the task the poll handed over, filled in by the handler
+  (`src/ops/poll_for_activity_task.rs`, `src/ops/poll_for_decision_task.rs`) from the run's
+  own stored history; an answer that handed nothing over leaves each of them unset, and
+  the generated serializer writes only what is set.
+
 ## What else is in the overlay
 
 Only the shapes those member lists target, and only as much of each as codegen reads: the
 string, `long`, `boolean`, `timestamp`, `enum` and `list` shapes with the length, default
-and value traits the snapshot spells for them, and `ActivityType`, `TaskList`,
-`WorkflowExecution` and `WorkflowType` as member-less structures, because codegen reads
-nothing of a structure target but its type and its name — each is declared in full from
-the snapshot in the `snapshot` module beside the overlay. The added scalars target the
-Smithy prelude's `String`, `Boolean` and `Long`, which no model file declares.
+and value traits the snapshot spells for them, and `ActivityType`, `HistoryEvent`,
+`TaskList`, `WorkflowExecution` and `WorkflowType` as member-less structures, because
+codegen reads nothing of a structure target but its type and its name — each is declared in
+full from the snapshot in the `snapshot` module beside the overlay. The added scalars target
+the Smithy prelude's `String`, `Boolean` and `Long`, which no model file declares.
 
 `tests/all/workflow_execution_lifecycle/local_model_additions.rs` compares the overlay
 with the snapshot declaration for declaration and pins every added member on the wire; a
-refreshed snapshot that declares one of them, or that changes a target, a value set or a
-constraint of anything the overlay restates, fails there. When the snapshot does declare
-one, the local declaration should give way to the modelled member: drop that shape from
-`local-additions.json` and let the `snapshot` module declare it again.
+refreshed snapshot that declares one of them, that stops marking one of the five relaxed
+members `@required`, or that changes a target, a value set or a constraint of anything the
+overlay restates, fails there. When the snapshot does declare one, the local declaration
+should give way to the modelled member: drop that shape from `local-additions.json` and let
+the `snapshot` module declare it again.

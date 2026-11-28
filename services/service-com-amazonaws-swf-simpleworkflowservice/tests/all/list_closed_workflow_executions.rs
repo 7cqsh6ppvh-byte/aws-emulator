@@ -757,20 +757,10 @@ async fn ordering_and_paging_walk_the_same_stored_closed_executions() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_listing_is_refused_for_an_unknown_domain_or_a_request_it_cannot_satisfy() {
+async fn a_listing_is_refused_for_a_request_it_cannot_satisfy() {
     let domain = "refusals";
     let emulator = Emulator::new();
     seed(&emulator, domain).await;
-
-    // A domain that was never registered is out of this operation's scope.
-    emulator
-        .refused(
-            "unknown domain",
-            "ListClosedWorkflowExecutions",
-            &list_all("never-registered", "startTimeFilter"),
-            "UnknownResourceFault",
-        )
-        .await;
 
     // "startTimeFilter and closeTimeFilter are mutually exclusive. You must specify one
     // of these in a request but not both." Both, and neither.
@@ -894,5 +884,93 @@ async fn a_listing_is_refused_for_an_unknown_domain_or_a_request_it_cannot_satis
         CLOSED_RUNS.len(),
         "case \"empty token\": an empty nextPageToken means no token, so every closed run is \
          listed, got {listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_domain_the_account_holds_nothing_under_is_listed_as_the_empty_page() {
+    // The same rule the open listing follows: this listing is an eventually consistent,
+    // best-effort REPORT over a domain's executions ("The results are best effort and may
+    // not exactly reflect recent updates and changes") and addresses no resource of its
+    // own, so a `domain` the account holds no record of holds no matching run and the
+    // answer is the empty page. Reporting that creates nothing.
+    let emulator = Emulator::new();
+    let domain = "empty-closed-page";
+    seed(&emulator, domain).await;
+
+    // Rows vary the shape and size of the name and how it differs from the one domain that
+    // IS registered; 256 characters is the longest a modelled `DomainName` may be
+    // (`smithy_query(query="shape",shape="DomainName")`: `len 1..256`). Each name is asked
+    // under both time filters, because either one may be the single filter a request names.
+    let longest = "d".repeat(256);
+    let unknown: Vec<(&str, &str)> = vec![
+        ("a name nothing registered", "never-registered"),
+        ("the stored name in another case", "EMPTY-CLOSED-PAGE"),
+        ("a prefix of the stored name", "empty-closed"),
+        ("a suffix of the stored name", "empty-closed-page-2"),
+        ("a punctuated unknown name", "home.domain_1"),
+        ("a non-ASCII unknown name", "注文ドメイン"),
+        ("an unknown name at the modelled maximum", longest.as_str()),
+    ];
+
+    for (case, name) in &unknown {
+        for time_filter in ["startTimeFilter", "closeTimeFilter"] {
+            let label = format!("{case} / {time_filter}");
+            let listed = emulator
+                .ok(
+                    &label,
+                    "ListClosedWorkflowExecutions",
+                    &list_all(name, time_filter),
+                )
+                .await;
+            assert_eq!(
+                (infos(&label, &listed), listed.get("nextPageToken")),
+                (vec![], None),
+                "case {label:?}: an unknown domain holds no closed run, so the page is empty \
+                 and pages nothing further, got {listed:?}"
+            );
+        }
+        emulator
+            .refused(case, "DescribeDomain", &json!({ "name": name }), "UnknownResourceFault")
+            .await;
+    }
+
+    // The same empty answer from the other side of the rule: a REGISTERED domain holding
+    // no closed run at all. And the seeded domain still lists its own.
+    emulator
+        .ok(
+            "a registered domain holding nothing",
+            "RegisterDomain",
+            &crate::workflow_execution_lifecycle::register_domain_body("empty-but-known", "7"),
+        )
+        .await;
+    let known = emulator
+        .ok(
+            "a registered domain holding nothing",
+            "ListClosedWorkflowExecutions",
+            &list_all("empty-but-known", "startTimeFilter"),
+        )
+        .await;
+    assert_eq!(
+        (
+            infos("a registered domain holding nothing", &known),
+            known.get("nextPageToken")
+        ),
+        (vec![], None),
+        "case \"a registered domain holding nothing\": a domain with no closed run lists the \
+         empty page, got {known:?}"
+    );
+    let seeded_listing = emulator
+        .ok(
+            "the seeded domain",
+            "ListClosedWorkflowExecutions",
+            &list_all(domain, "startTimeFilter"),
+        )
+        .await;
+    assert_eq!(
+        sorted(&workflow_ids("the seeded domain", &seeded_listing)),
+        sorted(&owned(CLOSED_RUNS)),
+        "case \"the seeded domain\": the domain that holds closed runs still lists them, got \
+         {seeded_listing:?}"
     );
 }

@@ -983,7 +983,16 @@ async fn a_page_token_of_a_task_that_is_over_no_longer_pages() {
 }
 
 /// Assert one answer is the documented EMPTY result of this long poll: 200, `taskToken`
-/// an empty string, and every other modelled member at the value that identifies no task.
+/// an empty string, and NO member that would identify a task.
+///
+/// The empty `taskToken` is the one zero value the operation's doc states ("the value of
+/// taskToken is an empty string"); the two event ids take their modelled default of `0`
+/// and the history the answer pages is empty, which a `HistoryEventList` carries no
+/// minimum length against. `workflowExecution` and `workflowType` identify the run, and
+/// this answer identifies none, so each is ABSENT rather than present at a zero value:
+/// both are built from members that are `@length(min: 1)`
+/// (`smithy_query(query="shape",shape="DecisionTask")`), so a zero-length value is outside
+/// what they may carry and a decider testing for them would read an idle poll as a task.
 fn assert_empty_decision_task(case: &str, status: u16, body: &Value) {
     assert_eq!(
         status, 200,
@@ -1012,16 +1021,12 @@ fn assert_empty_decision_task(case: &str, status: u16, body: &Value) {
         events, 0,
         "case {case:?}: the empty result carries no history events, got {body:?}"
     );
-    assert!(
-        body.get("nextPageToken").is_none(),
-        "case {case:?}: the empty result pages nothing, got {body:?}"
-    );
-    for member in ["/workflowExecution/workflowId", "/workflowExecution/runId"] {
-        let named = body.pointer(member).and_then(Value::as_str).unwrap_or("");
+    for member in ["nextPageToken", "workflowExecution", "workflowType"] {
         assert!(
-            named.is_empty(),
-            "case {case:?}: the empty result names no run at {member}, got {named:?} in \
-             {body:?}"
+            body.get(member).is_none(),
+            "case {case:?}: the empty result names no run, so it carries no {member}, got \
+             {:?} in {body:?}",
+            body.get(member)
         );
     }
 }

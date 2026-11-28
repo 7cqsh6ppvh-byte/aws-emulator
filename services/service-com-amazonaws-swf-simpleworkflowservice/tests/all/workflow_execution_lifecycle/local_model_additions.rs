@@ -8,12 +8,13 @@
 //!
 //! Two rules are asserted here.
 //!
-//! 1. A shape this service answers with members the snapshot does not declare is declared
-//!    from this crate's overlay model (`smithy-model/local-additions.json`, see
-//!    `smithy-model/LOCAL-ADDITIONS.md`), and that overlay restates everything else of
-//!    each such shape EXACTLY as the snapshot declares it — every member against the
-//!    snapshot's own target, with its own `@required` marking, default and constraint
-//!    traits — adding only the members listed here and declaring, of a shape it restates
+//! 1. A shape this service answers with members the snapshot does not declare, or without a
+//!    member the snapshot marks `@required`, is declared from this crate's overlay model
+//!    (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`), and
+//!    that overlay restates everything else of each such shape EXACTLY as the snapshot
+//!    declares it — every member against the snapshot's own target, with its own
+//!    `@required` marking, default and constraint traits — adding only the members listed
+//!    here, relaxing only the markings listed here, and declaring, of a shape it restates
 //!    only to resolve a member's target, nothing but that shape's type.
 //! 2. Every one of those members reaches the wire: wherever an operation reports one of
 //!    those shapes, the added member is reported with it, carrying what this service's own
@@ -81,12 +82,29 @@ const ADDED_MEMBERS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Every shape the overlay states with a member the snapshot marks `@required` left
+/// OPTIONAL, and the members it relaxes on each: a documented answer that carries no task
+/// leaves each of them out, and a zero-length value is outside what the member may carry.
+/// Everything else of such a shape — every target, every other member's `@required`
+/// marking, every default and every constraint — is still restated exactly.
+const RELAXED_MEMBERS: &[(&str, &[&str])] = &[
+    (
+        "com.amazonaws.swf#ActivityTask",
+        &["activityId", "activityType", "workflowExecution"],
+    ),
+    (
+        "com.amazonaws.swf#DecisionTask",
+        &["workflowExecution", "workflowType"],
+    ),
+];
+
 /// The shapes the overlay restates only so a member of one of the above can target them.
 /// Codegen reads nothing of a structure target but its type and its name — the Rust field
 /// carries the modelled type, declared in full from the snapshot — so these are restated
 /// WITHOUT their members on purpose.
 const TARGET_ONLY_SHAPES: &[&str] = &[
     "com.amazonaws.swf#ActivityType",
+    "com.amazonaws.swf#HistoryEvent",
     "com.amazonaws.swf#TaskList",
     "com.amazonaws.swf#WorkflowExecution",
     "com.amazonaws.swf#WorkflowType",
@@ -171,6 +189,42 @@ fn without_docs(declaration: &Value) -> Value {
         Value::Array(items) => Value::Array(items.iter().map(without_docs).collect()),
         other => other.clone(),
     }
+}
+
+/// The `@required` marking one member declaration carries, or `None` when it carries
+/// none.
+fn required_marking(member: &Value) -> Option<Value> {
+    member
+        .get("traits")
+        .and_then(|traits| traits.get("smithy.api#required"))
+        .cloned()
+}
+
+/// One member declaration as [`without_docs`] leaves it, with its `@required` marking
+/// dropped as well — what the overlay must restate for a member an answer may leave out.
+fn without_required(member: &Value) -> Value {
+    let mut stated = without_docs(member);
+    if let Some(traits) = stated.get_mut("traits").and_then(Value::as_object_mut) {
+        traits.remove("smithy.api#required");
+    }
+    if stated
+        .get("traits")
+        .is_some_and(|traits| traits.as_object().is_some_and(Map::is_empty))
+    {
+        stated
+            .as_object_mut()
+            .expect("a member declaration is an object")
+            .remove("traits");
+    }
+    stated
+}
+
+/// The traits of the shape itself, as [`without_docs`] leaves them.
+fn shape_traits(declaration: &Value) -> Value {
+    without_docs(declaration)
+        .get("traits")
+        .cloned()
+        .unwrap_or_else(|| json!({}))
 }
 
 /// Every event of `events` whose type is `event_type`.
@@ -264,15 +318,63 @@ async fn hand_over_decision(emulator: &Emulator, case: &str, domain: &str, decis
 }
 
 #[test]
-fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
+fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_states_differently() {
     let snapshot = model_shapes(SNAPSHOT);
     let overlay = model_shapes(OVERLAY);
     let added: BTreeMap<&str, &[&str]> = ADDED_MEMBERS.iter().copied().collect();
+    let relaxed: BTreeMap<&str, &[&str]> = RELAXED_MEMBERS.iter().copied().collect();
 
     for (shape_id, declared) in &overlay {
         let modelled = snapshot.get(shape_id).unwrap_or_else(|| {
             panic!("the overlay restates {shape_id}, which the snapshot does not declare")
         });
+
+        if let Some(relaxes) = relaxed.get(shape_id.as_str()) {
+            let declared_members = declared["members"]
+                .as_object()
+                .unwrap_or_else(|| panic!("the overlay declares {shape_id} with members"));
+            let modelled_members = modelled["members"]
+                .as_object()
+                .unwrap_or_else(|| panic!("the snapshot declares {shape_id} with members"));
+            for (member, modelled_member) in modelled_members {
+                let expected = if relaxes.contains(&member.as_str()) {
+                    // The snapshot must still mark it `@required`: a refreshed snapshot
+                    // that stops doing so makes this local declaration redundant.
+                    assert_eq!(
+                        required_marking(modelled_member),
+                        Some(json!({})),
+                        "case {shape_id:?}: member {member} is restated only to drop its \
+                         @required marking, which the snapshot no longer carries"
+                    );
+                    without_required(modelled_member)
+                } else {
+                    without_docs(modelled_member)
+                };
+                assert_eq!(
+                    without_docs(&declared_members[member]),
+                    expected,
+                    "case {shape_id:?}: member {member} must be restated as the snapshot \
+                     declares it, bar the @required marking of {relaxes:?}, got {:?}",
+                    declared_members.get(member)
+                );
+            }
+            let extra: Vec<&String> = declared_members
+                .keys()
+                .filter(|member| !modelled_members.contains_key(*member))
+                .collect();
+            assert!(
+                extra.is_empty(),
+                "case {shape_id:?}: the overlay adds no member to this shape, added {extra:?}"
+            );
+            assert_eq!(
+                shape_traits(declared),
+                shape_traits(modelled),
+                "case {shape_id:?}: the shape's own traits must be restated as the snapshot \
+                 spells them, got {:?}",
+                shape_traits(declared)
+            );
+            continue;
+        }
 
         if let Some(adds) = added.get(shape_id.as_str()) {
             let declared_members = declared["members"]
@@ -302,18 +404,12 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
             );
             // Every trait of the shape itself is restated as the snapshot spells it — the
             // error class of a fault included, so a refusal keeps its code and status.
-            let declared_traits = without_docs(declared)
-                .get("traits")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let modelled_traits = without_docs(modelled)
-                .get("traits")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
             assert_eq!(
-                declared_traits, modelled_traits,
+                shape_traits(declared),
+                shape_traits(modelled),
                 "case {shape_id:?}: the shape's own traits must be restated as the snapshot \
-                 spells them, got {declared_traits:?}"
+                 spells them, got {:?}",
+                shape_traits(declared)
             );
             continue;
         }
@@ -339,10 +435,8 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
         );
     }
 
-    // Every shape that adds a member is restated, and the snapshot declares none of the
-    // added members: if a refreshed snapshot ever does, that declaration should give way
-    // to the modelled shape rather than quietly shadow it.
-    for (shape_id, adds) in ADDED_MEMBERS {
+    // Every shape that states a member differently is restated, with its members.
+    for (shape_id, _) in ADDED_MEMBERS.iter().chain(RELAXED_MEMBERS.iter()) {
         let declared = overlay
             .get(*shape_id)
             .unwrap_or_else(|| panic!("case {shape_id:?}: the overlay must restate this shape"));
@@ -350,6 +444,11 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
             declared["members"].as_object().is_some_and(|m| !m.is_empty()),
             "case {shape_id:?}: restated with its members, got {declared:?}"
         );
+    }
+
+    // The snapshot declares none of the added members: if a refreshed snapshot ever does,
+    // that declaration should give way to the modelled shape rather than quietly shadow it.
+    for (shape_id, adds) in ADDED_MEMBERS {
         let modelled_members = snapshot[*shape_id]["members"]
             .as_object()
             .unwrap_or_else(|| panic!("case {shape_id:?}: the snapshot declares it with members"))

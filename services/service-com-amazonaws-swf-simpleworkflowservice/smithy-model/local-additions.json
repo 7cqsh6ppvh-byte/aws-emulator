@@ -120,10 +120,64 @@
       },
       "traits": { "smithy.api#error": "client" }
     },
+    "com.amazonaws.swf#ActivityTask": {
+      "type": "structure",
+      "members": {
+        "taskToken": {
+          "target": "com.amazonaws.swf#TaskToken",
+          "traits": { "smithy.api#required": {} }
+        },
+        "activityId": { "target": "com.amazonaws.swf#ActivityId" },
+        "startedEventId": {
+          "target": "com.amazonaws.swf#EventId",
+          "traits": { "smithy.api#default": 0, "smithy.api#required": {} }
+        },
+        "workflowExecution": { "target": "com.amazonaws.swf#WorkflowExecution" },
+        "activityType": { "target": "com.amazonaws.swf#ActivityType" },
+        "input": { "target": "com.amazonaws.swf#Data" }
+      }
+    },
+    "com.amazonaws.swf#DecisionTask": {
+      "type": "structure",
+      "members": {
+        "taskToken": {
+          "target": "com.amazonaws.swf#TaskToken",
+          "traits": { "smithy.api#required": {} }
+        },
+        "startedEventId": {
+          "target": "com.amazonaws.swf#EventId",
+          "traits": { "smithy.api#default": 0, "smithy.api#required": {} }
+        },
+        "workflowExecution": { "target": "com.amazonaws.swf#WorkflowExecution" },
+        "workflowType": { "target": "com.amazonaws.swf#WorkflowType" },
+        "events": {
+          "target": "com.amazonaws.swf#HistoryEventList",
+          "traits": { "smithy.api#required": {} }
+        },
+        "nextPageToken": { "target": "com.amazonaws.swf#PageToken" },
+        "previousStartedEventId": {
+          "target": "com.amazonaws.swf#EventId",
+          "traits": { "smithy.api#default": 0 }
+        }
+      }
+    },
     "com.amazonaws.swf#ActivityType": { "type": "structure", "members": {} },
+    "com.amazonaws.swf#HistoryEvent": { "type": "structure", "members": {} },
     "com.amazonaws.swf#TaskList": { "type": "structure", "members": {} },
     "com.amazonaws.swf#WorkflowExecution": { "type": "structure", "members": {} },
     "com.amazonaws.swf#WorkflowType": { "type": "structure", "members": {} },
+    "com.amazonaws.swf#HistoryEventList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.swf#HistoryEvent" }
+    },
+    "com.amazonaws.swf#PageToken": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 0, "max": 2048 } }
+    },
+    "com.amazonaws.swf#TaskToken": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 1024 } }
+    },
     "com.amazonaws.swf#ActivityId": {
       "type": "string",
       "traits": { "smithy.api#length": { "min": 1, "max": 256 } }

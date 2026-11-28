@@ -376,14 +376,13 @@ fn answer_poll(
                 })?;
             // A token whose task has since been completed or timed out addresses no
             // task: there are no further pages of a task that is over, so it is a
-            // bad request rather than a silent re-dispatch of a new task.
+            // bad request rather than a silent re-dispatch of a new task. Like every
+            // other unusable cursor, it is refused with the service's one fixed
+            // page-token sentence.
             if !execution.decision_task_is_outstanding(page.started_event_id) {
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "nextPageToken pages the decision task started by event {} of \
-                     WorkflowExecution=[workflowId={}, runId={}], which is no longer \
-                     outstanding",
-                    page.started_event_id, page.workflow_id, page.run_id
-                )));
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::INVALID_PAGE_TOKEN_MESSAGE,
+                ));
             }
             (
                 page.workflow_id.clone(),
@@ -506,10 +505,9 @@ fn answer_poll(
             .position(|record| record.event_id == event_id)
             .map(|position| position + 1)
             .ok_or_else(|| {
-                crate::scaffolded::Scaffolded::validation(format!(
-                    "nextPageToken resumes after event {event_id}, which this execution's \
-                     history does not hold"
-                ))
+                crate::scaffolded::Scaffolded::validation(
+                    crate::state::INVALID_PAGE_TOKEN_MESSAGE,
+                )
             })?,
         None => 0,
     };
@@ -527,11 +525,11 @@ fn answer_poll(
         ),
         started_event_id,
         previous_started_event_id: execution.previous_started_event_id(started_event_id),
-        workflow_execution: execution.execution(),
-        workflow_type: WorkflowType {
+        workflow_execution: Some(execution.execution()),
+        workflow_type: Some(WorkflowType {
             name: execution.workflow_type.0.clone(),
             version: execution.workflow_type.1.clone(),
-        },
+        }),
         events: page.iter().map(|record| record.event()).collect(),
         next_page_token: page.last().filter(|_| end < total).map(|last| {
             crate::state::encode_decision_task_page_token(
@@ -550,18 +548,20 @@ fn answer_poll(
 /// The documented EMPTY result of a poll that found no waiting decision task: "a
 /// DecisionTask is returned, but ... the value of taskToken is an empty string".
 ///
-/// Every other member of `DecisionTask` is modelled required, so each takes the value
-/// that says "no task": the two event ids their own modelled default of `0`, no history
-/// events, no page token, and an unset workflow execution and type. Nothing here comes
-/// from the request — an empty answer identifies no run, because no run was polled out
-/// of the list.
+/// That empty `taskToken` is the one zero value the doc states; the two event ids take
+/// their own modelled default of `0`, the history the answer pages is empty, and there is
+/// no page token. The two members that IDENTIFY the task are left ABSENT rather than
+/// zero-filled: `workflowExecution` and `workflowType` are built from members that are
+/// `@length(min: 1)`, so a zero-length value is outside what they may carry and a decider
+/// testing for them would read an idle poll as a real task. Nothing here comes from the
+/// request — an empty answer identifies no run, because no run was polled out of the list.
 fn empty_decision_task() -> PollForDecisionTaskOutput {
     PollForDecisionTaskOutput {
         task_token: String::new(),
         started_event_id: 0,
         previous_started_event_id: 0,
-        workflow_execution: WorkflowExecution::default(),
-        workflow_type: WorkflowType::default(),
+        workflow_execution: None,
+        workflow_type: None,
         events: Vec::new(),
         next_page_token: None,
     }

@@ -600,20 +600,10 @@ async fn ordering_and_paging_walk_the_same_stored_open_executions() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_listing_is_refused_for_an_unknown_domain_or_a_request_it_cannot_satisfy() {
+async fn a_listing_is_refused_for_a_request_it_cannot_satisfy() {
     let domain = "refusals";
     let emulator = Emulator::new();
     seed(&emulator, domain).await;
-
-    // A domain that was never registered is out of this operation's scope.
-    emulator
-        .refused(
-            "unknown domain",
-            "ListOpenWorkflowExecutions",
-            &list_all("never-registered"),
-            "UnknownResourceFault",
-        )
-        .await;
 
     // "executionFilter, typeFilter and tagFilter are mutually exclusive. You can
     // specify at most one of these in a request." Every pair, and all three.
@@ -681,5 +671,99 @@ async fn a_listing_is_refused_for_an_unknown_domain_or_a_request_it_cannot_satis
         OPEN_RUNS.len(),
         "case \"empty token\": an empty nextPageToken means no token, so every open run \
          is listed, got {listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_domain_the_account_holds_nothing_under_is_listed_as_the_empty_page() {
+    // The rule one level up: this listing is an eventually consistent, best-effort REPORT
+    // over a domain's executions ("The results are best effort and may not exactly reflect
+    // recent updates and changes") and addresses no resource of its own, so a `domain` the
+    // account holds no record of holds no matching run and the answer is the empty page —
+    // which is what lets a caller sweep candidate names, or poll while a domain is being
+    // created, without its loop aborting. Reporting that creates nothing.
+    let emulator = Emulator::new();
+    let domain = "empty-page";
+    seed(&emulator, domain).await;
+
+    // The modelled `DomainName` is `len 1..256`
+    // (`smithy_query(query="shape",shape="DomainName")`), so 256 characters is the longest
+    // name a request may carry at all. Rows vary the shape and size of the name and how it
+    // differs from the one domain that IS registered: never registered, the stored name in
+    // another case, a prefix and a suffix of it, punctuated, non-ASCII, and at the maximum.
+    let longest = "d".repeat(256);
+    let unknown: Vec<(&str, &str)> = vec![
+        ("a name nothing registered", "never-registered"),
+        ("the stored name in another case", "EMPTY-PAGE"),
+        ("a prefix of the stored name", "empty"),
+        ("a suffix of the stored name", "empty-page-2"),
+        ("a punctuated unknown name", "home.domain_1"),
+        ("a non-ASCII unknown name", "注文ドメイン"),
+        ("an unknown name at the modelled maximum", longest.as_str()),
+    ];
+
+    for (case, name) in &unknown {
+        let listed = emulator
+            .ok(case, "ListOpenWorkflowExecutions", &list_all(name))
+            .await;
+        assert_eq!(
+            (infos(case, &listed), listed.get("nextPageToken")),
+            (vec![], None),
+            "case {case:?}: an unknown domain holds no open run, so the page is empty and \
+             pages nothing further, got {listed:?}"
+        );
+    }
+
+    // Listing created nothing: every name above is still unknown to the readers that DO
+    // address a domain.
+    for (case, name) in &unknown {
+        emulator
+            .refused(case, "DescribeDomain", &json!({ "name": name }), "UnknownResourceFault")
+            .await;
+        emulator
+            .refused(
+                case,
+                "StartWorkflowExecution",
+                &json!({
+                    "domain": name,
+                    "workflowId": "wf-swept",
+                    "workflowType": { "name": "orders", "version": "1.0" },
+                }),
+                "UnknownResourceFault",
+            )
+            .await;
+    }
+
+    // The same empty answer from the other side of the rule: a REGISTERED domain whose
+    // open runs none match. And the seeded domain still lists its own, so the empty page
+    // is a report of what matches rather than a constant.
+    emulator
+        .ok(
+            "a registered domain holding nothing",
+            "RegisterDomain",
+            &crate::workflow_execution_lifecycle::register_domain_body("empty-but-known", "7"),
+        )
+        .await;
+    let known = emulator
+        .ok(
+            "a registered domain holding nothing",
+            "ListOpenWorkflowExecutions",
+            &list_all("empty-but-known"),
+        )
+        .await;
+    assert_eq!(
+        (infos("a registered domain holding nothing", &known), known.get("nextPageToken")),
+        (vec![], None),
+        "case \"a registered domain holding nothing\": a domain with no open run lists the \
+         empty page, got {known:?}"
+    );
+    let seeded_listing = emulator
+        .ok("the seeded domain", "ListOpenWorkflowExecutions", &list_all(domain))
+        .await;
+    assert_eq!(
+        sorted(&workflow_ids("the seeded domain", &seeded_listing)),
+        sorted(&OPEN_RUNS.iter().map(|id| (*id).to_string()).collect::<Vec<String>>()),
+        "case \"the seeded domain\": the domain that holds runs still lists them, got \
+         {seeded_listing:?}"
     );
 }

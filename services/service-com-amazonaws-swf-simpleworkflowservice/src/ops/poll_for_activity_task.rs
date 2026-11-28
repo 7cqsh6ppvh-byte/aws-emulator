@@ -342,10 +342,10 @@ fn answer_poll(
             &execution.run_id,
             started_event_id,
         ),
-        activity_id: scheduled.activity_id.clone(),
+        activity_id: Some(scheduled.activity_id.clone()),
         started_event_id,
-        workflow_execution: execution.execution(),
-        activity_type: scheduled.activity_type.clone(),
+        workflow_execution: Some(execution.execution()),
+        activity_type: Some(scheduled.activity_type.clone()),
         input: scheduled.input.clone(),
     }))
 }
@@ -354,18 +354,20 @@ fn answer_poll(
 /// result, in this context, means that an ActivityTask is returned, but that the value of
 /// taskToken is an empty string".
 ///
-/// Every other member of `ActivityTask` is modelled required, so each takes the value
-/// that says "no task": no `activityId` and no activity type, the event id its own
-/// modelled default of `0`, and an unset workflow execution. Nothing here comes from the
-/// request — an empty answer identifies no task, because no task was polled out of the
-/// list.
+/// That empty `taskToken` is the one zero value the doc states, and `startedEventId` takes
+/// its own modelled default of `0`. Every other member IDENTIFIES a task, and the empty
+/// answer identifies none, so each is left ABSENT rather than zero-filled: `activityId` is
+/// `@length(min: 1)` and the `activityType` and `workflowExecution` structures are built
+/// from members that are, so a zero-length value is outside what the member may carry and
+/// a client testing for its presence would read an idle poll as a real task. Nothing here
+/// comes from the request — no task was polled out of the list.
 fn empty_activity_task() -> PollForActivityTaskOutput {
     PollForActivityTaskOutput {
         task_token: String::new(),
-        activity_id: String::new(),
+        activity_id: None,
         started_event_id: 0,
-        workflow_execution: WorkflowExecution::default(),
-        activity_type: ActivityType::default(),
+        workflow_execution: None,
+        activity_type: None,
         input: None,
     }
 }

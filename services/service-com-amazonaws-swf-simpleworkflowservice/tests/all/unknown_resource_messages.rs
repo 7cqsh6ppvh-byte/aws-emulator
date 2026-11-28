@@ -456,16 +456,14 @@ async fn an_absent_domain_is_reported_as_the_resource_whose_lookup_failed() {
     // resource that could not be resolved, so the message names it. The two LONG POLLS
     // are not among them: a poll of a task list holds its answer open and completes
     // empty rather than reporting a missing resource, which `poll_for_decision_task` and
-    // `poll_for_activity_task` assert.
+    // `poll_for_activity_task` assert. Neither are the eventually consistent visibility
+    // reports over a domain's executions (both listings, both counters): each answers the
+    // empty result for a name it holds nothing under, which their own suites assert.
     let domain_requests: Vec<(&str, Value)> = vec![
         ("DescribeDomain", json!({ "name": absent })),
         ("DeprecateDomain", json!({ "name": absent })),
         ("UndeprecateDomain", json!({ "name": absent })),
         ("ListActivityTypes", json!({ "domain": absent, "registrationStatus": "REGISTERED" })),
-        (
-            "ListOpenWorkflowExecutions",
-            json!({ "domain": absent, "startTimeFilter": { "oldestDate": 0 } }),
-        ),
         (
             // A registration writes INTO the domain, so the domain is what must resolve.
             "RegisterWorkflowType",

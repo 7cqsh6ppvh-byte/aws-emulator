@@ -5,7 +5,8 @@
 //! executions — the OPEN ones whose start instant falls in the request's
 //! `startTimeFilter` window and that satisfy whichever one of `executionFilter` /
 //! `typeFilter` / `tagFilter` the request named — ordered by start time and paged
-//! through `nextPageToken`.
+//! through `nextPageToken`. A domain name the account holds no record of holds no such
+//! execution, so it is answered with the empty page.
 //!
 //! ## Shape of an operation
 //!
@@ -209,34 +210,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialised, so a run whose budget the clock already spent has left the open
         // listing.
         guard.materialise_due_timeouts_in(&input.domain, swept_at);
-        // A listing is scoped to one domain, and the domain's registration status does
-        // not gate it: deprecating a domain stops new registrations and starts in it,
-        // while its executions stay visible.
-        let domain = guard.domains.get(&input.domain).ok_or_else(|| {
-            ListOpenWorkflowExecutionsErrorModeled::UnknownResourceFault(UnknownResourceFault {
-                message: Some(crate::state::unknown_domain_message(&input.domain)),
+        // This operation is documented as an eventually consistent, best-effort REPORT
+        // over the domain's visibility store ("The results are best effort and may not
+        // exactly reflect recent updates and changes"), and it addresses no resource of
+        // its own: it answers the SET of runs that match, so a domain name with no stored
+        // record holds no matching run and the answer is the empty page rather than the
+        // modelled `UnknownResourceFault`. That is what lets a caller sweep candidate
+        // names, or poll a listing while a domain is being created, without its loop
+        // aborting. Reporting it creates nothing: every call that ADDRESSES a resource
+        // (DescribeDomain, StartWorkflowExecution) still refuses such a name. The same
+        // rule is why `CountOpenWorkflowExecutions` counts zero for it.
+        //
+        // A domain's registration status does not gate the listing either: deprecating a
+        // domain stops new registrations and starts in it, while its executions stay
+        // visible.
+        let mut matching: Vec<&crate::state::Execution> = guard
+            .domains
+            .get(&input.domain)
+            .map(|domain| {
+                domain
+                    .executions
+                    .values()
+                    .filter(|execution| {
+                        // OPEN only: a run that has closed is reported by the
+                        // closed-execution listing instead, whatever its close status is.
+                        execution.is_open()
+                            && crate::state::within_time_window(
+                                execution.start_timestamp,
+                                &input.start_time_filter,
+                            )
+                            && crate::state::execution_matches_filters(
+                                execution,
+                                input.execution_filter.as_ref(),
+                                input.type_filter.as_ref(),
+                                input.tag_filter.as_ref(),
+                            )
+                    })
+                    .collect()
             })
-        })?;
-
-        let mut matching: Vec<&crate::state::Execution> = domain
-            .executions
-            .values()
-            .filter(|execution| {
-                // OPEN only: a run that has closed is reported by the closed-execution
-                // listing instead, whatever its close status is.
-                execution.is_open()
-                    && crate::state::within_time_window(
-                        execution.start_timestamp,
-                        &input.start_time_filter,
-                    )
-                    && crate::state::execution_matches_filters(
-                        execution,
-                        input.execution_filter.as_ref(),
-                        input.type_filter.as_ref(),
-                        input.tag_filter.as_ref(),
-                    )
-            })
-            .collect();
+            .unwrap_or_default();
 
         // "By default the results are returned in descending order of the start time of
         // the executions"; `reverseOrder` returns them ascending instead. Sorting is by

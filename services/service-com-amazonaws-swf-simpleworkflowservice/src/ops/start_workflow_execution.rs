@@ -340,37 +340,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // registration-time default; when neither has it, the start is refused with
         // the modelled DefaultUndefinedFault ("The StartWorkflowExecution API action
         // was called without the required parameters set").
-        let undefined = |member: &str, default_member: &str| {
+        //
+        // The fault's whole message is the NAME of the parameter that has no value, with
+        // no prose around it — the same form `DomainAlreadyExistsFault` uses for the
+        // domain it names — because that name is the one thing the refusal reports and
+        // what a caller reads to learn which parameter to supply.
+        let undefined = |member: &str| {
             StartWorkflowExecutionErrorModeled::DefaultUndefinedFault(DefaultUndefinedFault {
-                message: Some(format!(
-                    "{member} was not set on the request and the workflow type defines no \
-                     {default_member}"
-                )),
+                message: Some(member.to_string()),
             })
         };
         let task_list = requested_task_list
             .or_else(|| workflow_type.default_task_list.clone())
-            .ok_or_else(|| undefined("taskList", "defaultTaskList"))?;
+            .ok_or_else(|| undefined("taskList"))?;
         let task_start_to_close_timeout = requested_task_timeout
             .or_else(|| workflow_type.default_task_start_to_close_timeout.clone())
-            .ok_or_else(|| {
-                undefined("taskStartToCloseTimeout", "defaultTaskStartToCloseTimeout")
-            })?;
+            .ok_or_else(|| undefined("taskStartToCloseTimeout"))?;
         let execution_start_to_close_timeout = requested_execution_timeout
             .or_else(|| {
                 workflow_type
                     .default_execution_start_to_close_timeout
                     .clone()
             })
-            .ok_or_else(|| {
-                undefined(
-                    "executionStartToCloseTimeout",
-                    "defaultExecutionStartToCloseTimeout",
-                )
-            })?;
+            .ok_or_else(|| undefined("executionStartToCloseTimeout"))?;
         let child_policy = requested_child_policy
             .or_else(|| workflow_type.default_child_policy.clone())
-            .ok_or_else(|| undefined("childPolicy", "defaultChildPolicy"))?;
+            .ok_or_else(|| undefined("childPolicy"))?;
 
         let effective_config = crate::state::ExecutionConfig {
             task_list,

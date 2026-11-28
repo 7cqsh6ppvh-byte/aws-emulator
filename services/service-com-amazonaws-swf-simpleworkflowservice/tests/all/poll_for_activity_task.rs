@@ -900,36 +900,39 @@ async fn a_task_times_out_under_the_earliest_of_its_own_durations() {
 }
 
 /// Assert one answer is the documented EMPTY result of this long poll: 200, `taskToken`
-/// an empty string, and every other modelled member at the value that identifies no task.
+/// an empty string, and NO member that would identify a task.
+///
+/// The empty `taskToken` is the one zero value the operation's doc states ("the value of
+/// taskToken is an empty string"). Every other member identifies the task, and this answer
+/// identifies none, so each is ABSENT rather than present at a zero value: `activityId` is
+/// `@length(min: 1)` and `activityType` / `workflowExecution` are built from members that
+/// are (`smithy_query(query="shape",shape="ActivityTask")`), so a zero-length value is
+/// outside what the member may carry and a client testing for its presence would read an
+/// idle poll as a real task.
 fn assert_empty_activity_task(case: &str, status: u16, body: &Value) {
     assert_eq!(
         status, 200,
         "case {case:?}: a poll with nothing assignable completes the long poll rather \
          than refusing it, got {status} with {body:?}"
     );
-    for member in [
-        "/taskToken",
-        "/activityId",
-        "/activityType/name",
-        "/activityType/version",
-        "/workflowExecution/workflowId",
-        "/workflowExecution/runId",
-    ] {
-        let value = body.pointer(member).and_then(Value::as_str).unwrap_or("");
+    let token = body.get("taskToken").and_then(Value::as_str).unwrap_or("");
+    assert!(
+        token.is_empty(),
+        "case {case:?}: the empty result's taskToken is an empty string, got {token:?} in \
+         {body:?}"
+    );
+    for member in ["activityId", "activityType", "workflowExecution", "input"] {
         assert!(
-            value.is_empty(),
-            "case {case:?}: the empty result identifies no task at {member}, got \
-             {value:?} in {body:?}"
+            body.get(member).is_none(),
+            "case {case:?}: the empty result identifies no task, so it carries no {member}, \
+             got {:?} in {body:?}",
+            body.get(member)
         );
     }
     assert_eq!(
         body.get("startedEventId").and_then(Value::as_i64).unwrap_or(0),
         0,
         "case {case:?}: the empty result reports no started event, got {body:?}"
-    );
-    assert!(
-        body.get("input").is_none(),
-        "case {case:?}: the empty result carries no input payload, got {body:?}"
     );
 }
 

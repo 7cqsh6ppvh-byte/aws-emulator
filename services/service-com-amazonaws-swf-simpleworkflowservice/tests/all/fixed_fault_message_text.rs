@@ -26,6 +26,13 @@ use crate::workflow_execution_lifecycle::{
     error_code, register_domain_body, string_at, Emulator,
 };
 
+/// Two more faults of the same kind — an unusable `nextPageToken` and a parameter with no
+/// value — whose message is AWS's own fixed wording. A child of this suite rather than a
+/// second suite beside it because it asserts the same rule about two more faults, and
+/// this crate's `tests/all.rs` declares the suites directly under `tests/all/`.
+#[path = "fixed_fault_message_text/invalid_page_token_and_undefined_default.rs"]
+mod invalid_page_token_and_undefined_default;
+
 /// Tags one SWF domain may carry, from `TagResource`'s own doc: "Amazon SWF supports a
 /// maximum of 50 tags per resource." Mirrors the crate's `MAX_TAGS_PER_DOMAIN`.
 const MAX_TAGS_PER_DOMAIN: usize = 50;

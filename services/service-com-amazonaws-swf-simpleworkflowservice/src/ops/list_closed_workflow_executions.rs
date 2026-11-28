@@ -11,7 +11,8 @@
 //! filter's window, and which satisfy whichever single one of `closeStatusFilter` /
 //! `executionFilter` / `typeFilter` / `tagFilter` the request names — ordered by that
 //! same instant (descending by default, ascending under `reverseOrder`) and paged by
-//! `maximumPageSize` / `nextPageToken`.
+//! `maximumPageSize` / `nextPageToken`. A domain name the account holds no record of
+//! holds no such run, so it is answered with the empty page.
 //!
 //! ## Shape of an operation
 //!
@@ -239,38 +240,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialised, so a run the clock closed is reported here — with
         // `closeStatus=TIMED_OUT` — rather than staying invisible to both listings.
         guard.materialise_due_timeouts_in(&input.domain, swept_at);
-        // A listing is scoped to one domain, and the domain's registration status does
-        // not gate it: deprecating a domain stops new registrations and starts in it,
-        // while its executions stay visible.
-        let domain = guard.domains.get(&input.domain).ok_or_else(|| {
-            ListClosedWorkflowExecutionsErrorModeled::UnknownResourceFault(UnknownResourceFault {
-                message: Some(crate::state::unknown_domain_message(&input.domain)),
-            })
-        })?;
-
-        let mut matching: Vec<&crate::state::Execution> = domain
-            .executions
-            .values()
-            .filter(|execution| {
-                // CLOSED only: a run still running is reported by the open-execution
-                // listing instead, and it carries no close instant for a close-time
-                // window to select on either.
-                !execution.is_open()
-                    && crate::state::execution_instant(execution, basis)
-                        .is_some_and(|at| crate::state::within_time_window(at, window))
-                    // "only workflow executions that match this close status are
-                    // listed": the stored close status is what it matches against.
-                    && input.close_status_filter.as_ref().is_none_or(|filter| {
-                        execution.close_status.as_deref() == Some(filter.status.as_str())
+        // This operation is documented as an eventually consistent, best-effort REPORT
+        // over the domain's visibility store ("The results are best effort and may not
+        // exactly reflect recent updates and changes"), and it addresses no resource of
+        // its own: it answers the SET of runs that match, so a domain name with no stored
+        // record holds no matching run and the answer is the empty page rather than the
+        // modelled `UnknownResourceFault`. Reporting it creates nothing: every call that
+        // ADDRESSES a resource (DescribeDomain, StartWorkflowExecution) still refuses
+        // such a name.
+        //
+        // A domain's registration status does not gate the listing either: deprecating a
+        // domain stops new registrations and starts in it, while its executions stay
+        // visible.
+        let mut matching: Vec<&crate::state::Execution> = guard
+            .domains
+            .get(&input.domain)
+            .map(|domain| {
+                domain
+                    .executions
+                    .values()
+                    .filter(|execution| {
+                        // CLOSED only: a run still running is reported by the
+                        // open-execution listing instead, and it carries no close instant
+                        // for a close-time window to select on either.
+                        !execution.is_open()
+                            && crate::state::execution_instant(execution, basis)
+                                .is_some_and(|at| crate::state::within_time_window(at, window))
+                            // "only workflow executions that match this close status are
+                            // listed": the stored close status is what it matches against.
+                            && input.close_status_filter.as_ref().is_none_or(|filter| {
+                                execution.close_status.as_deref() == Some(filter.status.as_str())
+                            })
+                            && crate::state::execution_matches_filters(
+                                execution,
+                                input.execution_filter.as_ref(),
+                                input.type_filter.as_ref(),
+                                input.tag_filter.as_ref(),
+                            )
                     })
-                    && crate::state::execution_matches_filters(
-                        execution,
-                        input.execution_filter.as_ref(),
-                        input.type_filter.as_ref(),
-                        input.tag_filter.as_ref(),
-                    )
+                    .collect()
             })
-            .collect();
+            .unwrap_or_default();
 
         // "By default the results are returned in descending order of the start or the
         // close time of the executions"; `reverseOrder` returns them ascending instead.
