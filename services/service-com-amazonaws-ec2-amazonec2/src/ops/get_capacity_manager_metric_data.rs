@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetCapacityManagerMetricData
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetCapacityManagerMetricData`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: REPORTING ONLY — this operation "retrieves capacity usage metrics for your
+//! EC2 resources", so it reads and writes nothing of its own.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetCapacityManagerMetricData::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Every parameter the query is built from is read first — the metrics, the window, the
+//! granularity the window has to be a multiple of, the grouping, the filter conditions, the
+//! page size and the page token — then the ACCOUNT's own state decides the answer:
+//!
+//! * Capacity Manager off means there are no capacity analytics to read at all, so the call is
+//!   refused `CapacityManager.Disabled` ([`crate::state::capacity_manager_disabled`]) — the
+//!   same gate `GetCapacityManagerMetricDimensions` and `GetCapacityManagerAttributes` apply,
+//!   read through the one reading of the account's settings;
+//! * a window the account holds no ingested datapoint in is refused
+//!   `CapacityManager.DataNotAvailable` ([`crate::state::capacity_manager_data_not_available`])
+//!   and NO datapoint is reported — "Capacity Manager data isn't available yet". Which
+//!   datapoints the account holds is read through the one place this crate holds that window
+//!   ([`crate::state::ComAmazonawsEc2Amazonec2State::capacity_manager_datapoint_window`]),
+//!   which is also what `GetCapacityManagerAttributes` bounds its `EarliestDatapointTimestamp`
+//!   and `LatestDatapointTimestamp` with, so the report of what data exists and the read of
+//!   that data cannot disagree. Nothing in this emulator INGESTS such a datapoint, so that is
+//!   the answer an enabled account gets for every window.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +171,188 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetCapacityManagerMetricData` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetCapacityManagerMetricDataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetCapacityManagerMetricData"))
+        use std::time::Instant;
+
+        use crate::state;
+        use crate::state::MAX_FILTER_VALUES;
+
+        // Capacity Manager is enabled "for your account" and aggregates the ACCOUNT's
+        // capacity, so the Region the request was signed for narrows nothing here and `ctx` —
+        // which carries request metadata only — is read for nothing, exactly as in
+        // `GetCapacityManagerMetricDimensions`.
+        let _ = ctx;
+
+        // "The names of the metrics to retrieve. Maximum of 10 metrics per request"
+        // (`MetricNames`): the member that says WHICH capacity is measured, so a request
+        // naming none is missing it rather than asking for every metric, and one naming more
+        // than the published maximum is refused with that maximum rather than served a
+        // reading of its first few. WHICH names are namable is the model's own `Metric`
+        // catalog, already enforced before this handler runs.
+        let metric_names: &[String] = input.metric_names.as_slice();
+        if metric_names.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter MetricNames",
+            ));
+        }
+        if metric_names.len() > MAX_METRIC_NAMES {
+            return Err(state::invalid_parameter_value(format!(
+                "MetricNames accepts at most {MAX_METRIC_NAMES} metric names, got {}",
+                metric_names.len()
+            )));
+        }
+
+        // The window: "the start time for the metric data query" and "the end time", so a
+        // window whose end does not follow its start is no window at all and no datapoint
+        // could lie in it. The same reading, and the same sentence, as every other windowed
+        // read of this crate.
+        let start = state::date_time_key(input.start_time);
+        let end = state::date_time_key(input.end_time);
+        if start >= end {
+            return Err(state::invalid_parameter_value(
+                "EndTime must be later than StartTime",
+            ));
+        }
+
+        // "The granularity, in seconds, of the returned data points" (`Period`), whose floor
+        // the model publishes as `@range(min: 3600)` and the boundary has already enforced;
+        // and "the time range (end time - start time) must be a multiple of the specified
+        // period" (`StartTime`), which the model cannot express — a window that is not a whole
+        // number of periods has no last datapoint to report, so it is refused rather than
+        // silently truncated.
+        let period = i64::from(input.period);
+        let span = input.end_time.secs().saturating_sub(input.start_time.secs());
+        if period <= 0 || span % period != 0 {
+            return Err(state::invalid_parameter_value(format!(
+                "The time range between StartTime and EndTime must be a multiple of Period \
+                 ({period} seconds), got {span} seconds"
+            )));
+        }
+
+        // "The dimensions by which to group the metric data. This determines how the data is
+        // aggregated and returned" (`GroupBy`) — an optional member here, unlike the dimension
+        // read's, because a request that groups by nothing asks for the metrics over the whole
+        // account. Which dimensions are namable is the model's own `GroupBy` catalog, already
+        // enforced before this handler runs.
+        let _group_by: &[String] = input.group_by.as_deref().unwrap_or_default();
+
+        // "Conditions to filter the metric data. Each filter specifies a dimension, comparison
+        // operator ('equals', 'in'), and values to match against" (`FilterBy`) — so a
+        // condition is only applicable when it carries all three, and one that leaves any of
+        // them out is refused before anything is read rather than read as a condition that
+        // holds for everything. The same reading `GetCapacityManagerMetricDimensions` gives
+        // the same member, including the crate-wide ceiling on how many values one condition
+        // may ask to be compared against.
+        let conditions: &[CapacityManagerCondition] =
+            input.filter_by.as_deref().unwrap_or_default();
+        for condition in conditions {
+            let Some(dimension_condition) = condition.dimension_condition.as_ref() else {
+                return Err(state::missing_parameter(
+                    "Each FilterBy entry must contain the parameter DimensionCondition",
+                ));
+            };
+            if dimension_condition.dimension.is_none() {
+                return Err(state::missing_parameter(
+                    "Each DimensionCondition must contain the parameter Dimension",
+                ));
+            }
+            if dimension_condition.comparison.is_none() {
+                return Err(state::missing_parameter(
+                    "Each DimensionCondition must contain the parameter Comparison",
+                ));
+            }
+            let values: &[String] = dimension_condition.values.as_deref().unwrap_or_default();
+            if values.is_empty() {
+                return Err(state::missing_parameter(
+                    "Each DimensionCondition must contain the parameter Values",
+                ));
+            }
+            if values.len() > MAX_FILTER_VALUES {
+                return Err(state::invalid_parameter_value(format!(
+                    "A DimensionCondition carries {} values, above the maximum of \
+                     {MAX_FILTER_VALUES}",
+                    values.len()
+                )));
+            }
+        }
+
+        // "The maximum number of data points to return. Valid range is 1 to 100,000"
+        // (`MaxResults`). The model publishes no `@range` for this member, so the published
+        // bounds are enforced here.
+        if let Some(max_results) = input.max_results {
+            if !(MIN_RESULTS_PER_PAGE..=MAX_RESULTS_PER_PAGE).contains(&max_results) {
+                return Err(state::max_results_outside_published_range(
+                    MIN_RESULTS_PER_PAGE,
+                    MAX_RESULTS_PER_PAGE,
+                ));
+            }
+        }
+
+        // "The token for the next page of results" (`NextToken`) — a token this service did
+        // not mint names no position in any walk, so it is refused rather than read as one,
+        // and it is refused before the account's state is read.
+        if let Some(token) = input.next_token.as_deref() {
+            if state::decode_scoped_page_token(token, PAGE_SCOPE).is_none() {
+                return Err(state::invalid_pagination_token_for(token));
+            }
+        }
+
+        // The permission question, answered after every parameter has been read and before
+        // the account's state is: the flag asks whether the CALLER MAY make the request. "If
+        // you have the required permissions, the error response is DryRunOperation"
+        // (`DryRun`).
+        if input.dry_run == Some(true) {
+            return Err(state::dry_run_operation());
+        }
+
+        let store = state::require_service_state(&*self.engine)?;
+        let store = store.lock();
+
+        // Capacity Manager off means there are no capacity analytics to measure at all, read
+        // through the ONE reading of the account's settings, so this and every other operation
+        // of the surface cannot disagree about whether the account has it on.
+        if store.capacity_manager_at(Instant::now()).status != state::CAPACITY_MANAGER_ENABLED {
+            return Err(state::capacity_manager_disabled());
+        }
+
+        // The datapoints the account HOLDS decide the rest: a metric read answers from
+        // ingested data, so a window holding none has no datapoint to report and is refused
+        // with EC2's own code for exactly that — "Capacity Manager data isn't available yet.
+        // Try again later." — rather than answered 200 with an empty `MetricDataResults`,
+        // which would claim the account has data of which none fell in the window asked
+        // about. Which datapoints the account holds is read through the one place this crate
+        // holds that window, the same one `GetCapacityManagerAttributes` reports as the
+        // account's earliest and latest datapoint, so a caller polling that report and this
+        // read are told the same thing.
+        match store.capacity_manager_datapoint_window() {
+            // Nothing in this emulator ingests a Capacity Manager datapoint, so this is the
+            // answer every enabled account gets, for every window.
+            None => Err(state::capacity_manager_data_not_available()),
+            // An account whose Capacity Manager HAS ingested data: its datapoints are
+            // reported by the component that ingested them, out of that same one place. None
+            // exists yet, so no request reaches this arm — and until one does it answers the
+            // same refusal rather than a datapoint no ingestion measured.
+            Some(_window) => Err(state::capacity_manager_data_not_available()),
+        }
     }
 }
+
+/// The largest number of metric names one request may name: "Maximum of 10 metrics per
+/// request"
+/// (`smithy_query(query="doc",shape="GetCapacityManagerMetricDataRequest",member="MetricNames")`),
+/// a bound the model's own `@length` on `MetricSet` (0..40) does not express.
+const MAX_METRIC_NAMES: usize = 10;
+
+/// The smallest page this operation serves: "Valid range is 1 to 100,000" (`MaxResults`).
+const MIN_RESULTS_PER_PAGE: i32 = 1;
+
+/// The largest page this operation serves: the other end of that published range
+/// (`MaxResults`).
+const MAX_RESULTS_PER_PAGE: i32 = 100_000;
+
+/// What a pagination token presented to this operation would be valid FOR.
+///
+/// This operation mints none — no page of datapoints is served while the account holds no
+/// datapoint — so every token presented to it is one it did not issue, and naming the scope
+/// here keeps the check ([`crate::state::decode_scoped_page_token`]) in the one form the rest
+/// of this crate uses rather than hand-rolling a refusal of its own.
+const PAGE_SCOPE: &str = "GetCapacityManagerMetricData";

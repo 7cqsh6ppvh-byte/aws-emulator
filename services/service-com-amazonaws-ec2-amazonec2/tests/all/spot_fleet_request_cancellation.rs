@@ -50,7 +50,7 @@ const REGION: &str = "us-west-2";
 
 /// The ARN of the IAM role a Spot Fleet request grants the fleet; the account is the caller's
 /// rather than this emulator's, which is what `RequestSpotFleet` allows.
-const FLEET_ROLE: &str = "arn:aws:iam::111122223333:role/aws-ec2-spot-fleet-tagging-role";
+const FLEET_ROLE: &str = "arn:aws:iam::000000000000:role/aws-ec2-spot-fleet-tagging-role";
 
 /// A well-formed Spot Fleet request id no fleet of the account is stored under: the mint counts
 /// from one, so a high counter value names nothing.

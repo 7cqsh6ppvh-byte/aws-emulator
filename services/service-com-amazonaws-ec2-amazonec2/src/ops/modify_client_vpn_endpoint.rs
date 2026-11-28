@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyClientVpnEndpoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyClientVpnEndpoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: applies the modification the request carries to the stored Client VPN
+//! endpoint it names — every member it states, and only those: "modifies the specified Client
+//! VPN endpoint", so a member the request leaves out is left exactly as the endpoint holds it,
+//! and the endpoint `DescribeClientVpnEndpoints` reports afterwards is the one this wrote.
+//! Reports `Return=true`. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyClientVpnEndpoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Each resource and each value the request names is resolved BEFORE anything is written: the
+//! endpoint (`InvalidClientVpnEndpointId.NotFound`), the server certificate, which has to be
+//! one Certificate Manager holds, the VPC and the security groups, which have to be groups of
+//! that VPC, and the published value sets the port, the session duration and the DNS servers
+//! belong to — so a refused modification leaves the endpoint as it stood.
+//!
+//! The security groups a modification states are "the IDs of one or more security groups to
+//! apply to the TARGET NETWORK" (`$SecurityGroupIds`), so they are written onto both records
+//! that report them — the endpoint's own `SecurityGroupIds` and every association of this
+//! endpoint in that VPC — exactly as
+//! [`crate::ops::apply_security_groups_to_client_vpn_target_network`] writes the same member.
 //!
 //! ## Shape of an operation
 //!
@@ -183,18 +191,399 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyClientVpnEndpoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyClientVpnEndpointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyClientVpnEndpoint"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state;
+
+        // The Region the request was signed for, which is the Region the server certificate is
+        // resolved in: a certificate is a Regional resource of Certificate Manager, and the
+        // credential scope is the only thing a request says about the Region it is asking in.
+        let region = state::request_region(ctx.parts());
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request … the error response is DryRunOperation" (`$DryRun`): a PERMISSION
+        // check and nothing else, answered FIRST — the position every Client VPN call of this
+        // crate answers it in (`CreateClientVpnEndpoint`,
+        // `ApplySecurityGroupsToClientVpnTargetNetwork`) — so nothing is read or written for a
+        // request that gets this answer.
+        if input.dry_run.unwrap_or(false) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        // -----------------------------------------------------------------
+        // The values the modification carries, read before anything is resolved
+        // -----------------------------------------------------------------
+        // "The port number to assign to the Client VPN endpoint for TCP and UDP traffic. Valid
+        // Values: 443 | 1194" (`$VpnPort`) — the same published set the create is held to, read
+        // through the one place this crate holds it.
+        if let Some(vpn_port) = input.vpn_port {
+            if !state::CLIENT_VPN_PORTS.contains(&vpn_port) {
+                return Err(state::invalid_parameter_value(format!(
+                    "Value ({vpn_port}) for parameter vpnPort is invalid. Valid values are \
+                     {valid}.",
+                    valid = valid_values(&state::CLIENT_VPN_PORTS),
+                )));
+            }
+        }
+        // "The maximum VPN session duration time in hours. Valid values: 8 | 10 | 12 | 24"
+        // (`$SessionTimeoutHours`).
+        if let Some(session_timeout_hours) = input.session_timeout_hours {
+            if !state::CLIENT_VPN_SESSION_TIMEOUT_HOURS.contains(&session_timeout_hours) {
+                return Err(state::invalid_parameter_value(format!(
+                    "Value ({session_timeout_hours}) for parameter sessionTimeoutHours is \
+                     invalid. Valid values are {valid}.",
+                    valid = valid_values(&state::CLIENT_VPN_SESSION_TIMEOUT_HOURS),
+                )));
+            }
+        }
+
+        // "Information about the DNS servers to be used by Client VPN connections. A Client VPN
+        // endpoint can have up to two DNS servers" (`$DnsServers`), modified through a
+        // structure that says both WHETHER servers are used and WHICH: "indicates whether DNS
+        // servers should be used. Specify False to delete the existing DNS servers"
+        // (`DnsServersOptionsModifyStructure$Enabled`). So a request turning them off leaves
+        // the endpoint with none, and one turning them on replaces the list — each address
+        // still having to be an address, and the list still bounded by the documented ceiling.
+        let dns_servers: Option<Vec<String>> = match input.dns_servers.as_ref() {
+            None => None,
+            Some(options) if options.enabled == Some(false) => Some(Vec::new()),
+            Some(options) => {
+                let requested: Vec<String> = options
+                    .custom_dns_servers
+                    .iter()
+                    .flatten()
+                    .filter(|server| !server.is_empty())
+                    .cloned()
+                    .collect();
+                if requested.len() > state::MAX_CLIENT_VPN_DNS_SERVERS {
+                    return Err(state::invalid_parameter_value(format!(
+                        "A Client VPN endpoint can have up to {max} DNS servers",
+                        max = state::MAX_CLIENT_VPN_DNS_SERVERS,
+                    )));
+                }
+                if let Some(server) = requested.iter().find(|server| {
+                    // "The IPv4 address range, in CIDR notation, of the DNS servers to be
+                    // used" (`DnsServersOptionsModifyStructure$CustomDnsServers`): this member
+                    // is documented as taking a RANGE as well as the plain addresses the
+                    // endpoint reports, so both forms are accepted here — and a value that is
+                    // neither names no DNS server at all and is refused.
+                    server.parse::<::std::net::IpAddr>().is_err()
+                        && state::canonical_ipv4_cidr(server).is_err()
+                }) {
+                    return Err(state::invalid_parameter_value(format!(
+                        "Value ({server}) for parameter dnsServers is invalid. This is not a \
+                         valid IP address."
+                    )));
+                }
+                Some(requested)
+            }
+        };
+
+        // "The name of the CloudWatch Logs log group. Required if connection logging is
+        // enabled" (`ConnectionLogOptions$CloudwatchLogGroup`): logging with nowhere to log to
+        // is refused rather than stored as a destination nothing names — the reading the
+        // create gives the same structure.
+        if let Some(options) = input.connection_log_options.as_ref() {
+            let enabled = options.enabled.unwrap_or(false);
+            let group = options
+                .cloudwatch_log_group
+                .as_deref()
+                .filter(|group| !group.is_empty());
+            if enabled && group.is_none() {
+                return Err(state::missing_parameter(
+                    "The request must contain the parameter connectionLogOptions.\
+                     cloudwatchLogGroup",
+                ));
+            }
+        }
+
+        // "The Transit Gateway configuration for the Client VPN endpoint. This option is
+        // currently not supported" (`$TransitGatewayConfiguration`): the member is declared
+        // and not served, so a modification naming it is refused with EC2's own code for an
+        // action that is not applicable rather than accepted and dropped — a caller must not
+        // be told its endpoint was moved onto a Transit Gateway that nothing attached it to.
+        if input.transit_gateway_configuration.is_some() {
+            return Err(state::unsupported_operation(
+                "TransitGatewayConfiguration is not supported for ModifyClientVpnEndpoint",
+            ));
+        }
+
+        // "The IDs of one or more security groups to apply to the target network"
+        // (`$SecurityGroupIds`): one group named twice is one group applied, and the ids are
+        // resolved against the VPC below.
+        let requested_groups: Option<Vec<String>> = input
+            .security_group_ids
+            .as_deref()
+            .map(state::deduplicate_ids);
+
+        // "The ARN of the server certificate to be used. The server certificate must be
+        // provisioned in Certificate Manager (ACM)" (`$ServerCertificateArn`): resolved by
+        // ASKING that service, which is the one record of the account's certificates, and
+        // BEFORE this service's own store is locked, so no lock is held across the call. An
+        // EMPTY ARN gets no check of its own: it is a value the account holds no certificate
+        // for, so it is answered exactly as any other such value is — the reading the create
+        // gives the same member.
+        if let Some(certificate_arn) = input.server_certificate_arn.as_deref() {
+            if state::acm_certificate_is_absent(ctx, &region, certificate_arn).await {
+                return Err(state::client_vpn_certificate_not_found());
+            }
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // The clock-owed moves this call is allowed to apply: each was due at its instant
+        // whether or not anybody called, so the endpoint this modification is applied to is
+        // the one a caller would have been shown anyway.
+        store.materialize_due_transitions();
+
+        // "The ID of the Client VPN endpoint to modify", resolved by lookup through the one
+        // refusal this surface documents for an endpoint id — so an id this account holds no
+        // endpoint for is refused the way every other operation taking one refuses it.
+        let endpoint_id = input.client_vpn_endpoint_id.clone();
+        let held = state::require_client_vpn_endpoint(&store, &endpoint_id)?.clone();
+
+        // "The ID of the VPC to associate with the Client VPN endpoint" (`$VpcId`): a VPC of
+        // the account, so an id naming none is refused rather than stored as a dangling
+        // reference. The groups are resolved against the VPC the endpoint will be in — the one
+        // this request names, or the one it already holds — because a security group is a
+        // VPC-scoped resource and one of another VPC could never govern this endpoint's
+        // traffic.
+        let requested_vpc = input
+            .vpc_id
+            .as_deref()
+            .filter(|vpc_id| !vpc_id.is_empty())
+            .map(str::to_string);
+        if let Some(vpc_id) = requested_vpc.as_deref() {
+            if !store.vpcs.contains_key(vpc_id) {
+                return Err(state::invalid_vpc_id_not_found(vpc_id));
+            }
+        }
+        let effective_vpc = requested_vpc.clone().or_else(|| held.vpc_id.clone());
+        if let Some(groups) = requested_groups.as_deref() {
+            if !groups.is_empty() {
+                // "You must also specify the ID of the VPC that contains the security groups"
+                // (`CreateClientVpnEndpointRequest$SecurityGroupIds`): without a VPC there is
+                // nothing for the groups to be groups OF.
+                let Some(vpc_id) = effective_vpc.as_deref() else {
+                    return Err(Scaffolded::invalid_parameter_combination(
+                        "You must specify the ID of the VPC that contains the security groups",
+                    ));
+                };
+                for group_id in groups {
+                    if !state::security_group_id_is_well_formed(group_id) {
+                        return Err(Scaffolded::invalid_id(group_id));
+                    }
+                    let Some(group) = store.security_groups.get(group_id) else {
+                        return Err(state::invalid_group_not_found(group_id));
+                    };
+                    if group.vpc_id.as_deref() != Some(vpc_id) {
+                        return Err(state::invalid_parameter_value(format!(
+                            "The security group '{group_id}' and the VPC '{vpc_id}' belong to \
+                             different networks"
+                        )));
+                    }
+                }
+            }
+        }
+
+        // What the endpoint will hold: the record it holds now with every member the request
+        // STATED written onto it, so a member the request is silent about keeps its value.
+        let mut applied = held.clone();
+        if let Some(description) = input.description.as_deref() {
+            // A brief description the request states, and an EMPTY one is the request taking
+            // the description off: the member is reported only when the endpoint has one.
+            applied.description = (!description.is_empty()).then(|| description.to_string());
+        }
+        if let Some(certificate_arn) = input.server_certificate_arn.as_deref() {
+            applied.server_certificate_arn = Some(certificate_arn.to_string());
+        }
+        if let Some(servers) = dns_servers {
+            applied.dns_servers = (!servers.is_empty()).then_some(servers);
+        }
+        if let Some(vpn_port) = input.vpn_port {
+            applied.vpn_port = Some(vpn_port);
+        }
+        if let Some(session_timeout_hours) = input.session_timeout_hours {
+            applied.session_timeout_hours = Some(session_timeout_hours);
+        }
+        if let Some(split_tunnel) = input.split_tunnel {
+            applied.split_tunnel = Some(split_tunnel);
+        }
+        if let Some(disconnect_on_session_timeout) = input.disconnect_on_session_timeout {
+            applied.disconnect_on_session_timeout = Some(disconnect_on_session_timeout);
+        }
+        if let Some(groups) = requested_groups.clone() {
+            applied.security_group_ids = (!groups.is_empty()).then_some(groups);
+        }
+        if let Some(vpc_id) = requested_vpc {
+            applied.vpc_id = Some(vpc_id);
+        }
+        if let Some(options) = input.connection_log_options.as_ref() {
+            // "Information about the client connection logging options": the structure the
+            // request states REPLACES the one the endpoint holds, each member read the way the
+            // create reads it — the flags as the setting they describe, the destinations only
+            // when they name one.
+            applied.connection_log_options = Some(ConnectionLogResponseOptions {
+                enabled: Some(options.enabled.unwrap_or(false)),
+                cloudwatch_log_group: options
+                    .cloudwatch_log_group
+                    .as_deref()
+                    .filter(|group| !group.is_empty())
+                    .map(str::to_string),
+                cloudwatch_log_stream: options
+                    .cloudwatch_log_stream
+                    .as_deref()
+                    .filter(|stream| !stream.is_empty())
+                    .map(str::to_string),
+                include_authorization_policy_context: Some(
+                    options.include_authorization_policy_context.unwrap_or(false),
+                ),
+            });
+        }
+        if let Some(options) = input.client_connect_options.as_ref() {
+            // "The options for managing connection authorization for new client connections",
+            // whose status is `applied` the moment the endpoint carries them — there is no
+            // asynchronous application of them in this emulator, which is what the create
+            // records too.
+            applied.client_connect_options = Some(ClientConnectResponseOptions {
+                enabled: Some(options.enabled.unwrap_or(false)),
+                lambda_function_arn: options
+                    .lambda_function_arn
+                    .as_deref()
+                    .filter(|arn| !arn.is_empty())
+                    .map(str::to_string),
+                status: Some(ClientVpnEndpointAttributeStatus {
+                    code: Some(state::CLIENT_VPN_ATTRIBUTE_STATUS_APPLIED.to_string()),
+                    message: None,
+                }),
+            });
+        }
+        if let Some(options) = input.client_login_banner_options.as_ref() {
+            applied.client_login_banner_options = Some(ClientLoginBannerResponseOptions {
+                enabled: Some(options.enabled.unwrap_or(false)),
+                banner_text: options
+                    .banner_text
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string),
+            });
+        }
+        if let Some(options) = input.client_route_enforcement_options.as_ref() {
+            applied.client_route_enforcement_options = Some(ClientRouteEnforcementResponseOptions {
+                enforced: Some(options.enforced.unwrap_or(false)),
+            });
+        }
+        if let Some(options) = input.device_posture_options.as_ref() {
+            // "Specifying this parameter replaces the entire device posture configuration for
+            // the endpoint. To disable device posture and remove all device trust providers,
+            // specify false for Enabled" (`$DevicePostureOptions`): so the trust providers the
+            // request states replace the ones the endpoint holds, and a request disabling the
+            // feature leaves it with none at all.
+            let trust_providers: Vec<ClientVpnTrustProvider> = if options.enabled == Some(false) {
+                Vec::new()
+            } else {
+                options
+                    .trust_providers
+                    .iter()
+                    .flatten()
+                    .map(|provider| ClientVpnTrustProvider {
+                        trust_provider_type: provider.trust_provider_type.clone(),
+                        tenant_id: provider.tenant_id.clone(),
+                        public_signing_key_url: provider.public_signing_key_url.clone(),
+                    })
+                    .collect()
+            };
+            applied.device_posture_options = Some(DevicePostureResponseOptions {
+                trust_providers: (!trust_providers.is_empty()).then_some(trust_providers),
+            });
+        }
+        // "Specify whether to enable the self-service portal for the Client VPN endpoint"
+        // (`$SelfServicePortal`): the modelled endpoint carries no setting for it, only "the
+        // URL of the self-service portal" (`ClientVpnEndpoint$SelfServicePortalUrl`), and
+        // nothing in this emulator serves such a portal — so there is no URL to report
+        // whichever way a request asks for it, exactly as there is none after a create that
+        // asked for it.
+
+        // "The IDs of one or more security groups to apply to THE TARGET NETWORK"
+        // (`$SecurityGroupIds`): the groups a modification states govern the association's
+        // traffic, so they go onto the endpoint — what every later association inherits, and
+        // what `DescribeClientVpnEndpoints` reports — AND onto every association of this
+        // endpoint in that VPC, whose `SecurityGroups` `DescribeClientVpnTargetNetworks`
+        // reports. That is the same write
+        // `ApplySecurityGroupsToClientVpnTargetNetwork` makes for the same member, for the same
+        // reason: the two records must not disagree about which groups govern that network.
+        let association_writes: Vec<(String, TargetNetwork)> = match requested_groups.as_ref() {
+            None => Vec::new(),
+            Some(groups) => store
+                .client_vpn_target_networks
+                .iter()
+                .filter(|(_, record)| {
+                    record.view.client_vpn_endpoint_id.as_deref() == Some(endpoint_id.as_str())
+                        && effective_vpc.as_deref().is_some_and(|vpc_id| {
+                            record.view.vpc_id.as_deref() == Some(vpc_id)
+                        })
+                })
+                .map(|(association_id, record)| {
+                    let mut view = record.view.clone();
+                    view.security_groups = (!groups.is_empty()).then(|| groups.clone());
+                    (association_id.clone(), view)
+                })
+                .collect(),
+        };
+
+        // The caller-chosen bytes this modification retains, in place of the ones the endpoint
+        // and each association hold now: the budget is asked about the NET change, since the
+        // call stores no further record.
+        let mut refund = state::client_vpn_endpoint_payload_bytes(&held);
+        let mut charge = state::client_vpn_endpoint_payload_bytes(&applied);
+        for (association_id, view) in &association_writes {
+            if let Some(record) = store.client_vpn_target_networks.get(association_id) {
+                refund = refund
+                    .saturating_add(state::client_vpn_target_network_payload_bytes(&record.view));
+            }
+            charge = charge.saturating_add(state::client_vpn_target_network_payload_bytes(view));
+        }
+        if store.would_exceed_stored_bytes_after_refund(charge, refund) {
+            return Err(Scaffolded::request_limit_exceeded(format!(
+                "This emulator holds {} of at most {} bytes of caller-supplied data, so it \
+                 cannot store {charge} more",
+                store.stored_bytes(),
+                state::MAX_STORED_BYTES
+            )));
+        }
+
+        // Every parameter is validated and every named resource resolved, and nothing has been
+        // written: a refusal above leaves the endpoint exactly as it stands.
+        let Some(stored) = store.client_vpn_endpoints.get_mut(&endpoint_id) else {
+            return Err(Scaffolded::internal_error(format!(
+                "the Client VPN endpoint '{endpoint_id}' was resolved and then could not be \
+                 read back"
+            )));
+        };
+        *stored = applied;
+        for (association_id, view) in association_writes {
+            if let Some(record) = store.client_vpn_target_networks.get_mut(&association_id) {
+                record.view = view;
+            }
+        }
+        store.add_stored_bytes(charge);
+        store.release_stored_bytes(refund);
+
+        // "Returns true if the request succeeds; otherwise, it returns an error" (`$Return`).
+        Ok(ModifyClientVpnEndpointOutput {
+            r#return: Some(true),
+        })
+    }
+}
+
+/// The members of a published value set as EC2's refusal offers them: `443 or 1194`.
+///
+/// The same sentence shape `CreateClientVpnEndpoint` builds for the same two sets, so one
+/// value refused by the create and by this modification reads the same either way.
+fn valid_values(values: &[i32]) -> String {
+    let rendered: Vec<String> = values.iter().map(::std::string::ToString::to_string).collect();
+    match rendered.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, leading)) => format!("{} or {last}", leading.join(", ")),
     }
 }

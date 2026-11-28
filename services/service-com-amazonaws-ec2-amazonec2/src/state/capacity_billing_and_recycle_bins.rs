@@ -77,6 +77,88 @@ pub const CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_PENDING: &str = "pending";
 /// ([`crate::ops::types::CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_VALUES`]).
 pub const CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_ACCEPTED: &str = "accepted";
 
+/// `CapacityReservationBillingRequestStatus`'s `rejected` member: the consumer account the
+/// request was sent to turned the assignment down, which is what
+/// `RejectCapacityReservationBillingOwnership` makes of a `pending` request. From the same
+/// catalog as [`CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_PENDING`]
+/// ([`crate::ops::types::CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_VALUES`]).
+pub const CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_REJECTED: &str = "rejected";
+
+/// `CapacityReservationBillingRequestStatus`'s `cancelled` member: the Capacity Reservation
+/// owner took a request back before it was answered — "cancels a pending request to assign
+/// billing of the unused capacity of a Capacity Reservation to a consumer account"
+/// (`DisassociateCapacityReservationBillingOwner`). From the same catalog as
+/// [`CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_PENDING`].
+pub const CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_CANCELLED: &str = "cancelled";
+
+/// `CapacityReservationBillingRequestStatus`'s `revoked` member: the owner withdrew an
+/// assignment the consumer account had already taken on — "or revokes a request that has
+/// already been accepted" (`DisassociateCapacityReservationBillingOwner`). From the same
+/// catalog as [`CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_PENDING`].
+pub const CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_REVOKED: &str = "revoked";
+
+/// Refuse a request to assign the billing of a Capacity Reservation whose own state does not
+/// admit the assignment: HTTP 400 `InvalidState`, naming the state the reservation IS in.
+///
+/// A reservation only has unused capacity to assign the billing of while it HOLDS capacity, so
+/// one outside [`CAPACITY_RESERVATION_STATE_ACTIVE`] — cancelled, expired, failed, or still
+/// being assessed or scheduled — is refused for that state, and told which state to wait for.
+/// That is a different answer from "no such reservation": the reservation resolved, and the
+/// caller can act on the difference, which is why this is worded here rather than reported as
+/// an id that does not exist.
+///
+/// EC2's own sentence for the condition, with the reservation's CURRENT state — read off the
+/// stored reservation rather than taken from the request — substituted into it.
+pub fn capacity_reservation_billing_invalid_state<E>(state: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        CAPACITY_RESERVATION_BILLING_INVALID_STATE,
+        400,
+        format!(
+            "You can't assign billing of a Capacity Reservation that is in the {state} state. \
+             Wait for the Capacity Reservation to reach the {active} state and then try again.",
+            active = CAPACITY_RESERVATION_STATE_ACTIVE,
+        ),
+    )
+}
+
+/// The code EC2 answers for a resource whose own state does not admit the request, in the
+/// `InvalidState` spelling the Capacity Reservation billing surface answers
+/// ([`capacity_reservation_billing_invalid_state`]).
+pub const CAPACITY_RESERVATION_BILLING_INVALID_STATE: &str = "InvalidState";
+
+/// Hold a billing assignment of the Capacity Reservation `capacity_reservation_id` names to
+/// the state that reservation is in AS OF `now`, for the operations that answer such an
+/// assignment.
+///
+/// A reservation this store holds decides the answer before the assignment request does: only
+/// one in [`CAPACITY_RESERVATION_STATE_ACTIVE`] still holds the capacity whose billing is
+/// being assigned, so one the clock or a cancel has moved elsewhere is refused
+/// ([`capacity_reservation_billing_invalid_state`]) rather than reported as an id nothing was
+/// ever reserved under — a cancelled reservation and one that never existed are not the same
+/// answer to a caller deciding whether to wait.
+///
+/// `Ok(())` for an id this store holds NO reservation under: the reservation of a shared
+/// assignment belongs to the OWNER account, which this emulator's single account need not be,
+/// so there is no state to hold the assignment to and the stored request alone decides.
+///
+/// A READ: the state is taken through the reservation record's own
+/// [`CapacityReservationRecord::state_at`], so it is the state
+/// `DescribeCapacityReservations` reports at the same instant.
+pub fn require_capacity_reservation_admits_billing_assignment<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    capacity_reservation_id: &str,
+    now: SystemTime,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    let Some(record) = store.capacity_reservations.get(capacity_reservation_id) else {
+        return Ok(());
+    };
+    let held = record.state_at(now);
+    if held == CAPACITY_RESERVATION_STATE_ACTIVE {
+        return Ok(());
+    }
+    Err(capacity_reservation_billing_invalid_state(held))
+}
+
 /// How many Capacity Reservation billing requests this emulator stores before a writer must
 /// refuse.
 ///

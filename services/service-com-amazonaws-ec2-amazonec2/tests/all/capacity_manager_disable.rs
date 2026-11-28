@@ -168,6 +168,33 @@ async fn report(router: &MultiServiceRouter, case: &str, region: &str) -> Report
     }
 }
 
+/// Assert that the account has Capacity Manager OFF: it has no configuration of the feature
+/// to report, so `GetCapacityManagerAttributes` is refused `CapacityManager.Disabled` and
+/// reports no settings at all.
+async fn assert_account_is_off(router: &MultiServiceRouter, case: &str, region: &str) {
+    let (status, body) = call(router, region, "GetCapacityManagerAttributes", &[]).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400 from GetCapacityManagerAttributes in {region} for an \
+         account with Capacity Manager off, got {status} with body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        DISABLED_ERROR,
+        "case {case:?}: expected {DISABLED_ERROR}, got {body}"
+    );
+    for absent in [
+        "capacityManagerStatus",
+        "organizationsAccess",
+        "ingestionStatus",
+    ] {
+        assert!(
+            element(&body, absent).is_none(),
+            "case {case:?}: expected no {absent} member in a refusal, got {body}"
+        );
+    }
+}
+
 /// Assert `body` is a disable result reporting the account off with no Organizations
 /// access.
 fn assert_disabled_result(case: &str, body: &str) {
@@ -239,27 +266,9 @@ async fn the_disable_turns_the_account_off_whatever_its_history() {
             );
         }
 
-        // ROUND TRIP: the reader sees what the disable left behind, not what it answered.
-        let reported = report(&router, case, region).await;
-        assert_eq!(
-            reported.status.as_deref(),
-            Some("disabled"),
-            "case {case:?}: expected the stored status disabled, got {}",
-            reported.body
-        );
-        assert_eq!(
-            reported.organizations_access.as_deref(),
-            Some("false"),
-            "case {case:?}: expected the stored organizationsAccess false, got {}",
-            reported.body
-        );
-        // The disable stopped the ingestion, so there is none to report a status for.
-        assert_eq!(
-            reported.ingestion_status, None,
-            "case {case:?}: expected no ingestionStatus once the ingestion was stopped, \
-             got {:?} in {}",
-            reported.ingestion_status, reported.body
-        );
+        // ROUND TRIP: the reader sees what the disable left behind, not what it answered —
+        // and the account it left behind has Capacity Manager off, which has no report.
+        assert_account_is_off(&router, case, region).await;
     }
 }
 
@@ -314,18 +323,7 @@ async fn repeating_the_disable_is_refused_and_changes_nothing() {
                     "case {case:?} repeat {repeat}: expected {DISABLED_ERROR}, got {body}"
                 );
             }
-            let reported = report(&router, case, region).await;
-            assert_eq!(
-                reported.status.as_deref(),
-                Some("disabled"),
-                "case {case:?} repeat {repeat}: expected the account still disabled, got {}",
-                reported.body
-            );
-            assert_eq!(
-                reported.ingestion_status, None,
-                "case {case:?} repeat {repeat}: expected no ingestionStatus, got {:?}",
-                reported.ingestion_status
-            );
+            assert_account_is_off(&router, case, region).await;
         }
     }
 }
@@ -361,13 +359,9 @@ async fn an_enable_after_a_disable_starts_a_fresh_ingestion() {
         let router = emulator();
         run(&router, case, region, history).await;
 
-        // Nothing is ingesting while the account is off.
-        let reported = report(&router, case, region).await;
-        assert_eq!(
-            reported.ingestion_status, None,
-            "case {case:?}: expected no ingestionStatus while the account is off, got {:?}",
-            reported.ingestion_status
-        );
+        // Nothing is ingesting while the account is off, and an account that is off has no
+        // report at all.
+        assert_account_is_off(&router, case, region).await;
 
         let (status, body) = call(&router, region, "EnableCapacityManager", &[]).await;
         assert_eq!(
@@ -422,19 +416,7 @@ async fn the_disable_is_a_fact_of_the_account_not_of_one_region() {
 
             for region in REGIONS {
                 let case = format!("{case}, asking in {region}");
-                let reported = report(&router, &case, region).await;
-                assert_eq!(
-                    reported.status.as_deref(),
-                    Some("disabled"),
-                    "case {case:?}: expected the status disabled, got {}",
-                    reported.body
-                );
-                assert_eq!(
-                    reported.organizations_access.as_deref(),
-                    Some("false"),
-                    "case {case:?}: expected organizationsAccess false, got {}",
-                    reported.body
-                );
+                assert_account_is_off(&router, &case, region).await;
             }
         }
     }
@@ -507,6 +489,13 @@ async fn a_dry_run_disable_changes_nothing() {
             "case {case:?}: expected DryRunOperation, got {body}"
         );
 
+        // A dry run leaves the account exactly where it was: an account that was off is still
+        // off — which is the refusal rather than a report — and one that was on still reports
+        // the settings it had.
+        if expected_status == "disabled" {
+            assert_account_is_off(&router, case, region).await;
+            continue;
+        }
         let reported = report(&router, case, region).await;
         assert_eq!(
             reported.status.as_deref(),
@@ -603,12 +592,6 @@ async fn a_client_token_is_bounded_and_a_repeat_of_one_changes_nothing() {
             );
             assert_disabled_result(&format!("{case} step {step}"), &body);
         }
-        let reported = report(&router, &case, region).await;
-        assert_eq!(
-            reported.status.as_deref(),
-            Some("disabled"),
-            "case {case:?}: expected the stored status disabled, got {}",
-            reported.body
-        );
+        assert_account_is_off(&router, &case, region).await;
     }
 }

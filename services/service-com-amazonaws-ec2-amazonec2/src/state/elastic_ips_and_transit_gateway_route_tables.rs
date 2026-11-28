@@ -594,6 +594,27 @@ pub fn invalid_capacity_reservation_id_not_found<E>(
     )
 }
 
+/// Refuse a request that named a Capacity Reservation id no reservation of the account has, in
+/// the OTHER sentence EC2 words that condition with: `Capacity Reservation ID '<id>' could not
+/// be found`.
+///
+/// Same code as [`invalid_capacity_reservation_id_not_found`], different wording: EC2's
+/// per-operation validators do not word this id alike any more than they AGREE about it (see
+/// [`require_capacity_reservation_by_id_shape`] beside [`require_resolvable_capacity_reservation`]),
+/// and the billing-assignment WITHDRAWAL
+/// (`crate::ops::disassociate_capacity_reservation_billing_owner`) is recorded answering this
+/// one — `ID`, capitalised as the resource names itself, with no terminating period. An
+/// operation whose own recorded sentence is the other one keeps that one.
+pub fn capacity_reservation_id_could_not_be_found<E>(
+    capacity_reservation_id: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_CAPACITY_RESERVATION_ID_NOT_FOUND,
+        400,
+        format!("Capacity Reservation ID '{capacity_reservation_id}' could not be found"),
+    )
+}
+
 /// The code EC2 answers for a value that is not a Capacity Reservation id at all, so there
 /// is nothing to look it up as, in the `Invalid<Resource>Id.Malformed` family this service
 /// refuses an unissuable id of any other kind with

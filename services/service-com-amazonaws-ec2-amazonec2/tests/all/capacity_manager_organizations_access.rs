@@ -101,6 +101,22 @@ async fn update(
     .await
 }
 
+/// Assert that the account has Capacity Manager OFF: it has no configuration of the feature
+/// to report, so `GetCapacityManagerAttributes` is refused `CapacityManager.Disabled`.
+async fn assert_account_is_off(router: &MultiServiceRouter, case: &str, region: &str) {
+    let (status, body) = call(router, region, "GetCapacityManagerAttributes", &[]).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400 from GetCapacityManagerAttributes in {region} for an \
+         account with Capacity Manager off, got {status} with body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "CapacityManager.Disabled",
+        "case {case:?}: expected CapacityManager.Disabled, got {body}"
+    );
+}
+
 /// The settings `GetCapacityManagerAttributes` reports in `region`: the status, the
 /// Organizations access flag, the ingestion status (`None` when the response carries none at
 /// all), and the whole body so a failing case can name it.
@@ -245,6 +261,12 @@ async fn asking_for_organizations_access_outside_an_organization_is_refused() {
             error_message(&body)
         );
 
+        // A refused update stores nothing: the account sits exactly where its history left
+        // it — and an account with Capacity Manager off has no report at all.
+        if status_after == "disabled" {
+            assert_account_is_off(&router, case, region).await;
+            continue;
+        }
         let reported = report(&router, case, region).await;
         assert_eq!(
             reported.status.as_deref(),
@@ -325,6 +347,12 @@ async fn asking_to_stop_aggregating_when_nothing_is_aggregated_is_refused() {
             error_message(&body)
         );
 
+        // A refused update stores nothing: the account sits exactly where its history left
+        // it — and an account with Capacity Manager off has no report at all.
+        if status_after == "disabled" {
+            assert_account_is_off(&router, case, region).await;
+            continue;
+        }
         let reported = report(&router, case, region).await;
         assert_eq!(
             reported.status.as_deref(),
@@ -557,6 +585,12 @@ async fn dry_run_changes_nothing() {
             "case {case:?}: expected DryRunOperation, got {body}"
         );
 
+        // A dry run leaves the account exactly where it was. An account that never enabled
+        // Capacity Manager has no report at all, so the refusal is what it still answers.
+        if history.is_empty() {
+            assert_account_is_off(&router, case, region).await;
+            continue;
+        }
         let reported = report(&router, case, region).await;
         assert_eq!(
             reported.organizations_access.as_deref(),

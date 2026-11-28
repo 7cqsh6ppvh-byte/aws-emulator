@@ -17,7 +17,9 @@
 //!    the same values — a read never moves the account on;
 //! 3. REFUSAL: a `DryRun` report is answered 412 `DryRunOperation` with the message EC2
 //!    words for a caller holding the action's permissions, and reports nothing — the
-//!    settings the next report answers are the ones the dry run found;
+//!    settings the next report answers are the ones the dry run found; and an account with
+//!    Capacity Manager OFF has no configuration of it to retrieve, so its report is refused
+//!    400 `CapacityManager.Disabled`;
 //! 4. COUNT: `DataExportCount` counts the account's data export configurations, so an
 //!    account that has created none is reported as `0` rather than as no count at all, and
 //!    enabling Capacity Manager creates no export configuration.
@@ -55,6 +57,11 @@ const REPORTED_MEMBERS: [&str; 7] = [
 /// The whole `CapacityManagerStatus` catalog
 /// (`smithy_query(query="shape",shape="CapacityManagerStatus")`).
 const CAPACITY_MANAGER_STATUSES: [&str; 2] = ["enabled", "disabled"];
+
+/// The code and the sentence EC2 answers a report of an account that has Capacity Manager
+/// off, which is the one every operation of the surface answers for that condition.
+const DISABLED_CODE: &str = "CapacityManager.Disabled";
+const DISABLED_MESSAGE: &str = "Capacity Manager isn't enabled for this account.";
 
 /// The whole `IngestionStatus` catalog
 /// (`smithy_query(query="shape",shape="IngestionStatus")`).
@@ -133,6 +140,28 @@ async fn report_with(
     reported(case, &body)
 }
 
+/// Assert that `GetCapacityManagerAttributes` is refused for an account with Capacity
+/// Manager off, and answer the refusal body.
+async fn refused_report(router: &MultiServiceRouter, case: &str, region: &str) -> String {
+    let (status, body) = call(router, region, "GetCapacityManagerAttributes", &[]).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400 from GetCapacityManagerAttributes in {region} while \
+         Capacity Manager is off, got {status} with body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        DISABLED_CODE,
+        "case {case:?}: expected {DISABLED_CODE}, got {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        DISABLED_MESSAGE,
+        "case {case:?}: unexpected message in {body}"
+    );
+    body
+}
+
 /// Put the account through `history` in `region`, so the report under test has something
 /// to report.
 async fn apply(router: &MultiServiceRouter, history: &History, region: &str) {
@@ -196,7 +225,8 @@ static HISTORIES: [History; 7] = [
 
 /// RULE 1: whatever the account's history, the report carries only members the result
 /// declares, each holding a value of its modelled type — and the members that describe the
-/// DATA Capacity Manager holds are reported only where there is such data.
+/// DATA Capacity Manager holds are reported only where there is such data. An account that
+/// has never enabled Capacity Manager has no report at all (RULE 3).
 #[tokio::test]
 async fn every_reported_member_is_declared_and_holds_a_modelled_value() {
     for history in &HISTORIES {
@@ -204,6 +234,10 @@ async fn every_reported_member_is_declared_and_holds_a_modelled_value() {
             let router = emulator();
             apply(&router, history, REGIONS[0]).await;
             let case = format!("{} , asked in {region}", history.case);
+            if history.enables.is_empty() {
+                refused_report(&router, &case, region).await;
+                continue;
+            }
             let members = report(&router, &case, region).await;
 
             for (member, value) in &members {
@@ -220,15 +254,10 @@ async fn every_reported_member_is_declared_and_holds_a_modelled_value() {
                 "case {case:?}: expected a CapacityManagerStatus out of \
                  {CAPACITY_MANAGER_STATUSES:?}, got {status:?}"
             );
-            let expected_status = if history.enables.is_empty() {
-                "disabled"
-            } else {
-                "enabled"
-            };
             assert_eq!(
                 status,
-                Some(expected_status),
-                "case {case:?}: expected the status {expected_status:?}, got {status:?}"
+                Some("enabled"),
+                "case {case:?}: expected the status \"enabled\", got {status:?}"
             );
 
             let organizations_access = value(&members, "organizationsAccess");
@@ -260,23 +289,19 @@ async fn every_reported_member_is_declared_and_holds_a_modelled_value() {
             // enabled Capacity Manager has no ingestion to report a status for, and one that
             // did reports where that ingestion has got to.
             let ingestion = value(&members, "ingestionStatus");
-            match (history.enables.is_empty(), history.past_the_ingestion) {
-                (true, _) => assert_eq!(
-                    ingestion, None,
-                    "case {case:?}: expected no ingestionStatus before any enable, \
-                     got {ingestion:?}"
-                ),
-                (false, false) => assert_eq!(
-                    ingestion,
-                    Some("initial-ingestion-in-progress"),
-                    "case {case:?}: expected the ingestion still in progress, got {ingestion:?}"
-                ),
-                (false, true) => assert_eq!(
+            if history.past_the_ingestion {
+                assert_eq!(
                     ingestion,
                     Some("ingestion-complete"),
                     "case {case:?}: expected the ingestion complete once its span had passed, \
                      got {ingestion:?}"
-                ),
+                );
+            } else {
+                assert_eq!(
+                    ingestion,
+                    Some("initial-ingestion-in-progress"),
+                    "case {case:?}: expected the ingestion still in progress, got {ingestion:?}"
+                );
             }
             if let Some(word) = ingestion {
                 assert!(
@@ -332,6 +357,17 @@ async fn repeated_reports_in_any_region_report_the_same_settings() {
             let router = emulator();
             apply(&router, history, asked_in).await;
             let case = format!("{} , enabled in {asked_in}", history.case);
+            // An account that never enabled Capacity Manager has no report to repeat: its
+            // read is refused, in every Region and however many times it is asked.
+            if history.enables.is_empty() {
+                for region in REGIONS {
+                    for round in 0..3 {
+                        let case = format!("{case}, read {round} in {region}");
+                        refused_report(&router, &case, region).await;
+                    }
+                }
+                continue;
+            }
             let first = report(&router, &case, asked_in).await;
 
             for region in REGIONS {
@@ -350,6 +386,10 @@ async fn repeated_reports_in_any_region_report_the_same_settings() {
 
 /// RULE 3: a `DryRun` report is refused 412 `DryRunOperation`, with the wording EC2
 /// answers a permitted caller, and changes nothing about what the next report answers.
+/// RULE 3: a `DryRun` report is refused 412 `DryRunOperation`, with the wording EC2
+/// answers a permitted caller, and changes nothing about what the next report answers — and
+/// an account with Capacity Manager off is refused 400 `CapacityManager.Disabled` instead of
+/// being reported as disabled.
 #[tokio::test]
 async fn a_dry_run_report_is_refused_and_reports_nothing() {
     let rows: [&History; 3] = [&HISTORIES[0], &HISTORIES[4], &HISTORIES[5]];
@@ -359,7 +399,15 @@ async fn a_dry_run_report_is_refused_and_reports_nothing() {
         let router = emulator();
         apply(&router, history, region).await;
         let case = format!("a DryRun report with {} behind it", history.case);
-        let before = report(&router, &case, region).await;
+        let off = history.enables.is_empty();
+        // What the account answers before the dry run: a report, or the refusal of an account
+        // that has Capacity Manager off.
+        let before = if off {
+            refused_report(&router, &case, region).await;
+            Vec::new()
+        } else {
+            report(&router, &case, region).await
+        };
 
         let (status, body) = call(
             &router,
@@ -384,6 +432,11 @@ async fn a_dry_run_report_is_refused_and_reports_nothing() {
             "case {case:?}: expected the wording EC2 answers a permitted caller, got {body}"
         );
 
+        // A dry run leaves the account exactly where it was, whichever answer that is.
+        if off {
+            refused_report(&router, &case, region).await;
+            continue;
+        }
         let after = report(&router, &case, region).await;
         assert_eq!(
             after, before,
@@ -401,22 +454,21 @@ async fn a_dry_run_report_is_refused_and_reports_nothing() {
 
 /// RULE 4: `DataExportCount` is the number of data export configurations the account holds.
 /// No operation of this emulator has created one, so the count is `0` — reported as a count
-/// rather than left off — and enabling Capacity Manager does not create one either.
+/// rather than left off — and enabling Capacity Manager does not create one either. An
+/// account that has not enabled Capacity Manager has no report to count in at all.
 #[tokio::test]
 async fn the_report_counts_the_accounts_data_export_configurations() {
     for history in &HISTORIES {
         let region = REGIONS[1];
         let router = emulator();
         let case = format!("the data export count with {} behind it", history.case);
-        let fresh = report(&router, &case, region).await;
-        assert_eq!(
-            value(&fresh, "dataExportCount"),
-            Some("0"),
-            "case {case:?}: expected an account with no data export configuration to be \
-             reported as 0, got {fresh:?}"
-        );
+        refused_report(&router, &case, region).await;
 
         apply(&router, history, region).await;
+        if history.enables.is_empty() {
+            refused_report(&router, &case, region).await;
+            continue;
+        }
         let after = report(&router, &case, region).await;
         assert_eq!(
             value(&after, "dataExportCount"),

@@ -49,7 +49,7 @@ const SOME_AMI: &str = "ami-0123456789abcdef0";
 
 /// The fleet role a Spot Fleet request names: an ARN of the right form, which is all this
 /// suite's subject needs of it.
-const FLEET_ROLE: &str = "arn:aws:iam::111122223333:role/aws-ec2-spot-fleet-tagging-role";
+const FLEET_ROLE: &str = "arn:aws:iam::000000000000:role/aws-ec2-spot-fleet-tagging-role";
 
 /// An AMI of the published catalog a fresh account can already see, read out of the service's
 /// own state rather than written here: the fleet placements resolve the image against the

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RejectCapacityReservationBillingOwnership
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RejectCapacityReservationBillingOwnership`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RejectCapacityReservationBillingOwnership::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: turns the billing assignment request [`crate::state`] holds for the named
+//! Capacity Reservation — the one SENT TO the calling account — DOWN, moving it from
+//! `pending` to `rejected`, and reports `Return=true`. It is the other answer
+//! `AcceptCapacityReservationBillingOwnership` gives the same stored request, so the two
+//! resolve the id, read the reservation's state and refuse exactly alike: a value outside the
+//! Capacity Reservation id form EC2 issues is refused malformed before any lookup, a
+//! reservation this account holds outside the `active` state is refused `InvalidState`, an id
+//! this account was sent no request for is refused `InvalidRequest` — the id names no
+//! assignment of this account's to turn down, which is not the same as naming no reservation —
+//! and a request that is not `pending` is refused for the state it is in — none of them
+//! writing anything. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -137,18 +139,122 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RejectCapacityReservationBillingOwnership` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RejectCapacityReservationBillingOwnershipErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::scaffolded::Scaffolded;
+        use crate::state;
+
+        // `ctx` carries request metadata only; this operation reads none of it — a billing
+        // assignment is between two ACCOUNTS, so the Region a request was signed for does not
+        // narrow the requests the store holds, exactly as it does not for the accept that
+        // answers the same record. The store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "The ID of the Capacity Reservation for which to reject the request": its FORM is
+        // read before anything is looked up, so a value EC2 could never have issued is
+        // refused as malformed rather than reported as a request this account was not sent —
+        // the reading the accept of the same request applies, this being the other answer to
+        // it.
+        let reservation_id = input.capacity_reservation_id.as_str();
+        state::require_well_formed_capacity_reservation_id(reservation_id)?;
+
+        // DryRun sits AFTER the id's FORM has been read and BEFORE anything is resolved:
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST" (`DryRun`), so the flag is a question about the CALLER rather
+        // than about which request the store holds, and nothing is read or written for a
+        // request that gets this answer.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        // ONE reading of the wall clock for this call, so the state the answer is judged in
+        // is the instant it is recorded as given at.
+        let now = ::std::time::SystemTime::now();
+        let service_state = state::require_service_state(&*self.engine)?;
+        let mut store = service_state.lock();
+        // Every move the clock already owed was due at its own instant whether or not anybody
+        // called, so it is applied before anything is read.
+        store.materialize_due_transitions();
+
+        // The RESERVATION's own state first, through the one place this crate holds an answer
+        // to a billing assignment to the state of the reservation it is about: one outside
+        // `active` holds no unused capacity whose billing is anyone's to take on or turn down,
+        // and is refused for the state it is in rather than reported as an id nothing was
+        // reserved under.
+        state::require_capacity_reservation_admits_billing_assignment(&store, reservation_id, now)?;
+
+        // The request this call can answer is the one SENT TO the calling account: "Rejects a
+        // request to assign billing of the available capacity of a shared Capacity Reservation
+        // to YOUR account". Every call of this emulator is made by the emulator's own account,
+        // so that is the consumer account each stored request is compared against — one sent
+        // to another account is not this account's to answer.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RejectCapacityReservationBillingOwnership"))
+        // An id this account was sent no such request for is refused in EC2's own class for a
+        // request that is invalid in a way no member-specific code covers
+        // ([`crate::state::invalid_request`]) rather than reported as a reservation that does
+        // not exist: there is nothing wrong with the id — the reservation it names may well be
+        // one the account holds — what is missing is a billing ownership request of this
+        // account's to turn down. That is the refusal this operation's recorded contract
+        // carries, and it is why this operation and the accept of the same record resolve the
+        // same id to different refusals.
+        let account = ::engine::emulator_account_id();
+        let status = store
+            .capacity_reservation_billing_request_sent_to(reservation_id, account)
+            .ok_or_else(|| {
+                state::invalid_request::<RejectCapacityReservationBillingOwnershipErrorModeled>(
+                    format!(
+                        "You do not have any pending billing assignment requests for Capacity \
+                         Reservation {reservation_id}."
+                    ),
+                )
+            })?
+            .status
+            .clone()
+            // Every stored request carries a catalog member: the only writers of one are
+            // `crate::state`'s insert and answer, which both take a `&'static str` from the
+            // catalog. So the default stands for a record this service cannot have written,
+            // and it is not `pending`, so such a record is refused rather than rejected.
+            .unwrap_or_default();
+
+        // Only a request that is still waiting on this account can be turned down: one already
+        // answered, withdrawn, revoked or expired carries no pending assignment to reject, so
+        // it is refused for the state it IS in and nothing is written.
+        if status != state::CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_PENDING {
+            return Err(state::incorrect_state_of(
+                CAPACITY_RESERVATION_BILLING_REQUEST,
+                reservation_id,
+                &status,
+            ));
+        }
+
+        // The rejection, written through the ONE place this crate answers a stored billing
+        // request: the status becomes `rejected` and `LastUpdateTime` the instant the answer
+        // was given. The status carries no message — the model's `StatusMessage` is
+        // "Information about the status", and a rejected request's status says all there is.
+        //
+        // The write cannot report "no such request" here — it is the same key, resolved under
+        // the lock this call still holds — so the arm below is unreachable by construction and
+        // is the internal-error channel rather than a refusal the caller could provoke.
+        if !store.answer_capacity_reservation_billing_request(
+            reservation_id,
+            state::CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_REJECTED,
+            None,
+            now,
+        ) {
+            return Err(Scaffolded::internal_error(format!(
+                "the billing request for the Capacity Reservation '{reservation_id}' could \
+                 not be read back to reject it"
+            )));
+        }
+
+        // "Returns true if the request succeeds; otherwise, it returns an error" (`$Return`).
+        Ok(RejectCapacityReservationBillingOwnershipOutput {
+            r#return: Some(true),
+        })
     }
 }
+
+/// The KIND of resource this operation's state refusal names: the billing assignment request
+/// itself, which is what the call answers, identified by the Capacity Reservation it is held
+/// under — spelled as the accept of the same record spells it
+/// (`crate::ops::accept_capacity_reservation_billing_ownership`), so one record's state
+/// refusal reads the same whichever answer was attempted.
+const CAPACITY_RESERVATION_BILLING_REQUEST: &str = "Capacity Reservation billing request";

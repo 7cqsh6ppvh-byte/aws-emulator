@@ -607,15 +607,18 @@ fn c(member: &str, value: impl Into<String>) -> (String, String) {
 /// the role shows the order. The rows differ along the way the role is not one the fleet
 /// could act under: a value that is no ARN, an ARN of another service, an ARN carrying a
 /// Region (an IAM ARN is partition-global), an ARN whose resource is an instance profile
-/// rather than a role, and an ARN with no resource name at all. The control row carries a
-/// role ARN the service can read, so the launch specification's own refusal comes through.
+/// rather than a role, an ARN with no resource name at all, and a role of ANOTHER account —
+/// one this account could never hand the Spot Fleet service. The control row carries a role
+/// ARN of this account that the service can read, so the launch specification's own refusal
+/// comes through.
 #[tokio::test]
 async fn a_configuration_member_the_service_cannot_act_on_names_itself() {
     let router = emulator();
     let unknown_image = "ami-0d1bc08881a62440e";
+    let account = ::engine::emulator_account_id();
 
     // (case, the fleet role)
-    let unusable: [(&str, &str); 5] = [
+    let unusable: [(&str, &str); 6] = [
         ("a value that is no ARN", "aws-ec2-spot-fleet-tagging-role"),
         (
             "an ARN of another service",
@@ -632,6 +635,10 @@ async fn a_configuration_member_the_service_cannot_act_on_names_itself() {
         (
             "an ARN with no resource name",
             "arn:aws:iam::111122223333:role/",
+        ),
+        (
+            "a role of another account",
+            "arn:aws:iam::111122223333:role/aws-ec2-spot-fleet-tagging-role",
         ),
     ];
 
@@ -651,8 +658,9 @@ async fn a_configuration_member_the_service_cannot_act_on_names_itself() {
         .await;
     }
 
-    // The control: a role ARN the service can read lets the launch specification's own
-    // refusal through, so the order above is an order and not a blanket refusal.
+    // The control: a role ARN OF THIS ACCOUNT that the service can read lets the launch
+    // specification's own refusal through, so the order above is an order and not a blanket
+    // refusal.
     assert_refusal(
         "a readable role ARN beside an AMI the account cannot resolve",
         &router,
@@ -660,7 +668,7 @@ async fn a_configuration_member_the_service_cannot_act_on_names_itself() {
         &[
             c(
                 "IamFleetRole",
-                "arn:aws:iam::111122223333:role/aws-ec2-spot-fleet-tagging-role",
+                format!("arn:aws:iam::{account}:role/aws-ec2-spot-fleet-tagging-role"),
             ),
             c("TargetCapacity", "1"),
             c("LaunchSpecifications.1.ImageId", unknown_image),

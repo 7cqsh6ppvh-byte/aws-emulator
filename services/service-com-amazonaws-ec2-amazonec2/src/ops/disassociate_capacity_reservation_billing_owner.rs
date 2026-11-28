@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateCapacityReservationBillingOwner
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateCapacityReservationBillingOwner`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateCapacityReservationBillingOwner::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: WITHDRAWS the billing assignment of a Capacity Reservation's unused capacity
+//! — "cancels a pending request to assign billing of the unused capacity of a Capacity
+//! Reservation to a consumer account, or revokes a request that has already been accepted" —
+//! by moving the request [`crate::state`] holds for that reservation and that consumer
+//! account to `cancelled` when it is still `pending` and to `revoked` when it has been
+//! `accepted`, and reports `Return=true`. It is the undo of
+//! `AssociateCapacityReservationBillingOwner`, so the request it withdraws is the one that
+//! wrote, and `DescribeCapacityReservationBillingRequests` reports the answer. A value outside
+//! the Capacity Reservation id SHAPE is refused malformed before any lookup, an id this
+//! account holds no reservation under is reported not found, an account the reservation has no
+//! assignment to is refused for that parameter, and a request in any other status is refused
+//! for the status it is in — none of them writing anything. This is the ONLY file to touch for
+//! this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +144,129 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateCapacityReservationBillingOwner` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateCapacityReservationBillingOwnerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::scaffolded::Scaffolded;
+        use crate::state;
+
+        // `ctx` carries request metadata only; this operation reads none of it — a billing
+        // assignment is between two ACCOUNTS, so the Region a request was signed for does not
+        // narrow the requests the store holds, exactly as it does not for the associate this
+        // call undoes. The store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "The ID of the Capacity Reservation", read by the SHAPE every EC2 resource id takes
+        // before anything is looked up: this operation's recorded contract reports an id of
+        // that shape the account holds no reservation under NOT FOUND, so only a value outside
+        // the shape is malformed — the reading
+        // [`crate::state::require_capacity_reservation_by_id_shape`] documents. The consumer
+        // account beside it carries the model's own `@length(12, 12)` and `^[0-9]{12}$` on
+        // `AccountID`, so the boundary validator has already refused anything that is not an
+        // account id.
+        let reservation_id = input.capacity_reservation_id.as_str();
+        let billing_owner_id = input.unused_reservation_billing_owner_id.as_str();
+        if !state::prefixed_id_is_well_formed(state::CAPACITY_RESERVATION_ID_PREFIX, reservation_id)
+        {
+            return Err(state::invalid_capacity_reservation_id_malformed(
+                reservation_id,
+            ));
+        }
+
+        // DryRun sits AFTER the id's SHAPE has been read and BEFORE anything is resolved:
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST" (`DryRun`), so the flag is a question about the CALLER rather
+        // than about the assignment the store holds — the same position
+        // `AssociateCapacityReservationBillingOwner` answers it in, this being the undo of
+        // that call. Nothing is read, so nothing can be written either.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        // ONE reading of the wall clock for this call, so the state the withdrawal is judged
+        // in is the instant it is recorded as made at.
+        let now = ::std::time::SystemTime::now();
+        let service_state = state::require_service_state(&*self.engine)?;
+        let mut store = service_state.lock();
+        // Every move the clock already owed was due at its own instant whether or not anybody
+        // called, so it is applied before anything is read.
+        store.materialize_due_transitions();
+
+        // The reservation whose assignment is withdrawn has to be one this account holds:
+        // there is no unused capacity of a reservation that does not exist, and this
+        // operation's recorded contract reports such an id not found — in the wording it
+        // carries for it ([`crate::state::capacity_reservation_id_could_not_be_found`]).
+        if !store.capacity_reservations.contains_key(reservation_id) {
+            return Err(state::capacity_reservation_id_could_not_be_found(
+                reservation_id,
+            ));
+        }
+
+        // "The ID of the consumer account to which the request was sent"
+        // (`$UnusedReservationBillingOwnerId`): the assignment withdrawn is the one made to
+        // THAT account, so an account this reservation carries no assignment to is refused for
+        // the parameter that named it rather than reported as a reservation that does not
+        // exist — the reservation resolved, and it is the account that names nothing.
+        let status = store
+            .capacity_reservation_billing_request_sent_to(reservation_id, billing_owner_id)
+            .ok_or_else(|| {
+                state::invalid_parameter_value(format!(
+                    "Value ({billing_owner_id}) for parameter \
+                     unusedReservationBillingOwnerId is invalid. The Capacity Reservation \
+                     '{reservation_id}' has no billing assignment to that account."
+                ))
+            })?
+            .status
+            .clone()
+            // Every stored request carries a catalog member: the only writers of one are
+            // `crate::state`'s insert and answer, which both take a `&'static str` from the
+            // catalog. So the default stands for a record this service cannot have written,
+            // and it is neither `pending` nor `accepted`, so such a record is refused.
+            .unwrap_or_default();
+
+        // "Cancels a PENDING request …, or REVOKES a request that has already been ACCEPTED":
+        // the two statuses a live assignment is in, and the status each one is withdrawn to.
+        // Every other member of the catalog is an assignment that is already over — cancelled,
+        // revoked, rejected or expired — so there is nothing left to withdraw and the request
+        // is refused for the status it IS in, writing nothing.
+        let withdrawn = match status.as_str() {
+            state::CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_PENDING => {
+                state::CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_CANCELLED
+            }
+            state::CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_ACCEPTED => {
+                state::CAPACITY_RESERVATION_BILLING_REQUEST_STATUS_REVOKED
+            }
+            _ => {
+                return Err(state::incorrect_state_of(
+                    CAPACITY_RESERVATION_BILLING_REQUEST,
+                    reservation_id,
+                    &status,
+                ));
+            }
+        };
+
+        // The withdrawal, written through the ONE place this crate answers a stored billing
+        // request: the status becomes the one chosen above and `LastUpdateTime` the instant the
+        // withdrawal was made. The status carries no message — the model's `StatusMessage` is
+        // "Information about the status", and a withdrawn request's status says all there is.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateCapacityReservationBillingOwner"))
+        // The write cannot report "no such request" here — it is the same key, resolved under
+        // the lock this call still holds — so the arm below is unreachable by construction and
+        // is the internal-error channel rather than a refusal the caller could provoke.
+        if !store.answer_capacity_reservation_billing_request(reservation_id, withdrawn, None, now) {
+            return Err(Scaffolded::internal_error(format!(
+                "the billing request for the Capacity Reservation '{reservation_id}' could \
+                 not be read back to withdraw it"
+            )));
+        }
+
+        // "Returns true if the request succeeds; otherwise, it returns an error" (`$Return`).
+        Ok(DisassociateCapacityReservationBillingOwnerOutput {
+            r#return: Some(true),
+        })
     }
 }
+
+/// The KIND of resource this operation's state refusal names: the billing assignment request
+/// itself, which is what the call withdraws, identified by the Capacity Reservation it is held
+/// under — spelled as the operations that ANSWER the same record spell it
+/// (`crate::ops::accept_capacity_reservation_billing_ownership`), so one record's state refusal
+/// reads the same whichever call was refused.
+const CAPACITY_RESERVATION_BILLING_REQUEST: &str = "Capacity Reservation billing request";

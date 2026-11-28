@@ -51,9 +51,11 @@ use super::wire::{child, child_text, document};
 /// The Region every call here is signed for.
 const REGION: &str = "us-west-2";
 
-/// The ARN of the IAM role a Spot Fleet request grants the fleet. Its account is NOT this
-/// emulator's: the role is the caller's, which is what the handler's check allows.
-const FLEET_ROLE: &str = "arn:aws:iam::111122223333:role/aws-ec2-spot-fleet-tagging-role";
+/// The ARN of the IAM role a Spot Fleet request grants the fleet. Its account is THIS
+/// emulator's: the Spot Fleet service assumes the role on the calling account's behalf, so a
+/// role of any other account is one the fleet could never act under and the configuration
+/// naming it is refused.
+const FLEET_ROLE: &str = "arn:aws:iam::000000000000:role/aws-ec2-spot-fleet-tagging-role";
 
 /// A well-formed Spot Fleet request id no fleet of the account is stored under: the mint
 /// counts from one, so a high counter value names nothing.

@@ -5,11 +5,15 @@
 //! REPORTING ONLY: this operation "retrieves the current configuration and status of EC2
 //! Capacity Manager for your account", so it reads the account's settings out of
 //! [`crate::state::ComAmazonawsEc2Amazonec2State::capacity_manager_at`] and writes nothing
-//! at all: two calls in a row report the same thing, and an account that never enabled
-//! Capacity Manager is told it is `disabled`. `EnableCapacityManager` is what turns it on.
+//! at all: two calls in a row report the same thing. An account with Capacity Manager OFF —
+//! one that never enabled it, and one that disabled it again — has no configuration of it to
+//! retrieve, so that read is refused `CapacityManager.Disabled`
+//! ([`crate::state::capacity_manager_disabled`]) the way every other operation of this
+//! surface refuses it. `EnableCapacityManager` is what turns it on.
 //!
 //! The `IngestionStatus` it reports is DERIVED from the instant the enable recorded for the
-//! ingestion it started, so this read materialises nothing either.
+//! ingestion it started, and the datapoint timestamps from the window the store holds data
+//! in, so this read materialises nothing either.
 //!
 //! ## Shape of an operation
 //!
@@ -168,9 +172,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state::require_service_state(&*self.engine)?;
         let store = store.lock();
         // REPORTING ONLY: the settings as of this instant, derived rather than written, so
-        // two reads in a row report the same thing and an account that never enabled
-        // Capacity Manager is told it is `disabled`.
+        // two reads in a row report the same thing.
         let settings = store.capacity_manager_at(Instant::now());
+
+        // An account with Capacity Manager OFF has no configuration or status of it to
+        // retrieve, so the read is refused with EC2's own code for that condition — read
+        // through the ONE reading of the account's settings, so this and every other operation
+        // of the surface agree about whether the account has it on, and worded in the one place
+        // this crate words it ([`crate::state::capacity_manager_disabled`]).
+        if settings.status != state::CAPACITY_MANAGER_ENABLED {
+            return Err(state::capacity_manager_disabled());
+        }
+
+        // The window the account's ingested datapoints lie in, read through the one place this
+        // crate holds it, so the two members below bound exactly the data a metric read
+        // answers from.
+        let window = store.capacity_manager_datapoint_window();
+
         Ok(GetCapacityManagerAttributesOutput {
             capacity_manager_status: Some(settings.status.to_string()),
             organizations_access: Some(settings.organizations_access),
@@ -191,11 +209,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ingestion_status_message: None,
             // "The timestamp of the earliest data point available in Capacity Manager" /
             // "the most recent data point ingested": these bound the DATAPOINTS Capacity
-            // Manager holds, and nothing in this emulator ingests one yet
-            // (`GetCapacityManagerMetricData` is still a scaffold), so there is no earliest
-            // or latest datapoint to report.
-            earliest_datapoint_timestamp: None,
-            latest_datapoint_timestamp: None,
+            // Manager holds, read through the one place this crate holds that window
+            // ([`crate::state::ComAmazonawsEc2Amazonec2State::capacity_manager_datapoint_window`]),
+            // which is also what `GetCapacityManagerMetricData` answers from — so a report of
+            // the data the account holds and a read of that data cannot disagree.
+            earliest_datapoint_timestamp: window.map(|(earliest, _)| earliest),
+            latest_datapoint_timestamp: window.map(|(_, latest)| latest),
         })
     }
 }

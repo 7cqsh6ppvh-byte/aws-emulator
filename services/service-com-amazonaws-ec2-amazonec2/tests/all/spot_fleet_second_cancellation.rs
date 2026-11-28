@@ -37,7 +37,7 @@ use super::wire::{child, child_text, document, set_items};
 const REGION: &str = "us-west-2";
 
 /// The ARN of the IAM role a Spot Fleet request grants the fleet.
-const FLEET_ROLE: &str = "arn:aws:iam::111122223333:role/aws-ec2-spot-fleet-tagging-role";
+const FLEET_ROLE: &str = "arn:aws:iam::000000000000:role/aws-ec2-spot-fleet-tagging-role";
 
 /// Long enough past the span a clock-owed move takes that it is certainly overdue: the deadline
 /// the polls below give up at. Generous, because what is under test is the state a fleet SETTLES

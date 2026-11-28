@@ -41,7 +41,7 @@ const REGION: &str = "us-west-2";
 
 /// The ARN of the IAM role a Spot Fleet request grants the fleet. Its account is NOT this
 /// emulator's: the role is the caller's.
-const FLEET_ROLE: &str = "arn:aws:iam::111122223333:role/aws-ec2-spot-fleet-tagging-role";
+const FLEET_ROLE: &str = "arn:aws:iam::000000000000:role/aws-ec2-spot-fleet-tagging-role";
 
 /// The instance type the launch template itself carries, which an override replaces.
 const TEMPLATE_TYPE: &str = "m5.xlarge";

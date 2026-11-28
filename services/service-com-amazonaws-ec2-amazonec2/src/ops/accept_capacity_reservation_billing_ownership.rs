@@ -4,12 +4,13 @@
 //! IMPLEMENTED: answers the billing assignment request [`crate::state`] holds for the named
 //! Capacity Reservation — the one SENT TO the calling account — by moving it from `pending`
 //! to `accepted`, and reports `Return=true`. A value outside the Capacity Reservation id
-//! form EC2 issues is refused malformed before any lookup, an id this account was sent no
-//! request for is reported not found, and a request that is not `pending` is refused for the
-//! state it is in — none of them writing anything. `DryRun` is answered between those two
-//! readings: after the id's form, before the store is asked anything, the flag being about
-//! the CALLER's permissions rather than about the request the store holds. This is the ONLY
-//! file to touch for this operation.
+//! form EC2 issues is refused malformed before any lookup, a reservation this account holds
+//! outside the `active` state is refused `InvalidState` naming that state, an id this account
+//! was sent no request for is reported not found, and a request that is not `pending` is
+//! refused for the state it is in — none of them writing anything. `DryRun` is answered
+//! between those readings: after the id's form, before the store is asked anything, the flag
+//! being about the CALLER's permissions rather than about the request the store holds. This is
+//! the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -171,6 +172,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let service_state = state::require_service_state(&*self.engine)?;
         let mut store = service_state.lock();
+        // Every move the clock already owed — a reservation's delivery, its expiry, the
+        // `cancelling` a charged cancel ends in — was due at its own instant whether or not
+        // anybody called, so it is applied before the reservation's state is read.
+        store.materialize_due_transitions();
+
+        // The RESERVATION's own state is read before the request that would assign its
+        // billing: only a reservation that still holds capacity has unused capacity whose
+        // billing can be taken on, so one this account holds in any other state is refused
+        // for that state — a cancelled, expired or failed reservation is told apart from an id
+        // nothing was ever reserved under, which is what lets a caller decide whether waiting
+        // can help ([`crate::state::require_capacity_reservation_admits_billing_assignment`]).
+        state::require_capacity_reservation_admits_billing_assignment(
+            &store,
+            reservation_id,
+            now,
+        )?;
 
         // The request this call can answer is the one SENT TO the calling account: "Accepts a
         // request to assign billing of the available capacity of a shared Capacity Reservation

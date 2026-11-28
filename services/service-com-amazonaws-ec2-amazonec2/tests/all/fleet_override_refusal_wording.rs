@@ -29,7 +29,7 @@ use super::ec2_query::{call, element, error_code, error_message};
 const REGION: &str = "us-west-2";
 
 /// The ARN of the IAM role a Spot Fleet request grants the fleet.
-const FLEET_ROLE: &str = "arn:aws:iam::111122223333:role/aws-ec2-spot-fleet-tagging-role";
+const FLEET_ROLE: &str = "arn:aws:iam::000000000000:role/aws-ec2-spot-fleet-tagging-role";
 
 /// The SPOT FLEET surface's recorded sentence, with the second mention of the
 /// instance-type member as the two words "Instance Type".

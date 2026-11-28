@@ -201,7 +201,7 @@ async fn every_call_that_places_an_instance_is_held_to_the_same_catalog() {
             vec![
                 p(
                     "SpotFleetRequestConfig.IamFleetRole",
-                    "arn:aws:iam::111122223333:role/aws-ec2-spot-fleet-tagging-role",
+                    "arn:aws:iam::000000000000:role/aws-ec2-spot-fleet-tagging-role",
                 ),
                 p("SpotFleetRequestConfig.TargetCapacity", "1"),
                 p(

@@ -7,8 +7,9 @@
 //! The rules under test are:
 //!
 //! 1. REPORTING: `GetCapacityManagerAttributes` answers the account's settings and writes
-//!    nothing — Capacity Manager is `disabled` until the account enables it, and one read
-//!    never changes what a later read sees;
+//!    nothing — while Capacity Manager is off the account has no configuration of it to
+//!    report, so the read is refused `CapacityManager.Disabled`, and one read never changes
+//!    what a later read sees;
 //! 2. ROUND TRIP: the enable SETS the status and the `OrganizationsAccess` the request
 //!    asked for (a request that says nothing asks for the documented default, `false`),
 //!    answering the settings read back out of the store, and a later report agrees;
@@ -35,8 +36,13 @@ use service_com_amazonaws_ec2_amazonec2 as ec2;
 use ec2::state::{MAX_CLIENT_TOKEN_CHARS, TRANSITION_DELAY};
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, error_code};
+use super::ec2_query::{call, element, error_code, error_message};
 use super::wire::{param, Param};
+
+/// The code and the sentence EC2 answers a Capacity Manager read while the account has the
+/// feature off — the one every operation of the surface answers for that condition.
+const DISABLED_CODE: &str = "CapacityManager.Disabled";
+const DISABLED_MESSAGE: &str = "Capacity Manager isn't enabled for this account.";
 
 /// Regions spanning the partitions and the naming shapes the Region field takes — a
 /// three-part name, a four-part one, and a non-commercial partition — so no assertion
@@ -55,12 +61,11 @@ fn emulator() -> MultiServiceRouter {
 
 /// The settings `GetCapacityManagerAttributes` reports in `region`: the status, the
 /// Organizations access flag, the ingestion status (`None` when the response carries none
-/// at all), the data export count, and the whole body so a failing case can name it.
+/// at all), and the whole body so a failing case can name it.
 struct Reported {
     status: Option<String>,
     organizations_access: Option<String>,
     ingestion_status: Option<String>,
-    data_export_count: Option<String>,
     body: String,
 }
 
@@ -75,9 +80,31 @@ async fn report(router: &MultiServiceRouter, case: &str, region: &str) -> Report
         status: element(&body, "capacityManagerStatus"),
         organizations_access: element(&body, "organizationsAccess"),
         ingestion_status: element(&body, "ingestionStatus"),
-        data_export_count: element(&body, "dataExportCount"),
         body,
     }
+}
+
+/// Assert that the account has Capacity Manager OFF: there is no configuration of it to
+/// report, so the read is refused `CapacityManager.Disabled` and answers no settings at all.
+/// The body is answered so a caller can assert on it further.
+async fn assert_disabled(router: &MultiServiceRouter, case: &str, region: &str) -> String {
+    let (status, body) = call(router, region, "GetCapacityManagerAttributes", &[]).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400 from GetCapacityManagerAttributes in {region} while \
+         Capacity Manager is off, got {status} with body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        DISABLED_CODE,
+        "case {case:?}: expected {DISABLED_CODE}, got {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        DISABLED_MESSAGE,
+        "case {case:?}: unexpected message in {body}"
+    );
+    body
 }
 
 /// One `EnableCapacityManager` call in `region`, with whatever extra parameters the case
@@ -86,58 +113,38 @@ async fn enable(router: &MultiServiceRouter, region: &str, extra: &[Param]) -> (
     call(router, region, "EnableCapacityManager", extra).await
 }
 
-/// RULE 1: a fresh account reports Capacity Manager off in every Region, with no ingestion
-/// and no datapoints, and asking twice reports the same thing — the read is
+/// RULE 1: a fresh account has Capacity Manager off in every Region, so the report is refused
+/// `CapacityManager.Disabled` — and asking again is refused the same way, the read being
 /// reporting-only.
 #[tokio::test]
-async fn a_fresh_account_reports_capacity_manager_disabled_in_every_region() {
+async fn a_fresh_account_is_told_capacity_manager_is_not_enabled() {
     let router = emulator();
     for region in REGIONS {
         let case = format!("a fresh account in {region}");
-        let first = report(&router, &case, region).await;
-        assert_eq!(
-            first.status.as_deref(),
-            Some("disabled"),
-            "case {case:?}: expected Capacity Manager disabled, got {}",
-            first.body
-        );
-        assert_eq!(
-            first.organizations_access.as_deref(),
-            Some("false"),
-            "case {case:?}: expected no Organizations access, got {}",
-            first.body
-        );
-        // No enable has started an ingestion, so there is no ingestion to report a status
-        // or a message for, and no datapoint to bound.
+        let first = assert_disabled(&router, &case, region).await;
+        // A refusal reports no settings at all: not the status, and none of the members that
+        // describe an ingestion or the data it holds.
         for absent in [
+            "capacityManagerStatus",
+            "organizationsAccess",
+            "dataExportCount",
             "ingestionStatus",
             "ingestionStatusMessage",
             "earliestDatapointTimestamp",
             "latestDatapointTimestamp",
         ] {
             assert!(
-                element(&first.body, absent).is_none(),
-                "case {case:?}: expected no {absent} member, got {}",
-                first.body
+                element(&first, absent).is_none(),
+                "case {case:?}: expected no {absent} member, got {first}"
             );
         }
-        assert_eq!(
-            first.data_export_count.as_deref(),
-            Some("0"),
-            "case {case:?}: expected no data export configurations, got {}",
-            first.body
-        );
 
-        let second = report(&router, &case, region).await;
+        // Reading twice is refused twice: the read starts nothing.
+        let second = assert_disabled(&router, &case, region).await;
         assert_eq!(
-            second.status, first.status,
-            "case {case:?}: expected a read to leave the status at {:?}, got {:?}",
-            first.status, second.status
-        );
-        assert_eq!(
-            second.ingestion_status, first.ingestion_status,
-            "case {case:?}: expected a read to start no ingestion, got {:?}",
-            second.ingestion_status
+            error_code(&second),
+            error_code(&first),
+            "case {case:?}: expected a read to leave the account off, got {second}"
         );
     }
 }
@@ -480,20 +487,26 @@ async fn dry_run_reports_and_changes_nothing() {
             "DryRunOperation",
             "case {case:?}: expected DryRunOperation, got {body}"
         );
-        let reported = report(&router, case, region).await;
-        assert_eq!(
-            reported.status.as_deref(),
-            Some(expected_status),
-            "case {case:?}: expected a DryRun to leave the status at {expected_status:?}, \
-             got {}",
-            reported.body
-        );
-        assert_eq!(
-            reported.organizations_access.as_deref(),
-            Some("false"),
-            "case {case:?}: expected a DryRun to leave Organizations access off, got {}",
-            reported.body
-        );
+        // The settings a DryRun left behind: an account that was off is still off — which is
+        // the refusal, not a report — and one that was on still reports the settings it had.
+        if enabled_before {
+            let reported = report(&router, case, region).await;
+            assert_eq!(
+                reported.status.as_deref(),
+                Some(expected_status),
+                "case {case:?}: expected a DryRun to leave the status at {expected_status:?}, \
+                 got {}",
+                reported.body
+            );
+            assert_eq!(
+                reported.organizations_access.as_deref(),
+                Some("false"),
+                "case {case:?}: expected a DryRun to leave Organizations access off, got {}",
+                reported.body
+            );
+        } else {
+            assert_disabled(&router, case, region).await;
+        }
     }
 
     // `DryRun=false` is an ordinary enable.
@@ -534,14 +547,9 @@ async fn a_client_token_is_bounded_and_a_repeat_of_one_changes_nothing() {
         "case \"a token one character past the bound\": expected InvalidParameterValue, \
          got {body}"
     );
-    let reported = report(&router, "a token one character past the bound", region).await;
-    assert_eq!(
-        reported.status.as_deref(),
-        Some("disabled"),
-        "case \"a token one character past the bound\": expected a refused enable to store \
-         nothing, got {}",
-        reported.body
-    );
+    // A refused enable stores nothing, so the account is still off — and the report of an
+    // account with Capacity Manager off is the refusal.
+    assert_disabled(&router, "a token one character past the bound", region).await;
 
     // Tokens AT and below the bound are accepted, and repeating one is idempotent.
     for length in [1, MAX_CLIENT_TOKEN_CHARS / 2, MAX_CLIENT_TOKEN_CHARS] {

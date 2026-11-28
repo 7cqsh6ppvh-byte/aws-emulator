@@ -212,6 +212,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !iam_role_arn_is_well_formed(&config.iam_fleet_role) {
             return Err(invalid_spot_fleet_request_config("IamFleetRole"));
         }
+        // The role has to be one of THIS account: the Spot Fleet service assumes it "on your
+        // behalf", and an account cannot hand the service a role another account holds, so an
+        // ARN naming another account's role names no role the fleet could ever act under. Read
+        // through the crate-wide reading of which role of this account an ARN names
+        // ([`::service_common::iam_role::role_name`], which answers nothing for an ARN of
+        // another account), so one question has one answer wherever it is asked.
+        if ::service_common::iam_role::role_name(&config.iam_fleet_role).is_none() {
+            return Err(invalid_spot_fleet_request_config("IamFleetRole"));
+        }
         // The fleet acts UNDER that role, so a role this account does not hold — or one whose
         // trust policy does not let the Spot Fleet service assume it — is a role the fleet
         // could never act under, and the configuration naming it is refused in the same

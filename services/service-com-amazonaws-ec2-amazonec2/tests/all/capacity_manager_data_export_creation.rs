@@ -213,6 +213,17 @@ fn reported_tags(case: &str, body: &str, export_id: &str) -> Vec<(String, String
 /// The number of data export configurations `GetCapacityManagerAttributes` reports for the
 /// account — the count the create has to move.
 async fn reported_count(router: &MultiServiceRouter, case: &str) -> Option<String> {
+    // The count is reported by `GetCapacityManagerAttributes`, and an account with Capacity
+    // Manager OFF has no configuration of it to report at all — that read is refused
+    // `CapacityManager.Disabled` — so the feature is turned on before the count is asked
+    // for. The enable creates no data export configuration, so it cannot move the count this
+    // reads, and it is idempotent, so reading the count twice reads the same account.
+    let (enabled, enable_body) = call(router, REGION, "EnableCapacityManager", &[]).await;
+    assert_eq!(
+        enabled, 200,
+        "case {case:?}: expected HTTP 200 from EnableCapacityManager, got {enabled} with \
+         body {enable_body}"
+    );
     let (status, body) = call(router, REGION, "GetCapacityManagerAttributes", &[]).await;
     assert_eq!(
         status, 200,

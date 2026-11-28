@@ -98,39 +98,11 @@ fn emulator() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine>) {
 /// shape requires, so the boundary validator admits the request and the call reaches the
 /// scaffold rather than being refused for its form.
 fn unwritten_operation_rows() -> Vec<Row> {
-    vec![
-        (
-            "taking a billing assignment back",
-            "DisassociateCapacityReservationBillingOwner",
-            vec![
-                param("CapacityReservationId", ABSENT_RESERVATION),
-                param("UnusedReservationBillingOwnerId", ANOTHER_ACCOUNT),
-            ],
-        ),
-        (
-            "rejecting a billing assignment",
-            "RejectCapacityReservationBillingOwnership",
-            vec![param("CapacityReservationId", ABSENT_RESERVATION)],
-        ),
-        (
-            "reading Capacity Manager metric data",
-            "GetCapacityManagerMetricData",
-            vec![
-                // One member of the published `Metric` catalog
-                // (`smithy_query(query="shape",shape="Metric")`), the shortest period the
-                // model admits (`Period`, range 3600..) and a window of one day.
-                param("MetricName.1", "reservation-total-count"),
-                param("StartTime", "2026-01-01T00:00:00Z"),
-                param("EndTime", "2026-01-02T00:00:00Z"),
-                param("Period", "3600"),
-            ],
-        ),
-        (
-            "unlocking a snapshot",
-            "UnlockSnapshot",
-            vec![param("SnapshotId", "snap-0fedcba987654321f")],
-        ),
-    ]
+    vec![(
+        "unlocking a snapshot",
+        "UnlockSnapshot",
+        vec![param("SnapshotId", "snap-0fedcba987654321f")],
+    )]
 }
 
 /// RULE 1: a dry run of an operation this emulator has not written is answered the flag's own
@@ -289,6 +261,69 @@ async fn the_flag_is_answered_where_each_operation_is_recorded_answering_it() {
             vec![param("CapacityReservationId", "cr-00000000000000000")],
             REFUSAL_STATUS,
             "InvalidCapacityReservationId.Malformed",
+        ),
+        (
+            "a billing rejection naming an id this account was sent no request for",
+            "RejectCapacityReservationBillingOwnership",
+            vec![param("CapacityReservationId", ABSENT_RESERVATION)],
+            DRY_RUN_STATUS,
+            DRY_RUN_CODE,
+        ),
+        (
+            "a billing rejection naming a value EC2 could never have issued",
+            "RejectCapacityReservationBillingOwnership",
+            vec![param("CapacityReservationId", "cr-00000000000000000")],
+            REFUSAL_STATUS,
+            "InvalidCapacityReservationId.Malformed",
+        ),
+        (
+            "taking a billing assignment back on an id the account holds no reservation for",
+            "DisassociateCapacityReservationBillingOwner",
+            vec![
+                param("CapacityReservationId", ABSENT_RESERVATION),
+                param("UnusedReservationBillingOwnerId", ANOTHER_ACCOUNT),
+            ],
+            DRY_RUN_STATUS,
+            DRY_RUN_CODE,
+        ),
+        (
+            "taking a billing assignment back on a value that is no reservation id",
+            "DisassociateCapacityReservationBillingOwner",
+            vec![
+                param("CapacityReservationId", "crf-0fedcba987654321f"),
+                param("UnusedReservationBillingOwnerId", ANOTHER_ACCOUNT),
+            ],
+            REFUSAL_STATUS,
+            "InvalidCapacityReservationId.Malformed",
+        ),
+        (
+            // The account's Capacity Manager is off, and the flag is still answered first:
+            // the question is about the CALLER's permissions, not about the account's state.
+            "reading Capacity Manager metric data while the account has it off",
+            "GetCapacityManagerMetricData",
+            vec![
+                // One member of the published `Metric` catalog
+                // (`smithy_query(query="shape",shape="Metric")`), the shortest period the
+                // model admits (`Period`, range 3600..) and a window of one day.
+                param("MetricName.1", "reservation-total-count"),
+                param("StartTime", "2026-01-01T00:00:00Z"),
+                param("EndTime", "2026-01-02T00:00:00Z"),
+                param("Period", "3600"),
+            ],
+            DRY_RUN_STATUS,
+            DRY_RUN_CODE,
+        ),
+        (
+            "reading Capacity Manager metric data over a window that is no window",
+            "GetCapacityManagerMetricData",
+            vec![
+                param("MetricName.1", "reservation-total-count"),
+                param("StartTime", "2026-01-02T00:00:00Z"),
+                param("EndTime", "2026-01-01T00:00:00Z"),
+                param("Period", "3600"),
+            ],
+            REFUSAL_STATUS,
+            "InvalidParameterValue",
         ),
         (
             "a transit gateway delete naming a gateway the account does not hold",

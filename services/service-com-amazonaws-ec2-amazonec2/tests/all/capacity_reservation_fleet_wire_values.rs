@@ -46,7 +46,7 @@ const FLEET_MATCH_CRITERIA: &str = "open";
 
 /// The ARN of the IAM role a Spot Fleet request grants the fleet; its account is the
 /// caller's rather than this emulator's.
-const FLEET_ROLE: &str = "arn:aws:iam::111122223333:role/aws-ec2-spot-fleet-tagging-role";
+const FLEET_ROLE: &str = "arn:aws:iam::000000000000:role/aws-ec2-spot-fleet-tagging-role";
 
 /// One `action` call that has to succeed, and the body it answered.
 async fn ok(case: &str, router: &MultiServiceRouter, action: &str, params: &[Param]) -> String {
