@@ -57,6 +57,19 @@
 //!    targeting one enum is stated alike, and a type the model gains needs no row
 //!    anywhere. WHICH values are admitted is never decided here: that is the enum the
 //!    member targets, which the framework's walk enforces.
+//! 6. **A clause states NO value half for a value this service WITHHOLDS**: a member the
+//!    model marks `@sensitive` is one whose value the service never discloses, so its
+//!    clause names the member and the requirement and states neither the value the
+//!    caller submitted nor the walk's own summary of it — `Value at '<member path>'
+//!    failed to satisfy constraint: …`, the shared drop of that half
+//!    ([`valueless_clause`]). WHICH members those are is never decided here: it is read
+//!    off this service's own model ([`WithheldMembers`] over [`MODEL_JSON`]), so the rule
+//!    holds for every `@sensitive` member of every operation at whatever depth a refusal
+//!    found one, and a member the model marks later needs no row anywhere. A violation
+//!    the validating walk itself recorded as withheld is stated the same way, and
+//!    neither is the `Value null` of a member the request did not carry: a member that
+//!    was ABSENT keeps that, which is the one thing the value half reports about a value
+//!    nobody sent, while a withheld value is a value the request DID carry.
 //!
 //! Nothing here is keyed to an operation or to a value: the rules are applied to
 //! whatever [`Violation`] the walk produces, so they hold for every constrained member
@@ -68,20 +81,25 @@
 //! (`None`), which keeps the framework's default sentence rather than inventing one:
 //! [`ViolationKind`] is `#[non_exhaustive]`, so a class can be added upstream.
 //!
-//! The halves of rules 3, 4 and 5 that are NOT a per-service dialect are READ from
+//! The halves of rules 3, 4, 5 and 6 that are NOT a per-service dialect are READ from
 //! `services/common/src`, the one home for them in this tree, rather than restated here:
 //! a `@pattern` printed without the anchors the model wraps it in ([`unanchored`]), the
 //! recognition of a collection-element path ([`list_of_element`]) and the order an
-//! enumerated type's values are listed in ([`in_hashed_enum_order`]). What stays this
+//! enumerated type's values are listed in ([`in_hashed_enum_order`]), the clause a
+//! withheld value leaves ([`valueless_clause`]) and WHICH members a value is withheld
+//! for, which is read from this service's own model by the shared reading of it
+//! ([`WithheldMembers`]). What stays this
 //! service's own is the tag-API taxonomy of rule 1, the collection-VALUE rendering of
 //! rule 4 (see [`Clause::render`]), and the requirement wording of every other class,
 //! which is read back off the framework's own clause rather than copied from it
 //! ([`framework_requirement`]).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
+use service_common::sensitive_members::WithheldMembers;
 use service_common::validation::{list_of_element, unanchored};
-use service_common::validation_message::in_hashed_enum_order;
+use service_common::validation_message::{in_hashed_enum_order, valueless_clause};
 use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
 use crate::scaffolded::{UnmodeledRefusal, BAD_REQUEST_CODE};
@@ -105,6 +123,24 @@ const RESOURCE_ARN_MEMBER: &str = "resourceArn";
 /// leaves and a list names the tags a removal takes away, but each is a selection out of
 /// the one tag set a resource may carry, and it is that set's size the limit bounds.
 const TAG_SELECTION_MEMBERS: &[&str] = &["tags", "tagKeys"];
+
+/// This service's Smithy model: the one source for which of its members are `@sensitive`,
+/// and so for which values a clause states none.
+const MODEL_JSON: &str = include_str!(
+    "../../smithy-model/com-amazonaws-licensemanagerlinuxsubscriptions-licensemanagerlinuxsubscriptions.json"
+);
+
+/// The members of this model whose value a clause WITHHOLDS (rule 6), read off
+/// [`MODEL_JSON`] rather than listed here — this model marks the tag selections, the
+/// `Tags`/`tags` map and the `tagKeys` list.
+///
+/// Read from the MODEL and not from the violation's own flag alone, because the validating
+/// walk carries the CONSTRAINT traits and not `@sensitive`: it marks a value it dropped
+/// itself, and it writes its own summary of a `@sensitive` COLLECTION that broke its
+/// `@length` (`<n> entries`, `<n> items`) with no mark on it at all. The flag is honoured
+/// beside this, so a violation the walk did withhold states no value wherever it sits.
+static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
 
 /// The separator the framework's own clause puts before the requirement, which is how
 /// [`requirement`] reads a framework wording back off a clause.
@@ -227,15 +263,91 @@ struct Clause {
     requirement: String,
     /// How many collection steps were walked out of: 0 for a member reported on its own.
     depth: usize,
-    /// The offending values, in walk order, capped at [`MAX_RENDERED_ELEMENTS`].
+    /// The offending values, in walk order, capped at [`MAX_RENDERED_ELEMENTS`] — empty
+    /// for a clause that states no value half at all.
     values: Vec<String>,
-    /// Whether the first violation of this clause carried no value — an absent member,
-    /// which is reported as the `null` it was.
-    absent: bool,
+    /// Which value half the clause states, decided by its FIRST violation.
+    value_half: ValueHalf,
     /// The framework's own clause, kept verbatim for a violation class this module has
     /// no wording for, so one such class does not cost the refusal its other clauses.
     verbatim: Option<String>,
 }
+
+/// Which value half a clause states.
+///
+/// Three halves rather than two, because a value the refusal WITHHOLDS and a member the
+/// request never carried are different facts about a request (rule 6) and the framework
+/// writes a different clause for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValueHalf {
+    /// The offending value the walk recorded, quoted — a collection, for an element
+    /// violation.
+    Submitted,
+    /// `null`: the member was not in the request at all, which is the one thing this half
+    /// reports about a value nobody sent.
+    Null,
+    /// Nothing at all: the value is one this service never discloses.
+    Withheld,
+}
+
+impl ValueHalf {
+    /// The half the clause of `violation` states.
+    ///
+    /// `Violation::sensitive` is the validating walk's own mark that it DROPPED the value
+    /// as it recorded the violation, which is not an absent member: the shared reading of
+    /// the two (`services/common/src/validation.rs`) keys that distinction on exactly this
+    /// flag, so a value half is `Null` only for a violation carrying no value that the
+    /// walk did not withhold.
+    ///
+    /// A violation the walk DID record a value for is withheld as well when its path
+    /// names a member the model marks `@sensitive` ([`WITHHELD_MEMBERS`]): the walk
+    /// summarises a collection it has no text for (`<n> entries`, `<n> items`) rather
+    /// than quoting it and marks nothing, and a summary of a withheld value is still a
+    /// statement about it. The path asked about is the one the walk BUILT, not the
+    /// collapsed one, so a clause reported at a collection still carries every segment
+    /// the shared decision reads.
+    fn of(violation: &Violation) -> Self {
+        let withheld = violation.sensitive
+            || (violation.value.is_some() && WITHHELD_MEMBERS.withholds_value(&violation.path));
+        if withheld {
+            return Self::Withheld;
+        }
+        match violation.value {
+            Some(_) => Self::Submitted,
+            None => Self::Null,
+        }
+    }
+}
+
+/// The subject of a clause that states NO value half.
+///
+/// Read back off the SHARED drop of that half ([`valueless_clause`]), the same way
+/// [`framework_requirement`] reads the framework's requirement back off its own clause,
+/// so the wording of a withheld value stays single-homed in `services/common` rather than
+/// being spelled once more here. Read ONCE: the answer is a fact about that drop and not
+/// about a request, so no refusal pays for it twice.
+static WITHHELD_SUBJECT: LazyLock<String> = LazyLock::new(|| {
+    /// What a clause puts between its subject and the member path, which is where the
+    /// subject ends.
+    const PATH_MARKER: &str = " at '";
+    /// The subject that drop writes, for a clause it cannot be read off — which the probe
+    /// below is not, since a probe carrying no value has the one value half that drop
+    /// always finds.
+    const WITHHELD: &str = "Value";
+    let probe = Violation {
+        path: String::new(),
+        kind: ViolationKind::MissingRequiredMember,
+        value: None,
+        sensitive: false,
+    };
+    valueless_clause(&probe)
+        .and_then(|clause| {
+            clause
+                .split_once(PATH_MARKER)
+                .map(|(subject, _)| subject.to_string())
+        })
+        .unwrap_or_else(|| WITHHELD.to_string())
+});
 
 impl Clause {
     /// The clause as the envelope states it.
@@ -243,23 +355,22 @@ impl Clause {
         if let Some(verbatim) = &self.verbatim {
             return verbatim.clone();
         }
-        let subject = if self.absent {
-            "Value null".to_string()
-        } else if self.depth == 0 {
-            format!(
+        let subject = match self.value_half {
+            ValueHalf::Withheld => WITHHELD_SUBJECT.clone(),
+            ValueHalf::Null => "Value null".to_string(),
+            ValueHalf::Submitted if self.depth == 0 => format!(
                 "Value '{}'",
                 self.values.first().map(String::as_str).unwrap_or_default()
-            )
-        } else {
+            ),
             // The structured refusal carries the offending ELEMENTS, not the collection
             // they came from, so the collection rendered here is the one formed from
             // them — one bracket per collection step.
-            format!(
+            ValueHalf::Submitted => format!(
                 "Value '{}{}{}'",
                 "[".repeat(self.depth),
                 self.values.join(", "),
                 "]".repeat(self.depth)
-            )
+            ),
         };
         format!(
             "{subject} at '{}' failed to satisfy constraint: {}",
@@ -282,7 +393,9 @@ impl Clause {
 ///
 /// A violation of a class this module has no wording for falls back to the FRAMEWORK's
 /// own clause for that one violation, so one unworded class (a `#[non_exhaustive]`
-/// `ViolationKind` added upstream, say) cannot cost the rest of the refusal its wording.
+/// `ViolationKind` added upstream, say) cannot cost the rest of the refusal its wording —
+/// and for a WITHHELD value it is the framework's clause for a withheld violation, so
+/// such a class cannot disclose what every worded one withholds either.
 /// `None` only when there is nothing to state.
 pub(crate) fn envelope(violations: &[Violation]) -> Option<String> {
     let mut order: Vec<(String, String)> = Vec::new();
@@ -297,14 +410,32 @@ pub(crate) fn envelope(violations: &[Violation]) -> Option<String> {
         // other violation comes back unchanged.
         let violation = &in_hashed_enum_order(violation);
         let (path, depth) = collapsed(&violation.path);
+        // Which value half the clause of THIS violation states, decided before anything is
+        // worded: a violation whose value is withheld is worded without it whichever way
+        // its class is worded.
+        let half = ValueHalf::of(violation);
         // Nest the requirement once per collection step: a list of lists nests twice,
         // for the same reason it nests once. The depth is already clamped by
         // `collapsed`, so a caller cannot choose how much nesting this builds.
         let (requirement, verbatim) = match requirement(&violation.kind) {
             Some(requirement) => (nested(&requirement, depth), None),
             // Nothing to word this class with: keep the framework's own sentence for
-            // THIS clause, and leave the others as this module words them.
-            None => (violation.message(), Some(violation.message())),
+            // THIS clause, and leave the others as this module words them. For a
+            // WITHHELD value that is the framework's own sentence for a withheld
+            // violation, which states no value half either — an unworded class must not
+            // disclose what every worded one withholds.
+            None => {
+                let stated = match half {
+                    ValueHalf::Withheld => Violation {
+                        value: None,
+                        sensitive: true,
+                        ..violation.clone()
+                    }
+                    .message(),
+                    _ => violation.message(),
+                };
+                (stated.clone(), Some(stated))
+            }
         };
         let key = (path.to_string(), requirement.clone());
         distinct.insert(key.clone());
@@ -320,11 +451,25 @@ pub(crate) fn envelope(violations: &[Violation]) -> Option<String> {
                     requirement,
                     depth,
                     values: Vec::new(),
-                    absent: violation.value.is_none(),
+                    value_half: half,
                     verbatim,
                 })
             }
         };
+        // EVERY violation of a clause decides its half, not only the first one that
+        // reached it: violations are grouped by the member path and the requirement they
+        // share, so one of them carrying a value this service withholds withholds the
+        // value half of the clause they share — and the values already collected for it.
+        if half == ValueHalf::Withheld {
+            clause.value_half = ValueHalf::Withheld;
+            clause.values.clear();
+            continue;
+        }
+        // A clause that states no value half holds no values either: a value this service
+        // withholds is not carried into the rendering at all.
+        if clause.value_half == ValueHalf::Withheld {
+            continue;
+        }
         if let Some(value) = violation.value.as_deref() {
             if clause.values.len() < MAX_RENDERED_ELEMENTS {
                 clause.values.push(value.to_string());
@@ -711,6 +856,178 @@ mod tests {
             assert_eq!(
                 ours, expected,
                 "case {kind:?}: expected the framework's own clause, got {ours:?}"
+            );
+        }
+    }
+
+    /// Rule 6, over the classes of value half a clause can state: a value this service
+    /// WITHHOLDS leaves the clause with no value half — the shared drop of that half,
+    /// which these rows read it from rather than transcribing it — while a member the
+    /// request did not carry keeps its `null` and every other member keeps the value the
+    /// walk recorded.
+    ///
+    /// The rows cover what no input shape of THIS model can produce as well as what it
+    /// can: the walk marks a violation withheld only where it drops the value itself, and
+    /// a tag selection's own `@length` reaches this formatter with the walk's SUMMARY of
+    /// the selection attached. Both are the one rule, so both are pinned here; the wire
+    /// path of the reachable one is `tests/all/withheld_value_clause.rs`.
+    #[test]
+    fn a_withheld_value_leaves_the_clause_with_no_value_half() {
+        // (the member path, the class, the value the walk recorded, the walk's withheld
+        // mark, whether the clause states no value half)
+        let rows: Vec<(&str, ViolationKind, Option<&str>, bool, bool)> = vec![
+            // The tag MAP's own `@length`, with the walk's summary of the map attached: a
+            // summary of a value this service does not disclose.
+            (
+                "tags",
+                ViolationKind::MaxLength(50),
+                Some("51 entries"),
+                false,
+                true,
+            ),
+            // The tag-KEY list's own `@length`, summarised as the items it counted.
+            (
+                "tagKeys",
+                ViolationKind::MaxLength(50),
+                Some("51 items"),
+                false,
+                true,
+            ),
+            // A value reached THROUGH a tag selection is that selection's content.
+            (
+                "tags.owner.member",
+                ViolationKind::MaxLength(128),
+                Some("too-long"),
+                false,
+                true,
+            ),
+            // The walk's own mark, honoured on whichever member carries it — the shared
+            // reading of a withheld value is the flag, not the absent value half.
+            (
+                "secretArn",
+                ViolationKind::Pattern("[a-z]+".to_string()),
+                None,
+                true,
+                true,
+            ),
+            // A member the request did not carry keeps the `null` that reports it, on a
+            // withheld member as much as on any other.
+            ("tags", ViolationKind::MissingRequiredMember, None, false, false),
+            (
+                "secretArn",
+                ViolationKind::MissingRequiredMember,
+                None,
+                false,
+                false,
+            ),
+            // And a member whose value this service discloses states it.
+            (
+                "secretArn",
+                ViolationKind::Pattern("[a-z]+".to_string()),
+                Some("NOPE"),
+                false,
+                false,
+            ),
+            // A member whose name merely STARTS with a withheld one's is another member.
+            (
+                "tagsDigest",
+                ViolationKind::MaxLength(4),
+                Some("too-long"),
+                false,
+                false,
+            ),
+        ];
+        for (path, kind, value, sensitive, withheld) in rows {
+            let violation = Violation {
+                path: path.to_string(),
+                kind: kind.clone(),
+                value: value.map(str::to_string),
+                sensitive,
+            };
+            let ours = envelope(std::slice::from_ref(&violation))
+                .unwrap_or_else(|| panic!("case {path} {kind:?}: no envelope was produced"));
+            // The expected clause is the SHARED drop of the value half for a withheld
+            // value, and the framework's own clause for every other: neither is spelled
+            // here, so a second wording of either cannot hide behind these rows. The
+            // `@pattern` rows carry an expression with no anchors to drop, so this
+            // service's requoting leaves it as the framework states it.
+            let clause = if withheld {
+                valueless_clause(&Violation {
+                    value: None,
+                    sensitive: false,
+                    ..violation.clone()
+                })
+                .expect("the shared drop states the clause of a violation carrying no value")
+            } else {
+                violation.message()
+            };
+            let expected = format!("1 validation error detected: {clause}");
+            assert_eq!(
+                ours, expected,
+                "case {path} {kind:?}: expected {expected:?}, got {ours:?}"
+            );
+        }
+    }
+
+    /// The members whose value a clause withholds are the ones THIS model marks
+    /// `@sensitive`, read off the model by the shared reading of it — pinned here against
+    /// what the model declares (`smithy_query(query="shape",shape="Tags")` and the same
+    /// for `TagKeyList` both report `"sensitive": true`, and no other shape or member of
+    /// this model carries the trait), so a model that gains or loses one is reported
+    /// rather than silently keeping this service's old answer.
+    #[test]
+    fn the_model_decides_which_members_are_withheld() {
+        let mut withheld: Vec<&str> = WITHHELD_MEMBERS
+            .names()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        withheld.sort_unstable();
+        let mut expected: Vec<&str> = TAG_SELECTION_MEMBERS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(
+            withheld, expected,
+            "expected the model's `@sensitive` input members {expected:?}, got {withheld:?}"
+        );
+    }
+
+    /// EVERY violation of one clause decides its value half, not only the first: a clause
+    /// groups the violations sharing a member path and a requirement, so one of them
+    /// carrying a withheld value withholds the half of the clause they share — and the
+    /// values already collected for it.
+    #[test]
+    fn one_withheld_violation_withholds_the_whole_clause_it_shares() {
+        let requirement = ViolationKind::MaxLength(4);
+        let stated = Violation {
+            path: "secretArn".to_string(),
+            kind: requirement.clone(),
+            value: Some("too-long".to_string()),
+            sensitive: false,
+        };
+        let withheld = Violation {
+            value: None,
+            sensitive: true,
+            ..stated.clone()
+        };
+        // Either order: the withheld violation may reach the clause first or last.
+        for (case, violations) in [
+            ("the withheld violation last", vec![stated.clone(), withheld.clone()]),
+            ("the withheld violation first", vec![withheld.clone(), stated.clone()]),
+        ] {
+            let ours = envelope(&violations)
+                .unwrap_or_else(|| panic!("case {case:?}: no envelope was produced"));
+            let expected = format!(
+                "1 validation error detected: {}",
+                valueless_clause(&Violation {
+                    value: None,
+                    sensitive: false,
+                    ..stated.clone()
+                })
+                .expect("the shared drop states the clause of a violation carrying no value")
+            );
+            assert_eq!(
+                ours, expected,
+                "case {case:?}: expected {expected:?}, got {ours:?}"
             );
         }
     }
