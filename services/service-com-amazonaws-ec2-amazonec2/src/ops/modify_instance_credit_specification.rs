@@ -11,12 +11,14 @@
 //! judged on its own and reported either in the SUCCESSFUL set or in the UNSUCCESSFUL one
 //! with the cause — "information about the instances whose credit option for CPU usage was
 //! not modified" — so one instance this call cannot move does not refuse the instances beside
-//! it. What the unsuccessful set reports is a fact of the INSTANCE: one whose state admits no
-//! modification (`IncorrectInstanceState`), and one that has no such option to move
+//! it. What the unsuccessful set reports is what stops THAT entry: an instance whose state
+//! admits no modification (`IncorrectInstanceState`), one that has no such option to move
 //! (`InstanceCreditSpecification.NotSupported`) — an instance that is not of a burstable
 //! performance type, or one on a Dedicated Host being asked for `unlimited`, since "T3
 //! instances with `host` tenancy do not support the `unlimited` CPU credit option"
-//! (`InstanceCreditSpecificationRequest$CpuCredits`).
+//! (`InstanceCreditSpecificationRequest$CpuCredits`) — and an entry whose `CpuCredits` names
+//! no option of the documented pair, which is reported `InvalidCpuCredits.Malformed`
+//! ([`MALFORMED_CPU_CREDITS`]).
 //!
 //! A fault of the REQUEST refuses the whole call instead, and writes nothing: an instance id
 //! this service cannot read is `InvalidInstanceID.Malformed`, and one that names no instance
@@ -24,10 +26,7 @@
 //! has reached `terminated` — is `InvalidInstanceID.NotFound` naming every such id in one
 //! sentence ("the instance IDs … do not exist or have been terminated"), rather than reported
 //! against one entry: the recorded contract of this operation refuses a batch that names such
-//! an id, so the whole list is resolved before any entry of it is served. A `CpuCredits`
-//! outside the documented pair is a request fault too — the item error-code catalog declares
-//! no code for one — so it refuses the call through the one refusal this service words a bad
-//! `CpuCredits` with ([`crate::state::invalid_cpu_credits`]).
+//! an id, so the whole list is resolved before any entry of it is served.
 //!
 //! ## Shape of an operation
 //!
@@ -165,8 +164,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             burstable_instance_family, cpu_credits_value, instance_family_of,
             instance_family_refusal_message, instance_id_reads_as_one, instance_region,
-            invalid_cpu_credits, request_region, require_service_state, InstanceStateName,
-            CPU_CREDITS_UNLIMITED, MAX_RESOURCE_IDS,
+            request_region, require_service_state, InstanceStateName, CPU_CREDITS_UNLIMITED,
+            MAX_RESOURCE_IDS,
         };
 
         // EC2 is a REGIONAL service, reached through a regional endpoint: the instances this
@@ -200,22 +199,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The credit option for CPU usage of the instance. Valid values: `standard` |
         // `unlimited`" (`InstanceCreditSpecificationRequest$CpuCredits`). The member is a
         // plain `String` in the model with no enum behind it, so a handler is the only place
-        // that pair can be enforced — and a value outside it, an entry carrying none
-        // included, is a fault of the REQUEST: the item error-code catalog declares no code
-        // for one, so the whole call is refused through the ONE refusal this service words a
-        // `CpuCredits` outside the pair with, and nothing is written. What is carried onward
-        // is the catalog's own word, never the request's text.
+        // that pair can be enforced — and what the entry asks for is a fact of that ENTRY, so
+        // a value outside the pair, an entry carrying none included, stops the entry it is on
+        // and leaves the entries beside it served (reported below). The option resolved here
+        // is `None` for such an entry, and otherwise the catalog's own word, never the
+        // request's text, so only a documented option can reach an instance.
         //
         // An instance the batch names more than once is moved ONCE, by the first entry that
         // names it: one instance gets one answer however many times a batch names it, and
         // applying a repeat would report a move from a state no caller ever saw.
-        let mut requested: Vec<(String, &'static str)> = Vec::new();
+        let mut requested: Vec<(String, Option<&'static str>)> = Vec::new();
         let mut named: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
         for specification in &input.instance_credit_specifications {
-            let cpu_credits = cpu_credits_value(
-                specification.cpu_credits.as_deref().unwrap_or_default(),
-            )
-            .ok_or_else(invalid_cpu_credits)?;
+            let cpu_credits =
+                cpu_credits_value(specification.cpu_credits.as_deref().unwrap_or_default());
             if !named.insert(specification.instance_id.as_str()) {
                 continue;
             }
@@ -246,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // placeholder — a value in exactly that gap — which is the reading
         // `ModifyInstanceMaintenanceOptions` beside it was recorded taking too.
         let mut absent: Vec<&str> = Vec::new();
-        let mut resolved: Vec<(&str, &'static str)> = Vec::new();
+        let mut resolved: Vec<(&str, Option<&'static str>)> = Vec::new();
         for (instance_id, cpu_credits) in &requested {
             if !instance_id_reads_as_one(instance_id) {
                 return Err(Scaffolded::instance_id_is_malformed(instance_id));
@@ -276,12 +273,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // What is left is a fact of the INSTANCE rather than of the request, which is what the
-        // unsuccessful set reports: "information about the instances whose credit option for
-        // CPU usage was not modified", each judged on its own so one instance this call cannot
-        // move does not refuse the instances beside it. The code is the one this service
-        // answers that same cause with elsewhere, so a client reads one code and one sentence
-        // per cause whether it arrives as an error or as an unsuccessful item.
+        // What is left is judged ENTRY BY ENTRY, which is what the unsuccessful set reports:
+        // "information about the instances whose credit option for CPU usage was not
+        // modified", each entry judged on its own so one entry this call cannot serve does not
+        // refuse the entries beside it. The code is the one this service answers that same
+        // cause with elsewhere, so a client reads one code and one sentence per cause whether
+        // it arrives as an error or as an unsuccessful item.
         let mut unsuccessful: Vec<UnsuccessfulInstanceCreditSpecificationItem> = Vec::new();
         let mut movable: Vec<(String, &'static str)> = Vec::new();
         for (instance_id, cpu_credits) in &resolved {
@@ -289,6 +286,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(Scaffolded::internal_error(format!(
                     "the instance '{instance_id}' this call resolved is no longer stored"
                 )));
+            };
+            // What the entry ASKS FOR is judged before the instance it names: an entry naming
+            // no option of the documented pair asks for nothing this call could move an
+            // instance onto, whatever is true of that instance.
+            let Some(cpu_credits) = *cpu_credits else {
+                unsuccessful.push(UnsuccessfulInstanceCreditSpecificationItem {
+                    instance_id: Some((*instance_id).to_string()),
+                    error: Some(reported_cause(malformed_cpu_credits())?),
+                });
+                continue;
             };
             let cause = if instance.state == InstanceStateName::ShuttingDown {
                 // "Modifies the credit option for CPU usage on a RUNNING OR STOPPED burstable
@@ -312,7 +319,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // burstable family it belongs to.
                     Some(_)
                         if instance.detail.tenancy == TENANCY_HOST
-                            && *cpu_credits == CPU_CREDITS_UNLIMITED =>
+                            && cpu_credits == CPU_CREDITS_UNLIMITED =>
                     {
                         Some(not_supported(HOST_TENANCY_UNLIMITED_MESSAGE))
                     }
@@ -324,7 +331,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     instance_id: Some((*instance_id).to_string()),
                     error: Some(reported_cause(refusal)?),
                 }),
-                None => movable.push(((*instance_id).to_string(), *cpu_credits)),
+                None => movable.push(((*instance_id).to_string(), cpu_credits)),
             }
         }
 
@@ -426,6 +433,27 @@ fn not_supported(message: impl Into<String>) -> ModifyInstanceCreditSpecificatio
         INSTANCE_CREDIT_SPECIFICATION_NOT_SUPPORTED,
         400,
         message,
+    )
+}
+
+/// The code an entry whose `CpuCredits` names no option of the documented pair is reported
+/// with: `InvalidCpuCredits.Malformed`, the parameter's OWN code rather than the generic one a
+/// malformed value usually draws.
+///
+/// A code the model's `UnsuccessfulInstanceCreditSpecificationErrorCode` enum does not declare
+/// — the recorded contract of this operation answers it all the same, and the member it is
+/// carried on is a plain string on the wire, so what the recording states is what is reported.
+const MALFORMED_CPU_CREDITS: &str = "InvalidCpuCredits.Malformed";
+
+/// The refusal an entry asking for an option outside the documented pair is reported with:
+/// [`MALFORMED_CPU_CREDITS`] worded through the ONE sentence this service answers a
+/// `CpuCredits` outside that pair with ([`crate::state::INVALID_CPU_CREDITS_MESSAGE`]), so a
+/// client reads the same sentence for that cause wherever it arrives.
+fn malformed_cpu_credits() -> ModifyInstanceCreditSpecificationError {
+    crate::scaffolded::Scaffolded::service_error(
+        MALFORMED_CPU_CREDITS,
+        400,
+        crate::state::INVALID_CPU_CREDITS_MESSAGE,
     )
 }
 

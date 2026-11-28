@@ -11,14 +11,14 @@
 //!    successful entry asked for is the option `DescribeInstanceCreditSpecifications` reports
 //!    from then on, and re-asking for it changes nothing;
 //! 2. every entry is judged on its OWN and reported either in the successful set or in the
-//!    unsuccessful one with the cause, so one instance this call cannot move does not refuse
-//!    the instances beside it. What an item reports is a fact of the INSTANCE: a state that
-//!    admits no modification (`IncorrectInstanceState`), and an instance with no such option
-//!    to move (`InstanceCreditSpecification.NotSupported`);
+//!    unsuccessful one with the cause, so one entry this call cannot serve does not refuse the
+//!    entries beside it. What an item reports is what stops that entry: a state that admits no
+//!    modification (`IncorrectInstanceState`), an instance with no such option to move
+//!    (`InstanceCreditSpecification.NotSupported`), and an entry whose `CpuCredits` names no
+//!    option of the documented pair (`InvalidCpuCredits.Malformed`);
 //! 3. a fault of the REQUEST — an instance id the service cannot resolve in the Region the
-//!    request was signed for, a `CpuCredits` outside the documented pair, an entry carrying
-//!    none, a call naming no instance at all, and a `DryRun` that would have succeeded —
-//!    refuses the whole call and writes nothing.
+//!    request was signed for, a call naming no instance at all, and a `DryRun` that would have
+//!    succeeded — refuses the whole call and writes nothing.
 //!
 //! The tables span those classes rather than one request: every burstable family the model's
 //! own `UnlimitedSupportedInstanceFamily` catalog holds, crossed with both documented options
@@ -39,6 +39,18 @@ const REGION: &str = "us-west-2";
 /// The two credit options a request may name: "Valid values: `standard` | `unlimited`"
 /// (`InstanceCreditSpecificationRequest$CpuCredits`).
 const CPU_CREDITS: [&str; 2] = ["standard", "unlimited"];
+
+/// The code an entry whose `CpuCredits` names no option of the documented pair is reported
+/// with: `InvalidCpuCredits.Malformed`, the parameter's own code rather than the generic one a
+/// malformed value usually draws, and a code the model's own
+/// `UnsuccessfulInstanceCreditSpecificationErrorCode` enum does not declare.
+const MALFORMED_CPU_CREDITS: &str = "InvalidCpuCredits.Malformed";
+
+/// The sentence that cause is reported with: it names the parameter and the two values it
+/// requires, and quotes no value at fault.
+const MALFORMED_CPU_CREDITS_MESSAGE: &str = "The CpuCredits parameter requires a value of \
+                                             either Standard or Unlimited. Change the value \
+                                             and try again.";
 
 /// Instance types of families that are NOT burstable performance families, so they have no
 /// credit option to modify at all. Each is a member of the model's own `InstanceType` catalog,
@@ -725,22 +737,13 @@ async fn an_instance_on_a_dedicated_host_cannot_take_unlimited() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// RULE 3: a fault of the request refuses the whole call and writes nothing
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
-async fn an_option_outside_the_documented_pair_refuses_the_whole_call() {
-    /// The sentence EC2 answers a refused `CpuCredits` with: it names the parameter and the
-    /// two values it requires, and quotes no value at fault.
-    const MESSAGE: &str = "The CpuCredits parameter requires a value of either Standard or \
-                           Unlimited. Change the value and try again.";
-
+async fn an_option_outside_the_documented_pair_is_reported_against_its_entry() {
     let (router, image_id) = emulator();
     let instance_type = instance_type_of("t3");
     // A value outside the pair, in every way one can be outside it — the wrong word, the
     // wrong case, trailing space, a number, the empty string — and an entry carrying no
-    // option at all, which supplies no value of the pair either.
+    // option at all, which names no value of the pair either.
     for asked in [
         Some("boost"),
         Some("Unlimited"),
@@ -752,34 +755,79 @@ async fn an_option_outside_the_documented_pair_refuses_the_whole_call() {
         let case = format!("an entry asking for {asked:?}");
         let instance_id =
             launch(&router, REGION, &case, &image_id, &instance_type, Some("standard")).await;
-        let (status, body) = api(
-            &router,
-            REGION,
-            "ModifyInstanceCreditSpecification",
-            &entries(&[(&instance_id, asked)]),
-        )
-        .await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        // The call RETURNS 200 (`modify` asserts it) and the entry is reported in the
+        // unsuccessful set: nothing about the request is refused.
+        let (successful, unsuccessful) =
+            modify(&router, REGION, &case, &[(&instance_id, asked)]).await;
+        assert!(
+            successful.is_empty(),
+            "case {case:?}: expected nothing reported successful, got {successful:?}"
         );
         assert_eq!(
-            error_code(&body),
-            "InvalidParameterValue",
-            "case {case:?}: expected InvalidParameterValue, got {body}"
-        );
-        assert_eq!(
-            error_message(&body),
-            MESSAGE,
-            "case {case:?}: expected the documented sentence, got {body}"
+            unsuccessful,
+            vec![(
+                instance_id.clone(),
+                MALFORMED_CPU_CREDITS.to_string(),
+                MALFORMED_CPU_CREDITS_MESSAGE.to_string(),
+            )],
+            "case {case:?}: expected the entry reported malformed, got {unsuccessful:?}"
         );
         let reported = described_option(&router, REGION, &case, &instance_id).await;
         assert_eq!(
             reported, "standard",
-            "case {case:?}: expected the refused call to move nothing, got {reported:?}"
+            "case {case:?}: expected the entry to move nothing, got {reported:?}"
         );
     }
 }
+
+#[tokio::test]
+async fn an_entry_asking_for_no_documented_option_leaves_the_entries_beside_it_served() {
+    let case = "a batch whose middle entry asks for an option outside the pair";
+    let (router, image_id) = emulator();
+    let instance_type = instance_type_of("t3");
+    let first = launch(&router, REGION, case, &image_id, &instance_type, Some("standard")).await;
+    let second = launch(&router, REGION, case, &image_id, &instance_type, Some("standard")).await;
+    let third = launch(&router, REGION, case, &image_id, &instance_type, Some("unlimited")).await;
+
+    let (successful, unsuccessful) = modify(
+        &router,
+        REGION,
+        case,
+        &[
+            (&first, Some("unlimited")),
+            (&second, Some("turbo")),
+            (&third, Some("standard")),
+        ],
+    )
+    .await;
+    assert_eq!(
+        successful,
+        vec![first.clone(), third.clone()],
+        "case {case:?}: expected the entries beside the malformed one served, got \
+         {successful:?} with {unsuccessful:?}"
+    );
+    assert_eq!(
+        unsuccessful,
+        vec![(
+            second.clone(),
+            MALFORMED_CPU_CREDITS.to_string(),
+            MALFORMED_CPU_CREDITS_MESSAGE.to_string(),
+        )],
+        "case {case:?}: expected only the malformed entry reported, got {unsuccessful:?}"
+    );
+    for (instance_id, expected) in [(&first, "unlimited"), (&second, "standard"), (&third, "standard")]
+    {
+        let reported = described_option(&router, REGION, case, instance_id).await;
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected {instance_id} to read back {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RULE 3: a fault of the request refuses the whole call and writes nothing
+// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_call_naming_no_instance_is_refused() {
