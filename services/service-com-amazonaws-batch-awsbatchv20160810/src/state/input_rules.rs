@@ -64,12 +64,90 @@ pub fn unsupported_name_message(identifier: &str) -> String {
 /// resource could ever carry is a defect of the REQUEST, not a post-state that already
 /// holds.
 pub fn unsupported_identifier(identifier: &str, name: &str) -> Option<ClientException> {
-    if identifier.starts_with(ARN_PREFIX)
-        || is_valid_resource_name(name, MAX_IDENTIFIER_NAME_LEN)
-    {
-        return None;
+    (!is_supported_identifier(identifier, name))
+        .then(|| client_exception(unsupported_name_message(identifier)))
+}
+
+/// Whether `identifier` is of a shape this service could address at all — the rule
+/// [`unsupported_identifier`] refuses a value outside of, asked as a question.
+///
+/// The arguments are that function's: the value as submitted, and the name the service
+/// reads out of it. Stated once here because the same rule is read two ways — as the
+/// refusal of a call that addresses ONE resource, and as the per-entry report of a bulk
+/// call that addresses many ([`split_bulk_job_entries`]) — so neither reading can hold a
+/// value to a shape the other admits.
+pub fn is_supported_identifier(identifier: &str, name: &str) -> bool {
+    identifier.starts_with(ARN_PREFIX) || is_valid_resource_name(name, MAX_IDENTIFIER_NAME_LEN)
+}
+
+/// The `code` a bulk job operation reports a per-entry refusal of an identifier's SHAPE
+/// under.
+///
+/// `CancelJobsErrorDetail$code` and `TerminateJobsErrorDetail$code` enumerate the codes
+/// those lists carry, and this is the one documented as "ValidationException - A job
+/// identifier in the request is malformed or isn't valid."
+pub const JOB_IDENTIFIER_VALIDATION_CODE: &str = "ValidationException";
+
+/// One entry of a bulk job call's `jobs` list the call will not address, as the per-job
+/// item it is reported as: the identifier exactly as the request supplied it, the code for
+/// its refusal class and the sentence that states it.
+///
+/// Shape-compatible with every `*ErrorDetail` of this model's bulk job operations (each is
+/// `{job, code, message}` with all three `@required`), so a handler maps this onto its own
+/// modelled detail type and the two operations cannot report one refusal differently.
+#[derive(Debug, Clone)]
+pub struct BulkJobEntryRefusal {
+    /// The identifier as supplied — the only part of the entry the caller can fix.
+    pub job: String,
+    /// The refusal class, e.g. [`JOB_IDENTIFIER_VALIDATION_CODE`].
+    pub code: String,
+    /// The sentence the service states that refusal with.
+    pub message: String,
+}
+
+/// A bulk job call's `jobs` list read apart BEFORE anything is addressed: the entries the
+/// call will process, and the per-entry refusals of those it will not.
+#[derive(Debug, Clone, Default)]
+pub struct BulkJobEntries {
+    /// The well-formed identifiers, in request order, each named once.
+    pub addressable: Vec<String>,
+    /// One refusal per malformed identifier, in request order, each named once.
+    pub refused: Vec<BulkJobEntryRefusal>,
+}
+
+/// Split a bulk job call's `jobs` list into the entries it may address and the per-entry
+/// refusals of the rest.
+///
+/// A bulk job operation "reports the result for each job individually in the response" and
+/// "returns an HTTP status code of 200 even when some jobs encountered errors", so an
+/// identifier of a shape this service could never address is NOT a whole-request failure
+/// and is not a processed job either: it is reported in the operation's `errors` list,
+/// under [`JOB_IDENTIFIER_VALIDATION_CODE`], and left out of `successful`. The shape rule
+/// is the one the singular calls apply before any lookup
+/// ([`is_supported_identifier`]) — including the array-child form, whose index is read
+/// apart from the name the pattern governs ([`super::job_id_reference_name`]) — so a bulk
+/// call cannot admit an identifier one call per job would refuse.
+///
+/// An identifier the request REPEATS names one job, so it is reported once on whichever
+/// list it belongs to, exactly as the processed ids are — the parity the `successful` list
+/// of these operations already holds to, the repeated-entry case being recorded for that
+/// list and not for this one.
+pub fn split_bulk_job_entries<S: AsRef<str>>(jobs: &[S]) -> BulkJobEntries {
+    let mut split = BulkJobEntries::default();
+    for job in jobs.iter().map(AsRef::as_ref) {
+        if is_supported_identifier(job, job_id_reference_name(job)) {
+            if !split.addressable.iter().any(|seen| seen == job) {
+                split.addressable.push(job.to_string());
+            }
+        } else if !split.refused.iter().any(|seen| seen.job == job) {
+            split.refused.push(BulkJobEntryRefusal {
+                job: job.to_string(),
+                code: JOB_IDENTIFIER_VALIDATION_CODE.to_string(),
+                message: unsupported_name_message(job),
+            });
+        }
     }
-    Some(client_exception(unsupported_name_message(identifier)))
+    split
 }
 
 /// How the ARN layer words the refusal of a value it cannot read as an ARN: the value,

@@ -13,9 +13,12 @@
 //! list", and "Jobs that can't be found are treated as successfully processed" — so an id
 //! the store holds no job for is `successful` too, as is a job in `STARTING`/`RUNNING`
 //! that "aren't cancelled" (`CancelJob`: "the API operation still succeeds, even if no job
-//! is cancelled"). A request naming more jobs than the documented maximum
-//! ([`crate::state::limits::MAX_BULK_JOBS`]) is refused whole, with the modelled
-//! `ClientException` (HTTP 400): nothing in it is processed.
+//! is cancelled"). What is NOT successful is an identifier of a shape this service could
+//! never address: it is reported on the `errors` list as a `ValidationException` detail
+//! ([`crate::state::split_bulk_job_entries`]), the per-entry reading of the shape rule the
+//! singular operation refuses a whole call under. A request naming more jobs than the
+//! documented maximum ([`crate::state::limits::MAX_BULK_JOBS`]) is refused whole, with the
+//! modelled `ClientException` (HTTP 400): nothing in it is processed.
 //!
 //! ## Shape of an operation
 //!
@@ -185,33 +188,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let now = batch::now_millis();
+        // `jobs` is a plain `StringList` in the model, so the framework admits any string:
+        // each entry is held to the shape rule the singular `CancelJob` applies before any
+        // lookup, and one outside it is reported on this operation's PER-JOB `errors` list
+        // rather than as a cancellation the caller may believe was accepted
+        // ([`batch::split_bulk_job_entries`]).
+        let entries = batch::split_bulk_job_entries(&input.jobs);
+        // "A list of the job IDs whose cancellation request was accepted": the entries this
+        // call addresses, each named once however often the request repeats it.
+        let successful = entries.addressable;
         // The store's lock lives in THIS block and no longer, so nothing holds it while
         // the state changes below are published (that call reaches another service
         // in-process).
-        let successful = {
+        {
             let mut state = state.lock();
             // Materialise what the clock owed BEFORE cancelling, so each job is judged on
             // the status it has at `now`, exactly as the singular operation judges it.
             state.materialize_due(now);
-            let mut successful: Vec<String> = Vec::new();
-            for job in &input.jobs {
+            for job in &successful {
                 // Every documented outcome is a success for the operation, so the outcome
                 // is not an error channel here either.
                 let _outcome: batch::CancelOutcome = state.cancel_job(job, &input.reason, now);
-                if !successful.iter().any(|seen| seen == job) {
-                    successful.push(job.clone());
-                }
             }
-            successful
-        };
+        }
         batch::publish_job_state_changes(ctx, &*self.engine, &batch::request_region(ctx)).await;
 
         Ok(CancelJobsOutput {
             successful,
-            // Every id this service could address was processed, so there is nothing to
-            // report here: the list is present and empty, as the member is modelled
-            // required.
-            errors: Vec::new(),
+            // "One for each job that couldn't be cancelled": the entries this call would
+            // not address, reported under their own code and sentence.
+            errors: entries
+                .refused
+                .into_iter()
+                .map(|refusal| CancelJobsErrorDetail {
+                    job: refusal.job,
+                    code: refusal.code,
+                    message: refusal.message,
+                })
+                .collect(),
         })
     }
 }
