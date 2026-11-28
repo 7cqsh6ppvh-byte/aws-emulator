@@ -1082,10 +1082,16 @@ pub fn not_found(kind: ResourceKind) -> ResourceNotFoundException {
 /// whose `MemberId` matches nobody answers `User with provided member ID not found`,
 /// not the bare `User not found` a `DescribeUser` answers, so a caller can tell which
 /// end of the membership was missing without parsing an id out of the text.
-pub fn member_not_found(member_user_id: &str) -> ResourceNotFoundException {
+///
+/// Only the MESSAGE distinguishes it: `ResourceId` is left unset here for the same
+/// reason [`not_found`] and [`not_found_by_alternate_identifier`] leave it unset — a
+/// not-found of this class reports the `ResourceType` and the message and nothing
+/// else, so the probed identifier is not echoed back in a typed member, whichever
+/// member of the request named the missing resource.
+pub fn member_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         resource_type: Some(ResourceKind::User.resource_type().to_string()),
-        resource_id: Some(member_user_id.to_string()),
+        resource_id: None,
         reason: None,
         message: Some("User with provided member ID not found".to_string()),
         request_id: Some(new_request_id()),

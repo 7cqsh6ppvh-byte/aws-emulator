@@ -16,9 +16,11 @@
 //!    violation inside a STRUCT element keeps its own deeper path;
 //! 3. a `ResourceNotFoundException` and a `ConflictException` carry the fixed message of
 //!    the resource class / uniqueness claim, with nothing of the request and no id of a
-//!    resource the caller did not name in it — and a not-found by resource id echoes no
-//!    identifier in its typed members either, while the identity-store class names the
-//!    `IdentityStoreId` the request sent, as AWS words that one.
+//!    resource the caller did not name in it — and a not-found echoes no identifier in
+//!    its typed members either, whether the missing resource was named by the
+//!    operation's own resource id or through another member such as `MemberId`, while
+//!    the identity-store class names the `IdentityStoreId` the request sent, as AWS
+//!    words that one.
 //!
 //! The harness is the lifecycle suite's: every case goes through `MultiServiceRouter`
 //! as a client's `POST /` with `X-Amz-Target: AWSIdentityStore.<Operation>`.
@@ -908,6 +910,152 @@ async fn a_not_found_by_resource_id_carries_only_its_class_and_no_probed_identif
             }
         }
     }
+}
+
+/// The MEMBER end of a membership is refused the same way: a `MemberId.UserId` that
+/// names no user of the store reports the resource CLASS and the member end's fixed
+/// message and echoes no identifier in a typed member, whichever operation named the
+/// user through `MemberId` and whichever form the identifier was written in.
+#[tokio::test]
+async fn a_not_found_for_a_membership_member_carries_no_probed_identifier() {
+    let router = emulator();
+    let case = "the resources a member-end case needs";
+    let user = create_user(&router, STORE, "member-end", case).await;
+    let group = create_group(&router, STORE, "member-end", case).await;
+
+    // The member end's fixed message, written out here rather than read from the
+    // implementation, so a change in the wording fails this suite.
+    const MEMBER_NOT_FOUND_MESSAGE: &str = "User with provided member ID not found";
+
+    // Every form the modelled `MemberId$UserId` (a `ResourceId`) admits: the bare id, the
+    // user's ARN and the id in either letter case
+    // (`smithy_query(query="shape",shape="MemberId")`).
+    type MemberForm = fn(&str) -> String;
+    let forms: [(&str, MemberForm); 3] = [
+        ("the bare id", |id| id.to_string()),
+        ("the user ARN", |id| {
+            format!("arn:aws:identitystore:::user/{id}")
+        }),
+        ("the id in upper case", |id| id.to_ascii_uppercase()),
+    ];
+    // The members probed: two ids no create ever minted, and a LIVE group id — a resource
+    // this store does hold, but not a user, so it is no member of a group either.
+    let probes: [(&str, &str); 3] = [
+        ("an id no create minted", UNKNOWN_ID),
+        ("a second id no create minted", OTHER_UNKNOWN_ID),
+        ("a live group id, which is no user", group.as_str()),
+    ];
+    // The operations that name a user through `MemberId` rather than through a user id of
+    // their own, each with the other members its request needs.
+    let operations = [
+        "CreateGroupMembership",
+        "IsMemberInGroups",
+        "ListGroupMembershipsForMember",
+    ];
+
+    /// The typed members a refusal of this class carries, so two refusals of one missing
+    /// resource are compared as a whole.
+    fn typed_members(body: &Value) -> (Value, Value, Value) {
+        let member = |name: &str| body.get(name).cloned().unwrap_or(Value::Null);
+        (
+            member("ResourceType"),
+            member("ResourceId"),
+            member("Reason"),
+        )
+    }
+
+    for operation in operations {
+        for (probe_case, probe) in probes {
+            for (form_case, form) in forms {
+                let case = format!("{operation}, {probe_case}, as {form_case}");
+                let mut request = json!({
+                    "IdentityStoreId": STORE,
+                    "MemberId": { "UserId": form(probe) },
+                });
+                match operation {
+                    "CreateGroupMembership" => request["GroupId"] = json!(group.clone()),
+                    "IsMemberInGroups" => request["GroupIds"] = json!([group.clone()]),
+                    _ => {}
+                }
+                let (status, code, body) = call(&router, operation, request).await;
+                assert_eq!(
+                    (status, code.ends_with("ResourceNotFoundException")),
+                    (NOT_FOUND, true),
+                    "case {case:?}: expected {NOT_FOUND} ResourceNotFoundException, \
+                     got {status} {code} with {body}"
+                );
+                assert_eq!(
+                    body["ResourceType"].as_str().unwrap_or_default(),
+                    "USER",
+                    "case {case:?}: expected the member to be reported as a missing USER, \
+                     got {body}"
+                );
+                assert_eq!(
+                    crate::harness::error_message(&body),
+                    MEMBER_NOT_FOUND_MESSAGE,
+                    "case {case:?}: expected the member end's fixed message \
+                     {MEMBER_NOT_FOUND_MESSAGE:?}, got {body}"
+                );
+                assert_eq!(
+                    typed_members(&body),
+                    (json!("USER"), Value::Null, Value::Null),
+                    "case {case:?}: expected the refusal to echo no probed identifier in a \
+                     typed member, got {body}"
+                );
+            }
+        }
+    }
+
+    // The refusals above come from STATE, not from always refusing a member: the live
+    // user is a member the same operations serve, in every form its id is written in.
+    for (form_case, form) in forms {
+        let member = form(&user);
+        for operation in ["IsMemberInGroups", "ListGroupMembershipsForMember"] {
+            let case = format!("{operation}, the live user as {form_case}");
+            let mut request = json!({
+                "IdentityStoreId": STORE,
+                "MemberId": { "UserId": member.clone() },
+            });
+            if operation == "IsMemberInGroups" {
+                request["GroupIds"] = json!([group.clone()]);
+            }
+            ok(&router, operation, request, &case).await;
+        }
+    }
+
+    // One missing user, ONE answer: a request that names it through `MemberId` reports
+    // the same typed members as a read BY user id, and only the message tells the two
+    // apart.
+    let (_, _, by_member) = call(
+        &router,
+        "ListGroupMembershipsForMember",
+        json!({ "IdentityStoreId": STORE, "MemberId": { "UserId": UNKNOWN_ID } }),
+    )
+    .await;
+    let (_, _, by_id) = call(
+        &router,
+        "DescribeUser",
+        json!({ "IdentityStoreId": STORE, "UserId": UNKNOWN_ID }),
+    )
+    .await;
+    assert_eq!(
+        typed_members(&by_member),
+        typed_members(&by_id),
+        "case {case:?}: expected one missing user to be reported with the same typed \
+         members whichever member named it, got {by_member} and {by_id}"
+    );
+    assert_eq!(
+        (
+            crate::harness::error_message(&by_member),
+            crate::harness::error_message(&by_id),
+        ),
+        (
+            MEMBER_NOT_FOUND_MESSAGE.to_string(),
+            "User not found".to_string()
+        ),
+        "case {case:?}: expected the message to be the only difference between the two \
+         refusals, got {by_member} and {by_id}"
+    );
 }
 
 /// An identity store the account does not have is named in its own refusal: the recorded

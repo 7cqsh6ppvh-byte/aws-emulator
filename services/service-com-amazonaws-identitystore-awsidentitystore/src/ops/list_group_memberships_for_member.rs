@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let MemberId::UserId(member) = &input.member_id;
         let not_found = || {
             ListGroupMembershipsForMemberErrorModeled::ResourceNotFoundException(
-                crate::state::member_not_found(member),
+                crate::state::member_not_found(),
             )
         };
         let store = state.resolve_store(&store_key);

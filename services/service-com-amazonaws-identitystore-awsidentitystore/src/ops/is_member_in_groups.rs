@@ -184,7 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let member_key = crate::state::resource_key(member);
         if !store.users.contains_key(&member_key) {
             return Err(IsMemberInGroupsErrorModeled::ResourceNotFoundException(
-                crate::state::member_not_found(member),
+                crate::state::member_not_found(),
             )
             .into());
         }

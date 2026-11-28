@@ -440,10 +440,9 @@ async fn a_store_or_member_the_check_cannot_resolve_is_refused() {
             "case {row_case:?}: expected the member to be named as the missing resource, \
              got {refusal}"
         );
-        assert_eq!(
-            refusal.get("ResourceId").and_then(Value::as_str),
-            Some(*member),
-            "case {row_case:?}: expected the refusal to name the member asked about, \
+        assert!(
+            refusal.get("ResourceId").unwrap_or(&Value::Null).is_null(),
+            "case {row_case:?}: expected no ResourceId on the member end's refusal, \
              got {refusal}"
         );
     }
