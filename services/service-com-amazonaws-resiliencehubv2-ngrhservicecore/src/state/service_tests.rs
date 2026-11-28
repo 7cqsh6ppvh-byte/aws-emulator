@@ -13,29 +13,32 @@
 //! [`TestRecord::to_test`], so the writer and the readers cannot drift from one another or
 //! from what was stored.
 //!
-//! Two readings a create has to make before it writes live here as well, so every
-//! operation that configures a test makes them the same way:
+//! Two readings an operation that configures a test has to make before it writes live here
+//! as well, so every one of them makes them the same way:
 //!
 //! * [`catalog_template`] resolves the `testTemplateArn` a request configures against the
 //!   service-owned catalog ([`super::TEST_TEMPLATE_CATALOG`]), because a template is not a
 //!   caller's resource and an ARN of the modelled form says nothing about whether the
 //!   service publishes the template it names.
-//! * [`multi_az_rto_rejection`] refuses a create for a service whose resilience policy
-//!   states no multi-AZ RTO: a test measures recovery against the recovery-time objective
-//!   in force for the service, so without that objective there is nothing to measure
-//!   against.
+//! * [`stop_condition_rejection`] refuses a stop-condition list that contradicts itself.
+//!
+//! What the resolved TEMPLATE then requires of the request's parameter values and of the
+//! service's own state lives in [`super::test_templates`], beside the catalog that declares
+//! it.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use std::collections::HashMap;
+
 use crate::ops::types::{
-    EffectivePolicyValues, LoggingConfiguration, ResourceNotFoundException, StopCondition, Test,
+    LoggingConfiguration, ResourceNotFoundException, StopCondition, Test, TestSummary,
     ValidationException,
 };
 
 use super::{
-    arn_resource_id, not_found_message, to_date_time, ServiceRecord, TestTemplateCatalogEntry,
-    TEST_TEMPLATE_CATALOG, TEST_TEMPLATE_RESOURCE,
+    arn_resource_id, to_date_time, ServiceRecord, TestTemplateCatalogEntry, TEST_TEMPLATE_CATALOG,
+    TEST_TEMPLATE_RESOURCE,
 };
 
 /// `resourceType` for a test — the `Test` shape's own name, which is what the type member
@@ -62,9 +65,9 @@ pub struct TestRecord {
     /// The ARN of the test template this test was created from, as the request configured
     /// it.
     pub test_template_arn: String,
-    /// `Test$name` — "the name of the test". A test is created by configuring a template
-    /// and the request states no name of its own, so the name is the TEMPLATE's, read off
-    /// the catalog entry the request resolved to.
+    /// `Test$name` — "the name of the test". A `CreateTest` request states no name of its
+    /// own and two tests of one service are told apart by their ids, so a created test is
+    /// named after the id it was minted with (see [`test_name`]).
     pub name: String,
     pub logging_configuration: Option<LoggingConfiguration>,
     pub stop_conditions: Option<Vec<StopCondition>>,
@@ -114,6 +117,49 @@ impl TestRecord {
             creation_time: to_date_time(self.created_at),
         }
     }
+
+    /// This record as the `TestSummary` shape `ListTests` enumerates — the same stored
+    /// values the full `Test` projection reads, narrowed to the summary's members.
+    pub fn to_summary(&self, service_arn: &str) -> TestSummary {
+        TestSummary {
+            test_id: self.test_id.clone(),
+            test_template_arn: self.test_template_arn.clone(),
+            service_arn: service_arn.to_string(),
+            total_test_runs: self.total_test_runs,
+            successful_test_runs: self.successful_test_runs,
+            creation_time: to_date_time(self.created_at),
+        }
+    }
+
+    /// Apply an `UpdateTest` to this record.
+    ///
+    /// Every member of that request beside the pair that ADDRESSES the test is optional, and
+    /// each is applied exactly when it is present: a stated `parameters` map REPLACES the
+    /// stored one wholesale (a key the request leaves out is a key the caller no longer wants
+    /// the test configured with), and an absent one leaves the stored map where it is, so an
+    /// update that states only an execution role changes only that role. `testId`,
+    /// `testTemplateArn`, `name`, `creationTime` and the two run counters say which test this
+    /// is and what has happened to it, so no update moves them.
+    pub fn apply_update(
+        &mut self,
+        logging_configuration: Option<LoggingConfiguration>,
+        stop_conditions: Option<Vec<StopCondition>>,
+        role_name: Option<String>,
+        parameters: Option<HashMap<String, Vec<String>>>,
+    ) {
+        if let Some(logging_configuration) = logging_configuration {
+            self.logging_configuration = Some(logging_configuration);
+        }
+        if let Some(stop_conditions) = stop_conditions {
+            self.stop_conditions = Some(stop_conditions);
+        }
+        if let Some(role_name) = role_name {
+            self.role_name = Some(role_name);
+        }
+        if let Some(parameters) = parameters {
+            self.parameters = Some(parameters.into_iter().collect());
+        }
+    }
 }
 
 impl ServiceRecord {
@@ -128,6 +174,14 @@ impl ServiceRecord {
         self.tests
             .values()
             .find(|test| template_id_of(&test.test_template_arn) == template_id)
+    }
+
+    /// This service's tests in creation order — what `ListTests` enumerates before it
+    /// projects them, and the order its `nextToken` names a position in.
+    pub fn tests_in_creation_order(&self) -> Vec<&TestRecord> {
+        let mut tests: Vec<&TestRecord> = self.tests.values().collect();
+        tests.sort_by_key(|test| test.sequence);
+        tests
     }
 }
 
@@ -151,7 +205,7 @@ pub fn catalog_template(arn: &str) -> Option<&'static TestTemplateCatalogEntry> 
 ///
 /// A value whose resource segment carries no such qualifier has no id to take, so it is its
 /// own: the caller sent it, and nothing of it can be dropped without inventing one.
-fn template_id_of(arn: &str) -> &str {
+pub(super) fn template_id_of(arn: &str) -> &str {
     let resource_id = arn_resource_id(arn);
     resource_id
         .strip_prefix(TEST_TEMPLATE_RESOURCE)
@@ -159,79 +213,85 @@ fn template_id_of(arn: &str) -> &str {
         .unwrap_or(resource_id)
 }
 
+/// The refusal MESSAGE for a `testId` that names no stored test of the addressed service.
+///
+/// Fixed text for this error class: a test is addressed by the PAIR (`testId`, `serviceArn`)
+/// — the id identifies the test within its service — so the refusal states that pair's rule
+/// rather than echoing either value, and the same sentence answers an id that never named a
+/// test and one whose test has since been deleted.
+pub const TEST_NOT_FOUND_MESSAGE: &str =
+    "No test was found for the provided test ID and service ARN. Verify that the test ID and \
+     service ARN belong to the same service, then try again.";
+
+/// The `StopConditionSource` value that names NO source — the modelled enum's `none`, beside
+/// `aws:cloudwatch:alarm`.
+pub const STOP_CONDITION_SOURCE_NONE: &str = "none";
+
 /// The refusal for a `testId` that names no stored test of its service.
 ///
 /// A test is identified by that id within its service rather than by an ARN of its own, so
-/// the id is both the `resourceId` and what the message names — the same shape the refusal
-/// for an assertion or a service function takes.
+/// the id is the `resourceId` the refusal reports — the same shape the refusal for an
+/// assertion or a service function takes — while the message states the pair's rule
+/// ([`TEST_NOT_FOUND_MESSAGE`]).
 pub fn test_not_found(test_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: not_found_message(TEST_RESOURCE_TYPE, test_id),
+        message: TEST_NOT_FOUND_MESSAGE.to_string(),
         resource_id: Some(test_id.to_string()),
         resource_type: Some(TEST_RESOURCE_TYPE.to_string()),
     }
 }
 
-/// The refusal for a `testTemplateArn` that names no template this service publishes.
+/// The refusal for a `testTemplateArn` that names no template this service publishes, as the
+/// operations that CONFIGURE a test from one answer it.
 ///
-/// The `resourceId` is the template's catalog id, the identifier the catalog itself holds
-/// for the template, rather than the whole ARN whose partition, Region and account segments
-/// say where the template would be addressed rather than which template it is — the same
-/// reading every other refusal in this crate takes of an ARN.
+/// The sentence is fixed for this error class (see
+/// [`super::TEST_TEMPLATE_DOES_NOT_EXIST_MESSAGE`]); the `resourceId` is the template's
+/// catalog id, the identifier the catalog itself holds for the template, rather than the
+/// whole ARN whose partition, Region and account segments say where the template would be
+/// addressed rather than which template it is — the same reading every other refusal in this
+/// crate takes of an ARN.
 pub fn test_template_not_found(arn: &str) -> ResourceNotFoundException {
     let template_id = template_id_of(arn);
     ResourceNotFoundException {
-        message: not_found_message(TEST_TEMPLATE_RESOURCE_TYPE, template_id),
+        message: super::TEST_TEMPLATE_DOES_NOT_EXIST_MESSAGE.to_string(),
         resource_id: Some(template_id.to_string()),
         resource_type: Some(TEST_TEMPLATE_RESOURCE_TYPE.to_string()),
     }
 }
 
-/// The sentence a create for a service with no multi-AZ RTO in force is refused with.
+/// The name a created test carries: `Test-<testId>`.
 ///
-/// Worded the way this service words its other refusal of a request whose SUBJECT is well
-/// formed and whose surrounding state is not ready for it (see
-/// [`super::unassumable_message`]): what cannot be done, around the one variable part the
-/// request supplied — the service the test was to be created for — then the condition the
-/// caller has to satisfy. The policy's own ARN and name are no part of it: the caller fixes
-/// this by giving the service a policy that states the objective.
-pub fn multi_az_rto_required_message(service_arn: &str) -> String {
-    format!(
-        "Cannot create test for service '{service_arn}'. Ensure the resilience policy \
-         associated with the service defines a multi-AZ RTO."
-    )
+/// `Test$name` is `@required` and a `CreateTest` request carries no name member, so the
+/// service names the test itself, after the id it was just minted with — which is what tells
+/// two tests of one service apart.
+pub fn test_name(test_id: &str) -> String {
+    format!("Test-{test_id}")
 }
 
-/// The refusal a request configuring a test for a service whose policy states no multi-AZ
-/// RTO is answered with, or `None` when the objective is in force.
+/// The refusal MESSAGE for a stop condition whose `source` is `none` and whose `value` is
+/// not empty. The source the request named is its one variable part.
+pub fn stop_condition_value_not_allowed_message(source: &str) -> String {
+    format!("Stop condition with source '{source}' must not have a value.")
+}
+
+/// The refusal a `stopConditions` list that contradicts itself is answered with, or `None`
+/// when every condition in it is one a test run could act on.
 ///
-/// A test measures a service's recovery against the recovery-time objective in force for it
-/// — the multi-AZ RTO of the resilience policy the service references, as
-/// `EffectivePolicyValues` reports it — so a service with no such objective has nothing for
-/// a test to be measured against and the create is refused with the modelled
-/// `ValidationException` (HTTP 400) rather than stored. Read from the EFFECTIVE values, so
-/// one reading covers every way the objective can be missing: a service with no policy
-/// attached, one whose `policyArn` no longer resolves to a stored policy, and a policy that
-/// states other targets but not this one.
-pub fn multi_az_rto_rejection(
-    service_arn: &str,
-    effective: &EffectivePolicyValues,
+/// A stop condition is "a CloudWatch alarm that automatically stops a test run if it breaches
+/// its threshold" and both its members are `@required`, so `value` is the alarm the source
+/// names: a condition whose source is `none` names no source at all and so has no value to
+/// carry, and one that carries a value anyway states two different things. It is refused
+/// rather than stored, so a configuration this service accepts is one a test run could
+/// honour.
+pub fn stop_condition_rejection(
+    stop_conditions: Option<&Vec<StopCondition>>,
 ) -> Option<ValidationException> {
-    if effective
-        .multi_az_rto
-        .as_ref()
-        .is_some_and(|target| target.value.is_some())
-    {
-        return None;
-    }
+    let offending = stop_conditions?.iter().find(|condition| {
+        condition.source == STOP_CONDITION_SOURCE_NONE && !condition.value.is_empty()
+    })?;
     Some(ValidationException {
-        message: multi_az_rto_required_message(service_arn),
-        // `reason` classifies the VALUE of a request field (invalid, duplicated, missing);
-        // nothing is wrong with any field of this request — it is the state of the policy
-        // the service references that is not ready for a test — so none of the modelled
-        // reasons states this refusal and the sentence carries it alone. `fieldList`
-        // likewise carries a per-field sentence nothing fixes for this refusal.
-        reason: None,
+        message: stop_condition_value_not_allowed_message(&offending.source),
+        reason: Some("INVALID_FIELD_VALUE".to_string()),
         field_list: None,
     })
 }

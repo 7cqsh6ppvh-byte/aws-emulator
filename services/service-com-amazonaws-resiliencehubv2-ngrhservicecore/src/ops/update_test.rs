@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTest
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTest`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Updates the configuration of a test stored under `testId` in the service `serviceArn`
+//! names. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTest::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Every member beside the pair that ADDRESSES the test is optional and each is applied
+//! exactly when it is present, so an update states the parts of the configuration it
+//! changes and leaves the rest where it is — with one reading of a stated `parameters` map:
+//! it REPLACES the stored one wholesale, because the map is the set of parameter values the
+//! test is configured with and a key the request leaves out is one the caller no longer
+//! wants it configured with (see `crate::state::TestRecord::apply_update`).
+//!
+//! The configuration it states is graded against the same two contracts `CreateTest` grades
+//! a new one against, resolved from the test's own template: the parameter values that
+//! template accepts (`crate::state::parameter_rejection`) and the stop conditions a test run
+//! could act on (`crate::state::stop_condition_rejection`). Both are read BEFORE anything is
+//! written, so a refused update leaves the stored test exactly as it was.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +157,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTest` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTestErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTest"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateTestErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the resiliencehub service store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+        let mut store = state.lock();
+
+        // A test lives inside its service's record, so the parent is resolved first: a
+        // `serviceArn` naming no service is a missing SERVICE, which is a different refusal
+        // from a service that holds no test under this id.
+        let Some(service) = store.services.get(&input.service_arn) else {
+            return Err(UpdateTestErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(
+                    crate::state::SERVICE_RESOURCE_TYPE,
+                    &input.service_arn,
+                ),
+            )
+            .into());
+        };
+        // A `testId` the addressed service does not hold names nothing to update — a 404
+        // rather than a 200 claiming an edit the store never took.
+        let Some(record) = service.tests.get(&input.test_id) else {
+            return Err(UpdateTestErrorModeled::ResourceNotFoundException(
+                crate::state::test_not_found(&input.test_id),
+            )
+            .into());
+        };
+
+        // Which parameters this test may be configured with is declared by the TEMPLATE it
+        // was created from, so the contract is resolved from the stored test rather than
+        // from the request: an update cannot change which template a test runs.
+        let Some(template) = crate::state::catalog_template(&record.test_template_arn) else {
+            return Err(UpdateTestErrorModeled::ResourceNotFoundException(
+                crate::state::test_template_not_found(&record.test_template_arn),
+            )
+            .into());
+        };
+        if let Some(refusal) = crate::state::parameter_rejection(template, input.parameters.as_ref())
+        {
+            return Err(UpdateTestErrorModeled::ValidationException(refusal).into());
+        }
+        if let Some(refusal) = crate::state::stop_condition_rejection(input.stop_conditions.as_ref())
+        {
+            return Err(UpdateTestErrorModeled::ValidationException(refusal).into());
+        }
+
+        // Nothing above wrote anything, so the store is reached mutably only now that the
+        // update is known to be one this service takes.
+        let Some(record) = store
+            .services
+            .get_mut(&input.service_arn)
+            .and_then(|service| service.tests.get_mut(&input.test_id))
+        else {
+            return Err(UpdateTestErrorModeled::ResourceNotFoundException(
+                crate::state::test_not_found(&input.test_id),
+            )
+            .into());
+        };
+        record.apply_update(
+            input.logging_configuration,
+            input.stop_conditions,
+            input.role_name,
+            input.parameters,
+        );
+
+        // The response is projected through the same path every later read answers from, so
+        // what this call reports and what `GetTest` reports cannot drift.
+        Ok(UpdateTestOutput {
+            test: record.to_test(&input.service_arn),
+        })
     }
 }

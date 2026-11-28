@@ -7,13 +7,15 @@
 //! A test is "a test created for a service by configuring a test template", so the create
 //! resolves BOTH references before it writes: the `serviceArn` against the stored services,
 //! and the `testTemplateArn` against the service-owned catalog
-//! (`crate::state::TEST_TEMPLATE_CATALOG`). It is also graded against the service's
-//! resilience policy — a test measures recovery against the recovery-time objective in
-//! force for the service, so a service whose effective policy states no multi-AZ RTO has
-//! nothing for a test to be measured against and the create is refused
-//! `ValidationException` (see [`crate::state::multi_az_rto_rejection`]). "Each service has
-//! one test per template", so a second create for a template the service already has a test
-//! for is a `ConflictException` rather than a second test.
+//! (`crate::state::TEST_TEMPLATE_CATALOG`). The resolved TEMPLATE is then what the request
+//! is graded against — the parameter values it accepts
+//! (`crate::state::parameter_rejection`) and the state it requires of the service
+//! (`crate::state::precondition_rejection`), which is a multi-AZ recovery-time objective in
+//! force for a template that measures recovery against one and resources in more than one
+//! Region for a template that exercises Multi-Region operation; a template that requires
+//! neither is served whatever the service's policy states. "Each service has one test per
+//! template", so a second create for a template the service already has a test for is a
+//! `ConflictException` rather than a second test.
 //!
 //! ## Shape of an operation
 //!
@@ -192,13 +194,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // What the test would be measured against: the objectives the policies that reach
-        // the service put in force, resolved from the store under this same lock. A
-        // service with no multi-AZ RTO in force is refused here — before the id is minted
-        // and before anything is written — so no test is ever stored that nothing could
-        // grade.
+        // The template declares which parameters a test configured from it accepts, and both
+        // members of a stop condition are required of each other, so the configuration is
+        // checked against those contracts before anything is minted.
+        if let Some(refusal) = crate::state::parameter_rejection(template, input.parameters.as_ref())
+        {
+            return Err(CreateTestErrorModeled::ValidationException(refusal).into());
+        }
+        if let Some(refusal) = crate::state::stop_condition_rejection(input.stop_conditions.as_ref())
+        {
+            return Err(CreateTestErrorModeled::ValidationException(refusal).into());
+        }
+
+        // What the template requires OF THE SERVICE: the capability a template validates is
+        // exercised against the service as it stands, so a template that measures recovery
+        // against a recovery-time objective needs that objective in force, and one that
+        // exercises Multi-Region operation needs the service to have resources in more than
+        // one Region. Resolved from the store under this same lock — including the objectives
+        // every policy that reaches the service puts in force — and read BEFORE the id is
+        // minted, so no test is stored that nothing could exercise.
         let effective = store.effective_policy_values(service);
-        if let Some(refusal) = crate::state::multi_az_rto_rejection(&service_arn, &effective) {
+        if let Some(refusal) = crate::state::precondition_rejection(template, service, &effective) {
             return Err(CreateTestErrorModeled::ValidationException(refusal).into());
         }
 
@@ -207,10 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not a second test.
         if service.test_for_template(template.resource_id).is_some() {
             return Err(CreateTestErrorModeled::ConflictException(ConflictException {
-                message: crate::state::test_for_template_exists_message(
-                    &input.test_template_arn,
-                    &service_arn,
-                ),
+                message: crate::state::TEST_FOR_TEMPLATE_EXISTS_MESSAGE.to_string(),
             })
             .into());
         }
@@ -222,8 +235,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             test_id: test_id.clone(),
             test_template_arn: input.test_template_arn,
             // A `CreateTest` request states no name of its own, so the test is named after
-            // the template it was configured from.
-            name: template.name.to_string(),
+            // the id it was just minted with.
+            name: crate::state::test_name(&test_id),
             logging_configuration: input.logging_configuration,
             stop_conditions: input.stop_conditions,
             role_name: input.role_name,

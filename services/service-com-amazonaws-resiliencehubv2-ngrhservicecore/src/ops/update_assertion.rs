@@ -189,11 +189,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.updated_at = now;
 
         let assertion = record.to_assertion(&input.service_arn);
-        // The update is committed, so the service's event log records it.
+        // The update is committed, so the service's event log records it, with the text the
+        // assertion now carries.
         store.record_service_event(
             &input.service_arn,
             &crate::state::ServiceChange::AssertionUpdated {
                 assertion_id: assertion.assertion_id.clone(),
+                text: assertion.text.clone(),
             },
             now,
         );

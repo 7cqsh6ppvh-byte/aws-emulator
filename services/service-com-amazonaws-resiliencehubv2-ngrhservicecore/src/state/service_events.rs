@@ -82,6 +82,13 @@ pub const SERVICE_EVENT_ASSERTION_UPDATED: &str = "ASSERTION_UPDATED";
 /// See [`SERVICE_EVENT_CREATED`].
 pub const SERVICE_EVENT_ASSERTION_DELETED: &str = "ASSERTION_DELETED";
 
+/// What an `ASSERTION_DELETED` event's `description` states.
+///
+/// The description of an assertion event is the assertion's own text, and a delete leaves no
+/// text to report: the record it would be read from is the one the delete removed. So this
+/// event states the change itself, in fixed text — which is also its title.
+pub const ASSERTION_DELETED_DESCRIPTION: &str = "Assertion deleted";
+
 /// One entry of a service's event log, and the sole source of every `ServiceEvent` body
 /// this crate returns.
 #[derive(Debug, Clone)]
@@ -164,10 +171,20 @@ pub enum ServiceChange {
         /// The identifiers this call associated.
         resources: Vec<String>,
     },
-    /// An assertion was created on the service.
-    AssertionCreated { assertion_id: String },
-    /// An assertion of the service was updated.
-    AssertionUpdated { assertion_id: String },
+    /// An assertion was created on the service, with `text` as its text.
+    AssertionCreated {
+        assertion_id: String,
+        /// The assertion's TEXT as it stood when the event was recorded — what this event
+        /// exists to carry, so a reader of the log sees what the assertion said at that
+        /// moment rather than only which assertion it was.
+        text: String,
+    },
+    /// An assertion of the service was updated, leaving `text` as its text.
+    AssertionUpdated {
+        assertion_id: String,
+        /// See [`Self::AssertionCreated`].
+        text: String,
+    },
     /// An assertion of the service was deleted.
     AssertionDeleted { assertion_id: String },
 }
@@ -409,26 +426,31 @@ impl ComAmazonawsResiliencehubv2NgrhservicecoreState {
                     },
                 ),
             ),
-            ServiceChange::AssertionCreated { assertion_id } => details(
+            // An assertion event's description is the assertion's own TEXT as it stood at
+            // that moment — the text the create or the update supplied — because the text is
+            // what a reader of the log is looking for and the id it names is already in the
+            // event's metadata. A delete leaves no text to report, so its description is the
+            // fixed statement that the assertion is gone.
+            ServiceChange::AssertionCreated { assertion_id, text } => details(
                 "Assertion created",
-                format!("Assertion {assertion_id} was created."),
+                text.clone(),
                 ServiceEventMetadata::assertionCreated(AssertionCreatedMetadata {
                     assertion_id: Some(assertion_id.clone()),
                     // An assertion carries text and no name, so there is no name to report.
                     assertion_name: None,
                 }),
             ),
-            ServiceChange::AssertionUpdated { assertion_id } => details(
+            ServiceChange::AssertionUpdated { assertion_id, text } => details(
                 "Assertion updated",
-                format!("Assertion {assertion_id} was updated."),
+                text.clone(),
                 ServiceEventMetadata::assertionUpdated(AssertionUpdatedMetadata {
                     assertion_id: Some(assertion_id.clone()),
                     assertion_name: None,
                 }),
             ),
             ServiceChange::AssertionDeleted { assertion_id } => details(
-                "Assertion deleted",
-                format!("Assertion {assertion_id} was deleted."),
+                ASSERTION_DELETED_DESCRIPTION,
+                ASSERTION_DELETED_DESCRIPTION.to_string(),
                 ServiceEventMetadata::assertionDeleted(AssertionDeletedMetadata {
                     assertion_id: Some(assertion_id.clone()),
                     assertion_name: None,

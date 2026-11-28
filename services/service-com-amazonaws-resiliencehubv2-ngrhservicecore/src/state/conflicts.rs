@@ -11,7 +11,7 @@
 //!   holds, named by the resource type the model's shape for it carries.
 //! * [`two_requests_one_token_message`] — an `@idempotencyToken` reused for creation
 //!   parameters it was not first accepted with, which is not a retry of anything.
-//! * [`test_for_template_exists_message`] — a test configured from a test template the
+//! * [`TEST_FOR_TEMPLATE_EXISTS_MESSAGE`] — a test configured from a test template the
 //!   service already holds a test for, which no service has two of.
 
 /// The refusal MESSAGE for a create whose `name` a live resource of `resource_type`
@@ -44,11 +44,10 @@ pub fn two_requests_one_token_message(client_token: &str) -> String {
 ///
 /// "Each service has one test per template" (the modelled `CreateTest` documentation), so a
 /// template identifies one test within a service and a second create for it is a conflict.
-/// The two variable parts are the references the REQUEST supplied: the template it
-/// configured and the service it was for.
-pub fn test_for_template_exists_message(test_template_arn: &str, service_arn: &str) -> String {
-    format!(
-        "Test for test template already exists: {test_template_arn}. Service {service_arn} has \
-         one test per test template."
-    )
-}
+/// Fixed text for this error class: it states the rule and the three ways out of it, and
+/// neither reference the request supplied is part of it — the caller already knows which
+/// template it configured on which service.
+pub const TEST_FOR_TEMPLATE_EXISTS_MESSAGE: &str =
+    "A test already exists for this test template on this service. Only one test can be \
+     created per template on a service. Update the existing test, delete it, or use a \
+     different template.";

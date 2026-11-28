@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetTestTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetTestTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the test template the `testTemplateArn` names, with the parameters it accepts.
+//! This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetTestTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A test template is SERVICE-owned — no operation in this model creates, updates or deletes
+//! one — so this read answers from the published catalog
+//! (`crate::state::TEST_TEMPLATE_CATALOG`) rather than from per-account state, through the
+//! same projection (`crate::state::to_test_template`) whose parameter schema `CreateTest`
+//! and `UpdateTest` validate a request against: what a caller reads here is exactly what
+//! those two enforce. An ARN naming no published template is refused
+//! `ResourceNotFoundException` naming the template that was not found.
 //!
 //! ## Shape of an operation
 //!
@@ -145,18 +146,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetTestTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetTestTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetTestTemplate"))
+        // The catalog is service-owned, so the per-account store is never read: this read is
+        // the same for every caller.
+        let _ = &self.engine;
+
+        // A well-formed `ServiceOwnedArn` says nothing about whether the service publishes
+        // the template it names, so the value is resolved against the catalog and one that
+        // names nothing in it is refused rather than answered with a template.
+        let Some(entry) = crate::state::catalog_template(&input.test_template_arn) else {
+            return Err(GetTestTemplateErrorModeled::ResourceNotFoundException(
+                crate::state::test_template_read_not_found(&input.test_template_arn),
+            )
+            .into());
+        };
+
+        // The ARN is reported in the Region the request is signed for, the way the listing
+        // reports it: the catalog is published in every Region, so the template is addressed
+        // from the one the caller addressed it in.
+        let region = crate::state::request_region(ctx.parts());
+        Ok(GetTestTemplateOutput {
+            test_template: crate::state::to_test_template(entry, &region),
+        })
     }
 }

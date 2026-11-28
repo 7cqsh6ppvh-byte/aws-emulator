@@ -47,6 +47,11 @@
 //! (a test lives inside its service's record, so deleting the service takes its tests with
 //! it).
 //!
+//! [`test_templates`] holds what one of those templates DECLARES — the parameter schema a
+//! test's parameter values are validated against, the state the template requires of the
+//! service it is configured on, and the full `TestTemplate` projection a read of one answers
+//! from.
+//!
 //! [`service_events`] holds the EVENT LOG of a service: the record every mutation of a
 //! service, or of a resource inside it, appends to and `ListServiceEvents` reports.
 //!
@@ -80,6 +85,7 @@ mod service_events;
 mod service_tests;
 mod systems;
 mod tagging;
+mod test_templates;
 mod user_journeys;
 
 pub use arn_shape::{
@@ -94,7 +100,7 @@ pub use availability_slo::{
     ALLOWED_AVAILABILITY_SLO_TARGETS, AVAILABILITY_SLO_TARGET_FIELD,
 };
 pub use conflicts::{
-    name_already_exists_message, test_for_template_exists_message, two_requests_one_token_message,
+    name_already_exists_message, two_requests_one_token_message, TEST_FOR_TEMPLATE_EXISTS_MESSAGE,
 };
 pub use discovered_resources::{
     DiscoveredResource, Discovery, DiscoverySource, MAX_RESOURCES_PER_SERVICE_FUNCTION,
@@ -113,7 +119,8 @@ pub use not_found::{
     SYSTEM_RESOURCE_TYPE,
 };
 pub use service_events::{
-    caller_actor, ServiceChange, ServiceEventRecord, ACTOR_TYPE_USER, MAX_EVENTS_PER_SERVICE,
+    caller_actor, ServiceChange, ServiceEventRecord, ACTOR_TYPE_USER,
+    ASSERTION_DELETED_DESCRIPTION, MAX_EVENTS_PER_SERVICE,
     SERVICE_EVENT_ASSERTION_CREATED, SERVICE_EVENT_ASSERTION_DELETED,
     SERVICE_EVENT_ASSERTION_UPDATED, SERVICE_EVENT_CREATED,
     SERVICE_EVENT_FUNCTION_CREATED, SERVICE_EVENT_FUNCTION_DELETED,
@@ -123,9 +130,16 @@ pub use service_events::{
     SERVICE_EVENT_SYSTEM_DISASSOCIATED,
 };
 pub use service_tests::{
-    catalog_template, mint_test_id, multi_az_rto_rejection, multi_az_rto_required_message,
-    test_not_found, test_template_not_found, TestRecord, TEST_RESOURCE_TYPE,
+    catalog_template, mint_test_id, stop_condition_rejection,
+    stop_condition_value_not_allowed_message, test_name, test_not_found, test_template_not_found,
+    TestRecord, STOP_CONDITION_SOURCE_NONE, TEST_NOT_FOUND_MESSAGE, TEST_RESOURCE_TYPE,
     TEST_TEMPLATE_RESOURCE_TYPE,
+};
+pub use test_templates::{
+    parameter_rejection, precondition_rejection, test_template_read_not_found, to_test_template,
+    TemplatePrecondition, TestTemplateParameterSpec, MULTI_AZ_RTO_REQUIRED_MESSAGE,
+    MULTI_REGION_RESOURCES_REQUIRED_MESSAGE, PARAMETER_TYPE_INTEGER, PARAMETER_TYPE_STRING,
+    PARAMETER_TYPE_STRING_LIST, TEST_TEMPLATE_DOES_NOT_EXIST_MESSAGE,
 };
 pub use systems::{
     mint_system_arn, system_in_use_message, SystemCreateRequest, SystemIdempotencyRecord,
@@ -849,6 +863,13 @@ pub struct TestTemplateCatalogEntry {
     /// `TestTemplateSummary$description` — "A description of the test template.",
     /// `@required`, so every entry carries one.
     pub description: &'static str,
+    /// `TestTemplate$parameters` — "The parameters the test template accepts", and the
+    /// contract every `parameters` map configured from this template is validated against
+    /// (see [`parameter_rejection`]).
+    pub parameters: &'static [TestTemplateParameterSpec],
+    /// What this template requires OF THE SERVICE before the capability it validates can be
+    /// exercised on it — see [`TemplatePrecondition`].
+    pub precondition: TemplatePrecondition,
 }
 
 impl TestTemplateCatalogEntry {
@@ -862,6 +883,93 @@ impl TestTemplateCatalogEntry {
         }
     }
 }
+
+/// The parameters the Availability Zone recovery template accepts.
+///
+/// SOURCE: the schema AWS publishes for this template, as a `CreateTest` configured from it
+/// shows — the Availability Zone whose impairment the test simulates, beside the Region and
+/// the span every single-Region template takes. None of them is marked required: the test
+/// runs against the service's own Availability Zones for the template's default span when
+/// the configuration states none.
+const AZ_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[
+    TestTemplateParameterSpec {
+        name: "availabilityZone",
+        description: "The Availability Zone whose impairment the test simulates.",
+        parameter_type: PARAMETER_TYPE_STRING,
+        required: false,
+        max_values: Some(1),
+    },
+    TestTemplateParameterSpec {
+        name: "duration",
+        description: "The number of minutes the test impairs the Availability Zone for.",
+        parameter_type: PARAMETER_TYPE_INTEGER,
+        required: false,
+        max_values: Some(1),
+    },
+    TestTemplateParameterSpec {
+        name: "region",
+        description: "The Region holding the Availability Zone the test impairs.",
+        parameter_type: PARAMETER_TYPE_STRING,
+        required: false,
+        max_values: Some(1),
+    },
+];
+
+/// The parameters a template that runs its fault actions in ONE Region accepts: which Region
+/// to run them in, and how long to inject them for.
+///
+/// Neither is marked `required`: nothing this service publishes for these templates marks
+/// them so, and a test configured without them runs against the service's own Regions for
+/// the template's default span. Each accepts a single value, so a map offering a second one
+/// for either is refused rather than silently running one of them.
+const REGION_AND_DURATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
+    TestTemplateParameterSpec {
+        name: "duration",
+        description: "The number of minutes the test injects its fault actions for.",
+        parameter_type: PARAMETER_TYPE_INTEGER,
+        required: false,
+        max_values: Some(1),
+    },
+    TestTemplateParameterSpec {
+        name: "region",
+        description: "The Region to run the test in.",
+        parameter_type: PARAMETER_TYPE_STRING,
+        required: false,
+        max_values: Some(1),
+    },
+];
+
+/// The parameters the dependency-validation template accepts.
+///
+/// SOURCE: the schema AWS publishes for this template, as its `GetTestTemplate` response
+/// carries it — `region` is its one REQUIRED parameter, `duration` is an integer, and
+/// `dependencies` is a list, so a map naming any other key is configuring a parameter this
+/// template has no action for.
+const DEPENDENCY_VALIDATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
+    TestTemplateParameterSpec {
+        name: "dependencies",
+        description: "The dependencies of the service to impair during the test.",
+        parameter_type: PARAMETER_TYPE_STRING_LIST,
+        required: false,
+        // `StringList`'s own modelled `len ..10` is the only ceiling on how many
+        // dependencies one test may name.
+        max_values: None,
+    },
+    TestTemplateParameterSpec {
+        name: "duration",
+        description: "The number of minutes the test impairs the dependencies for.",
+        parameter_type: PARAMETER_TYPE_INTEGER,
+        required: false,
+        max_values: Some(1),
+    },
+    TestTemplateParameterSpec {
+        name: "region",
+        description: "The Region whose dependencies the test impairs.",
+        parameter_type: PARAMETER_TYPE_STRING,
+        required: true,
+        max_values: Some(1),
+    },
+];
 
 /// The test templates this service publishes.
 ///
@@ -878,6 +986,14 @@ impl TestTemplateCatalogEntry {
 /// an account-scoped one), so its text is fixed AWS data a client may render, diff or
 /// select on — never re-worded here.
 ///
+/// Each row also carries what the template DECLARES: the parameters it accepts and what it
+/// requires of the service it is configured on, which is what `CreateTest` and `UpdateTest`
+/// validate a request against (see [`test_templates`]). The precondition follows from the
+/// capability the row validates — recovery within a Region is measured against the multi-AZ
+/// recovery-time objective in force for the service, Multi-Region operation needs the
+/// service to have resources in more than one Region, and a template that validates how a
+/// service responds to impaired dependencies requires neither.
+///
 /// Kept sorted by `name`, which is the order `ListTestTemplates` enumerates in, so two
 /// reads answer identically.
 pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
@@ -887,6 +1003,8 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
         // PUBLISHED wording.
         description:
             "Validate your service can detect and recover from an Availability Zone impairment.",
+        parameters: AZ_RECOVERY_PARAMETERS,
+        precondition: TemplatePrecondition::MultiAzRto,
     },
     TestTemplateCatalogEntry {
         resource_id: "aws-dependency-validation:rtdep001",
@@ -895,6 +1013,8 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
         description:
             "Validate how your service responds when its dependencies within the Region are \
              impaired.",
+        parameters: DEPENDENCY_VALIDATION_PARAMETERS,
+        precondition: TemplatePrecondition::None,
     },
     TestTemplateCatalogEntry {
         resource_id: "aws-multi-region-isolation:rtmr001",
@@ -902,6 +1022,8 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
         // PUBLISHED wording.
         description: "Validate your service can operate independently from a Region when \
                       connectivity to another Region is unavailable.",
+        parameters: REGION_AND_DURATION_PARAMETERS,
+        precondition: TemplatePrecondition::MultiRegionResources,
     },
     TestTemplateCatalogEntry {
         resource_id: "aws-multi-region-recovery:rtmr002",
@@ -909,6 +1031,8 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
         // PUBLISHED wording.
         description: "Validate your service can recover and serve clients from another Region \
                       within your recovery objectives when a Region is impaired.",
+        parameters: REGION_AND_DURATION_PARAMETERS,
+        precondition: TemplatePrecondition::MultiRegionResources,
     },
 ];
 
