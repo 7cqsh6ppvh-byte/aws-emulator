@@ -748,37 +748,41 @@ async fn targeted_sentiment_types_every_target_from_the_entity_recogniser() {
 /// the word rules break on, where such a word stands in its sentence, and the
 /// punctuation the document writes after it. The last row is the word-internal
 /// punctuation the word rules already keep whole, so the table spans both kinds.
+///
+/// Each such word NAMES a thing and stands where a noun stands, so it is tagged `NOUN`
+/// rather than `O`, which the tag set keeps for a token with no assignable part of
+/// speech (`syntax.rs` asserts the identifier that is one).
 const UNBROKEN_WORDS: &[SyntaxRow] = &[
     (
         "a mail address in running text",
         "Write to jane.roe@example.com before noon.",
-        &[("jane.roe@example.com", "O")],
+        &[("jane.roe@example.com", "NOUN")],
     ),
     (
         "a mail address closing a sentence",
         "Write to jane.roe@example.com.",
         // The sentence's own period is a token of its own, not part of the address.
-        &[("jane.roe@example.com", "O"), (".", "PUNCT")],
+        &[("jane.roe@example.com", "NOUN"), (".", "PUNCT")],
     ),
     (
         "an absolute URI with a path",
         "The dashboard lives at https://example.com/docs/profile for now.",
-        &[("https://example.com/docs/profile", "O")],
+        &[("https://example.com/docs/profile", "NOUN")],
     ),
     (
         "a scheme-less host name with a path",
         "See www.example.co.uk/help before calling.",
-        &[("www.example.co.uk/help", "O")],
+        &[("www.example.co.uk/help", "NOUN")],
     ),
     (
         "a mail address whose local part carries digits and a plus",
         "Mail ops+alerts2@mail.example.com today.",
-        &[("ops+alerts2@mail.example.com", "O")],
+        &[("ops+alerts2@mail.example.com", "NOUN")],
     ),
     (
         "a mail address whose local part is not ASCII",
         "Mail jos\u{e9}.p@example.com today.",
-        &[("jos\u{e9}.p@example.com", "O")],
+        &[("jos\u{e9}.p@example.com", "NOUN")],
     ),
     (
         "the word-internal punctuation the word rules keep",

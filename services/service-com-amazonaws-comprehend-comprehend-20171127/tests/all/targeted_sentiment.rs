@@ -916,9 +916,12 @@ async fn a_mention_confidence_follows_the_evidence_that_placed_it() {
         "expected a distant antecedent to stay a possible reading, got {far_pronoun}"
     );
 
-    // One recognition, one confidence: a mention this service's entity recogniser
-    // placed is reported with the very confidence `DetectEntities` reports for the
-    // same span, so the two operations cannot disagree about how sure the service is.
+    // Two questions, two confidences: `TargetedSentimentMention$Score` is "model
+    // confidence that the entity is RELEVANT" while `DetectEntities$Score` is "the
+    // level of confidence … in the accuracy of the detection", so the relevance of a
+    // mention this service's entity recogniser placed rests on that recognition and
+    // stays strictly below it: being relevant needs the span to name something AND the
+    // document to be about what it names.
     for (case, text, name) in [
         ("a recognised company name", "Amazon refunded the fee.", "Amazon"),
         (
@@ -948,9 +951,10 @@ async fn a_mention_confidence_follows_the_evidence_that_placed_it() {
             .unwrap_or_else(|| panic!("case {case:?}: no {name:?} entity in {entities}"));
         let targeted = mention(case, name).score;
         assert!(
-            (recognised - targeted).abs() < 1e-9,
-            "case {case:?}: expected the mention of {name:?} to carry the confidence the \
-             recogniser read it with ({recognised}), got {targeted}"
+            targeted > 0.0 && targeted < recognised,
+            "case {case:?}: expected the relevance of {name:?} to rest on the \
+             confidence the recogniser read it with ({recognised}) and to stay below \
+             it, got {targeted}"
         );
     }
 }
@@ -1240,7 +1244,7 @@ async fn no_two_mentions_are_the_halves_of_one_name() {
 }
 
 #[tokio::test]
-async fn a_mention_carries_the_recognisers_own_confidence_for_it() {
+async fn a_mention_relevance_rests_on_the_recognisers_confidence_for_it() {
     let comprehend = Comprehend::new();
 
     // Documents naming things the recogniser evidences differently: a lexicon entry, a
@@ -1288,9 +1292,11 @@ async fn a_mention_carries_the_recognisers_own_confidence_for_it() {
                 let score = mention["Score"].as_f64().unwrap_or(f64::NAN);
                 scores.push(score);
                 // Where the recogniser placed a recognition that opens this mention,
-                // the mention's confidence is that recognition's own — the two
-                // operations read one recogniser, so they cannot report two
-                // confidences for one piece of evidence.
+                // the mention's relevance rests on that recognition's own confidence:
+                // the two operations read one recogniser, so what they report of one
+                // piece of evidence is ordered rather than unrelated — relevance asks
+                // the further question whether the document is about what the span
+                // names, which no evidence settles, so it stays strictly below it.
                 let Some((_, recognised_score, recognised_text)) =
                     entities.iter().find(|(at, _, _)| *at == begin)
                 else {
@@ -1298,7 +1304,7 @@ async fn a_mention_carries_the_recognisers_own_confidence_for_it() {
                 };
                 matched += 1;
                 assert!(
-                    (score - recognised_score).abs() < 1e-6,
+                    score > 0.0 && score < *recognised_score,
                     "case {case:?}: the mention at {begin} carries Score {score}, where \
                      the recogniser reports {recognised_score} for {recognised_text:?}"
                 );

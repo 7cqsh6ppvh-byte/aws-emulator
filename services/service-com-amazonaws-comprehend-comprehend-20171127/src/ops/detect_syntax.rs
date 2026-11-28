@@ -121,8 +121,9 @@ pub(crate) const TAGGABLE_LANGUAGES: &[&str] = &["en"];
 // ---------------------------------------------------------------------------
 
 /// The class a token's Unicode general categories decide on their own: punctuation, a
-/// symbol, a figure, and the non-linguistic token a mail address or a URL is. There is
-/// no competing reading of such a token, so its reported confidence is exactly 1.
+/// symbol, a figure, and the nominal a word written unbroken is (a mail address, a
+/// URL). There is no competing reading of such a token, so its reported confidence is
+/// exactly 1.
 const CUE_CATEGORY: f64 = 1.0;
 
 /// The most frequent reading of a word the closed-class lexicon carries.
@@ -869,9 +870,10 @@ const TRAILING_PUNCTUATION: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', 
 /// the source text by a token's offsets gets that word back. The published forms are
 /// the ones the PII recognizer types an `EMAIL` and a `URL` on, read from the one place
 /// they are named (`crate::ops::contains_pii_entities::unbroken_word_form`) so the
-/// segmenter and the recognizer cannot drift apart. None of these words is a word of
-/// any word class, so each is reported with the modelled `O` tag, like the identifier
-/// it resembles.
+/// segmenter and the recognizer cannot drift apart. None of these words belongs to a
+/// word CLASS the lexicon carries, but each NAMES a thing and stands where a noun
+/// stands, so each is read as the open class a nominal belongs to ([`analyse`]) rather
+/// than as the non-linguistic token the modelled `O` tag is for.
 ///
 /// The matcher returns them in document order and without overlap, so there is nothing
 /// here to resolve: only the punctuation a document writes AFTER a URL rather than
@@ -1052,9 +1054,11 @@ impl AnalysedToken<'_> {
 /// 3. An auxiliary. An auxiliary or modal is AUX when it ACCOMPANIES a main verb, as
 ///    the modelled tag's own documentation says — which a participle in the predicate
 ///    of a form of `be` is, so the copula of a passive or a progressive is read as its
-///    auxiliary (`the flight was delayed`, `it is raining`). Standing with no verb
-///    behind it, an auxiliary IS the clause's main verb and its verb reading is the
-///    supported one (`the staff were rude`, `I have a car`).
+///    auxiliary (`the flight was delayed`, `it is raining`) — and so is the verb group
+///    a FURTHER auxiliary opens, since English chains them in front of the one verb
+///    they all accompany (`can be reached`, `has been delayed`). Standing with no verb
+///    group behind it, an auxiliary IS the clause's main verb and its verb reading is
+///    the supported one (`the staff were rude`, `I have a car`).
 ///
 /// Rules 1, 1b and 2 run before rule 3, because whether an auxiliary accompanies a
 /// main verb depends on what the word behind it was resolved to.
@@ -1095,9 +1099,14 @@ pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
 
         let readings = if unbroken_end.is_some() {
             // Nothing else reads such a word: its form decides its class, as a
-            // token's Unicode categories decide punctuation's.
+            // token's Unicode categories decide punctuation's. The class is the
+            // NOMINAL one: a mail address or a URL names a thing and fills the
+            // position a noun fills (`write to jane.roe@example.com`), which is what
+            // the modelled `NOUN` tag is for, while `O` — the catch-all for a token
+            // with no assignable part of speech — is left to the tokens no class can
+            // be assigned to at all. A name of a thing is never one of those.
             let mut readings = Readings::default();
-            readings.support("O", CUE_CATEGORY);
+            readings.support("NOUN", CUE_CATEGORY);
             readings
         } else {
             tagger.readings(piece, sentence_initial)
@@ -1487,27 +1496,34 @@ fn resolve_noun_phrases(tokens: &mut [AnalysedToken<'_>]) {
     }
 }
 
-/// Rule 3 of [`analyse`]: an auxiliary accompanies a main verb, or it is one.
+/// Rule 3 of [`analyse`]: an auxiliary accompanies the verb of its verb group, or it
+/// is that verb.
 ///
 /// What the word behind it was resolved to is what decides this, which is why rules 1,
 /// 1b and 2 run first: a participle in the predicate of a form of `be` is that
 /// clause's own (passive or progressive) verb, so the form of `be` accompanies a verb
 /// and is read as its auxiliary, while a predicate carrying no verb at all leaves the
 /// form of `be` as the clause's main verb.
+///
+/// A verb group is a RUN: English chains its auxiliaries in front of the one verb they
+/// all accompany (`can be reached`, `has been delayed`, `will have grown`), so a word
+/// of the auxiliary class standing behind this one puts this one inside that group and
+/// not in front of a predicate of its own — whichever of the two the run's last word
+/// turns out to be, it is the verb this one accompanies.
 fn resolve_auxiliaries(tokens: &mut [AnalysedToken<'_>]) {
     for position in 0..tokens.len() {
         if !AUXILIARIES.contains(&tokens[position].lowercase.as_str()) {
             continue;
         }
-        // The word that would be the main verb, past the adverbs and the negator an
+        // The word the group is headed by, past the adverbs and the negator an
         // auxiliary can carry before it.
         let mut behind = position + 1;
         while behind < tokens.len() && AUXILIARY_SKIPPABLE_TAGS.contains(&tokens[behind].tag()) {
             behind += 1;
         }
-        let accompanies = tokens
-            .get(behind)
-            .is_some_and(|candidate| candidate.tag() == "VERB");
+        let accompanies = tokens.get(behind).is_some_and(|candidate| {
+            candidate.tag() == "VERB" || AUXILIARIES.contains(&candidate.lowercase.as_str())
+        });
         let readings = &mut tokens[position].readings;
         if accompanies {
             readings.support("AUX", CUE_CONTEXT);

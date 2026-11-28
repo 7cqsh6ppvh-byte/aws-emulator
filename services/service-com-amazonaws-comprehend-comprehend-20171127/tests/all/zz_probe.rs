@@ -311,8 +311,9 @@ const TOKENS: &[(&str, &str)] = &[
     ("WA", "PROPN"),
     ("98101", "NUM"),
     ("or", "CCONJ"),
-    // A mail address is one word of the document, and no word class claims it.
-    ("john.smith@example.com", "O"),
+    // A mail address is one word of the document; no word CLASS claims it, and it
+    // names a thing where a noun stands, so it is read as the nominal it is.
+    ("john.smith@example.com", "NOUN"),
     ("for", "ADP"),
     ("more", "NOUN"),
     ("details", "NOUN"),

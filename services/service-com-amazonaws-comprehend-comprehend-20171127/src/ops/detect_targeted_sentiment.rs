@@ -6,9 +6,10 @@
 //! and sentences by the scanner this file states on [`segment`], mentions are
 //! placed by the rule-based recogniser below, mentions that name the same entity are
 //! grouped, and each mention's sentiment comes from the VADER sentiment engine
-//! applied to the CLAUSE the mention sits in. Every reported offset, surface form,
-//! type and score is therefore computed from the submitted text — nothing is matched
-//! out of the request or returned as a constant response.
+//! applied to the words of its clause that BEAR ON THAT MENTION ([`bearing_span`]), so
+//! two mentions of one clause are not reported with one distribution. Every reported
+//! offset, surface form, type and score is therefore computed from the submitted text
+//! — nothing is matched out of the request or returned as a constant response.
 //!
 //! ## What the recogniser places, and what it does not
 //!
@@ -46,10 +47,16 @@
 //! adjective in a noun phrase can be taken for its head, a capitalised word that is
 //! not a proper noun is taken for one, and the finer types a learned model assigns
 //! (`BRAND`, `FACILITY`, `MOVIE`, …) are reported as the modelled catch-all `OTHER`
-//! rather than guessed. `Score` is the recogniser's own confidence for the mention it
-//! typed, computed from the evidence it weighed over those characters; where no
-//! recognition reached the mention it is the placing rule's precision rank, which
-//! this file says rather than pretending to be a learned confidence.
+//! rather than guessed. `Score` — "model confidence that the entity is RELEVANT" — is
+//! what the evidence that these characters name something (the recogniser's own
+//! confidence for the mention it typed, or the placing rule's tally where no
+//! recognition reached it) and the evidence that the document is about what they name
+//! leave together ([`relevance`]); it is therefore not the confidence `DetectEntities`
+//! reports for the same span, which answers only the first of the two. The ORDER of
+//! the reported entity groups is the order the document first mentions each of them:
+//! AWS ranks them with the same learned model that places them, which this emulator
+//! has no weights for, and a document's own order is at least a property of the
+//! document.
 //!
 //! Offsets are CHARACTER offsets into the document, as AWS documents an entity
 //! offset ("the zero-based offset from the beginning of the source text to the first
@@ -156,18 +163,25 @@ const MAX_TEXT_BYTES: usize = 5 * 1024;
 const ANALYSABLE_LANGUAGES: &[&str] = &["en"];
 
 /// `Score` — "model confidence that the entity is relevant" — as the tally of what
-/// placed THIS mention.
+/// placed THIS mention and of what the document does with it.
 ///
-/// A mention this service's entity recogniser placed is reported with the confidence
-/// THAT recognition carries ([`mention_score`] takes it from
-/// `crate::ops::detect_entities::recognised_spans`), so one mention has one confidence
-/// whichever operation reports it. A mention no recognition placed is tallied here,
-/// from the cue that placed it weighed over the mention's own characters: a cue that
-/// accounts for a longer mention is less likely to have been a coincidence, so two
-/// mentions placed by the same rule are reported differently when the document gives
-/// them different support.
+/// Relevance is TWO questions, and the reported confidence is both of them:
 ///
-/// What one character of the mention weighs, by what read it:
+/// 1. Do these characters name something? A mention this service's entity recogniser
+///    placed carries the confidence THAT recognition carries ([`mention_score`] takes
+///    it from `crate::ops::detect_entities::recognised_spans`), so the two operations
+///    cannot disagree about what the document names. A mention no recognition placed is
+///    tallied here, from the cue that placed it weighed over the mention's own
+///    characters: a cue that accounts for a longer mention is less likely to have been a
+///    coincidence, so two mentions placed by the same rule are reported differently when
+///    the document gives them different support.
+/// 2. Is the document ABOUT it? That is what RELEVANT means here, and it is a different
+///    question from the first — `DetectEntities$Score` is "the level of confidence …
+///    in the accuracy of the detection" and answers only the first — so the two
+///    operations report one span with two confidences. [`relevance`] answers it from the
+///    mention's own position and from how often the document comes back to it.
+///
+/// What one character of the mention weighs for question 1, by what read it:
 /// a closed-class word the lexicon spells out (a pronoun) names the whole mention and
 /// is the strongest reading here.
 const EVIDENCE_PER_CLOSED_CLASS_CHAR: f64 = 1.5;
@@ -771,8 +785,139 @@ fn noun_phrase_head<'a>(
 /// what is named — and `tallied`, what the cue that placed the mention accounts for of
 /// its own characters ([`EVIDENCE_PER_CLOSED_CLASS_CHAR`] and the weights beside it),
 /// where it reached none.
+///
+/// This answers question 1 of [`EVIDENCE_PER_CLOSED_CLASS_CHAR`] — that the characters
+/// name something. What the response reports is [`relevance`], which weighs it against
+/// question 2.
 fn mention_score(entities: &[Recognition], word: &Word<'_>, tallied: f32) -> f32 {
     placed_entity(entities, word.start, word.end).map_or(tallied, |(_, _, confidence)| confidence)
+}
+
+/// Evidence that the document is ABOUT the thing a mention names, per MENTION of it:
+/// a document that comes back to a thing is a document about it, so each mention of the
+/// entity's group adds its own.
+const EVIDENCE_PER_MENTION_OF_THE_ENTITY: f64 = 1.0;
+
+/// The weight of the reading in which a mention is written only IN PASSING.
+///
+/// English puts the circumstances of what a clause says in its prepositional phrases
+/// and what the clause is ABOUT in the predicate's own arguments, so a mention inside
+/// such a phrase (`works at Example Corp`, `in Seattle`) leaves open the reading that
+/// the document names it only to place what it is saying, while an argument of the
+/// predicate does not. Open for the first and closed for the second, which is the
+/// difference a caller filtering mentions on relevance reads.
+const READING_MENTIONED_IN_PASSING: f64 = 0.5;
+
+/// The weight of the reading in which the document is not about the thing a mention
+/// names at all, on the scale of the two weights above. Always open, so no mention is
+/// reported as certainly relevant, and its size is what puts the tally on the scale a
+/// confidence is read on.
+const READING_NOT_WHAT_THE_DOCUMENT_IS_ABOUT: f64 = 0.04;
+
+/// The tags of a word that can stand between a preposition and the mention it opens a
+/// phrase for: a determiner or a modifier, which are inside that phrase rather than
+/// around it. A noun is deliberately not one of them — it heads a phrase of its own,
+/// so a mention standing behind one is not the preposition's complement.
+const PRE_MENTION_MODIFIER_TAGS: &[&str] = &["DET", "ADJ", "NUM"];
+
+/// `Score` as the response reports it: the confidence that this mention is a RELEVANT
+/// entity, from the evidence that it names something (`names_an_entity`) and the
+/// evidence that the document is about what it names.
+///
+/// The second is its own tally ([`EVIDENCE_PER_MENTION_OF_THE_ENTITY`] and the weights
+/// beside it), and the two are read together because relevance needs both: a span the
+/// document is plainly about is no target if it names nothing, and a name the document
+/// mentions in passing is a weaker target than the one its clause is about. A mention
+/// is therefore never reported as more confidently relevant than it is confidently an
+/// entity, and the value is not the one `DetectEntities` reports for the same span,
+/// which answers only the first question.
+fn relevance(names_an_entity: f32, in_passing: bool, mentions_of_the_entity: usize) -> f32 {
+    let about = Reading {
+        support: EVIDENCE_PER_MENTION_OF_THE_ENTITY * mentions_of_the_entity as f64,
+        competing: if in_passing {
+            READING_MENTIONED_IN_PASSING
+        } else {
+            0.0
+        },
+        never_excluded: READING_NOT_WHAT_THE_DOCUMENT_IS_ABOUT,
+    }
+    .confidence();
+    names_an_entity * about
+}
+
+/// The words the document writes immediately in front of `mention`, nearest first:
+/// the contiguous run inside the mention's own sentence, with nothing but whitespace
+/// between one and the next, so the walk stops where the document writes a clause
+/// boundary or any other mark rather than reading across it.
+///
+/// The ONE walk back from a mention, read by the two rules that ask what stands in
+/// front of one ([`mentioned_in_passing`] and [`phrase_start`]).
+fn preceding_words<'w, 'a>(
+    text: &str,
+    words: &'w [Word<'a>],
+    mention: &Mention,
+) -> Vec<&'w Word<'a>> {
+    let mut run: Vec<&'w Word<'a>> = Vec::new();
+    let mut at = mention.start;
+    for word in words.iter().rev() {
+        if word.end > at {
+            continue;
+        }
+        if word.sentence != mention.sentence || !adjacent(text, word.end, at) {
+            break;
+        }
+        run.push(word);
+        at = word.start;
+    }
+    run
+}
+
+/// Whether the document writes `mention` inside a prepositional phrase, where it names
+/// a circumstance of what its clause says rather than what that clause is about.
+///
+/// The word in front of the mention decides it, read with this service's own
+/// part-of-speech tagger (`crate::ops::detect_syntax::tags_by_offset`, the one place a
+/// caller asks what English makes of a word here): a preposition (`ADP`) opens such a
+/// phrase, and the determiners and modifiers of [`PRE_MENTION_MODIFIER_TAGS`] stand
+/// inside it, so they are walked back over. A mention opening its sentence stands
+/// behind no word of it and is no such phrase's complement.
+fn mentioned_in_passing(
+    text: &str,
+    words: &[Word<'_>],
+    tags: &HashMap<usize, &'static str>,
+    mention: &Mention,
+) -> bool {
+    for word in preceding_words(text, words, mention) {
+        let tag = tags.get(&word.start).copied().unwrap_or_default();
+        if PRE_MENTION_MODIFIER_TAGS.contains(&tag) {
+            continue;
+        }
+        return tag == "ADP";
+    }
+    false
+}
+
+/// Where the noun phrase `mention` heads begins: the run of determiners and modifiers
+/// ([`PRE_MENTION_MODIFIER_TAGS`]) the document writes immediately in front of it.
+///
+/// Those words modify THIS mention (`a terrible charger`), so they are part of what
+/// bears on it and not of what bears on the mention in front of them — which is where
+/// [`bearing_span`] cuts one mention's words off from the next's.
+fn phrase_start(
+    text: &str,
+    words: &[Word<'_>],
+    tags: &HashMap<usize, &'static str>,
+    mention: &Mention,
+) -> usize {
+    let mut start = mention.start;
+    for word in preceding_words(text, words, mention) {
+        let tag = tags.get(&word.start).copied().unwrap_or_default();
+        if !PRE_MENTION_MODIFIER_TAGS.contains(&tag) {
+            break;
+        }
+        start = word.start;
+    }
+    start
 }
 
 /// One mention the recogniser placed, before it is grouped.
@@ -788,6 +933,8 @@ struct Mention {
     /// cue inside the mention. A recognised type is evidence about what the mention
     /// names, so a mention carrying one does not join a group of another type.
     typed: bool,
+    /// The confidence that these characters NAME an entity, which is what the reported
+    /// `Score` weighs against what the document does with the mention ([`relevance`]).
     score: f32,
     sentence: usize,
     /// What the mention can refer to, when it is a pronoun.
@@ -836,8 +983,12 @@ impl Mention {
 /// extent wins: the mention runs to the end of the adjacent run of name words (and
 /// further, when a recognition reaches past it), and no word inside it opens a mention
 /// or an entity group of its own.
-fn place_mentions(text: &str, words: &[Word<'_>], entities: &[Recognition]) -> Vec<Mention> {
-    let tags = crate::ops::detect_syntax::tags_by_offset(text);
+fn place_mentions(
+    text: &str,
+    words: &[Word<'_>],
+    tags: &HashMap<usize, &'static str>,
+    entities: &[Recognition],
+) -> Vec<Mention> {
     let mut found: Vec<Mention> = Vec::new();
     let mut index = 0usize;
     while let Some(word) = words.get(index).copied() {
@@ -908,7 +1059,7 @@ fn place_mentions(text: &str, words: &[Word<'_>], entities: &[Recognition]) -> V
             ));
             index += 1;
             if POSSESSIVE_PRONOUNS.contains(&lower.as_str()) {
-                if let Some((next, head)) = noun_phrase_head(words, &tags, index) {
+                if let Some((next, head)) = noun_phrase_head(words, tags, index) {
                     found.push(Mention::new(
                         text,
                         head.start,
@@ -1025,7 +1176,7 @@ fn place_mentions(text: &str, words: &[Word<'_>], entities: &[Recognition]) -> V
         // directed at them and they are no target. The phrase is still consumed, so no
         // word inside it opens a mention of its own.
         if DETERMINERS.contains(&lower.as_str()) {
-            if let Some((next, head)) = noun_phrase_head(words, &tags, index + 1) {
+            if let Some((next, head)) = noun_phrase_head(words, tags, index + 1) {
                 let predicative = index
                     .checked_sub(1)
                     .and_then(|before| words.get(before))
@@ -1371,7 +1522,7 @@ fn character_offsets(text: &str) -> BTreeMap<usize, i32> {
 /// Targeted sentiment is the sentiment expressed TOWARDS a mention, so what is
 /// scored for it is the clause it sits in rather than the whole document: its
 /// sentence, cut again at `;` and at the words that start a clause with its own
-/// polarity.
+/// polarity. [`bearing_span`] cuts it once more, at the mentions either side of it.
 fn clause_of(text: &str, words: &[Word<'_>], sentences: &[(usize, usize)], at: usize) -> (usize, usize) {
     let (start, end) = sentences
         .iter()
@@ -1402,6 +1553,40 @@ fn clause_of(text: &str, words: &[Word<'_>], sentences: &[(usize, usize)], at: u
         }
     }
     (from, to.max(from))
+}
+
+/// The span of the document that bears on the mention at `index`, which is what its
+/// `MentionSentiment` is read over.
+///
+/// A clause that names several entities does not express ONE sentiment towards all of
+/// them, and reporting it as if it did gives unrelated mentions one distribution: the
+/// words in front of a mention modify it (`a delicious burger`), the words behind it
+/// predicate of it (`the service was rude`), and each reaches only as far as the NEXT
+/// mention — or as far as the noun phrase that mention heads ([`phrase_start`]), since
+/// the modifiers written in front of a mention describe THAT mention. So the span is
+/// the mention's own clause ([`clause_of`]) cut at the mentions either side of it, and
+/// it always covers the mention itself: a clause naming one entity is read whole, and
+/// two mentions of one clause are read over different words.
+fn bearing_span(
+    text: &str,
+    words: &[Word<'_>],
+    tags: &HashMap<usize, &'static str>,
+    sentences: &[(usize, usize)],
+    mentions: &[Mention],
+    index: usize,
+) -> (usize, usize) {
+    let mention = &mentions[index];
+    let (from, to) = clause_of(text, words, sentences, mention.start);
+    let after_previous = index
+        .checked_sub(1)
+        .map_or(from, |previous| mentions[previous].end.max(from));
+    let before_next = mentions
+        .get(index + 1)
+        .map_or(to, |next| phrase_start(text, words, tags, next).min(to));
+    (
+        after_previous.min(mention.start),
+        before_next.max(mention.end),
+    )
 }
 
 /// The indices into one entity's `Mentions` that "provide the best name for the
@@ -1436,11 +1621,12 @@ fn descriptive_mention_index(order: &[usize], mentions: &[Mention]) -> Vec<i32> 
 
 /// Analyse `text` into the entities targeted sentiment reports for it: every mention
 /// with its offsets, its type, the confidence of the rules that placed and grouped
-/// it, and the sentiment of the clause it sits in, read in `language_code`.
+/// it, and the sentiment of the words that bear on it, read in `language_code`.
 fn analyse(text: &str, language_code: &str) -> Vec<TargetedSentimentEntity> {
     let (words, sentences) = segment(text);
+    let tags = crate::ops::detect_syntax::tags_by_offset(text);
     let entities = recognised_entities(text);
-    let mentions = place_mentions(text, &words, &entities);
+    let mentions = place_mentions(text, &words, &tags, &entities);
     let (groups, group_scores) = group_mentions(&mentions);
     let offsets = character_offsets(text);
 
@@ -1452,11 +1638,16 @@ fn analyse(text: &str, language_code: &str) -> Vec<TargetedSentimentEntity> {
             .iter()
             .map(|index| {
                 let mention = &mentions[*index];
-                let (from, to) = clause_of(text, &words, &sentences, mention.start);
+                let (from, to) =
+                    bearing_span(text, &words, &tags, &sentences, &mentions, *index);
                 let (sentiment, sentiment_score) =
                     score_sentiment(&text[from..to], language_code);
                 TargetedSentimentMention {
-                    score: Some(mention.score),
+                    score: Some(relevance(
+                        mention.score,
+                        mentioned_in_passing(text, &words, &tags, mention),
+                        group.mentions.len(),
+                    )),
                     group_score: Some(group_scores[*index]),
                     text: Some(mention.text.clone()),
                     r#type: Some(group.entity_type.to_string()),
