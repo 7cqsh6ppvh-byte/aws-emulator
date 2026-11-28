@@ -1236,16 +1236,36 @@ impl ChangeSetRecord {
         self.status == STATUS_PREPARING
     }
 
+    /// True when this change set will never write the entities its changes
+    /// describe, so an id one of them merely RESERVED is carried by no entity
+    /// and never will be.
+    ///
+    /// Three runs write nothing. A validation writes nothing by intent — "To
+    /// test your request before applying changes to your entities, use
+    /// VALIDATE" — whatever status it reaches. A cancelled run was stopped
+    /// while its request was still open, before the stage that applies the
+    /// changes. A failed run reached the end of its run and the changes were
+    /// judged inapplicable, so none of them was written. A run still in flight
+    /// is none of these: the clock still owes it the writes, and the ids its
+    /// creating changes reserved are the ids those entities will carry.
+    pub fn applies_nothing(&self) -> bool {
+        self.intent == INTENT_VALIDATE
+            || self.status == STATUS_CANCELLED
+            || self.status == STATUS_FAILED
+    }
+
     /// The entities this change set acts on, in submission order and without
     /// repeats — `ChangeSetSummaryListItem$EntityIdList`.
     pub fn entity_ids(&self) -> Vec<String> {
-        let validating = self.intent == INTENT_VALIDATE;
+        let applies_nothing = self.applies_nothing();
         let mut ids: Vec<String> = Vec::with_capacity(self.changes.len());
         for change in &self.changes {
-            // A validation applies nothing, so the entities it is a part of are
+            // A run that applies nothing leaves the entities it is a part of as
             // the ones its changes NAMED: the id a creating change resolved to
-            // is reserved for judging the request, and no entity carries it.
-            if validating && change.creates {
+            // is reserved for judging the request, and no entity carries it —
+            // reporting it would name an entity the catalog answers absent for,
+            // and a reservation is never minted again.
+            if applies_nothing && change.creates {
                 continue;
             }
             if !ids.iter().any(|seen| seen == &change.entity_id) {
@@ -1266,8 +1286,9 @@ impl ChangeSetRecord {
             status: Some(self.status.clone()),
             // `EntityIdList` is documented "a maximum of 20 entities. It must
             // contain at least one entity", so a change set holding no entity
-            // id — a `VALIDATE` change set whose changes all create, since a
-            // validation applies nothing — reports NO member rather than an
+            // id — one whose changes all create an entity it never writes,
+            // since a run that applies nothing names no reserved id
+            // ([`Self::applies_nothing`]) — reports NO member rather than an
             // empty list that bound excludes. The same decision `Tags` takes
             // for its own `@length(min: 1 …)` list.
             entity_id_list: {

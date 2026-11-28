@@ -166,6 +166,18 @@ async fn list_change_sets(router: &MultiServiceRouter) -> Answer {
     .await
 }
 
+/// Every entity of `entity_type` the catalog holds, which is what says whether a run wrote
+/// anything.
+async fn list_entities(router: &MultiServiceRouter, entity_type: &str) -> Answer {
+    call(
+        router,
+        "POST",
+        "/ListEntities",
+        Some(json!({"Catalog": CATALOG, "EntityType": entity_type})),
+    )
+    .await
+}
+
 /// The entity ids change set `id` named, read back through `ListChangeSets`'
 /// `EntityIdList`.
 async fn entity_ids_of(router: &MultiServiceRouter, id: &str) -> Vec<String> {
@@ -753,14 +765,8 @@ async fn the_ids_the_catalog_assigns_count_toward_the_bound() {
             started.status, started.body
         );
         let id = started.text("/ChangeSetId");
-        wait_for_the_end_of_the_run();
-        let described = describe_change_set(&router, &id).await;
-        let entity_id = entity_ids_of(&router, &id)
-            .await
-            .first()
-            .cloned()
-            .unwrap_or_else(|| panic!("case {case:?}: the change set must name its entity"));
-        let entity = describe_entity(&router, &entity_id).await;
+        let described = settled_change_set(&router, &id).await;
+        let named = entity_ids_of(&router, &id).await;
 
         if with_ids {
             assert_eq!(
@@ -770,6 +776,11 @@ async fn the_ids_the_catalog_assigns_count_toward_the_bound() {
                  the change set must be applied, got {:?}",
                 described.body
             );
+            let entity_id = named
+                .first()
+                .cloned()
+                .unwrap_or_else(|| panic!("case {case:?}: the change set must name its entity"));
+            let entity = describe_entity(&router, &entity_id).await;
             assert_eq!(
                 entity.status, 200,
                 "case {case:?}: the created entity must be readable, got {} with {:?}",
@@ -786,12 +797,19 @@ async fn the_ids_the_catalog_assigns_count_toward_the_bound() {
              bound, so the change set must fail, got {:?}",
             described.body
         );
-        assert_eq!(
-            (entity.status, entity.error_code()),
-            (404, "ResourceNotFoundException"),
-            "case {case:?}: a failed change set creates no entity, got {} with {:?}",
-            entity.status,
-            entity.body
+        // A change set that failed applied nothing, so it is a part of no entity: the id
+        // its creating change reserved is carried by no entity and never will be, and the
+        // catalog holds nothing the change described.
+        assert!(
+            named.is_empty(),
+            "case {case:?}: a failed change set creates no entity, so it names none, got \
+             {named:?}"
+        );
+        let listed = list_entities(&router, "AmiProduct").await;
+        assert!(
+            listed.list("/EntitySummaryList").is_empty(),
+            "case {case:?}: a failed change set leaves no entity in the catalog, got {:?}",
+            listed.body
         );
     }
 }
