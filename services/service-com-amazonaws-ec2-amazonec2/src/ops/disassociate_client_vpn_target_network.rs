@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateClientVpnTargetNetwork
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateClientVpnTargetNetwork`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: disassociates one stored target network association from the Client VPN
+//! endpoint it was made on, answers it `disassociating` (the clock owes it `disassociated` a
+//! transition span later, which takes it out of the store), deletes the route that
+//! association added for the VPC, and — once the endpoint has no target network left —
+//! terminates its active client connections and moves it back to `pending-associate`.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateClientVpnTargetNetwork::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +138,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateClientVpnTargetNetwork` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateClientVpnTargetNetworkErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateClientVpnTargetNetwork"))
+        // `ctx` carries request metadata only; the association is named by id and resolved
+        // against the store the engine on `self` holds.
+        let _ = ctx;
+        use crate::state;
+
+        // Both ids are `@required` but modelled `clientOptional`, so a request that sent one
+        // empty reaches this handler as an empty string rather than being refused at the
+        // boundary. A parameter the request did not carry is EC2's `MissingParameter`, in the
+        // sentence THIS surface words it — the one the boundary answers for the same member
+        // when the request omits it altogether, so a caller reads one wording whichever side
+        // of dispatch resolved the absence.
+        if input.client_vpn_endpoint_id.is_empty() {
+            return Err(state::missing_required_parameter("ClientVpnEndpointId"));
+        }
+        if input.association_id.is_empty() {
+            return Err(state::missing_required_parameter("AssociationId"));
+        }
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation. Otherwise, it is
+        // UnauthorizedOperation" (`DryRun`): a question about the CALLER, answered once the
+        // request's own form has been read and before anything is resolved or written.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // A move the clock already owes a record of this store fell due whether or not
+        // anybody called, so those moves are applied before this call reads it — which is
+        // what lets an association that has already finished disassociating be read as gone
+        // rather than disassociated twice.
+        store.materialize_due_transitions();
+
+        // "The ID of the Client VPN endpoint from which to disassociate the target network",
+        // resolved by the ONE lookup every operation taking a `ClientVpnEndpointId` resolves
+        // it through, so an id this account holds no endpoint for is refused the one way this
+        // surface refuses it rather than reported as disassociated.
+        state::require_known_client_vpn_endpoint(&store, &input.client_vpn_endpoint_id)?;
+        // "The ID of the target network association" (`AssociationId`), resolved against the
+        // LIVE associations of THAT endpoint: an association of another endpoint, and one
+        // already on its way out, are not associations this request can disassociate, so both
+        // earn the same refusal as an id naming none at all.
+        state::require_client_vpn_target_network(
+            &store,
+            &input.client_vpn_endpoint_id,
+            &input.association_id,
+        )?;
+
+        // "The current state of the target network association"
+        // (`DisassociateClientVpnTargetNetworkResult$Status`): the disassociation moves the
+        // association to `disassociating` and the clock owes it `disassociated`, both of which
+        // `AssociationStatusCode` declares — so the association goes on being reported while
+        // it is taken down, which is what lets a client watch the disassociation finish.
+        let Some(status) = store.disassociate_client_vpn_target_network(
+            &input.association_id,
+            ::std::time::SystemTime::now(),
+        ) else {
+            return Err(state::client_vpn_association_not_found());
+        };
+        // "The ID of the target network association" is answered as the STORE holds it, which
+        // is the id the request named for an association this endpoint has.
+        Ok(DisassociateClientVpnTargetNetworkOutput {
+            association_id: Some(input.association_id),
+            status: Some(status),
+        })
     }
 }
