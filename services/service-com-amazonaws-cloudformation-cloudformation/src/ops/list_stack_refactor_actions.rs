@@ -9,7 +9,10 @@
 //!
 //! A REPORTING operation — the only write is materialising the transition the clock had
 //! already made due, the refactor's own creation concluding, which was owed at the same instant
-//! whether or not anybody read it. A refactor whose creation has not concluded has no plan yet,
+//! whether or not anybody read it. Every member of a reported action is the plan's own record of
+//! THAT action, the description the plan concluded for it and the tags it will assign to and
+//! remove from the resource it moves included. A refactor whose creation has not concluded has
+//! no plan yet,
 //! and one whose creation FAILED has nothing to execute, so each reports no actions rather than
 //! actions nothing will carry out. A refactor this account and Region holds no record of is
 //! answered with the service's `StackRefactorNotFoundException` (HTTP 404), widened in through
@@ -88,24 +91,36 @@ use crate::state::stack_refactor_actions::StoredRefactorAction;
 
 /// One concluded action as the modelled `StackRefactorAction`, member for member.
 ///
-/// `TagResources` ("assigns one or more tags to specified resources") and `UntagResources`
-/// ("removes one or more tags to specified resources") are left out: a refactor moves resources
-/// between stacks, and nothing in what one submits assigns or removes a tag, so there is no
-/// tagging for an action to report.
-fn stack_refactor_action(stored: &StoredRefactorAction, description: Option<&str>) -> StackRefactorAction {
+/// Every member is the plan's own record of that ONE action
+/// ([`crate::state::stack_refactor_actions`]): the finding CloudFormation worked out for it and
+/// the tags it will assign to and remove from the resource it acts on included. An action that
+/// mutates no tag reports neither list rather than an empty one — the modelled members are
+/// optional, and there is no tagging for such an action to report.
+fn stack_refactor_action(stored: &StoredRefactorAction) -> StackRefactorAction {
     StackRefactorAction {
         action: Some(stored.action.clone()),
         entity: Some(stored.entity.clone()),
         physical_resource_id: stored.physical_resource_id.clone(),
         resource_identifier: stored.resource_identifier.clone(),
-        // "A description to help you identify the refactor" — the refactor's own, so every
-        // action of one refactor carries the description that refactor was created with, and
-        // none at all for a refactor created without one.
-        description: description.map(str::to_string),
+        // What the plan concluded about THIS action, which is what a reader of the plan is
+        // told the action does — not the label the refactor itself was created with.
+        description: stored.description.clone(),
         detection: stored.detection.clone(),
         detection_reason: stored.detection_reason.clone(),
-        tag_resources: None,
-        untag_resources: None,
+        // "Assigns one or more tags to specified resources".
+        tag_resources: (!stored.tag_resources.is_empty()).then(|| {
+            stored
+                .tag_resources
+                .iter()
+                .map(|tag| Tag {
+                    key: tag.key.clone(),
+                    value: tag.value.clone(),
+                })
+                .collect()
+        }),
+        // "Removes one or more tags to specified resources": a list of KEYS.
+        untag_resources: (!stored.untag_resources.is_empty())
+            .then(|| stored.untag_resources.clone()),
         resource_mapping: stored.resource_mapping.as_ref().map(|mapped| ResourceMapping {
             source: ResourceLocation {
                 stack_name: mapped.source.stack_name.clone(),
@@ -229,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 refactor
                     .actions
                     .iter()
-                    .map(|action| stack_refactor_action(action, refactor.description.as_deref()))
+                    .map(stack_refactor_action)
                     .collect()
             } else {
                 Vec::new()

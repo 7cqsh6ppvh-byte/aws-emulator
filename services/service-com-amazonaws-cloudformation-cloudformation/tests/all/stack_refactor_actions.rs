@@ -13,7 +13,11 @@
 //!    from the final states the request submitted is CloudFormation's own (`AUTO`) — and a
 //!    mapping the request named leaves nothing to work out, so it is reported ONCE. Each move
 //!    names the stack at either end by that stack's own id, and names the physical instance it
-//!    acts on, which is the one the stack that holds the resource reports for it.
+//!    acts on, which is the one the stack that holds the resource reports for it. Each action
+//!    carries the `Description` the plan worked out for THAT action rather than the label the
+//!    refactor was created with, and a move carries the tag plan the destination stack applies
+//!    to the resource it moves: the `aws:cloudformation:*` records that stack keeps on it, with
+//!    those keys removed because the ones the resource carries are the stack it is leaving.
 //!
 //! 2. **A refactor with no plan reports no actions.** A creation still in flight has worked
 //!    nothing out yet and a creation that FAILED leaves nothing to execute, so each answers an
@@ -42,7 +46,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::generated_templates::{deploy, error_code};
 use crate::harness::{
     already_due, call, call_in, member, router, router_with_engine, still_running, store,
-    wait_for_the_transition, xml_blocks, xml_text, REGION,
+    wait_for_the_transition, xml_blocks, xml_text, xml_texts, REGION,
 };
 use crate::stack_refactors::{
     create_stack_refactor, Definition, Mapping, NO_RESOURCES, ONE_TOPIC, TOPIC_AND_BUCKET,
@@ -65,6 +69,20 @@ const RENAMED_TOPIC: &str = r#"{"Resources":{"RenamedTopic":{"Type":"AWS::SNS::T
 /// the name property its declaration carries.
 const TOPIC_IDENTIFIER: &str = "TopicArn";
 const BUCKET_IDENTIFIER: &str = "BucketName";
+
+/// The `Description` a planned MOVE carries: what CloudFormation worked out about that one
+/// action. A refactor moves the instance a stack already holds, so the finding is that the
+/// resource's configuration is not changed by the move.
+const NO_CONFIGURATION_CHANGES: &str = "No configuration changes detected.";
+
+/// The keys CloudFormation records a resource's place in its stack under, which are the ones a
+/// move plans on the resource it moves.
+///
+/// Source: `Tag$Key` — "tags owned by Amazon Web Services have the reserved prefix: `aws:`" —
+/// and the records a stack keeps on every resource it provisions.
+const STACK_NAME_TAG: &str = "aws:cloudformation:stack-name";
+const LOGICAL_ID_TAG: &str = "aws:cloudformation:logical-id";
+const STACK_ID_TAG: &str = "aws:cloudformation:stack-id";
 
 /// One end of an expected move: the stack the row deployed or named, and the logical resource
 /// id in it.
@@ -289,17 +307,99 @@ fn actions_cases() -> Vec<ActionsCase> {
 
 /// One reported `StackRefactorAction`, read member by member so each value stays with the
 /// member that carried it.
+///
+/// `pub(crate)` because more than one suite reads a reported action: `stack_refactor_action_plan.rs`
+/// holds the `Description` and the tag plan of a move to the same reading, rather than spelling
+/// a second parser for the same answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct WireAction {
-    action: Option<String>,
-    entity: Option<String>,
-    physical_resource_id: Option<String>,
-    resource_identifier: Option<String>,
-    description: Option<String>,
-    detection: Option<String>,
-    detection_reason: Option<String>,
-    source: Option<(String, String)>,
-    destination: Option<(String, String)>,
+pub(crate) struct WireAction {
+    pub(crate) action: Option<String>,
+    pub(crate) entity: Option<String>,
+    pub(crate) physical_resource_id: Option<String>,
+    pub(crate) resource_identifier: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) detection: Option<String>,
+    pub(crate) detection_reason: Option<String>,
+    /// `TagResources`, in the order the answer reports the pairs.
+    pub(crate) tag_resources: Vec<(String, String)>,
+    /// `UntagResources`: the keys the action removes, in reported order.
+    pub(crate) untag_resources: Vec<String>,
+    pub(crate) source: Option<(String, String)>,
+    pub(crate) destination: Option<(String, String)>,
+}
+
+/// The tags one reported action assigns, read inside the `TagResources` block so a sibling
+/// list's members cannot be swept up with them.
+fn wire_tags(reported: &str) -> Vec<(String, String)> {
+    let Some(list) = xml_blocks(reported, "TagResources").into_iter().next() else {
+        return Vec::new();
+    };
+    member_blocks(&list)
+        .into_iter()
+        .map(|tag| {
+            (
+                xml_text(&tag, "Key").unwrap_or_default(),
+                xml_text(&tag, "Value").unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// The inner text of each `<member>` of ONE list block, NESTING-AWARE.
+///
+/// A reported action carries lists of its own — `TagResources` and `UntagResources` — whose
+/// `<member>` elements a flat scan would cut the action short at, so this counts the opens and
+/// closes it passes and takes each member whole.
+fn member_blocks(list: &str) -> Vec<String> {
+    const CLOSE: &str = "</member>";
+    let mut found = Vec::new();
+    let mut cursor = 0;
+    while let Some(start) = next_member_open(list, cursor) {
+        let Some(open_end) = list[start..].find('>').map(|at| start + at + 1) else {
+            break;
+        };
+        let mut depth = 1_usize;
+        let mut at = open_end;
+        let member = loop {
+            let open = next_member_open(list, at);
+            let close = list[at..].find(CLOSE).map(|found| at + found);
+            match (open, close) {
+                (Some(open), Some(close)) if open < close => {
+                    depth += 1;
+                    at = list[open..]
+                        .find('>')
+                        .map_or(list.len(), |found| open + found + 1);
+                }
+                (_, Some(close)) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break Some((close, close + CLOSE.len()));
+                    }
+                    at = close + CLOSE.len();
+                }
+                (_, None) => break None,
+            }
+        };
+        let Some((inner_end, after)) = member else { break };
+        found.push(list[open_end..inner_end].to_string());
+        cursor = after;
+    }
+    found
+}
+
+/// The next `<member …>` open tag at or after `from`, skipping an element whose name merely
+/// starts with `member`.
+fn next_member_open(list: &str, from: usize) -> Option<usize> {
+    let mut at = from;
+    while let Some(found) = list[at..].find("<member") {
+        let start = at + found;
+        let after = &list[start + "<member".len()..];
+        if after.starts_with('>') || after.starts_with(char::is_whitespace) {
+            return Some(start);
+        }
+        at = start + "<member".len();
+    }
+    None
 }
 
 /// One end of a reported mapping, read inside its own block so the other end's members cannot
@@ -313,11 +413,11 @@ fn wire_location(mapping: &str, tag: &str) -> Option<(String, String)> {
 }
 
 /// The actions one `ListStackRefactorActions` response reports, in wire order.
-fn wire_actions(body: &str) -> Vec<WireAction> {
+pub(crate) fn wire_actions(body: &str) -> Vec<WireAction> {
     let Some(list) = xml_blocks(body, "StackRefactorActions").into_iter().next() else {
         return Vec::new();
     };
-    xml_blocks(&list, "member")
+    member_blocks(&list)
         .into_iter()
         .map(|reported| {
             let mapping = xml_blocks(&reported, "ResourceMapping").into_iter().next();
@@ -329,6 +429,12 @@ fn wire_actions(body: &str) -> Vec<WireAction> {
                 description: xml_text(&reported, "Description"),
                 detection: xml_text(&reported, "Detection"),
                 detection_reason: xml_text(&reported, "DetectionReason"),
+                tag_resources: wire_tags(&reported),
+                untag_resources: xml_blocks(&reported, "UntagResources")
+                    .into_iter()
+                    .next()
+                    .map(|list| xml_texts(&list, "member"))
+                    .unwrap_or_default(),
                 source: mapping
                     .as_deref()
                     .and_then(|mapping| wire_location(mapping, "Source")),
@@ -477,12 +583,17 @@ async fn the_actions_a_plan_concluded_are_reported_in_carry_out_order() {
                 "case {case:?}: expected a detection reason exactly where there is a \
                  detection, got {answered:?}"
             );
-            // "A description to help you identify the refactor": the refactor's own.
+            // The action's OWN description: what the plan worked out about this action, which
+            // a move carries and which is never the label the refactor was created with.
             assert_eq!(
                 answered.description.as_deref(),
-                row.description,
-                "case {case:?}: expected action {index} to carry the refactor's description, \
-                 got {answered:?}"
+                expected
+                    .mapping
+                    .is_some()
+                    .then_some(NO_CONFIGURATION_CHANGES),
+                "case {case:?}: expected action {index} to carry its own finding rather than \
+                 the refactor's label ({:?}), got {answered:?}",
+                row.description
             );
 
             match expected.mapping {
@@ -533,11 +644,50 @@ async fn the_actions_a_plan_concluded_are_reported_in_carry_out_order() {
                         "case {case:?}: expected action {index} to identify the resource by \
                          {property:?}, got {answered:?}"
                     );
+                    // The tag plan: what the DESTINATION stack records on the resource once it
+                    // holds it — its own name, the logical id the resource arrives under and
+                    // its id, which a stack the refactor is still to create does not have yet.
+                    let mut planned: Vec<(String, String)> = vec![
+                        (STACK_NAME_TAG.to_string(), destination.stack.to_string()),
+                        (
+                            LOGICAL_ID_TAG.to_string(),
+                            destination.logical_id.to_string(),
+                        ),
+                    ];
+                    if let Some((_, stack_id)) = deployed
+                        .iter()
+                        .find(|(name, _)| *name == destination.stack)
+                    {
+                        planned.push((STACK_ID_TAG.to_string(), stack_id.clone()));
+                    }
+                    assert_eq!(
+                        answered.tag_resources, planned,
+                        "case {case:?}: expected action {index} to assign the records the \
+                         destination stack keeps on the resource, got {answered:?}"
+                    );
+                    // ...and every one of those keys is removed, because the values the
+                    // resource carries are the stack it is leaving.
+                    assert_eq!(
+                        answered.untag_resources,
+                        vec![
+                            STACK_NAME_TAG.to_string(),
+                            LOGICAL_ID_TAG.to_string(),
+                            STACK_ID_TAG.to_string()
+                        ],
+                        "case {case:?}: expected action {index} to remove the source stack's \
+                         own records, got {answered:?}"
+                    );
                 }
                 None => {
                     assert!(
                         answered.source.is_none() && answered.destination.is_none(),
                         "case {case:?}: expected action {index} to carry no mapping, got \
+                         {answered:?}"
+                    );
+                    // An action on a stack tags no resource, so it plans neither list.
+                    assert!(
+                        answered.tag_resources.is_empty() && answered.untag_resources.is_empty(),
+                        "case {case:?}: expected action {index} to plan no tagging, got \
                          {answered:?}"
                     );
                 }

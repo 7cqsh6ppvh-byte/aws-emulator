@@ -367,6 +367,10 @@ impl StoredStackRefactor {
 pub struct CoveredStack {
     /// The name the refactor named the stack by, spelled as the request spelled it.
     pub stack_name: String,
+    /// The stack's OWN name, or `None` where this Region holds no live stack of that name: a
+    /// request may name a stack by its id, and what the stack RECORDS on the resources it
+    /// holds is its name ([`super::stack_refactor_actions`]).
+    pub held_stack_name: Option<String>,
     /// The stack's own id, or `None` where this Region holds no live stack of that name.
     pub stack_id: Option<String>,
     /// The resources that stack currently holds, in the order it holds them: what a move's

@@ -36,6 +36,19 @@
 //! request named no mapping for either end — a mapping the request DID name is the customer's,
 //! and nothing is inferred over it.
 //!
+//! ## What a MOVE PLANS for the moved resource's tags
+//!
+//! CloudFormation records the stack a resource belongs to ON the resource, under the three keys
+//! [`super::provisioning::STACK_NAME_TAG`], [`super::provisioning::LOGICAL_ID_TAG`] and
+//! [`super::provisioning::STACK_ID_TAG`], and those records are the SOURCE stack's while the
+//! resource is still in it. So a move is also a retagging of the resource it moves, which is
+//! what the modelled `TagResources` ("assigns one or more tags to specified resources") and
+//! `UntagResources` ("removes one or more tags to specified resources") of a planned action
+//! report: the values the DESTINATION stack will record under those keys, and the same keys as
+//! the ones to be removed. The values are read off the destination the move names and the stack
+//! the store holds for it ([`managed_tag_plan`]) — never off the request's own wording — and an
+//! action that moves nothing, a stack this refactor is to create, plans no tag at all.
+//!
 //! ## Bounds
 //!
 //! A caller chooses how many stacks a refactor spans and how large each one's template is, so
@@ -45,7 +58,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use super::provisioning::{LOGICAL_ID_TAG, STACK_ID_TAG, STACK_NAME_TAG};
 use super::stack_refactors::{CoveredStack, RefactorResourceLocation, RefactorResourceMapping};
+use super::StoredTag;
 
 /// The most actions ONE plan records.
 ///
@@ -99,6 +114,17 @@ pub fn detection_reason(detection: &str) -> Option<String> {
         _ => None,
     }
 }
+
+/// `StackRefactorAction$Description` of a planned MOVE: what CloudFormation worked out about
+/// that ONE action, which is why it is a member of the action rather than of the refactor — a
+/// reader of the plan is told what the action does to the resource, not the label the caller
+/// gave the refactor it belongs to.
+///
+/// A refactor is not a deployment: the resource that moves is the same physical instance, and
+/// it arrives in its new stack with the attributes and the configuration it already had
+/// ([`super::stack_refactor_execution`]). So the finding every planned move carries is that no
+/// change to the resource's configuration comes of it.
+pub const NO_CONFIGURATION_CHANGES: &str = "No configuration changes detected.";
 
 /// The property a stack is identified BY, which is the one a `ResourceIdentifier` names for an
 /// action on a `STACK`: a stack of this account and Region is addressed by "the name
@@ -164,10 +190,19 @@ pub struct StoredRefactorAction {
     pub physical_resource_id: Option<String>,
     /// [`resource_identifier`] — the pair that identifies the target of this action.
     pub resource_identifier: Option<String>,
+    /// What CloudFormation worked out about THIS action ([`NO_CONFIGURATION_CHANGES`]), and
+    /// `None` for an action it states nothing about.
+    pub description: Option<String>,
     /// [`detection`], for an action carrying a mapping; `None` for one that carries none.
     pub detection: Option<String>,
     /// [`detection_reason`].
     pub detection_reason: Option<String>,
+    /// The tags this action ASSIGNS to the resource it acts on, in the order CloudFormation
+    /// records them ([`managed_tag_plan`]), and EMPTY for an action that assigns none.
+    pub tag_resources: Vec<StoredTag>,
+    /// The tag KEYS this action REMOVES from the resource it acts on, and EMPTY for an action
+    /// that removes none.
+    pub untag_resources: Vec<String>,
     /// "The mapping for the stack resource `Source` and stack resource `Destination`" — the
     /// move this action carries out, and `None` for an action on a stack.
     pub resource_mapping: Option<RefactorResourceMapping>,
@@ -184,8 +219,17 @@ impl StoredRefactorAction {
             // to be created.
             physical_resource_id: None,
             resource_identifier: Some(resource_identifier(STACK_NAME_PROPERTY, stack_name)),
+            // Creating a stack is not a finding about a resource's configuration, and nothing
+            // published fixes the sentence CloudFormation writes for it: the member is left
+            // out rather than filled with one this emulator invented.
+            description: None,
             detection: None,
             detection_reason: None,
+            // A stack is not a resource anything tags: the three records CloudFormation keeps
+            // on a resource are a MOVE's to change ([`managed_tag_plan`]), so this action
+            // plans no tag either way.
+            tag_resources: Vec::new(),
+            untag_resources: Vec::new(),
             resource_mapping: None,
         }
     }
@@ -197,7 +241,13 @@ impl StoredRefactorAction {
     /// resolves to one: the physical instance the move acts on, and the property a client
     /// names it by ([`super::primary_identifier`]). A mapping whose source resolves to no
     /// resource reports neither, rather than a physical id nothing stands behind.
-    fn moving_resource(mapping: RefactorResourceMapping, detection: &str, held: Option<&CoveredResource>) -> Self {
+    fn moving_resource(
+        mapping: RefactorResourceMapping,
+        detection: &str,
+        held: Option<&CoveredResource>,
+        covered: &[CoveredStack],
+    ) -> Self {
+        let (tag_resources, untag_resources) = managed_tag_plan(covered, &mapping.destination);
         Self {
             action: action::MOVE.to_string(),
             entity: entity::RESOURCE.to_string(),
@@ -209,8 +259,14 @@ impl StoredRefactorAction {
                         resource_identifier(property, &resource.physical_resource_id)
                     })
             }),
+            // What the plan concluded about this ONE action: a move carries the resource's own
+            // instance over unchanged, which is the finding [`NO_CONFIGURATION_CHANGES`]
+            // states — never the label the refactor itself was created with.
+            description: Some(NO_CONFIGURATION_CHANGES.to_string()),
             detection: Some(detection.to_string()),
             detection_reason: detection_reason(detection),
+            tag_resources,
+            untag_resources,
             resource_mapping: Some(mapping),
         }
     }
@@ -254,6 +310,7 @@ pub fn plan_actions(
             named.clone(),
             detection::MANUAL,
             held,
+            covered,
         ));
     }
 
@@ -266,6 +323,7 @@ pub fn plan_actions(
             mapping,
             detection::AUTO,
             held,
+            covered,
         ));
     }
 
@@ -275,6 +333,56 @@ pub fn plan_actions(
     // statement "a plan records at most this many actions" true of every action.
     actions.truncate(MAX_ACTIONS_PER_REFACTOR);
     actions
+}
+
+/// What a MOVE plans for the three tags CloudFormation keeps on the resource it moves: the
+/// values the DESTINATION stack records under them, and the keys to be removed because the ones
+/// the resource carries are the stack it is leaving.
+///
+/// The keys are the ones CloudFormation writes onto every resource a stack provisions
+/// ([`super::provisioning::StackProvenance::tags_for`]), so a resource that arrives in another
+/// stack is recorded as that stack's exactly as one the stack provisioned itself is: the
+/// destination stack's own name, the logical id the move gives the resource THERE, and that
+/// stack's id. Every key is removed, since the resource carries all three from the stack that
+/// holds it; a value this Region does not hold yet — the id of a stack the refactor is still to
+/// CREATE — is not assigned, because there is no such id for the plan to report.
+fn managed_tag_plan(
+    covered: &[CoveredStack],
+    destination: &RefactorResourceLocation,
+) -> (Vec<StoredTag>, Vec<String>) {
+    let stack = stack_of(covered, &destination.stack_name);
+    let planned: [(&str, Option<String>); 3] = [
+        // The stack's OWN name, whichever of the spellings `StackName` admits the request used
+        // for it; a stack the refactor is to create is created under the name it named.
+        (
+            STACK_NAME_TAG,
+            stack.map(|stack| {
+                stack
+                    .held_stack_name
+                    .clone()
+                    .unwrap_or_else(|| stack.stack_name.clone())
+            }),
+        ),
+        (
+            LOGICAL_ID_TAG,
+            Some(destination.logical_resource_id.clone()),
+        ),
+        (STACK_ID_TAG, stack.and_then(|stack| stack.stack_id.clone())),
+    ];
+    let tag_resources = planned
+        .iter()
+        .filter_map(|(key, value)| {
+            value.as_ref().map(|value| StoredTag {
+                key: (*key).to_string(),
+                value: value.clone(),
+            })
+        })
+        .collect();
+    let untag_resources = planned
+        .iter()
+        .map(|(key, _)| (*key).to_string())
+        .collect();
+    (tag_resources, untag_resources)
 }
 
 /// The stack of `covered` a location names, by either spelling `StackName` admits: the name
@@ -446,6 +554,8 @@ mod tests {
     fn stack(stack_name: &str, stack_id: Option<&str>, held: &[(&str, &str, &str)]) -> CoveredStack {
         CoveredStack {
             stack_name: stack_name.to_string(),
+            // A stack this Region holds is held under the name the helper names it by.
+            held_stack_name: stack_id.map(|_| stack_name.to_string()),
             stack_id: stack_id.map(str::to_string),
             resources: held
                 .iter()
@@ -690,6 +800,121 @@ mod tests {
         }
     }
 
+    /// RULE: every planned MOVE carries the finding CloudFormation worked out for that action
+    /// and the tags the DESTINATION stack records on the resource it moves — the stack's own
+    /// name, the logical id the resource arrives under and that stack's id — with those keys to
+    /// be removed, while an action on a stack plans no tag at all.
+    #[test]
+    fn a_planned_move_carries_its_own_finding_and_the_destination_tag_plan() {
+        let source_id = "arn:aws:cloudformation:us-east-1:000000000000:stack/source/1";
+        let target_id = "arn:aws:cloudformation:us-east-1:000000000000:stack/target/2";
+        // The destination as the request spells the stack, the id this Region holds for that
+        // stack, and the logical id the move gives the resource there.
+        let rows: Vec<(&str, &str, Option<&str>, &str)> = vec![
+            (
+                "a destination named by its name",
+                "target",
+                Some(target_id),
+                "Moved",
+            ),
+            (
+                "a destination named by its id",
+                target_id,
+                Some(target_id),
+                "Moved",
+            ),
+            (
+                "a destination that renames the resource",
+                "target",
+                Some(target_id),
+                "Renamed",
+            ),
+            (
+                "a destination the refactor is to create",
+                "fresh",
+                None,
+                "Moved",
+            ),
+        ];
+        for (case, spelling, held, logical_id) in rows {
+            let covered = vec![
+                stack(
+                    "source",
+                    Some(source_id),
+                    &[(
+                        "Topic",
+                        "AWS::SNS::Topic",
+                        "arn:aws:sns:us-east-1:000000000000:Topic",
+                    )],
+                ),
+                CoveredStack {
+                    stack_name: spelling.to_string(),
+                    held_stack_name: held.map(|_| "target".to_string()),
+                    stack_id: held.map(str::to_string),
+                    resources: Vec::new(),
+                },
+            ];
+            let mappings = vec![mapping(("source", "Topic"), (spelling, logical_id))];
+            let actions = plan_actions(&mappings, &covered, &[]);
+
+            let moved = actions
+                .iter()
+                .find(|planned| planned.action == action::MOVE)
+                .unwrap_or_else(|| panic!("case {case:?}: expected a move, got {actions:?}"));
+            assert_eq!(
+                moved.description.as_deref(),
+                Some(NO_CONFIGURATION_CHANGES),
+                "case {case:?}: expected the action's own finding, got {:?}",
+                moved.description
+            );
+            let planned: Vec<(&str, &str)> = moved
+                .tag_resources
+                .iter()
+                .map(|tag| (tag.key.as_str(), tag.value.as_str()))
+                .collect();
+            // The stack the resource arrives in is recorded by its OWN name, so a request that
+            // named the stack by its id plans the same tag as one that named it by name; a
+            // stack still to be created is created under the name the request named.
+            let mut expected: Vec<(&str, &str)> = vec![
+                (STACK_NAME_TAG, held.map_or(spelling, |_| "target")),
+                (LOGICAL_ID_TAG, logical_id),
+            ];
+            if let Some(stack_id) = held {
+                expected.push((STACK_ID_TAG, stack_id));
+            }
+            assert_eq!(
+                planned, expected,
+                "case {case:?}: expected the tags the destination stack records, got {:?}",
+                moved.tag_resources
+            );
+            assert_eq!(
+                moved.untag_resources,
+                vec![
+                    STACK_NAME_TAG.to_string(),
+                    LOGICAL_ID_TAG.to_string(),
+                    STACK_ID_TAG.to_string()
+                ],
+                "case {case:?}: expected the records the source stack leaves behind to be \
+                 removed, got {:?}",
+                moved.untag_resources
+            );
+            if held.is_none() {
+                let created = &actions[0];
+                assert_eq!(
+                    (
+                        created.action.as_str(),
+                        created.description.is_none(),
+                        created.tag_resources.is_empty(),
+                        created.untag_resources.is_empty()
+                    ),
+                    (action::CREATE, true, true, true),
+                    "case {case:?}: expected the stack to be created with no tag plan, got \
+                     {created:?}"
+                );
+            }
+        }
+    }
+
     /// RULE: a plan records at most [`MAX_ACTIONS_PER_REFACTOR`] actions, however many moves
     /// the templates it was submitted would imply.
     #[test]
@@ -698,6 +923,7 @@ mod tests {
         let covered = vec![
             CoveredStack {
                 stack_name: "crowded".to_string(),
+                held_stack_name: Some("crowded".to_string()),
                 stack_id: Some(
                     "arn:aws:cloudformation:us-east-1:000000000000:stack/crowded/1".to_string(),
                 ),

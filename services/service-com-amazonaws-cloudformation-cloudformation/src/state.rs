@@ -2960,6 +2960,9 @@ impl ComAmazonawsCloudformationCloudformationState {
             .filter(|stack| stack.is_live());
         stack_refactors::CoveredStack {
             stack_name: stack_name.to_string(),
+            // The stack's OWN name, which is not the spelling the request used where that
+            // spelling was the stack's id.
+            held_stack_name: live.map(|stack| stack.stack_name.clone()),
             stack_id: live.map(|stack| stack.stack_id.clone()),
             resources: live
                 .map(|stack| {
