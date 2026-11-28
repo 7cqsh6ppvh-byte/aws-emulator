@@ -52,16 +52,32 @@ use crate::ops::types::AutoRollbackConfiguration;
 /// How long after the deployment it rolls back reached its outcome the clock owes a
 /// rollback deployment its START.
 ///
-/// ONE SPAN of this emulator's own, and deliberately not the shorter lead-in a
-/// client's own `CreateDeployment` is given ([`super::deployment_start_due`]): a
+/// SEVERAL SPANS of this emulator's own, and deliberately not the single short lead-in
+/// a client's own `CreateDeployment` is given ([`super::deployment_start_due`]): a
 /// rollback is not a call, it is a deployment the SERVICE creates once the deployment
 /// it rolls back has ended, which then has to be dispatched and fetch the revision it
-/// redeploys before its own Install can replace anything on a host. So what the
-/// deployment that failed installed stays on that host for a span, which is what
-/// makes it readable at all: a client reads a host through another service's own API,
-/// and that answer is itself owed a span, so a state that lived for less than one
-/// could never be read by anybody.
-const ROLLBACK_START_MILLIS: i64 = DEPLOYMENT_WAVE_MILLIS;
+/// redeploys before its own Install can replace anything on a host.
+///
+/// So what the deployment that failed installed stays on that host until this has
+/// passed, and the LENGTH of that window is what makes that state usable at all. A
+/// client has no shell on the host: it reads one through another service's own API —
+/// a command delivered to the agent in that guest — and each of those answers is
+/// itself owed a span by the service that serves it. A client that reads the host,
+/// ACTS on what it read (releasing a hook that is holding the deployment, taking a
+/// copy of the file the failed revision left, writing the file a script is waiting
+/// for) and reads it again has therefore spent several spans of that other service
+/// before this one elapses. A window of ONE span is one no such client can use: its
+/// first read lands inside it and everything it does about what that read found lands
+/// after the rollback has already replaced it — which is indistinguishable, to that
+/// client, from a failed deployment that installed nothing.
+/// How many of this emulator's own spans that comes to: ONE for the rollback to be
+/// dispatched, ONE for it to fetch the revision it redeploys, and TWO more because the
+/// client that has to be able to see what the failed deployment left behind spends one
+/// span of ANOTHER service reading the host and one acting on what that read found.
+const ROLLBACK_DISPATCH_SPANS: i64 = 4;
+
+/// See [`ROLLBACK_DISPATCH_SPANS`].
+const ROLLBACK_START_MILLIS: i64 = ROLLBACK_DISPATCH_SPANS * DEPLOYMENT_WAVE_MILLIS;
 
 /// The `AutoRollbackEvent` that asks for a rollback of a deployment that FAILED
 /// (`smithy_query(query="shape",shape="AutoRollbackEvent")`: DEPLOYMENT_FAILURE |
