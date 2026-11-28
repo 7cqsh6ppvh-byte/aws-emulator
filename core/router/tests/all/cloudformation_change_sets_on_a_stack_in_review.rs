@@ -13,9 +13,9 @@
 //! with.**
 //!
 //! Two crates have to agree for that to hold — CloudFormation plans and executes the import,
-//! and Systems Manager owns the parameter and is the only side that can say whether one was
-//! imported untouched or never existed — so the suite lives here, over the assembled
-//! emulator, rather than in either of them.
+//! and Systems Manager owns the parameter and is the only side that can say whether the
+//! imported resource ended up in the configuration its template states or never existed —
+//! so the suite lives here, over the assembled emulator, rather than in either of them.
 //!
 //! The rows differ along what the rule generalises over: how the FIRST change set on the
 //! stack settled (failed on an identifier nothing holds, failed on a resource another stack
@@ -48,7 +48,8 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
 const SETTLE_INTERVAL: Duration = Duration::from_millis(20);
 
 /// The value a client holds a parameter under before any stack is created — different from
-/// the one the template declares, so an import that rewrote the resource would be visible.
+/// the one the template declares, so what an executed import leaves the resource in is
+/// visible either way.
 const OUT_OF_BAND_VALUE: &str = "written-out-of-band";
 
 /// The value every template here declares.
@@ -655,8 +656,8 @@ async fn a_stack_in_review_takes_further_creating_change_sets() {
             continue;
         }
         // Executing the second plan is what the review flow was for: the stack adopts the
-        // parameter it named, under the identifier it already had, and Systems Manager still
-        // holds the value the client wrote.
+        // parameter it named, under the identifier it already had, and the import reconciles
+        // that parameter to the template that adopted it.
         cloudformation_ok(
             &router,
             case,
@@ -685,12 +686,21 @@ async fn a_stack_in_review_takes_further_creating_change_sets() {
             "case {case:?}: the stack must manage the imported name, expected \
              {expected_ids:?}, got {reported:?} from {resources}"
         );
+        // What the import LEFT the adopted resource in, read through the service that owns it:
+        // an executed IMPORT reconciles the resource it adopts to the template that adopts it,
+        // so the value in force afterwards is the DECLARED one and not the one the client had
+        // written out of band. (Recorded behaviour: in the behavioral corpus
+        // `simparity-behavioral-aws-v1`, check `cloudformation__sqs.cfn-resource-import-with-\
+        // mismatched-visibility-timeout-reconciles-live-value-to-template` imports a queue whose
+        // live visibility timeout differs from its template's and reads the TEMPLATE's value
+        // back from Amazon SQS afterwards. The identifier the resource is adopted under is not
+        // reconciled — it is what the import was addressed by — which the assertion above pins.)
         let held = parameter_value(&router, &second_identifier).await;
         assert_eq!(
             held.as_deref(),
-            Some(OUT_OF_BAND_VALUE),
-            "case {case:?}: importing {second_identifier:?} must leave it exactly as the \
-             client wrote it, got {held:?}"
+            Some(TEMPLATE_VALUE),
+            "case {case:?}: importing {second_identifier:?} must leave it in the configuration \
+             its template declares, got {held:?}"
         );
     }
 }

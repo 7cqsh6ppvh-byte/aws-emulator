@@ -30,7 +30,9 @@
 //! stack did not create is stated before the stack takes it over
 //! ([`validate_deletion_policies`]).
 
-use ::std::collections::BTreeMap;
+use ::std::collections::{BTreeMap, BTreeSet};
+
+use ::serde_json::Value;
 
 use super::change_plan::StoredResourceChange;
 use super::early_validation::NamedResource;
@@ -236,10 +238,15 @@ pub fn adopt_existing(changes: &mut [StoredResourceChange], taken: &[NamedResour
 ///
 /// This is what an import IS: from the moment the change set is executed the stack MANAGES a
 /// resource that already exists. The deployment therefore reconciles against a resource the
-/// stack HAS ([`super::provisioning::reconcile`]) rather than one it must create — so nothing
-/// is asked of the owning service about it, and importing a resource does not modify it — and
-/// the stack goes on recording it, so its own deletion disposes of it under the
-/// `DeletionPolicy` the template states.
+/// stack HAS ([`super::provisioning::reconcile`]) rather than one it must create — nothing is
+/// created for it in the owning service — and the stack goes on recording it, so its own
+/// deletion disposes of it under the `DeletionPolicy` the template states.
+///
+/// The CONFIGURATION that reconciliation compares the declarations against is the one the
+/// resource is really in, which is read off the owning service and installed over these
+/// records' properties ([`reconciled_properties`]): an import ends with the imported resource
+/// in the configuration its template states, so a property whose live value differs from the
+/// declared one is applied through that service's own update.
 pub fn adopted_resources(
     changes: &[StoredResourceChange],
     declared: &[StoredResource],
@@ -261,6 +268,116 @@ pub fn adopted_resources(
             })
         })
         .collect()
+}
+
+/// The configuration an ADOPTED resource is REALLY in, as far as its declaration addresses it:
+/// the declared document with every property the owning service reports a DIFFERENT value for
+/// taking that reported value.
+///
+/// This is the state an import's deployment compares the declarations against, so that
+/// executing the import leaves the imported resource in the configuration its template states:
+/// a property the live resource disagrees with the template about is a property the deployment
+/// then applies through the owning service's own update, exactly as it applies one a template
+/// revision changed. A declaration the live resource already agrees with asks for nothing, so
+/// nothing is called for it.
+///
+/// Only a DECLARED property the read also reports is taken over — "only resource properties
+/// explicitly defined in the stack template are checked", and a property the owning service's
+/// read does not report is no evidence about that property — so a document the read carries
+/// beyond the declaration says nothing here, and neither side can turn a property the template
+/// states into one the deployment has to drop.
+///
+/// `identity` is the declared property that holds the resource's own IDENTITY, which is left
+/// exactly as declared ([`super::drift::identity_property`], the one reading of that question):
+/// the read was ADDRESSED by that identity, so the form the owning service renders it back in
+/// says nothing about the resource's configuration — and taking it over would read a RENAME on
+/// a resource the import was asked to leave in place.
+pub fn reconciled_properties(
+    declared: &Value,
+    reported: &Value,
+    identity: Option<&str>,
+) -> Value {
+    let (Some(declaration), Some(reported)) = (declared.as_object(), reported.as_object()) else {
+        return declared.clone();
+    };
+    let mut live = declaration.clone();
+    for (property, declared) in declaration {
+        if Some(property.as_str()) == identity {
+            continue;
+        }
+        let Some(reported) = reported.get(property) else {
+            continue;
+        };
+        if super::drift::value_differs(declared, reported) {
+            live.insert(property.clone(), reported.clone());
+        }
+    }
+    Value::Object(live)
+}
+
+/// `Err(message)` for an entry of `ResourcesToImport` whose `ResourceIdentifier` is not keyed
+/// by one of its resource type's own identifiers.
+///
+/// "The key is the name of one of the primary identifiers for the resource (for example,
+/// `BucketName` for `AWS::S3::Bucket` resources) and the value is the value of that primary
+/// identifier": an identifier keyed by any other property names no resource of the type, so
+/// the mapping identifies nothing — and CloudFormation establishes that while CREATING the
+/// change set, before there is a plan anything could execute against a live resource.
+///
+/// WHICH keys a type takes is the one catalogue of that question
+/// ([`super::import_identifiers`], which `GetTemplateSummary` reports to a client as
+/// `ResourceIdentifierSummary$ResourceIdentifiers`): the keys supplied must be exactly the
+/// properties of ONE of the sets the type publishes, because each set identifies one resource
+/// TOGETHER and an alternative set is another whole way of naming one. A type that publishes
+/// no identifier at all — a resource that exists only inside the stack that declares it — has
+/// no set to hold a mapping to, so nothing is established about such an entry here.
+///
+/// The entries are checked in the order the request names them, so one request reads one way.
+pub fn validate_resource_identifiers(
+    resources: &[crate::ops::types::ResourceToImport],
+) -> Result<(), String> {
+    for imported in resources {
+        let sets = super::import_identifiers::identifier_sets(&imported.resource_type);
+        if sets.is_empty() {
+            continue;
+        }
+        let supplied: BTreeSet<&str> = imported
+            .resource_identifier
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let names_one_set = sets.iter().any(|set| {
+            set.iter().map(String::as_str).collect::<BTreeSet<&str>>() == supplied
+        });
+        if !names_one_set {
+            return Err(invalid_resource_identifier(&imported.resource_type, &sets));
+        }
+    }
+    Ok(())
+}
+
+/// The refusal for a mapping keyed by something other than one of the type's identifiers: the
+/// request named the resource by a property that identifies no resource of its type.
+///
+/// The fixed text is CloudFormation's own, as the recorded refusal of an import whose mapping
+/// is keyed by a property that is not the type's identifier carries it (in the behavioral
+/// corpus `simparity-behavioral-aws-v1`, check
+/// `cloudformation__sqs.cfn-resource-import-wrong-identifier-key-rejected-before-change-set-exists`,
+/// whose `ValidationError` reads `Invalid resource identifier for resource type
+/// AWS::SQS::Queue. Expected [QueueUrl]`). The variable parts are the TYPE the request named
+/// and the properties a resource of it is identified by — the type's PRIMARY identifier, which
+/// is the first of the sets it publishes, since that is the one a mapping is expected to carry
+/// and an alternative is admitted rather than expected.
+///
+/// A composite identifier's properties are listed in the order the type's schema states them,
+/// because every one of them is expected: the list is the only part of the sentence no recorded
+/// refusal of this emulator's own fixes the spelling of.
+fn invalid_resource_identifier(resource_type: &str, expected: &[Vec<String>]) -> String {
+    let expected = expected.first().map(Vec::as_slice).unwrap_or_default();
+    format!(
+        "Invalid resource identifier for resource type {resource_type}. Expected [{}]",
+        expected.join(", "),
+    )
 }
 
 /// The identifier each resource a plan ADOPTS already exists under, keyed by logical id: one
@@ -378,6 +495,235 @@ mod tests {
             resource_identifier: [("Name".to_string(), name.to_string())]
                 .into_iter()
                 .collect(),
+        }
+    }
+
+    /// One mapping naming `resource_type`, keyed by `keys`.
+    fn keyed(resource_type: &str, keys: &[&str]) -> crate::ops::types::ResourceToImport {
+        crate::ops::types::ResourceToImport {
+            resource_type: resource_type.to_string(),
+            logical_resource_id: "Imported".to_string(),
+            resource_identifier: keys
+                .iter()
+                .map(|key| ((*key).to_string(), "held".to_string()))
+                .collect(),
+        }
+    }
+
+    /// RULE: a mapping identifies the resource it adopts by the keys its resource TYPE is
+    /// identified by — every property of ONE of the identifier sets that type publishes — and a
+    /// mapping keyed by anything else is refused, naming what it supplied and what the type is
+    /// identified by.
+    ///
+    /// The rows span the catalogue that answers which keys a type takes
+    /// ([`super::super::import_identifiers`]), including types the report that led here did not
+    /// cite: a type identified by a published return value, by its own name property, by a
+    /// property spelled unlike the type, by a COMPOSITE of several properties, by EITHER of two
+    /// alternatives — and a type that identifies no resource outside the stack, which has no
+    /// set to hold a mapping to.
+    #[test]
+    fn an_import_mapping_is_keyed_by_one_of_the_types_identifier_sets() {
+        // (case, the type, the keys the mapping supplies, the refusal).
+        let rows: &[(&str, &str, &[&str], Option<&str>)] = &[
+            ("a queue by the url its Ref returns", "AWS::SQS::Queue", &["QueueUrl"], None),
+            ("a topic by its ARN", "AWS::SNS::Topic", &["TopicArn"], None),
+            ("a bucket by its name", "AWS::S3::Bucket", &["BucketName"], None),
+            ("a log group by its name", "AWS::Logs::LogGroup", &["LogGroupName"], None),
+            // A type whose identifier property is spelled unlike the type itself.
+            ("an instance by the id EC2 minted", "AWS::EC2::Instance", &["InstanceId"], None),
+            (
+                "a DB instance by its identifier",
+                "AWS::RDS::DBInstance",
+                &["DBInstanceIdentifier"],
+                None,
+            ),
+            // A COMPOSITE identifier: every part of it, which is one set.
+            (
+                "a table by every part of its composite identifier",
+                "AWS::Glue::Table",
+                &["CatalogId", "DatabaseName", "Name"],
+                None,
+            ),
+            // ...and EITHER alternative a type publishes beside its primary identifier.
+            (
+                "a vector bucket by the ARN its schema states first",
+                "AWS::S3Vectors::VectorBucket",
+                &["VectorBucketArn"],
+                None,
+            ),
+            (
+                "a vector bucket by the name its schema states beside it",
+                "AWS::S3Vectors::VectorBucket",
+                &["VectorBucketName"],
+                None,
+            ),
+            // A type that identifies no resource outside the stack has no set to hold a
+            // mapping to, so nothing is established about one.
+            ("a custom resource, which identifies none", "Custom::Thing", &["Anything"], None),
+            (
+                "a queue by its name, which is not its primary identifier",
+                "AWS::SQS::Queue",
+                &["QueueName"],
+                Some(
+                    "Invalid resource identifier for resource type AWS::SQS::Queue. Expected \
+                     [QueueUrl]",
+                ),
+            ),
+            (
+                "a log group by its ARN, which its schema does not state",
+                "AWS::Logs::LogGroup",
+                &["Arn"],
+                Some(
+                    "Invalid resource identifier for resource type AWS::Logs::LogGroup. \
+                     Expected [LogGroupName]",
+                ),
+            ),
+            (
+                "a table by PART of its composite identifier",
+                "AWS::Glue::Table",
+                &["DatabaseName", "Name"],
+                Some(
+                    "Invalid resource identifier for resource type AWS::Glue::Table. Expected \
+                     [CatalogId, DatabaseName, Name]",
+                ),
+            ),
+            (
+                "a queue by its primary identifier AND a property beside it",
+                "AWS::SQS::Queue",
+                &["QueueName", "QueueUrl"],
+                Some(
+                    "Invalid resource identifier for resource type AWS::SQS::Queue. Expected \
+                     [QueueUrl]",
+                ),
+            ),
+            (
+                "a vector bucket by one part of each alternative",
+                "AWS::S3Vectors::VectorBucket",
+                &["VectorBucketArn", "VectorBucketName"],
+                Some(
+                    "Invalid resource identifier for resource type \
+                     AWS::S3Vectors::VectorBucket. Expected [VectorBucketArn]",
+                ),
+            ),
+        ];
+        for (case, resource_type, keys, expected) in rows {
+            let refusal = validate_resource_identifiers(&[keyed(resource_type, keys)]).err();
+            assert_eq!(
+                refusal.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {refusal:?}"
+            );
+        }
+
+        // The entries are held in the order the request names them, so the mapping that is
+        // wrong is the one reported however many sound ones come before it.
+        let mapping = vec![
+            keyed("AWS::SQS::Queue", &["QueueUrl"]),
+            keyed("AWS::S3::Bucket", &["Arn"]),
+        ];
+        let refusal = validate_resource_identifiers(&mapping).err();
+        assert_eq!(
+            refusal.as_deref(),
+            Some(
+                "Invalid resource identifier for resource type AWS::S3::Bucket. Expected \
+                 [BucketName]"
+            ),
+            "case \"a sound mapping before a wrong one\": got {refusal:?}"
+        );
+    }
+
+    /// RULE: the configuration an import reconciles against is the DECLARED document with every
+    /// declared property the owning service reports differently taking the reported value — and
+    /// nothing else of either side.
+    #[test]
+    fn the_reconciled_configuration_is_the_declaration_the_live_values_overwrite() {
+        let declared = ::serde_json::json!({
+            "QueueName": "held",
+            "VisibilityTimeout": 90,
+            "DelaySeconds": 15,
+            "RedrivePolicy": {"maxReceiveCount": 3},
+        });
+        // (case, what the owning service reports, the property holding the resource's own
+        // identity, the configuration to reconcile against).
+        type Row = (&'static str, ::serde_json::Value, Option<&'static str>, ::serde_json::Value);
+        let rows: &[Row] = &[
+            (
+                "one declared property reported differently",
+                ::serde_json::json!({
+                    "QueueName": "held",
+                    "VisibilityTimeout": "30",
+                    "DelaySeconds": "15",
+                    "RedrivePolicy": "{\"maxReceiveCount\":3}",
+                }),
+                None,
+                ::serde_json::json!({
+                    "QueueName": "held",
+                    "VisibilityTimeout": "30",
+                    "DelaySeconds": 15,
+                    "RedrivePolicy": {"maxReceiveCount": 3},
+                }),
+            ),
+            (
+                "a composite the service reports as the document it was sent as",
+                ::serde_json::json!({
+                    "QueueName": "held",
+                    "VisibilityTimeout": "90",
+                    "DelaySeconds": "15",
+                    "RedrivePolicy": "{\"maxReceiveCount\":10}",
+                }),
+                None,
+                ::serde_json::json!({
+                    "QueueName": "held",
+                    "VisibilityTimeout": 90,
+                    "DelaySeconds": 15,
+                    "RedrivePolicy": "{\"maxReceiveCount\":10}",
+                }),
+            ),
+            (
+                "a report that carries properties the declaration states nowhere",
+                ::serde_json::json!({
+                    "QueueName": "held",
+                    "VisibilityTimeout": "90",
+                    "DelaySeconds": "15",
+                    "RedrivePolicy": "{\"maxReceiveCount\":3}",
+                    "QueueArn": "arn:aws:sqs:us-east-1:000000000000:held",
+                    "MessageRetentionPeriod": "345600",
+                }),
+                None,
+                declared.clone(),
+            ),
+            (
+                "a report that carries none of them",
+                ::serde_json::json!({}),
+                None,
+                declared.clone(),
+            ),
+            // The property the read was ADDRESSED by: the form the owning service renders the
+            // identifier back in is not a configuration the import has to apply, so it is left
+            // exactly as declared while everything else is reconciled.
+            (
+                "the identity property, reported in another form",
+                ::serde_json::json!({
+                    "QueueName": "https://sqs.us-east-1.amazonaws.com/000000000000/held",
+                    "VisibilityTimeout": "30",
+                    "DelaySeconds": "15",
+                    "RedrivePolicy": "{\"maxReceiveCount\":3}",
+                }),
+                Some("QueueName"),
+                ::serde_json::json!({
+                    "QueueName": "held",
+                    "VisibilityTimeout": "30",
+                    "DelaySeconds": 15,
+                    "RedrivePolicy": {"maxReceiveCount": 3},
+                }),
+            ),
+        ];
+        for (case, reported, identity, expected) in rows {
+            let reconciled = reconciled_properties(&declared, reported, *identity);
+            assert_eq!(
+                &reconciled, expected,
+                "case {case:?}: expected {expected}, got {reconciled}"
+            );
         }
     }
 

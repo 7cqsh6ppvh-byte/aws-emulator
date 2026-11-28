@@ -391,6 +391,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::resource_import::RESOURCES_TO_IMPORT_REQUIRED,
             ));
         }
+        // ...and each of them names the resource it imports by the keys its TYPE is identified
+        // by: "the key is the name of one of the primary identifiers for the resource". A
+        // mapping keyed by any other property identifies no resource of that type, so the plan
+        // it asks for could not be carried out — and the refusal is reached HERE, before
+        // anything is written, so a malformed import leaves no change set and no stack behind
+        // ([`crate::state::resource_import::validate_resource_identifiers`]).
+        crate::state::resource_import::validate_resource_identifiers(&resources_to_import)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // "DELETE — Deletes the change set if the stack creation fails. This is only valid
         // when the ChangeSetType parameter is set to CREATE": what becomes of a stack whose
         // CREATION failed is only a question for a change set that would create the stack, so

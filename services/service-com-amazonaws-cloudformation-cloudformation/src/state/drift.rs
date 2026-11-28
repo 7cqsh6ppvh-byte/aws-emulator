@@ -372,6 +372,20 @@ pub fn differs(expected: &Value, actual: &Value) -> bool {
     !differences(expected, actual).is_empty()
 }
 
+/// Whether ONE declared value differs from the value the owning service reports in its place
+/// — the same comparison [`differences`] makes of each declared property, asked about a single
+/// value.
+///
+/// For the caller that has to decide, property by property, whether the resource is really in
+/// the configuration the template states ([`super::resource_import::reconciled_properties`]):
+/// the leaves are walked exactly as a drift report walks them, so a number a template wrote as
+/// such and the string an API member carries it in are ONE value here too.
+pub fn value_differs(expected: &Value, actual: &Value) -> bool {
+    let mut found = Vec::new();
+    compare("", expected, actual, 0, &mut found);
+    !found.is_empty()
+}
+
 /// `CreateChangeSet$DeploymentMode`'s only value: "REVERT_DRIFT — Creates a drift-aware
 /// change set that brings actual resource states in line with template definitions."
 pub const DEPLOYMENT_MODE_REVERT_DRIFT: &str = "REVERT_DRIFT";
@@ -394,6 +408,46 @@ pub struct DriftedResource {
     /// Every property it disagrees with the recorded configuration about
     /// ([`differences`]), each carrying both values.
     pub differences: Vec<PropertyDiff>,
+}
+
+/// What the service that OWNS each of `resources` reports its configuration to be now, paired
+/// with the logical id it reported it for: one read per resource, in the order the caller holds
+/// them.
+///
+/// The read [`drifted`] makes, for the caller that needs the live configuration ITSELF rather
+/// than a drift verdict about it: the execution of an IMPORT change set, which reconciles every
+/// resource it adopts to the template that adopts it
+/// ([`super::resource_import::reconciled_properties`]).
+///
+/// Unlike [`drifted`] this answers for every resource some service here owns and serves a read
+/// for, whether or not its TYPE is inside CloudFormation's published drift-detection support
+/// ([`DRIFT_DETECTION_UNSUPPORTED_TYPES`]): that support decides what a drift REPORT may say
+/// about a type, not whether the resource can be read back from the service that holds it.
+///
+/// The calls are made with no store lock held (the caller is what releases it). A resource no
+/// service here owns, one nothing was created for, and a read a service does not serve
+/// establish nothing: such a resource is simply not reported.
+pub async fn reported_configurations(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resources: &[StoredResource],
+) -> Vec<(String, Value)> {
+    let mut reported = Vec::new();
+    for resource in resources {
+        let Some(provisioner) = owner_for(&resource.resource_type) else {
+            continue;
+        };
+        if !resource.materialised {
+            continue;
+        }
+        let Ok(ActualConfiguration::Reported(actual)) =
+            provisioner.actual_configuration(ctx, region, resource).await
+        else {
+            continue;
+        };
+        reported.push((resource.logical_id.clone(), actual));
+    }
+    reported
 }
 
 /// Those of `resources` whose owning service reports a configuration the stack did not
@@ -465,11 +519,14 @@ pub fn resource_differences(resource: &StoredResource, actual: &Value) -> Vec<Pr
 /// resource that answered, whichever of the forms it resolves the service renders the
 /// identifier back in. Comparing it would read the identifier's FORM as a renamed resource,
 /// and a resource the identifier no longer resolves to is reported `DELETED` by the read
-/// itself rather than as a name that changed.
+/// itself rather than as a name that changed. The same property is therefore the one an
+/// import's reconciliation leaves alone
+/// ([`super::resource_import::reconciled_properties`]) — taking the reported form over it
+/// would read a rename on a resource the import was asked to leave in place.
 ///
 /// WHICH property a declaration names the resource in is
 /// [`super::template::name_property`], the one list of those properties this crate holds.
-fn identity_property(resource: &StoredResource) -> Option<String> {
+pub fn identity_property(resource: &StoredResource) -> Option<String> {
     let property =
         super::template::name_property(&resource.resource_type, &resource.properties)?;
     let declared = resource.properties.get(&property)?;

@@ -340,11 +340,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stack_id,
             region,
             declared,
-            previous_resources,
+            mut previous_resources,
             mut provenance,
             refused_deployment,
             role_in_force,
             deletes_the_stack_on_failure,
+            imported,
         ) = {
             let mut store = state.lock();
             store.settle(now);
@@ -834,7 +835,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .map(|record| record.logical_id.clone())
                 .collect();
-            previous_resources.extend(adopted);
+            previous_resources.extend(adopted.iter().cloned());
             // The configuration a DRIFTED resource is REALLY in, read above: the deployment
             // reconciles against the live state rather than against the configuration the
             // stack recorded, so the declared one is applied again through the owning
@@ -924,8 +925,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 refused_deployment,
                 role_in_force,
                 deletes_the_stack_on_failure,
+                // The records the IMPORT adopted, for the live read below: what an import
+                // reconciles is a resource it has just taken over, so the configuration that
+                // resource is really in is read with the store unlocked, exactly as a
+                // drift-aware execution's is.
+                if imports_resources { adopted } else { Vec::new() },
             )
         };
+
+        // A resource the execution ADOPTED exists in the service that owns it in whatever
+        // configuration it is really in, which is not the one the template states: reconciling
+        // it to the template is what the import is for, so the live configuration of EVERY
+        // adopted resource is read from the service that owns it HERE, with the store lock
+        // released — one read per adopted resource, exactly as a drift-aware execution's are —
+        // and becomes the state the deployment below compares the declarations against
+        // ([`crate::state::resource_import::reconciled_properties`]).
+        //
+        // So a property the adopted resource disagrees with its declaration about is applied
+        // through the owning service's own update, as a changed declaration's is, and a
+        // resource that already agrees with its template has nothing asked of its service.
+        for (logical_id, reported) in
+            crate::state::drift::reported_configurations(ctx, &region, &imported).await
+        {
+            let Some(previous) = previous_resources
+                .iter_mut()
+                .find(|previous| previous.logical_id == logical_id)
+            else {
+                continue;
+            };
+            let identity = crate::state::drift::identity_property(previous);
+            let reconciled = crate::state::resource_import::reconciled_properties(
+                &previous.properties,
+                &reported,
+                identity.as_deref(),
+            );
+            previous.properties = reconciled;
+        }
 
         // ...and the pre-condition on the exports this execution would PUBLISH is the WALK's
         // to ask, once its changes are made and before it takes down what it supersedes: an

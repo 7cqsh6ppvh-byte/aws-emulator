@@ -140,7 +140,12 @@ pub fn properties(resource_type: &str) -> Vec<String> {
 
 /// The identifier sets themselves, each the properties of one set in the order they are
 /// reported in ([`properties`] is this reading as a summary states it).
-fn identifier_sets(resource_type: &str) -> Vec<Vec<String>> {
+///
+/// What an IMPORT's own mapping is held to ([`super::resource_import`]): the keys a
+/// `ResourceToImport` supplies have to be the properties of one of these sets, so the question
+/// "which keys identify one resource of this type" is asked of this one catalogue whether a
+/// client reads the answer off a summary or supplies it in a mapping.
+pub fn identifier_sets(resource_type: &str) -> Vec<Vec<String>> {
     if identifies_no_resource_of_its_own(resource_type) {
         return Vec::new();
     }
