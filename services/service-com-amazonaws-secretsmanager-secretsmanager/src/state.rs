@@ -84,6 +84,11 @@ pub mod managed_rotation;
 pub mod tag_key_origin;
 pub use tag_key_origin::*;
 
+/// The calendar a `cron()` rotation schedule names, the statements of the service's own
+/// wildcard dialect included.
+pub mod cron_dialect;
+pub use cron_dialect::CRON_FIELDS;
+
 /// The staging label on the current value of a secret.
 pub const STAGE_CURRENT: &str = "AWSCURRENT";
 
@@ -214,6 +219,43 @@ pub const MARKED_FOR_DELETION_MESSAGE: &str =
 /// error body.
 pub const NAME_SCHEDULED_FOR_DELETION_MESSAGE: &str = "You can't create this secret because a \
      secret with this name is already scheduled for deletion.";
+
+/// How long an identifier this service can recognise as a partner's name may be.
+///
+/// "The exact string that identifies the partner that holds the external secret"
+/// (`CreateSecretRequest$Type` -> `MedeaTypeType`, `@length {min:0, max:256}`, this
+/// service's Smithy model). WHICH strings those are is AWS's own register of
+/// integrated partners: the model states none of them and no emulator holds it, so
+/// this service cannot decide partner IDENTITY and does not claim to. What it can
+/// decide is whether a value could be such an identifier at all, and a partner's
+/// identifier is a NAME: this is the longest one it recognises as a name, the
+/// emulator's own bound, taken from the longest name this model carries for a party
+/// that manages a secret (`OwningServiceType`, `@length {min:1, max:128}`). A value
+/// longer than that is no partner's name and is refused as naming none — which is
+/// how a value at the member's own 256-character ceiling is recorded being answered.
+/// A shorter value is stored as the type the caller stated: a type this service
+/// cannot place in that register is not one it can refuse FOR it either.
+pub const PARTNER_TYPE_CHARS: usize = 128;
+
+/// The message a `Type` that names no partner is refused with
+/// ([`PARTNER_TYPE_CHARS`]).
+///
+/// The CLASS, the status and the SENTENCE are AWS's (`InvalidParameterException`,
+/// HTTP 400), as a recorded refusal of such a value shows. One fixed sentence,
+/// echoing no part of the request.
+pub const INVALID_TYPE_MESSAGE: &str = "Invalid type.";
+
+/// Whether `stated` is a `Type` that can name no partner at all, and so is no type.
+///
+/// The EMPTY string names none because it names nothing: it leaves the secret
+/// untyped rather than refusing the write. Every other value is judged on the one
+/// thing this service can judge — whether it could be a partner's name at all
+/// ([`PARTNER_TYPE_CHARS`]) — counted in CHARACTERS, the unit the member's own
+/// `@length` bound counts.
+#[must_use]
+pub fn names_no_partner(stated: &str) -> bool {
+    !stated.is_empty() && stated.chars().count() > PARTNER_TYPE_CHARS
+}
 
 /// The message a write that carries BOTH secret values is refused with.
 ///
@@ -478,9 +520,28 @@ pub fn version_quota_message() -> String {
     )
 }
 
+/// How many BYTES one secret value may hold.
+///
+/// `SecretStringType` and `SecretBinaryType` are both declared `@length {min:1,
+/// max:65536}` (this service's Smithy model), and what that bounds is the material a
+/// version holds: the SIZE of the value, which for text is the length of its UTF-8
+/// encoding rather than the number of characters it spells. A character outside ASCII
+/// is more than one byte, so the two counts differ, and the one the service stores is
+/// the bytes.
+pub const SECRET_VALUE_BYTES: usize = 65_536;
+
+/// The `LimitExceededException` message for a value larger than
+/// [`SECRET_VALUE_BYTES`].
+///
+/// One fixed sentence apart from the bound it states, which is the modelled one. It
+/// echoes none of the submitted material: both members that carry a value are
+/// `@sensitive`.
+pub fn secret_value_too_large_message() -> String {
+    format!("The secure secret must be between 1 and {SECRET_VALUE_BYTES} bytes in size.")
+}
+
 /// Seconds in a day, for turning a recovery window into an instant.
 const SECONDS_PER_DAY: u64 = 86_400;
-
 /// Seconds in an hour, for turning a `rate(n hours)` rotation interval into a
 /// duration.
 const SECONDS_PER_HOUR: u64 = 3_600;
@@ -514,12 +575,6 @@ const RATE_UNITS: &[(&str, u64)] = &[
     ("days", SECONDS_PER_DAY),
 ];
 
-/// How many fields the documented cron form carries: "A cron() or rate()
-/// expression that defines the schedule for rotating your secret", in the
-/// six-field form `cron(minutes hours day-of-month month day-of-week year)`
-/// (`RotationRulesType$ScheduleExpression`, this service's Smithy model).
-const CRON_FIELDS: usize = 6;
-
 /// What a schedule expression that is not one of the two documented forms is
 /// refused with.
 pub const SCHEDULE_EXPRESSION_SYNTAX: &str = "ScheduleExpression must be a rate() or cron() \
@@ -545,9 +600,8 @@ pub const DURATION_WITHOUT_SCHEDULE: &str =
 /// The schedule the rules in `rules` rotate the secret on, or the
 /// `InvalidParameterException` message for rules that cannot hold together.
 ///
-/// `Ok(None)` is rules this service computes no due instant from: rules that
-/// name no schedule at all (an empty structure), and a `cron()` expression in the
-/// service's own wildcard dialect — see [`SERVICE_CRON_WILDCARDS`].
+/// `Ok(None)` is rules this service computes no due instant from: rules that name
+/// no schedule at all (an empty structure).
 pub fn parse_rotation_rules(
     rules: &RotationRulesType,
 ) -> Result<Option<RotationSchedule>, String> {
@@ -573,9 +627,19 @@ pub fn parse_rotation_rules(
         )?)));
     }
     match rules.schedule_expression.as_deref() {
-        Some(expression) => parse_schedule_expression(expression),
+        Some(expression) => parse_schedule_expression(expression, window_of(rules.duration.as_deref())),
         None => Ok(None),
     }
+}
+
+/// The rotation window a `Duration` states, in the form the member declares it:
+/// "The length of the rotation window in hours, for example 3h for a three hour
+/// window" (`RotationRulesType$Duration`, `@pattern "^[0-9]+h$"`, this service's
+/// Smithy model). `None` for rules that state none, and for a value outside that
+/// form — the boundary validator answers the pattern, so nothing here has to.
+fn window_of(duration: Option<&str>) -> Option<Duration> {
+    let hours: u64 = duration?.strip_suffix('h')?.parse().ok()?;
+    Some(Duration::from_secs(hours.saturating_mul(SECONDS_PER_HOUR)))
 }
 
 /// The schedule a secret's rotation rules state, which is what answers when that
@@ -593,19 +657,24 @@ pub enum RotationSchedule {
     /// One rotation due every span of this length, counted from the rotation
     /// before it.
     Every(Duration),
-    /// One rotation due at each instant the expression names on the UTC
-    /// calendar.
-    Calendar(Box<::cron::Schedule>),
+    /// One rotation due in the window each instant the expression names on the
+    /// UTC calendar OPENS, of the length the rules state where they state one.
+    Calendar {
+        /// The instants the expression names, which is where a window opens.
+        occurrences: Box<cron_dialect::Calendar>,
+        /// The window length `Duration` states, where the rules carry one.
+        window: Option<Duration>,
+    },
 }
 
 impl RotationSchedule {
-    /// The next instant this schedule makes a rotation due, after `anchor`.
+    /// The next instant this schedule names a rotation at, after `anchor`.
     ///
     /// For an interval that is one interval past `anchor`, the instant the
     /// previous rotation (or the configuration of the schedule) puts the next
     /// one at. For a calendar it is the first occurrence the expression names
     /// after `anchor`, read in UTC and so independent of where this emulator
-    /// runs — the instant the rotation window opens, which is what `Duration`
+    /// runs — the instant the rotation window OPENS, which is what `Duration`
     /// measures that window from ("The window starts according to the
     /// ScheduleExpression", `RotationRulesType$Duration`, this service's Smithy
     /// model).
@@ -617,26 +686,75 @@ impl RotationSchedule {
     pub fn next_after(&self, anchor: SystemTime) -> Option<SystemTime> {
         match self {
             Self::Every(interval) => anchor.checked_add(*interval),
-            Self::Calendar(occurrences) => {
-                let from: ::chrono::DateTime<::chrono::Utc> = anchor.into();
-                occurrences.after(&from).next().map(SystemTime::from)
-            }
+            Self::Calendar { occurrences, .. } => occurrences.next_after(anchor),
+        }
+    }
+
+    /// The instant the next rotation this schedule makes due has to have happened
+    /// BY, which is what a secret stores as its next rotation: "The next rotation
+    /// is scheduled to occur on or before this date"
+    /// (`DescribeSecretResponse$NextRotationDate`, this service's Smithy model).
+    ///
+    /// For an interval that is the instant itself: the next rotation is measured
+    /// from the one before it, and the interval is the whole of what the rules
+    /// state. For a CALENDAR it is where the rotation window the next occurrence
+    /// opens places that rotation — see [`due_by`].
+    #[must_use]
+    pub fn next_rotation_after(&self, anchor: SystemTime) -> Option<SystemTime> {
+        match self {
+            Self::Every(interval) => anchor.checked_add(*interval),
+            Self::Calendar {
+                occurrences,
+                window,
+            } => occurrences
+                .next_after(anchor)
+                .map(|opens| due_by(occurrences, opens, *window)),
         }
     }
 }
 
-/// The schedule a `ScheduleExpression` names.
+/// When the rotation a `cron()` occurrence at `opens` makes due has to have
+/// happened by.
+///
+/// "Secrets Manager rotates your secret any time during a rotation window"
+/// (`RotationRulesType$ScheduleExpression`), and the window is what the rules bound
+/// it with: "The window starts according to the ScheduleExpression. If you don't
+/// specify a Duration, for a ScheduleExpression in hours, the window automatically
+/// closes after one hour. For a ScheduleExpression in days, the window
+/// automatically closes at the end of the UTC day." (`RotationRulesType$Duration`,
+/// this service's Smithy model.)
+///
+/// So a window the rules BOUND inside the day — one carrying a `Duration`, and the
+/// default hour of an expression naming several occurrences in one day, which is a
+/// schedule in hours — places the rotation at the occurrence it opens at, and that
+/// instant is what is reported. A window the rules leave running to the end of the
+/// UTC day — the default of an expression naming at most one occurrence a day,
+/// which is a schedule in days — places it anywhere in the rest of that day, so
+/// what is reported is the instant it closes at: the end of the day.
+fn due_by(
+    occurrences: &cron_dialect::Calendar,
+    opens: SystemTime,
+    window: Option<Duration>,
+) -> SystemTime {
+    let bounded_inside_the_day =
+        window.is_some() || occurrences.names_several_in_the_day_of(opens);
+    if bounded_inside_the_day {
+        opens
+    } else {
+        end_of_day(opens)
+    }
+}
+
+/// The schedule a `ScheduleExpression` names, with the rotation `window` the rules
+/// state beside it where they state one.
 ///
 /// A `rate()` expression names an interval outright. A `cron()` expression names
-/// occurrences on the calendar, in the six-field form the service documents, and
-/// is evaluated in UTC: a `?` ("no specific value") in the day-of-month or
-/// day-of-week field is the same statement as `*` in the grammar the evaluator
-/// reads, and that grammar carries a seconds field this form does not, so a
-/// literal `0` seconds is prepended — the expression names instants on the
-/// minute. A field in the service's own wildcard dialect is read on the
-/// service's grammar and named no occurrence by this evaluator
-/// ([`cron_occurrences`]).
-fn parse_schedule_expression(expression: &str) -> Result<Option<RotationSchedule>, String> {
+/// occurrences on the calendar, in the six-field form the service documents, read
+/// in UTC and on the service's own wildcard dialect ([`cron_dialect`]).
+fn parse_schedule_expression(
+    expression: &str,
+    window: Option<Duration>,
+) -> Result<Option<RotationSchedule>, String> {
     let expression = expression.trim();
     let body = |keyword: &str| {
         expression
@@ -672,110 +790,12 @@ fn parse_schedule_expression(expression: &str) -> Result<Option<RotationSchedule
                 fields.len()
             ));
         }
-        return Ok(cron_occurrences(&fields)?
-            .map(|occurrences| RotationSchedule::Calendar(Box::new(occurrences))));
+        return Ok(Some(RotationSchedule::Calendar {
+            occurrences: Box::new(cron_dialect::occurrences(&fields)?),
+            window,
+        }));
     }
     Err(SCHEDULE_EXPRESSION_SYNTAX.to_string())
-}
-
-/// The indexes of the day-of-month and day-of-week fields, the two in which `?`
-/// states "no specific value".
-const NO_SPECIFIC_VALUE_FIELDS: [usize; 2] = [2, 4];
-
-/// The field value stating "no specific value", which is the same statement `*`
-/// makes in the grammar the occurrences are evaluated on.
-const NO_SPECIFIC_VALUE: &str = "?";
-
-/// The seconds field that grammar carries and the documented six-field form does
-/// not: an occurrence the documented form names falls on the minute.
-const ON_THE_MINUTE: &str = "0";
-
-/// The field values a normalised expression carries for every field but the one
-/// being judged, so a field is read in the place it stands and not against the
-/// rest of the expression.
-const NEUTRAL_CRON_FIELDS: [&str; CRON_FIELDS + 1] = ["0", "0", "0", "*", "*", "*", "*"];
-
-/// The wildcards the schedule-expression reference documents on top of the ones
-/// the evaluated grammar reads: `L` (last), `W` (nearest weekday) and `#` (nth
-/// weekday of the month). A field carrying one of them states occurrences that
-/// grammar cannot read at all, so it is read on the SERVICE's grammar rather than
-/// refused on the evaluator's.
-const SERVICE_CRON_WILDCARDS: [char; 3] = ['L', 'W', '#'];
-
-/// The occurrences the documented six cron `fields` name, the refusal for fields
-/// that name none, or `Ok(None)` for an expression in the service's own wildcard
-/// dialect — one this service stores and reports back, and computes no occurrence
-/// from ([`SERVICE_CRON_WILDCARDS`]).
-///
-/// Every field is judged on the EVALUATED grammar first, so a value that grammar
-/// reads is read there whatever letters it is spelled with — a month or weekday
-/// name carrying one of the dialect's letters (`JUL`, `WED`, `MON-WED`) is an
-/// ordinary named field, not a wildcard. Only a field that grammar cannot read at
-/// all is put to the service's own dialect, and a field neither reads is refused.
-fn cron_occurrences(fields: &[&str]) -> Result<Option<::cron::Schedule>, String> {
-    let mut service_dialect = false;
-    for (index, field) in fields.iter().enumerate() {
-        if cron_field_reads(index, field) {
-            continue;
-        }
-        if !names_service_wildcard(field) {
-            return Err(SCHEDULE_EXPRESSION_SYNTAX.to_string());
-        }
-        service_dialect = true;
-    }
-    // An expression whose own dialect that grammar does not read is not evaluated
-    // as a whole either: it is stored and reported back, and names no instant
-    // this service computes.
-    if service_dialect {
-        return Ok(None);
-    }
-    normalised_cron(fields)
-        .parse()
-        .map(Some)
-        .map_err(|_| SCHEDULE_EXPRESSION_SYNTAX.to_string())
-}
-
-/// Whether `field` carries one of the wildcards this service's cron dialect
-/// documents and the evaluated grammar does not read.
-///
-/// Asked only of a field that grammar could not read, and case-insensitively: the
-/// dialect's letters are documented in capitals, and a field is the same
-/// statement however it is cased.
-fn names_service_wildcard(field: &str) -> bool {
-    field
-        .chars()
-        .any(|carried| SERVICE_CRON_WILDCARDS.contains(&carried.to_ascii_uppercase()))
-}
-
-/// Whether `field` states something the evaluated grammar reads in the place
-/// `index` names, judged with every other field neutral.
-fn cron_field_reads(index: usize, field: &str) -> bool {
-    let mut expression = NEUTRAL_CRON_FIELDS;
-    expression[index + 1] = cron_field_as_evaluated(index, field);
-    expression
-        .join(" ")
-        .parse::<::cron::Schedule>()
-        .is_ok()
-}
-
-/// The six documented fields as the expression the occurrences are evaluated on.
-fn normalised_cron(fields: &[&str]) -> String {
-    let mut expression = String::from(ON_THE_MINUTE);
-    for (index, field) in fields.iter().enumerate() {
-        expression.push(' ');
-        expression.push_str(cron_field_as_evaluated(index, field));
-    }
-    expression
-}
-
-/// One field as that grammar reads it: `?` is the `*` it spells the same
-/// statement with, in the two fields `?` is a statement in.
-fn cron_field_as_evaluated(index: usize, field: &str) -> &str {
-    if field == NO_SPECIFIC_VALUE && NO_SPECIFIC_VALUE_FIELDS.contains(&index) {
-        "*"
-    } else {
-        field
-    }
 }
 
 /// `value` units of `seconds` as a rotation interval, refused when it falls
@@ -1760,6 +1780,18 @@ pub fn start_of_day(at: SystemTime) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(since_epoch - since_epoch % SECONDS_PER_DAY)
 }
 
+/// The last whole second of the UTC day `at` falls in, which is the instant a
+/// rotation window that "closes at the end of the UTC day"
+/// (`RotationRulesType$Duration`, this service's Smithy model) closes at.
+///
+/// TOTAL for any instant a `SystemTime` can hold: a day whose end no clock can
+/// represent answers with the instant itself rather than overflowing.
+pub fn end_of_day(at: SystemTime) -> SystemTime {
+    start_of_day(at)
+        .checked_add(Duration::from_secs(SECONDS_PER_DAY - 1))
+        .unwrap_or(at)
+}
+
 /// The instant a recovery window of `days` started at `from` elapses.
 ///
 /// TOTAL for any value a request can carry. `DeleteSecret` already refuses a
@@ -2629,7 +2661,10 @@ impl Secret {
     /// rotation schedule after every successful rotation"
     /// (`RotationRulesType$AutomaticallyAfterDays`, this service's Smithy
     /// model), so every event that re-anchors the schedule comes through here
-    /// rather than each computing an instant of its own.
+    /// rather than each computing an instant of its own. What is stamped is the
+    /// instant that rotation has to have happened BY — "The next rotation is
+    /// scheduled to occur on or before this date"
+    /// ([`RotationSchedule::next_rotation_after`]).
     ///
     /// Nothing is due while rotation is off: "If the secret isn't configured for
     /// rotation or rotation has been disabled, Secrets Manager returns null"
@@ -2639,7 +2674,7 @@ impl Secret {
             .rotation_on()
             .then(|| self.rotation_schedule())
             .flatten()
-            .and_then(|schedule| schedule.next_after(anchor));
+            .and_then(|schedule| schedule.next_rotation_after(anchor));
     }
 
     /// The stored rotation rules for the wire.
@@ -2782,6 +2817,11 @@ impl Secret {
     /// already holds a replica OF THIS SECRET is replicated again, which starts
     /// its creation over rather than adding a second entry for the same Region.
     ///
+    /// Replicating is a change TO THIS SECRET — `LastChangedDate` is "the last date
+    /// and time that this secret was modified in any way"
+    /// (`DescribeSecretResponse$LastChangedDate`, this service's Smithy model) — so
+    /// it is stamped, exactly as every other mutation of the secret stamps it.
+    ///
     /// [`settle_replicas`]: Secret::settle_replicas
     pub fn replicate_to(
         &mut self,
@@ -2806,13 +2846,22 @@ impl Secret {
             Some(existing) => *existing = fresh,
             None => self.replicas.push(fresh),
         }
+        self.last_changed_date = at;
     }
 
     /// Stop replicating to `region`, reporting whether a replica was held there.
-    pub fn remove_replica(&mut self, region: &str) -> bool {
+    ///
+    /// Removing a replica is a change to this secret for the same reason adding one
+    /// is, so a removal that took a replica away stamps `LastChangedDate`; one that
+    /// found no replica there changed nothing and stamps nothing.
+    pub fn remove_replica(&mut self, region: &str, at: SystemTime) -> bool {
         let before = self.replicas.len();
         self.replicas.retain(|replica| replica.region != region);
-        self.replicas.len() != before
+        let removed = self.replicas.len() != before;
+        if removed {
+            self.last_changed_date = at;
+        }
+        removed
     }
 
     /// Materialise every replica transition the clock has already made due,
@@ -3548,9 +3597,32 @@ mod tests {
     enum Expected {
         /// This span past the instant the schedule is measured from.
         After(Duration),
-        /// The first instant past it, on the minute, that this predicate holds
-        /// for — the test's own reading of the calendar the expression names.
-        FirstMatching(fn(&DateTime<Utc>) -> bool),
+        /// The close of the rotation window the first occurrence past it opens:
+        /// the occurrence is the first instant, on the minute, that the predicate
+        /// holds for — the test's own reading of the calendar the expression names
+        /// — placed by the window the row's rules state.
+        Window(fn(&DateTime<Utc>) -> bool, Window),
+    }
+
+    /// How a row's rotation window places the next rotation, derived here rather
+    /// than read off the implementation: a window the rules bound inside the day — a
+    /// stated `Duration`, or the default hour of a schedule naming several
+    /// occurrences a day — places it at the occurrence, and one running to the end of
+    /// the UTC day places it at the end of that day.
+    enum Window {
+        WithTheDay,
+        AtTheOccurrence,
+    }
+
+    impl Window {
+        /// Where the window a rotation occurrence opened at `opens` puts the next
+        /// rotation.
+        fn close(&self, opens: SystemTime) -> SystemTime {
+            match self {
+                Self::WithTheDay => end_of_day(opens),
+                Self::AtTheOccurrence => opens,
+            }
+        }
     }
 
     impl Expected {
@@ -3559,7 +3631,7 @@ mod tests {
         fn at(&self, anchor: SystemTime) -> SystemTime {
             match self {
                 Self::After(span) => anchor + *span,
-                Self::FirstMatching(holds) => {
+                Self::Window(holds, window) => {
                     let from: DateTime<Utc> = anchor.into();
                     // The expression names instants on the minute, so the search
                     // starts at the first whole minute strictly past `anchor` and
@@ -3572,7 +3644,7 @@ mod tests {
                         + ::chrono::Duration::minutes(1);
                     for _ in 0..60_480 {
                         if holds(&at) {
-                            return at.into();
+                            return window.close(at.into());
                         }
                         at += ::chrono::Duration::minutes(1);
                     }
@@ -3643,15 +3715,16 @@ mod tests {
         SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
     }
 
-    /// RULE: the next due instant is the first instant the stored schedule names
-    /// after the event it is measured from — the call that configured rotation,
-    /// then every later rotation of the secret's value — and it is cleared while
-    /// rotation is off.
+    /// RULE: the next due instant is the instant the rotation the stored schedule
+    /// next makes due has to have happened by — the close of the window the first
+    /// occurrence past the event it is measured from opens — and it is cleared
+    /// while rotation is off.
     ///
     /// The rows differ along how the schedule is stated (an interval in days, a
-    /// `rate()` interval, a `cron()` calendar by weekday and by day of month)
-    /// and so along what re-anchoring it moves the instant to. Every instant is
-    /// the test's own, which is what makes the ANCHOR observable: each event
+    /// `rate()` interval, a `cron()` calendar by weekday with a stated window, by
+    /// day of month, every day, and several times a day) and so along both what
+    /// re-anchoring moves the instant to and how the window closes. Every instant
+    /// is the test's own, which is what makes the ANCHOR observable: each event
     /// below falls on a different day of a stated calendar.
     #[test]
     fn the_next_rotation_date_is_measured_from_the_last_rotation_of_the_value() {
@@ -3676,21 +3749,34 @@ mod tests {
             (
                 "a cron window on one weekday",
                 expression("cron(0 16 ? * SAT *)", Some("3h")),
-                Expected::FirstMatching(|at| {
-                    at.weekday() == Weekday::Sat && at.hour() == 16 && at.minute() == 0
-                }),
+                Expected::Window(
+                    |at| at.weekday() == Weekday::Sat && at.hour() == 16 && at.minute() == 0,
+                    Window::AtTheOccurrence,
+                ),
             ),
             (
                 "a cron schedule on one day of the month",
                 expression("cron(45 6 15 * ? *)", None),
-                Expected::FirstMatching(|at| {
-                    at.day() == 15 && at.hour() == 6 && at.minute() == 45
-                }),
+                Expected::Window(
+                    |at| at.day() == 15 && at.hour() == 6 && at.minute() == 45,
+                    Window::WithTheDay,
+                ),
             ),
             (
                 "a cron schedule every day",
                 expression("cron(0 8 * * ? *)", None),
-                Expected::FirstMatching(|at| at.hour() == 8 && at.minute() == 0),
+                Expected::Window(
+                    |at| at.hour() == 8 && at.minute() == 0,
+                    Window::WithTheDay,
+                ),
+            ),
+            (
+                "a cron schedule several times a day",
+                expression("cron(0 */8 * * ? *)", None),
+                Expected::Window(
+                    |at| at.hour() % 8 == 0 && at.minute() == 0,
+                    Window::AtTheOccurrence,
+                ),
             ),
         ];
 
@@ -3878,16 +3964,19 @@ mod tests {
 
     /// RULE: a `cron()` expression in the wildcard dialect the service's own
     /// schedule-expression reference documents — `L` (last), `W` (nearest
-    /// weekday) and `#` (nth weekday of the month) — is read on the SERVICE's
-    /// grammar: the rules are accepted and stored, and this service computes no
-    /// occurrence from them, rather than the expression being refused for a
-    /// grammar the service does not state.
+    /// weekday) and `#` (nth weekday of the month) — and one carrying a step with
+    /// no start value name occurrences like any other expression: the rules are
+    /// accepted, stored, and make a rotation due on the day the statement names.
     ///
     /// The rows differ along which wildcard the expression carries and which
     /// field carries it; the refusing rows show that a field outside the range
-    /// its place allows is still refused, wildcard or no wildcard.
+    /// its place allows is still refused, wildcard or no wildcard. Which day each
+    /// statement names is pinned where it is read ([`cron_dialect`]); what this
+    /// row asserts is that the rules reach that reading at all.
     #[test]
     fn the_services_own_cron_wildcards_are_read_on_its_own_grammar() {
+        // 2024-02-29T12:00:00Z, a Thursday in a leap year.
+        let anchor = instant(1_709_208_000);
         // (case, an expression in the service's own dialect)
         let dialect: Vec<(&str, &str)> = vec![
             ("the last day of the month", "cron(0 16 L * ? *)"),
@@ -3895,14 +3984,21 @@ mod tests {
             ("the last weekday of the month", "cron(0 8 LW * ? *)"),
             ("the third Friday of the month", "cron(0 10 ? * 6#3 *)"),
             ("the last Friday of the month", "cron(0 10 ? * 6L *)"),
+            ("a step over the hours from the start of the day", "cron(0 /8 ? * SAT *)"),
         ];
         for (case, expression) in dialect {
-            let schedule = parse_rotation_rules(&schedule_rules(expression)).unwrap_or_else(
-                |refusal| panic!("case {case:?}: expected {expression} to be read, got {refusal}"),
-            );
+            let schedule = parse_rotation_rules(&schedule_rules(expression))
+                .unwrap_or_else(|refusal| {
+                    panic!("case {case:?}: expected {expression} to be read, got {refusal}")
+                })
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected {expression} to state a schedule")
+                });
+            let next = schedule.next_after(anchor);
             assert!(
-                schedule.is_none(),
-                "case {case:?}: expected no occurrence computed for {expression}"
+                next.is_some_and(|due| due > anchor),
+                "case {case:?}: expected {expression} to make a rotation due past the anchor, \
+                 got {next:?}"
             );
         }
 

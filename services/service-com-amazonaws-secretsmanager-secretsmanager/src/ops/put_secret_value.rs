@@ -318,6 +318,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // single parameter the caller can correct.
             return Err(invalid_request(crate::state::NO_SECRET_VALUE_MESSAGE));
         };
+        // The documented ceiling on a secret value is on its SIZE in bytes rather
+        // than on the characters it spells (see
+        // `crate::state::SECRET_VALUE_BYTES`), so a value past it is refused with
+        // the modelled quota error and no version is created.
+        if value.size() > crate::state::SECRET_VALUE_BYTES {
+            return Err(PutSecretValueErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::secret_value_too_large_message()),
+                },
+            )
+            .into());
+        }
 
         // Which service, if any, is making this write as its OWN service principal: a
         // secret another service manages is that service's to write

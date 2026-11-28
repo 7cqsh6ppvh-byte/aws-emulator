@@ -224,6 +224,14 @@ impl SecretValue {
         }
     }
 
+    /// How many BYTES the value holds, which is the size the documented ceiling on
+    /// a secret value bounds (see [`crate::state::SECRET_VALUE_BYTES`]). A text
+    /// value counts the bytes of its UTF-8 encoding, which is what this service
+    /// stores for it.
+    pub fn size(&self) -> usize {
+        self.bytes.len()
+    }
+
     /// The value for the response, in the one member it travels in.
     ///
     /// A text value was handed to this service as a `String`, so its bytes are

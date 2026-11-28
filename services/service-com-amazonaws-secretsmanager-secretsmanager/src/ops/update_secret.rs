@@ -290,10 +290,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // "The exact string that identifies the partner that holds the external
+        // secret": a value that names no partner is no type at all, and the update
+        // is refused for it rather than storing a type nothing holds (see
+        // `crate::state::PARTNER_TYPE_CHARS`). The EMPTY string is not such a
+        // value — it identifies nothing, and leaves the secret untyped.
+        if input
+            .r#type
+            .as_deref()
+            .is_some_and(crate::state::names_no_partner)
+        {
+            return Err(UpdateSecretErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(crate::state::INVALID_TYPE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         let value = crate::state::envelope::SecretValue::from_request(
             input.secret_string.as_ref(),
             input.secret_binary.as_ref(),
         );
+        // The documented ceiling on a secret value is on its SIZE in bytes rather
+        // than on the characters it spells (see
+        // `crate::state::SECRET_VALUE_BYTES`), so a value past it is refused with
+        // the modelled quota error and no version is created.
+        if value
+            .as_ref()
+            .is_some_and(|value| value.size() > crate::state::SECRET_VALUE_BYTES)
+        {
+            return Err(UpdateSecretErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::secret_value_too_large_message()),
+                },
+            )
+            .into());
+        }
         // "If you include SecretString or SecretBinary, then Secrets Manager
         // creates a new version for the secret, and this parameter specifies the
         // unique identifier for the new version."
@@ -465,8 +497,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.kms_key_id.is_some() {
             secret.kms_key_id = target.kms_key_id.clone();
         }
+        // An empty `Type` identifies no partner, so it is stored as no type at all
+        // — the same state a secret created without one is in (see
+        // [`crate::ops::create_secret`]).
         if input.r#type.is_some() {
-            secret.secret_type = input.r#type.clone();
+            secret.secret_type = input.r#type.clone().filter(|partner| !partner.is_empty());
         }
         secret.last_changed_date = now;
 

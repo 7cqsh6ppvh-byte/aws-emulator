@@ -439,6 +439,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "The exact string that identifies the partner that holds the external
+        // secret": a value that names no partner is no type at all, and the create
+        // is refused for it rather than storing a type nothing holds (see
+        // `crate::state::PARTNER_TYPE_CHARS`). The EMPTY string is not such a
+        // value — it identifies no partner because it identifies nothing, and
+        // leaves the secret untyped, exactly as a create naming no `Type` does.
+        if input
+            .r#type
+            .as_deref()
+            .is_some_and(crate::state::names_no_partner)
+        {
+            return Err(invalid_parameter(crate::state::INVALID_TYPE_MESSAGE));
+        }
+
         // A create that names a primary to receive from creates a CROSS-ACCOUNT
         // REPLICA of that primary rather than a secret of its own: "Include this
         // field to create a cross-account replica secret that receives replicated
@@ -489,6 +503,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.secret_string.as_ref(),
             input.secret_binary.as_ref(),
         );
+        // What a version may hold is bounded by the SIZE of the value, not by how
+        // many characters it spells, so a value past that ceiling is refused with
+        // the modelled `LimitExceededException` and the sentence stating the bound
+        // (see `crate::state::secret_value_too_large_message`) — and no secret is
+        // stored for it.
+        if value
+            .as_ref()
+            .is_some_and(|value| value.size() > crate::state::SECRET_VALUE_BYTES)
+        {
+            return Err(CreateSecretErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::secret_value_too_large_message()),
+                },
+            )
+            .into());
+        }
         // A create stakes the secret's initial version, and "this parameter
         // specifies the unique identifier for the new version. [...] If you
         // generate a raw HTTP request to the Secrets Manager service endpoint,
@@ -655,7 +685,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created without the member does, and nothing is reported back for it.
         secret.description = input.description.clone().filter(|text| !text.is_empty());
         secret.kms_key_id = input.kms_key_id.clone();
-        secret.secret_type = input.r#type.clone();
+        // "The exact string that identifies the partner that holds the external
+        // secret." (`CreateSecretRequest$Type`, this service's Smithy model.)
+        // `MedeaTypeType` is modelled with a minimum length of 0, so the empty
+        // string is accepted on the wire — and it identifies no partner: the secret
+        // is an ordinary untyped one, exactly as a create that named no `Type` at
+        // all leaves it, and nothing is reported back for the member.
+        secret.secret_type = input.r#type.clone().filter(|partner| !partner.is_empty());
         // "The ID of the service that created this secret": the service whose own
         // principal made this create, for a secret that service manages.
         secret.owning_service = owner.as_ref().map(|owner| owner.service_id.clone());

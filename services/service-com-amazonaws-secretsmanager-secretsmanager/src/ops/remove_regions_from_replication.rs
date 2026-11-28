@@ -239,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this service's Smithy model), so the secret that Region held is gone
         // with the entry for it.
         for replica_region in &input.remove_replica_regions {
-            store.remove_replica_region(&key, replica_region);
+            store.remove_replica_region(&key, replica_region, now);
         }
 
         let secret = store.secrets.get(&key).ok_or_else(state_unavailable)?;

@@ -366,30 +366,32 @@ async fn rotation_rules_fix_the_next_rotation_date() {
 /// unchanged, and enables rotation.
 ///
 /// It names occurrences on the UTC calendar rather than an interval, so the next
-/// rotation it makes due is the next occurrence it names — ahead of the call that
-/// configured it. WHICH occurrence, for each field a cron expression restricts,
+/// rotation it makes due falls in the window the next occurrence it names opens —
+/// ahead of the call that configured it, and no further out than that calendar's
+/// longest gap plus the rest of the day the window closes with. WHERE in that
+/// window the reported instant falls, for each field a cron expression restricts,
 /// is the table in `secret_rotation_schedule`.
 #[tokio::test]
 async fn cron_schedules_round_trip_and_schedule_their_next_occurrence() {
     // (case, the expression, the longest span its calendar leaves between two
-    // occurrences — so the reported instant is the next one, not a later one)
+    // reported instants — so the reported instant is the next one, not a later one)
     let rows: &[(&str, &str, f64)] = &[
-        ("every day at 08:00", "cron(0 8 * * ? *)", DAY),
-        ("every day at 22:30", "cron(30 22 * * ? *)", DAY),
+        ("every day at 08:00", "cron(0 8 * * ? *)", 2.0 * DAY),
+        ("every day at 22:30", "cron(30 22 * * ? *)", 2.0 * DAY),
         (
             "the first of every month at midnight",
             "cron(0 0 1 * ? *)",
-            31.0 * DAY,
+            32.0 * DAY,
         ),
         (
             "the fifteenth of every month at 06:45",
             "cron(45 6 15 * ? *)",
-            31.0 * DAY,
+            32.0 * DAY,
         ),
         (
             "a rotation window on a cron schedule",
             "cron(0 8 1 * ? *)",
-            31.0 * DAY,
+            32.0 * DAY,
         ),
     ];
 
@@ -426,7 +428,7 @@ async fn cron_schedules_round_trip_and_schedule_their_next_occurrence() {
         let next = instant(&described, "NextRotationDate", case);
         assert!(
             next > before && next - before <= longest_gap + CLOCK_SLACK_SECONDS,
-            "case {case:?}: expected the next occurrence of {expression} within \
+            "case {case:?}: expected the next window of {expression} within \
              {longest_gap} seconds of the call at {before}, got {next}"
         );
     }

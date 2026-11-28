@@ -370,12 +370,18 @@ impl ComAmazonawsSecretsmanagerSecretsmanagerState {
     ///
     /// "When you delete a replica, it is deleted immediately" (`DeleteSecret`,
     /// this service's Smithy model), so the secret the Region held is removed
-    /// with the entry for it.
-    pub fn remove_replica_region(&mut self, primary: &SecretKey, region: &str) -> bool {
+    /// with the entry for it, and the primary is stamped as changed at `at`
+    /// ([`Secret::remove_replica`]).
+    pub fn remove_replica_region(
+        &mut self,
+        primary: &SecretKey,
+        region: &str,
+        at: SystemTime,
+    ) -> bool {
         let removed = self
             .secrets
             .get_mut(primary)
-            .is_some_and(|secret| secret.remove_replica(region));
+            .is_some_and(|secret| secret.remove_replica(region, at));
         let destination = SecretKey::new(region, primary.name.clone());
         if self
             .secrets
@@ -404,7 +410,7 @@ impl ComAmazonawsSecretsmanagerSecretsmanagerState {
         let primary_key = SecretKey::new(primary_region, key.name.clone());
         let content = self.secrets.get(&primary_key).cloned();
         if let Some(primary) = self.secrets.get_mut(&primary_key) {
-            primary.remove_replica(&key.region);
+            primary.remove_replica(&key.region, at);
         }
         let promoted = self.secrets.get_mut(key)?;
         if let Some(content) = content {

@@ -19,12 +19,22 @@
 //! * `LastChangedDate` is "the last date and time that this secret was modified
 //!   in any way" (`DescribeSecretResponse$LastChangedDate`, this service's
 //!   Smithy model), so an operation that modifies a secret advances it and an
-//!   operation that only reports on one leaves it where it was.
+//!   operation that only reports on one leaves it where it was;
+//! * `Type` is "the exact string that identifies the partner that holds the
+//!   external secret" and `MedeaTypeType` is modelled with a minimum length of 0,
+//!   so an EMPTY `Type` identifies no partner at all: the secret is an ordinary
+//!   untyped one and every report of it omits the member;
+//! * the ceiling on a secret value bounds its SIZE — `SecretStringType` is
+//!   `@length {min:1,max:65536}` — so a text value is measured by the length of
+//!   its UTF-8 encoding and not by the characters it spells: one past the ceiling
+//!   is refused with `LimitExceededException` and stores nothing, and one inside
+//!   it is stored and read back byte for byte.
 //!
 //! Every test is a TABLE over the class its rule generalises: the operation that
 //! resolved the id and the form of a `SecretId` that names nothing; the set of
 //! members one `UpdateSecret` call carries and the type and size of its value;
-//! the modification made and the report taken.
+//! the modification made and the report taken; the `Type` a write carries; the
+//! encoding a value is spelled in and how far its size falls from the ceiling.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -604,6 +614,21 @@ async fn last_changed_date_advances_on_a_modification_and_never_on_a_report() {
             json!({"SecretId": name}),
         ),
         (
+            "a replica Region added",
+            vec![],
+            "ReplicateSecretToRegions",
+            json!({"SecretId": name, "AddReplicaRegions": [{"Region": "us-east-1"}]}),
+        ),
+        (
+            "a replica Region removed",
+            vec![(
+                "ReplicateSecretToRegions",
+                json!({"SecretId": name, "AddReplicaRegions": [{"Region": "us-east-1"}]}),
+            )],
+            "RemoveRegionsFromReplication",
+            json!({"SecretId": name, "RemoveReplicaRegions": ["us-east-1"]}),
+        ),
+        (
             "a deletion scheduled",
             vec![],
             "DeleteSecret",
@@ -668,5 +693,354 @@ async fn last_changed_date_advances_on_a_modification_and_never_on_a_report() {
             "case {case:?}: expected {operation} to report without modifying the secret, got \
              {after} where {before} was stored"
         );
+    }
+}
+
+/// How many BYTES a secret value may hold: `SecretStringType` and
+/// `SecretBinaryType` are both `@length {min:1,max:65536}` (this service's Smithy
+/// model), and what that bounds is the size of the material stored.
+const VALUE_CEILING_BYTES: usize = 65_536;
+
+/// The one sentence a value past that ceiling is refused with.
+const VALUE_TOO_LARGE: &str = "The secure secret must be between 1 and 65536 bytes in size.";
+
+/// One row of the `Type` table: a label for the case, the `Type` the create carries, the
+/// one a later update carries, and the `Type` reported afterwards.
+type TypeRow = (
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+/// An empty `Type` identifies no partner, so the secret is untyped and every report
+/// of it omits the member; a `Type` that names one reads back unchanged.
+///
+/// The rows run over what the create carries and what a later `UpdateSecret` carries
+/// — nothing, the empty string, and a partner's name — so the rule is asserted for
+/// the member arriving absent, emptied and set, on both operations that write it.
+#[tokio::test]
+async fn an_empty_type_identifies_no_partner_and_is_stored_as_none() {
+    // (case, the Type the create carries, the Type the update carries, the Type
+    // reported afterwards)
+    let rows: &[TypeRow] = &[
+        ("no Type at all", None, None, None),
+        ("an empty Type", Some(""), None, None),
+        (
+            "a partner's name",
+            Some("ExamplePartner"),
+            None,
+            Some("ExamplePartner"),
+        ),
+        ("an empty Type emptied again", Some(""), Some(""), None),
+        ("a partner's name emptied", Some("ExamplePartner"), Some(""), None),
+        (
+            "an empty Type given a partner",
+            Some(""),
+            Some("OtherPartner"),
+            Some("OtherPartner"),
+        ),
+        (
+            "a partner's name replaced",
+            Some("ExamplePartner"),
+            Some("OtherPartner"),
+            Some("OtherPartner"),
+        ),
+    ];
+
+    for (index, (case, created_with, updated_with, reported)) in rows.iter().enumerate() {
+        let router = emulator();
+        let name = format!("typed-{index}");
+        let mut create_body = json!({"Name": &name, "SecretString": "stored"});
+        if let Some(stated) = created_with {
+            create_body["Type"] = json!(stated);
+        }
+        ok(&router, "CreateSecret", create_body, case).await;
+
+        // An update that names no `Type` leaves the stored one alone, so every row
+        // still goes through one.
+        let update_body = match updated_with {
+            Some(stated) => json!({"SecretId": &name, "Type": stated}),
+            None => json!({"SecretId": &name, "Description": "untouched type"}),
+        };
+        ok(&router, "UpdateSecret", update_body, case).await;
+
+        let expected = reported.map(|stated| json!(stated));
+        let described = ok(&router, "DescribeSecret", json!({"SecretId": &name}), case).await;
+        assert_eq!(
+            described.get("Type"),
+            expected.as_ref(),
+            "case {case:?}: expected DescribeSecret to report {expected:?} for Type, got \
+             {described}"
+        );
+
+        // The same projection through the listing, which reports the same member.
+        let listed = ok(
+            &router,
+            "ListSecrets",
+            json!({"Filters": [{"Key": "name", "Values": [&name]}]}),
+            case,
+        )
+        .await;
+        let entry = listed
+            .get("SecretList")
+            .and_then(Value::as_array)
+            .and_then(|list| list.first())
+            .unwrap_or_else(|| panic!("case {case:?}: no SecretList entry in {listed}"));
+        assert_eq!(
+            entry.get("Type"),
+            expected.as_ref(),
+            "case {case:?}: expected ListSecrets to report {expected:?} for Type, got {entry}"
+        );
+
+        // An untyped secret is an ordinary one: its value is served unchanged.
+        let read = ok(&router, "GetSecretValue", json!({"SecretId": &name}), case).await;
+        assert_eq!(
+            read.get("SecretString"),
+            Some(&json!("stored")),
+            "case {case:?}: expected the stored value to be served unchanged, got {read}"
+        );
+    }
+}
+
+/// A `Type` that names no partner is refused, and the write stores nothing.
+///
+/// The rows run over the length of the value — one character, the longest identifier this
+/// service recognises as a partner's name, one past it, and the member's own modelled ceiling
+/// — on both operations that write the member, so the rule is asserted on each side of the
+/// bound rather than for one value. A value past the MODELLED ceiling is a constraint
+/// refusal instead, which the boundary answers before the handler runs.
+///
+/// WHICH strings name a partner is AWS's own register of integrated partners, which the
+/// model states nowhere and this emulator does not hold, so what the rows below pin is the
+/// half of the rule it can decide: a value too long to be a party's name in this model names
+/// no partner (`state::PARTNER_TYPE_CHARS`), and a value that could be one is stored as the
+/// type the caller stated.
+#[tokio::test]
+async fn a_type_that_names_no_partner_is_refused() {
+    // The longest identifier this service recognises as naming a partner, and the member's
+    // own modelled ceiling (`MedeaTypeType` @length{0,256}).
+    const RECOGNISED_CHARS: usize = 128;
+    const MODELLED_CHARS: usize = 256;
+    const INVALID_TYPE: &str = "Invalid type.";
+
+    // (case, the Type the write carries, whether it names a partner)
+    let rows: Vec<(&str, String, bool)> = vec![
+        ("a one-character identifier", "p".to_string(), true),
+        (
+            "the longest identifier a partner's name can be",
+            "p".repeat(RECOGNISED_CHARS),
+            true,
+        ),
+        (
+            "one character past it",
+            "p".repeat(RECOGNISED_CHARS + 1),
+            false,
+        ),
+        (
+            "a value at the member's own ceiling",
+            "p".repeat(MODELLED_CHARS),
+            false,
+        ),
+    ];
+
+    for (index, (case, stated, names_a_partner)) in rows.iter().enumerate() {
+        // CreateSecret: a refused type leaves no secret behind at all.
+        let router = emulator();
+        let name = format!("typed-create-{index}");
+        let create_body = json!({"Name": &name, "SecretString": "stored", "Type": stated});
+        if *names_a_partner {
+            ok(&router, "CreateSecret", create_body, case).await;
+            let described = ok(&router, "DescribeSecret", json!({"SecretId": &name}), case).await;
+            assert_eq!(
+                described.get("Type"),
+                Some(&json!(stated)),
+                "case {case:?}: expected the partner to read back, got {described}"
+            );
+        } else {
+            let (code, message) = err(&router, "CreateSecret", create_body, case).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("InvalidParameterException", INVALID_TYPE),
+                "case {case:?}: expected the refusal of a value that names no partner"
+            );
+            let (code, message) =
+                err(&router, "DescribeSecret", json!({"SecretId": &name}), case).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("ResourceNotFoundException", SECRET_NOT_FOUND),
+                "case {case:?}: expected the refused create to leave no secret behind"
+            );
+        }
+
+        // UpdateSecret applies the same rule, and a refused update leaves the type the
+        // secret already carried.
+        let case = format!("{case} through UpdateSecret");
+        let router = emulator();
+        let name = "typed-update";
+        create(&router, name, &case).await;
+        ok(
+            &router,
+            "UpdateSecret",
+            json!({"SecretId": name, "Type": "ExamplePartner"}),
+            &case,
+        )
+        .await;
+        let request = json!({"SecretId": name, "Type": stated});
+        if *names_a_partner {
+            ok(&router, "UpdateSecret", request, &case).await;
+        } else {
+            let (code, message) = err(&router, "UpdateSecret", request, &case).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("InvalidParameterException", INVALID_TYPE),
+                "case {case:?}: expected the refusal of a value that names no partner"
+            );
+        }
+        let described = ok(&router, "DescribeSecret", json!({"SecretId": name}), &case).await;
+        let expected = if *names_a_partner {
+            stated.clone()
+        } else {
+            "ExamplePartner".to_string()
+        };
+        assert_eq!(
+            described.get("Type"),
+            Some(&json!(expected)),
+            "case {case:?}: expected the stored type to be {expected:?}, got {described}"
+        );
+    }
+
+    // Past the MODELLED ceiling the value never reaches the handler: the boundary states
+    // the constraint it broke, echoing the value only up to the prefix a clause of this
+    // service carries.
+    let router = emulator();
+    let too_long = "p".repeat(MODELLED_CHARS + 1);
+    let (code, message) = err(
+        &router,
+        "CreateSecret",
+        json!({"Name": "typed-past-the-ceiling", "SecretString": "stored", "Type": &too_long}),
+        "a value past the modelled ceiling",
+    )
+    .await;
+    assert_eq!(
+        code, "ValidationException",
+        "case \"a value past the modelled ceiling\": expected the constraint refusal, got \
+         {message}"
+    );
+    assert_eq!(
+        message,
+        format!(
+            "1 validation error detected: Value '{} ...' at 'type' failed to satisfy \
+             constraint: Member must have length less than or equal to {MODELLED_CHARS}",
+            &too_long[..64]
+        ),
+        "case \"a value past the modelled ceiling\": expected the length clause"
+    );
+}
+
+/// A secret value is bounded by the SIZE of what it stores, so a text value is
+/// measured in UTF-8 bytes: one past the ceiling is refused with
+/// `LimitExceededException` however few characters it spells, and one inside it is
+/// stored and read back byte for byte.
+///
+/// The rows run over the encoding the value is spelled in — one-, two-, three- and
+/// four-byte characters, and a mixture — and over how far its size falls from the
+/// ceiling, with each row stating the byte count it claims so the row itself is
+/// checked before the rule is. Every row is asserted on all three operations that
+/// store a value.
+#[tokio::test]
+async fn a_secret_value_is_bounded_by_its_size_in_bytes() {
+    // (case, the value, the number of bytes it encodes to)
+    let rows: Vec<(&str, String, usize)> = vec![
+        ("one-byte characters, exactly the ceiling", "a".repeat(65_536), 65_536),
+        ("two-byte characters, exactly the ceiling", "é".repeat(32_768), 65_536),
+        ("two-byte characters, two bytes past it", "é".repeat(32_769), 65_538),
+        ("three-byte characters, one byte inside it", "€".repeat(21_845), 65_535),
+        ("three-byte characters, two bytes past it", "€".repeat(21_846), 65_538),
+        ("four-byte characters, exactly the ceiling", "😀".repeat(16_384), 65_536),
+        ("four-byte characters, four bytes past it", "😀".repeat(16_385), 65_540),
+        (
+            // More characters than the ceiling counts bytes, and still inside it.
+            "a mixture encoding to exactly the ceiling",
+            format!("{}ab", "é".repeat(32_767)),
+            65_536,
+        ),
+        (
+            // At the modelled character bound, one byte past the size bound.
+            "a mixture one byte past the ceiling",
+            format!("{}é", "a".repeat(65_535)),
+            65_537,
+        ),
+    ];
+
+    for (index, (case, value, bytes)) in rows.iter().enumerate() {
+        assert_eq!(
+            value.len(),
+            *bytes,
+            "case {case:?}: the row claims {bytes} bytes, got {}",
+            value.len()
+        );
+        let accepted = *bytes <= VALUE_CEILING_BYTES;
+
+        // CreateSecret: an accepted value is stored and served back; a refused one
+        // leaves no secret behind at all.
+        let router = emulator();
+        let name = format!("sized-create-{index}");
+        let create_body = json!({"Name": &name, "SecretString": value});
+        if accepted {
+            ok(&router, "CreateSecret", create_body, case).await;
+            let read = ok(&router, "GetSecretValue", json!({"SecretId": &name}), case).await;
+            assert_eq!(
+                read.get("SecretString"),
+                Some(&json!(value)),
+                "case {case:?}: expected the value read back byte for byte"
+            );
+        } else {
+            let (code, message) = err(&router, "CreateSecret", create_body, case).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("LimitExceededException", VALUE_TOO_LARGE),
+                "case {case:?}: expected the quota refusal for {bytes} bytes"
+            );
+            let (code, message) =
+                err(&router, "DescribeSecret", json!({"SecretId": &name}), case).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("ResourceNotFoundException", SECRET_NOT_FOUND),
+                "case {case:?}: expected the refused create to leave no secret behind"
+            );
+        }
+
+        // UpdateSecret and PutSecretValue apply the same bound, and a refused write
+        // leaves the value already stored exactly as it was.
+        for operation in ["UpdateSecret", "PutSecretValue"] {
+            let case = format!("{case} through {operation}");
+            let router = emulator();
+            let name = "sized-write";
+            create(&router, name, &case).await;
+            let request = json!({"SecretId": name, "SecretString": value});
+            if accepted {
+                ok(&router, operation, request, &case).await;
+                let read = ok(&router, "GetSecretValue", json!({"SecretId": name}), &case).await;
+                assert_eq!(
+                    read.get("SecretString"),
+                    Some(&json!(value)),
+                    "case {case:?}: expected the value read back byte for byte"
+                );
+            } else {
+                let (code, message) = err(&router, operation, request, &case).await;
+                assert_eq!(
+                    (code.as_str(), message.as_str()),
+                    ("LimitExceededException", VALUE_TOO_LARGE),
+                    "case {case:?}: expected the quota refusal for {bytes} bytes"
+                );
+                let read = ok(&router, "GetSecretValue", json!({"SecretId": name}), &case).await;
+                assert_eq!(
+                    read.get("SecretString"),
+                    Some(&json!("stored")),
+                    "case {case:?}: expected the refused write to store nothing, got {read}"
+                );
+            }
+        }
     }
 }
