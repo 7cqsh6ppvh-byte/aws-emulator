@@ -2170,6 +2170,16 @@ impl ComAmazonawsS3Amazons3State {
         if self.buckets.contains_key(name) {
             return BucketCreation::NameTaken;
         }
+        // A name the SHARED namespace already holds in another account is taken too, and
+        // nothing this account does makes it available: "each bucket name must be unique
+        // across all Amazon Web Services accounts" (`CreateBucket`'s own documentation).
+        // Judged here, the one place a bucket is recorded, so the account's own create, a
+        // service provisioning a bucket for a resource of its own, and every other claimer
+        // are answered alike (see [`shared_namespace`]). The published catalog is recorded
+        // through this path as well and is AWS's own, so it is not held to it.
+        if !aws_published && shared_namespace::held_outside_the_account(name) {
+            return BucketCreation::NameTaken;
+        }
         // The quota is the ACCOUNT's, so it bounds the account's own buckets and is
         // measured over them: a bucket another service provisioned is not one of them (it
         // is not even reported among them, see [`Self::account_buckets`]) and is bounded

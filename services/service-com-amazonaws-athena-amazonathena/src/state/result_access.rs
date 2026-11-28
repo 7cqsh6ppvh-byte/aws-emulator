@@ -12,12 +12,17 @@
 //!    refuses one that names no `s3://` path at all
 //!    ([`OUTPUT_LOCATION_NOT_AN_S3_PATH`]) — a submission naming such a location mints no
 //!    execution either.
-//! 2. **The bucket has to be there.** Athena verifies the resolved location before it accepts
-//!    the submission, and answers `InvalidRequestException` for one whose bucket it can
-//!    neither verify nor create ([`unverifiable_output_bucket`]) — so a submission naming
-//!    such a location mints no execution at all. What this emulator can verify is the one
-//!    object store it has ([`holds_bucket`]): a bucket no `CreateBucket` put there is a
-//!    bucket this account does not hold, and no account creates one on a client's behalf.
+//! 2. **The bucket has to be there, or be one Athena can put there.** Athena verifies the
+//!    resolved location before it accepts the submission, and answers
+//!    `InvalidRequestException` only for a bucket it can neither verify nor create
+//!    ([`unverifiable_output_bucket`]) — so a submission naming such a location mints no
+//!    execution at all. Verification has two halves, and
+//!    [`verified_output_bucket`] serves both against the one object store this
+//!    emulator has: a name the account already holds is verified as it stands, and a name
+//!    NOBODY holds is CREATED in the account and the submission goes on, which is what the
+//!    "/create" half of that sentence says Athena does. Only a bucket of that name held
+//!    outside this account — Amazon S3's namespace is shared, so such a name can be neither
+//!    adopted nor created — is the refusal.
 //! 3. **The caller has to be allowed to write it.** The object write is made with the
 //!    CALLER's permissions, so it is decided by exactly the two documents Amazon S3 would
 //!    decide it by: the identity-based policies in force on the caller, and the bucket's own
@@ -78,20 +83,65 @@ pub fn names_an_s3_path(location: &str) -> bool {
     output_bucket(location).is_some()
 }
 
-/// Whether the one object store this emulator has holds `bucket`.
+/// VERIFY the bucket `bucket` a resolved output location names as a destination of this
+/// account, CREATING it there when the name is unclaimed, and report why it is neither —
+/// `None` for a destination the submission may go on with.
 ///
-/// `true` for an engine carrying no object store at all: nothing about the destination can
-/// be verified there, and a submission is not refused for what this emulator cannot see.
-pub fn holds_bucket<Eng: Send + Sync + 'static>(engine: &Eng, bucket: &str) -> bool {
-    let Some(state) = s3_state::service_state(engine) else {
-        return true;
-    };
-    let store = state.lock();
-    store.bucket(bucket).is_some()
+/// The two halves of "verify/create", against the one object store this emulator has:
+///
+/// * a name this account already holds is verified as it stands, whoever in the account put
+///   the bucket there, and nothing is written;
+/// * a name NOBODY holds is claimed for the account — the bucket is created in `region`,
+///   exactly as the account's own `CreateBucket` would record it, so the results of this
+///   submission land in a bucket that really exists and every later reader of that bucket
+///   serves it;
+/// * a name held OUTSIDE this account is the refusal: Amazon S3's bucket namespace "is
+///   shared by all users of the system", so such a name can be neither adopted nor created,
+///   which is the one case this account can do nothing about. WHICH names those are is the
+///   object store's own answer rather than a reading taken here — a bucket it holds that is
+///   AWS's own, and a name it answers as taken while holding no bucket of that name, which
+///   is a name another account holds (`s3_state::shared_namespace`).
+///
+/// A name Amazon S3 holds no bucket under at all (`service_common::s3_bucket_name`, the one
+/// reading of the published naming rules in this workspace) is the refusal too: there is no
+/// bucket to create under it, so the destination can never be written.
+///
+/// `None` for an engine carrying no object store at all: nothing about the destination can
+/// be verified or created there, and a submission is not refused for what this emulator
+/// cannot see.
+pub fn verified_output_bucket<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    bucket: &str,
+    region: &str,
+) -> Option<String> {
+    let state = s3_state::service_state(engine)?;
+    let mut store = state.lock();
+    match store.bucket(bucket) {
+        // Held by this account: a bucket a caller's own `CreateBucket` put there, or one
+        // another emulated service provisioned as the data plane of a resource of this
+        // account. Either way the destination is there and the account's to write.
+        Some(held) if !held.is_aws_published() => return None,
+        // Held, but not by this account: a bucket AWS itself publishes is AWS's own, so the
+        // account can neither adopt it nor mint a second bucket of that name.
+        Some(_) => return Some(unverifiable_output_bucket(bucket)),
+        None => {}
+    }
+    if !::service_common::s3_bucket_name::is_well_formed(bucket) {
+        return Some(unverifiable_output_bucket(bucket));
+    }
+    match store.create_bucket(bucket, region) {
+        s3_state::BucketCreation::Created => None,
+        // The object store would not take the name: it is held in the shared namespace by
+        // another account, or the account is at its bucket quota. Either way this submission
+        // has no destination to write, so it is refused and no execution is minted — which
+        // is the only outcome the "verify" and the "create" half have both failed at.
+        _ => Some(unverifiable_output_bucket(bucket)),
+    }
 }
 
 /// The refusal `StartQueryExecution` answers a submission whose resolved output location
-/// names a bucket this account can neither verify nor create with.
+/// names a bucket this account can neither verify nor create with
+/// ([`verified_output_bucket`] decides which names those are).
 ///
 /// FIXED text around the bucket, which is the only part that comes from the request: the
 /// bucket that location named.

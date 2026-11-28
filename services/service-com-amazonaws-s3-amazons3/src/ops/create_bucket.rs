@@ -652,16 +652,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             }
             crate::state::BucketCreation::NameTaken => {
-                // A name a bucket AWS publishes holds is not available to anybody: that
-                // bucket is AWS's, not this account's, and S3's namespace "is shared by
-                // all users of the system" — so the create is `BucketAlreadyExists` (409),
-                // the error for a name another owner holds, and NOT the
-                // already-owned-by-you pair below, which would say the caller owns a
+                // A name held OUTSIDE this account is not available to anybody: the bucket
+                // that holds it is AWS's or another account's, not this one's, and S3's
+                // namespace "is shared by all users of the system" — so the create is
+                // `BucketAlreadyExists` (409), the error for a name another owner holds, and
+                // NOT the already-owned-by-you pair below, which would say the caller owns a
                 // bucket it does not and (in us-east-1) answer 200 and reset the ACLs of
-                // a bucket it may not touch.
+                // a bucket it may not touch. Two families of names are held that way: a
+                // bucket AWS publishes, which this emulator holds
+                // ([`crate::state::aws_published`]), and a name the shared namespace holds
+                // in another account, which it does not
+                // ([`crate::state::shared_namespace`]) — so a taken name that resolves to
+                // no bucket here is one of the latter.
                 if store
                     .bucket(&input.bucket)
-                    .is_some_and(crate::state::Bucket::is_aws_published)
+                    .is_none_or(crate::state::Bucket::is_aws_published)
                 {
                     return Err(CreateBucketErrorModeled::BucketAlreadyExists(
                         BucketAlreadyExists {},

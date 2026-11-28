@@ -37,6 +37,9 @@ pub mod access_points;
 // a bucket itself is named by — see `state/addressed_bucket.rs`.
 pub(crate) mod addressed_bucket;
 pub mod aws_published;
+// The names Amazon S3's SHARED bucket namespace already holds outside this account, which
+// no caller here can create a bucket under — see `state/shared_namespace.rs`.
+pub mod shared_namespace;
 // What a bucket's stored notification configuration DOES when an object changes — which
 // configured destinations are notified, what each notification carries, and the
 // in-process delivery itself — lives in `state/notifications.rs`.

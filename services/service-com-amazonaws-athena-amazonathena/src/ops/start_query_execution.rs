@@ -438,9 +438,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The resolved results location is VERIFIED before the submission is accepted:
         // Athena writes a query's results as Amazon S3 objects, so a location naming no
-        // Amazon S3 path at all is nowhere results could be written, and one naming a bucket
-        // this account does not hold is neither verifiable nor creatable — so such a
-        // submission is refused synchronously and mints no execution at all (see
+        // Amazon S3 path at all is nowhere results could be written — and the bucket it
+        // names is verified OR CREATED, since Athena claims an unclaimed results bucket in
+        // the caller's own account and goes on with the query, and refuses only a bucket it
+        // can do neither with, which mints no execution at all (see
         // `crate::state::result_access`). The PATH is judged first: what bucket a location
         // that is no Amazon S3 path names is not a question.
         if result_configuration
@@ -457,10 +458,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .and_then(crate::state::result_access::output_bucket)
         {
-            if !crate::state::result_access::holds_bucket(&*self.engine, &bucket) {
-                return Err(invalid_request(
-                    crate::state::result_access::unverifiable_output_bucket(&bucket),
-                ));
+            // A bucket Athena creates here is created in the Region the submission was
+            // signed for, which is the Region the query itself runs in.
+            //
+            // The destination is settled HERE, with the rest of what the submission would
+            // run under and before the idempotency token is looked up below, because the
+            // location is part of what a repeated token is compared against: the earlier
+            // call's configuration is compared with the one this query would really run
+            // under, and a location this call could not have run at all is refused rather
+            // than compared. So the claim belongs to the submission being servable, not to
+            // the execution being minted — a token whose parameters then disagree, or one
+            // this call answers from the earlier execution, leaves the bucket the account
+            // asked for in place, exactly as a submission that minted an execution does.
+            if let Some(refusal) = crate::state::result_access::verified_output_bucket(
+                &*self.engine,
+                &bucket,
+                &crate::state::authorization::region_from_request(ctx.parts()),
+            ) {
+                return Err(invalid_request(refusal));
             }
         }
 
