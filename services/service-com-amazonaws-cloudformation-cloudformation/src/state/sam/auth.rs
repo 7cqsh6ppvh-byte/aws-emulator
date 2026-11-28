@@ -13,6 +13,11 @@
 //! authorizer of their own". A method that states a requirement of its own keeps it, and one
 //! that states an EMPTY requirement has said it needs none, so neither inherits the default.
 //!
+//! A method the transform GENERATES from a function's Api event is in the same position: the
+//! `Auth.Authorizer` that event states is the method's own requirement
+//! ([`event_requirement`]), so an event that names an authorization overrides the api's
+//! default and an event that names none inherits it.
+//!
 //! That is what makes a declaration's authorization reach the deployed api: API Gateway reads
 //! the requirement of each imported operation and creates the method under the authorization
 //! the scheme it names stands for, so a method the default covers is deployed with that
@@ -70,10 +75,15 @@ pub(super) const AWS_IAM: &str = "AWS_IAM";
 /// the one value of it that propagates nothing.
 pub(super) const NO_AUTHORIZER: &str = "NONE";
 
+/// The member ONE Api event states the authorization of its own method under, inside the
+/// event's `Auth`: "the authorizer for a specific Function", which the api's
+/// [`DEFAULT_AUTHORIZER`] covers the methods that state none.
+pub(super) const EVENT_AUTHORIZER: &str = "Authorizer";
+
 /// The document member an OpenAPI 2.0 definition declares its security schemes under, and the
 /// member one operation (or the document) states its requirement in.
 const SECURITY_DEFINITIONS: &str = "securityDefinitions";
-const SECURITY: &str = "security";
+pub(super) const SECURITY: &str = "security";
 
 /// The scheme name the SigV4 requirement of an `AWS_IAM` method is declared under, which is
 /// the value the declaration itself states for that authorization: the scheme stands for the
@@ -191,9 +201,6 @@ const METHOD_KEYS: &[&str] = &[
 /// is ([`super::http_definition_members`]).
 pub(super) fn apply(body: &mut Value, properties: &Value) {
     let auth = object(properties.get(AUTH_PROPERTY));
-    if auth.is_empty() {
-        return;
-    }
     let authorizers = object(auth.get(AUTHORIZERS));
     let Some(document) = body.as_object_mut() else {
         return;
@@ -232,6 +239,12 @@ pub(super) fn apply(body: &mut Value, properties: &Value) {
                 )
             }),
     };
+    // The caller's own SigV4 credential is a SCHEME rather than a resource, so a method that
+    // requires it needs that scheme declared whether it was the api's default that named the
+    // authorization or a method's own requirement ([`event_requirement`]) that did.
+    if requires_sigv4(document) && !schemes.iter().any(|(name, _)| name == SIGV4_SCHEME) {
+        schemes.push((SIGV4_SCHEME.to_string(), sigv4_scheme()));
+    }
     if !schemes.is_empty() {
         let definitions = document
             .entry(SECURITY_DEFINITIONS.to_string())
@@ -246,6 +259,59 @@ pub(super) fn apply(body: &mut Value, properties: &Value) {
         return;
     };
     cover_uncovered_methods(document, &requirement, &scopes);
+}
+
+/// The security requirement the method ONE Api event becomes states, from the `Auth` the
+/// EVENT declares — or `None` for an event that states no authorizer of its own, which is the
+/// one event the api's default covers.
+///
+/// The rule is the inheritance one, read from the other end: a default authorizer "applies to
+/// all the methods of the API that don't specify an authorizer of their own", so an event that
+/// DOES specify one is the method's own authorization and the default never reaches it.
+///
+/// The authorizer the event names travels as the requirement naming it, the sentinel that
+/// states NO authorization ([`NO_AUTHORIZER`]) included: that name belongs to no scheme the
+/// document declares, so the import resolves it to no authorization at all and the method is
+/// created open — which is what opting out of the default means. Either way the method STATES
+/// a requirement, so this module's own pass leaves it alone
+/// ([`cover_uncovered_methods`]).
+///
+/// The scopes travel as the value of the requirement, as they do for the default, under the
+/// same bound ([`MAX_REQUIREMENT_SCOPES`]): an event states the scopes its own method is
+/// reached with under its `Auth`, and one that states none carries no scope constraint. The
+/// sentinel stands for no authorization, so nothing is reached with it.
+pub(super) fn event_requirement(auth: Option<&Value>) -> Option<Value> {
+    let authorizer = auth?.get(EVENT_AUTHORIZER)?.as_str()?;
+    let scopes = match authorizer {
+        NO_AUTHORIZER => Vec::new(),
+        _ => authorization_scopes(auth),
+    };
+    let mut named = Map::new();
+    named.insert(authorizer.to_string(), Value::Array(scopes));
+    Some(Value::Array(vec![Value::Object(named)]))
+}
+
+/// Whether any method of `document` requires the caller's own SigV4 credential: the schemes a
+/// requirement names are the keys of its entries, and [`SIGV4_SCHEME`] is the name that
+/// authorization is declared under.
+fn requires_sigv4(document: &Map<String, Value>) -> bool {
+    let Some(paths) = document.get(DEFINITION_PATHS).and_then(Value::as_object) else {
+        return false;
+    };
+    paths.values().filter_map(Value::as_object).any(|item| {
+        item.iter().any(|(key, operation)| {
+            METHOD_KEYS.contains(&key.to_ascii_lowercase().as_str())
+                && operation
+                    .get(SECURITY)
+                    .and_then(Value::as_array)
+                    .is_some_and(|requirement| {
+                        requirement
+                            .iter()
+                            .filter_map(Value::as_object)
+                            .any(|entry| entry.contains_key(SIGV4_SCHEME))
+                    })
+        })
+    })
 }
 
 /// The scopes a declared authorizer states a method it covers is reached with

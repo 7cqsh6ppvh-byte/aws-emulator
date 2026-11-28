@@ -8,8 +8,11 @@
 //! security SCHEME of that document, and the api's `DefaultAuthorizer` becomes the security
 //! REQUIREMENT of every method the document leaves uncovered — a method that states a
 //! requirement of its own keeps it, and one that states an EMPTY requirement has said it needs
-//! none. An api that declares a default authorizer the `Authorizers` map does not define, or an
-//! authorizer that could never authorize a request, is a document the macro FAILS on.**
+//! none. A method GENERATED from a function's `Api` event states the authorizer that EVENT's
+//! own `Auth` names, so the event's value overrides the api's default and only an event naming
+//! none inherits it. An api that declares a default authorizer the `Authorizers` map does not
+//! define, or an authorizer that could never authorize a request, is a document the macro
+//! FAILS on.**
 //!
 //! Why it matters: an api is created by IMPORTING that document, so a default authorizer the
 //! transform never propagates deploys every uncovered route of the api to anonymous callers —
@@ -19,11 +22,12 @@
 //! is about the document the transform writes and the documents it refuses.
 //!
 //! The rows differ along what the rule generalises over: WHICH default the api states (the
-//! caller's own credential and a declared authorizer), what the method it covers already
-//! states (nothing, a requirement of its own, the empty requirement), where the method came
-//! from (the `DefinitionBody` the declaration carries and a route generated from a function
-//! event), and which KIND of authorizer the declaration states (a Lambda authorizer called
-//! with a token, one called with the whole request, and an Amazon Cognito user pool).
+//! caller's own credential, a declared authorizer, and none at all), what the method it covers
+//! already states (nothing, a requirement of its own, the empty requirement, and the
+//! authorizer an `Api` event declared for itself), where the method came from (the
+//! `DefinitionBody` the declaration carries and a route generated from a function event), and
+//! which KIND of authorizer the declaration states (a Lambda authorizer called with a token,
+//! one called with the whole request, and an Amazon Cognito user pool).
 
 use std::sync::Arc;
 
@@ -482,6 +486,246 @@ async fn an_authorizer_the_transform_can_build_no_scheme_from_covers_nothing() {
         definition.get("securityDefinitions").is_none(),
         "case {case:?}: expected no security scheme to be declared, got {definition}"
     );
+}
+
+/// The value an `Api` event opts out of the api's default authorizer with.
+const NO_AUTHORIZER: &str = "NONE";
+
+/// The paths the two events of an event-Auth row are routed to: the one whose event states an
+/// `Auth` of its own, and the sibling that states none.
+const OVERRIDING_PATH: &str = "/override";
+const INHERITING_PATH: &str = "/inherit";
+
+/// The template one event-`Auth` row submits: an api whose `Auth` states the row's default (or
+/// no `Auth` at all, where the row states none) over the authorizers above, and one function
+/// with two `Api` events on that api — one carrying the row's own `Auth`, one carrying none.
+fn event_auth_template(default: Option<&str>, stated: &Value) -> String {
+    let mut api_properties = json!({ "StageName": "live" });
+    if let (Some(default), Some(properties)) = (default, api_properties.as_object_mut()) {
+        properties.insert(
+            "Auth".to_string(),
+            json!({ "DefaultAuthorizer": default, "Authorizers": authorizers() }),
+        );
+    }
+    let mut overriding = json!({
+        "Path": OVERRIDING_PATH,
+        "Method": "get",
+        "RestApiId": { "Ref": "Web" },
+    });
+    if let Some(properties) = overriding.as_object_mut() {
+        properties.insert("Auth".to_string(), stated.clone());
+    }
+    template(json!({
+        "Resources": {
+            "Web": { "Type": "AWS::Serverless::Api", "Properties": api_properties },
+            "Place": {
+                "Type": "AWS::Serverless::Function",
+                "Properties": {
+                    "Runtime": "python3.12",
+                    "Handler": "index.handler",
+                    "InlineCode": "def handler(event, context):\n    return {}\n",
+                    "Events": {
+                        "Override": { "Type": "Api", "Properties": overriding },
+                        "Inherit": {
+                            "Type": "Api",
+                            "Properties": {
+                                "Path": INHERITING_PATH,
+                                "Method": "get",
+                                "RestApiId": { "Ref": "Web" },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    }))
+}
+
+/// One event-`Auth` row: what the api states as its default, what the EVENT states for itself,
+/// and the requirement each of the two generated methods then carries.
+struct EventAuthRow {
+    case: &'static str,
+    /// The api's `Auth.DefaultAuthorizer`, or `None` for an api that states no `Auth` at all.
+    default: Option<&'static str>,
+    /// The `Auth` the overriding event states, as the row writes it.
+    stated: fn() -> Value,
+    /// The schemes the overriding event's method requires and the ones its sibling requires:
+    /// `None` for a method that states no requirement at all. The sentinel that stands for no
+    /// authorization is a scheme name like any other — it belongs to no scheme the document
+    /// declares, which is what resolves the method to no authorization.
+    overridden: Option<&'static [&'static str]>,
+    inherited: Option<&'static [&'static str]>,
+}
+
+/// The `Auth` values the rows state: opting out of the default, naming a declared authorizer,
+/// naming the caller's own credential, and an `Auth` that names no authorizer at all.
+fn opts_out() -> Value {
+    json!({ "Authorizer": NO_AUTHORIZER })
+}
+
+fn names_a_declared_authorizer() -> Value {
+    json!({ "Authorizer": "Gate" })
+}
+
+fn names_the_caller_credential() -> Value {
+    json!({ "Authorizer": AWS_IAM })
+}
+
+fn names_no_authorizer() -> Value {
+    json!({ "ApiKeyRequired": false })
+}
+
+const EVENT_AUTH_ROWS: &[EventAuthRow] = &[
+    EventAuthRow {
+        case: "an event opting out of the caller-credential default",
+        default: Some(AWS_IAM),
+        stated: opts_out,
+        overridden: Some(&[NO_AUTHORIZER]),
+        inherited: Some(&[AWS_IAM]),
+    },
+    EventAuthRow {
+        case: "an event opting out of a declared-authorizer default",
+        default: Some("Pool"),
+        stated: opts_out,
+        overridden: Some(&[NO_AUTHORIZER]),
+        inherited: Some(&["Pool"]),
+    },
+    EventAuthRow {
+        case: "an event naming a declared authorizer over the default",
+        default: Some(AWS_IAM),
+        stated: names_a_declared_authorizer,
+        overridden: Some(&["Gate"]),
+        inherited: Some(&[AWS_IAM]),
+    },
+    EventAuthRow {
+        case: "an event naming the caller's own credential over the default",
+        default: Some("Pool"),
+        stated: names_the_caller_credential,
+        overridden: Some(&[AWS_IAM]),
+        inherited: Some(&["Pool"]),
+    },
+    EventAuthRow {
+        case: "an event whose Auth names no authorizer at all",
+        default: Some(AWS_IAM),
+        stated: names_no_authorizer,
+        overridden: Some(&[AWS_IAM]),
+        inherited: Some(&[AWS_IAM]),
+    },
+    EventAuthRow {
+        case: "an event opting out where the api states no Auth",
+        default: None,
+        stated: opts_out,
+        overridden: Some(&[NO_AUTHORIZER]),
+        inherited: None,
+    },
+    EventAuthRow {
+        case: "an event naming the caller's own credential where the api states no Auth",
+        default: None,
+        stated: names_the_caller_credential,
+        overridden: Some(&[AWS_IAM]),
+        inherited: None,
+    },
+];
+
+/// One row's expected requirement, as the scheme names the assertions compare.
+fn expected(names: Option<&[&str]>) -> Option<Vec<String>> {
+    names.map(|names| names.iter().map(ToString::to_string).collect())
+}
+
+#[tokio::test]
+async fn an_api_events_own_auth_overrides_the_apis_default_authorizer() {
+    let (router, engine) = router_with_engine();
+    for (index, row) in EVENT_AUTH_ROWS.iter().enumerate() {
+        let case = row.case;
+        let (overridden, inherited) = (expected(row.overridden), expected(row.inherited));
+        let stack = format!("sam-auth-event-{index}");
+        let body = event_auth_template(row.default, &(row.stated)());
+        let processed = processed_template(&router, &engine, case, &stack, &body).await;
+        let definition = definition_of(case, &processed, "Web");
+        assert_eq!(
+            requirement(definition, OVERRIDING_PATH, "get").as_ref(),
+            overridden.as_ref(),
+            "case {case:?}: expected the event's own authorization {overridden:?}, got \
+             {definition}"
+        );
+        assert_eq!(
+            requirement(definition, INHERITING_PATH, "get").as_ref(),
+            inherited.as_ref(),
+            "case {case:?}: expected the sibling event to state {inherited:?}, got {definition}"
+        );
+        // The caller's own credential is a SCHEME rather than a resource, so a method that
+        // requires it needs that scheme declared whichever of the two named it.
+        let requires_sigv4 = overridden
+            .iter()
+            .chain(inherited.iter())
+            .any(|names| names.iter().any(|name| name == AWS_IAM));
+        let declared = definition
+            .get("securityDefinitions")
+            .and_then(|schemes| schemes.get(AWS_IAM))
+            .and_then(|scheme| scheme.get("x-amazon-apigateway-authtype"))
+            .and_then(Value::as_str);
+        assert_eq!(
+            declared,
+            requires_sigv4.then_some(AUTHTYPE_SIGV4),
+            "case {case:?}: expected the SigV4 scheme to be declared exactly where a method \
+             requires it, got {definition}"
+        );
+        // ...and the sentinel that stands for NO authorization is declared by nothing, which
+        // is what makes the method requiring it resolve to no authorization at all.
+        assert!(
+            definition
+                .get("securityDefinitions")
+                .and_then(|schemes| schemes.get(NO_AUTHORIZER))
+                .is_none(),
+            "case {case:?}: expected no scheme to be declared for {NO_AUTHORIZER}, got \
+             {definition}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_api_events_own_scopes_travel_with_its_requirement() {
+    // The scopes an event states its method is reached with are the VALUE of the requirement
+    // its own authorizer is named in, under the same bound as the default's
+    // ([`MAX_REQUIREMENT_SCOPES`]).
+    let (router, engine) = router_with_engine();
+    let stated: Vec<String> = (0..MAX_REQUIREMENT_SCOPES * 2)
+        .map(|index| format!("orders/write{index}"))
+        .collect();
+    for (index, (case, scopes, expected)) in [
+        (
+            "an event stating the scopes its method is reached with",
+            json!([POOL_SCOPE]),
+            vec![POOL_SCOPE.to_string()],
+        ),
+        (
+            "an event stating more scopes than a method can carry",
+            json!(stated),
+            stated[..MAX_REQUIREMENT_SCOPES].to_vec(),
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let stack = format!("sam-auth-event-scopes-{index}");
+        let body = event_auth_template(
+            Some(AWS_IAM),
+            &json!({ "Authorizer": "Pool", "AuthorizationScopes": scopes }),
+        );
+        let processed = processed_template(&router, &engine, case, &stack, &body).await;
+        let definition = definition_of(case, &processed, "Web");
+        assert_eq!(
+            requirement(definition, OVERRIDING_PATH, "get"),
+            Some(vec!["Pool".to_string()]),
+            "case {case:?}: expected the event's own authorizer, got {definition}"
+        );
+        let written = requirement_scopes(definition, OVERRIDING_PATH, "get");
+        assert_eq!(
+            &written, expected,
+            "case {case:?}: expected the requirement to be reached with {expected:?}, got \
+             {written:?}"
+        );
+    }
 }
 
 #[tokio::test]

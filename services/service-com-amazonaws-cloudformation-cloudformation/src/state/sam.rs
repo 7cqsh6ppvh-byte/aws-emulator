@@ -798,6 +798,10 @@ struct ApiEvent {
     /// The stage the API is deployed to, where its name is known: what the permission's
     /// logical id ends with.
     stage: Option<String>,
+    /// The `Auth` the EVENT states, where it states one: what the method this event becomes
+    /// says about its own authorization, which is the method's rather than the api's
+    /// ([`auth::event_requirement`]).
+    auth: Option<Value>,
 }
 
 impl ApiEvent {
@@ -865,6 +869,7 @@ fn api_events(
                 path: path.to_string(),
                 method: method.to_ascii_lowercase(),
                 stage,
+                auth: event_properties.get(auth::AUTH_PROPERTY).cloned(),
             });
         }
     }
@@ -2123,11 +2128,22 @@ fn api_definition_paths(events: &[ApiEvent], api: &str, rest: bool) -> Map<Strin
         .iter()
         .filter(|event| event.rest == rest && event.api == api)
     {
-        let item = if rest {
+        let mut item = if rest {
             rest_path_item(&event.function)
         } else {
             http_path_item(&event.function)
         };
+        // What the EVENT says about its own authorization is what the METHOD it becomes
+        // states, so the api's default covers this method only where the event stated
+        // nothing of its own ([`auth::event_requirement`]). A REST api's authorization is
+        // part of the document it is imported from ([`auth`]), which is where a method
+        // states one at all.
+        let requirement = rest
+            .then(|| auth::event_requirement(event.auth.as_ref()))
+            .flatten();
+        if let (Some(requirement), Some(operation)) = (requirement, item.as_object_mut()) {
+            operation.insert(auth::SECURITY.to_string(), requirement);
+        }
         let methods = paths
             .entry(event.path.clone())
             .or_insert_with(|| Value::Object(Map::new()));
