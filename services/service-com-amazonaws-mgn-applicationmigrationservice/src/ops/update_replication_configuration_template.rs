@@ -342,6 +342,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(store_snapshot_on_local_zone) = input.store_snapshot_on_local_zone {
             template.store_snapshot_on_local_zone = Some(store_snapshot_on_local_zone);
         }
+        if let Some(outpost_snapshot_location) = input.outpost_snapshot_location {
+            template.outpost_snapshot_location = Some(outpost_snapshot_location);
+        }
         if let Some(storage_configuration) = input.storage_configuration {
             template.storage_configuration = Some(storage_configuration);
         }
@@ -370,6 +373,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: updated.tags,
             internet_protocol: updated.internet_protocol,
             store_snapshot_on_local_zone: updated.store_snapshot_on_local_zone,
+            outpost_snapshot_location: updated.outpost_snapshot_location,
             storage_configuration: updated.storage_configuration,
         })
     }

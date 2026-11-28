@@ -33,6 +33,7 @@ pub struct UpdateReplicationConfigurationInput {
     pub account_id: Option<String>,
     pub internet_protocol: Option<String>,
     pub store_snapshot_on_local_zone: Option<bool>,
+    pub outpost_snapshot_location: Option<String>,
     pub storage_configuration: Option<StorageConfiguration>,
 }
 
@@ -57,6 +58,7 @@ pub struct UpdateReplicationConfigurationOutput {
     pub use_fips_endpoint: Option<bool>,
     pub internet_protocol: Option<String>,
     pub store_snapshot_on_local_zone: Option<bool>,
+    pub outpost_snapshot_location: Option<String>,
     pub storage_configuration: Option<StorageConfiguration>,
 }
 

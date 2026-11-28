@@ -23,9 +23,11 @@ pub struct StartNetworkMigrationMappingUpdateInput {
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#StartNetworkMigrationMappingUpdateConstruct")]
 #[derive(Debug, Clone, Default)]
 pub struct StartNetworkMigrationMappingUpdateConstruct {
-    pub segment_id: String,
-    pub construct_id: String,
+    pub segment_id: Option<String>,
+    pub segment_logical_id: Option<String>,
+    pub construct_id: Option<String>,
     pub construct_type: String,
+    pub construct_logical_id: Option<String>,
     pub operation: Option<OperationUnion>,
 }
 
@@ -37,6 +39,8 @@ pub enum OperationUnion {
     Split(SplitOperation),
     Delete(DeleteOperation),
     Update(UpdateOperation),
+    updateV2(UpdateOperationV2),
+    Create(CreateOperation),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#MergeOperation")]
@@ -77,12 +81,65 @@ pub struct UpdateOperation {
     pub properties: Option<std::collections::HashMap<String, String>>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#UpdateOperationV2")]
+#[derive(Debug, Clone, Default)]
+pub struct UpdateOperationV2 {
+    pub name: Option<String>,
+    pub excluded: Option<bool>,
+    pub properties: Option<std::collections::HashMap<String, ::aws_smithy_types::Document>>,
+    pub properties_to_delete: Option<Vec<String>>,
+    pub configuration: Option<OperationConfigurationUnion>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#CreateOperation")]
+#[derive(Debug, Clone, Default)]
+pub struct CreateOperation {
+    pub name: Option<String>,
+    pub excluded: Option<bool>,
+    pub properties: Option<std::collections::HashMap<String, ::aws_smithy_types::Document>>,
+    pub configuration: Option<OperationConfigurationUnion>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#StartNetworkMigrationMappingUpdateSegment")]
 #[derive(Debug, Clone, Default)]
 pub struct StartNetworkMigrationMappingUpdateSegment {
-    pub segment_id: String,
+    pub segment_id: Option<String>,
+    pub segment_logical_id: Option<String>,
+    pub operation: Option<SegmentOperation>,
     pub target_account: Option<String>,
     pub scope_tags: Option<std::collections::HashMap<String, String>>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mgn#SegmentOperation")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum SegmentOperation {
+    Create(SegmentCreateOperation),
+    Update(SegmentUpdateOperation),
+    Delete(SegmentDeleteOperation),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#SegmentCreateOperation")]
+#[derive(Debug, Clone, Default)]
+pub struct SegmentCreateOperation {
+    pub name: String,
+    pub description: Option<String>,
+    pub target_account: Option<String>,
+    pub scope_tags: Option<std::collections::HashMap<String, String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#SegmentUpdateOperation")]
+#[derive(Debug, Clone, Default)]
+pub struct SegmentUpdateOperation {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub target_account: Option<String>,
+    pub scope_tags: Option<std::collections::HashMap<String, String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#SegmentDeleteOperation")]
+#[derive(Debug, Clone, Default)]
+pub struct SegmentDeleteOperation {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#StartNetworkMigrationMappingUpdateResponse")]

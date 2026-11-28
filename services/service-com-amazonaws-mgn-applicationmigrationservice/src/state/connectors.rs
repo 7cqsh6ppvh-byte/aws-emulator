@@ -124,6 +124,16 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             .filter(|connector| connector.account_id == account_id)
     }
 
+    /// The connector of `account_id` the ARN `arn` addresses, or `None`.
+    ///
+    /// An operation that names a connector by ARN addresses the resource the ARN's own
+    /// resource segment names (`connector/<connectorID>`), read in the account the
+    /// request acts on — so an ARN of another account's connector resolves to nothing
+    /// here, exactly as its id would.
+    pub fn connector_by_arn(&self, account_id: &str, arn: &str) -> Option<&Connector> {
+        self.connector_of(account_id, arn_resource_id(arn)?)
+    }
+
     /// A fresh `connectorID` no stored connector holds.
     pub fn mint_connector_id(&self) -> String {
         loop {

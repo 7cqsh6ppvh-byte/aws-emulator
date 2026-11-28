@@ -30,6 +30,7 @@ pub struct CreateReplicationConfigurationTemplateInput {
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub internet_protocol: Option<String>,
     pub store_snapshot_on_local_zone: Option<bool>,
+    pub outpost_snapshot_location: Option<String>,
     pub storage_configuration: Option<StorageConfiguration>,
 }
 

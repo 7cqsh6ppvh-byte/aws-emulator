@@ -213,14 +213,15 @@ fn malformed_bodies() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
         (
-            // A LIST's own @length: SourceConfigurationList is 0..2.
-            "sourceConfigurations with three elements, above the modelled list maximum of 2",
+            // A LIST's own @length: SourceConfigurationList is 0..3.
+            "sourceConfigurations with four elements, above the modelled list maximum of 3",
             CREATE_DEFINITION,
             json!({
                 "name": "network-plan",
                 "targetS3Configuration": target_s3(),
                 "targetNetwork": {"topology": "ISOLATED_VPC"},
                 "sourceConfigurations": [
+                    source_configuration(),
                     source_configuration(),
                     source_configuration(),
                     source_configuration(),

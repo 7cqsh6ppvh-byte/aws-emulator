@@ -20,6 +20,8 @@ pub struct ListNetworkMigrationMapperSegmentConstructsInput {
     pub filters: Option<ListNetworkMigrationMapperSegmentConstructsFilters>,
     pub max_results: Option<i32>,
     pub next_token: Option<String>,
+    pub include_enriched_properties: Option<bool>,
+    pub include_configuration: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#ListNetworkMigrationMapperSegmentConstructsFilters")]

@@ -233,6 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: input.name,
             description: input.description,
             source_configurations: input.source_configurations.unwrap_or_default(),
+            definition_type: input.definition_type,
             target_s3_configuration: input.target_s3_configuration,
             target_network: input.target_network,
             target_deployment: input.target_deployment,
@@ -242,9 +243,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             scope_tags: input.scope_tags.unwrap_or_default().into_iter().collect(),
         }
-        // `targetDeployment` and `vpcProvisioningStrategy` are optional on the wire but
-        // the service maintains one of each on every definition, so a request that named
-        // neither is stored under the values it resolves to rather than without them.
+        // `targetDeployment`, `vpcProvisioningStrategy` and `definitionType` are optional
+        // on the wire but the service maintains one of each on every definition, so a
+        // request that named none of them is stored under the values it resolves to rather
+        // than without them.
         .with_service_defaults();
 
         let mut store = state.lock();

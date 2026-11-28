@@ -25,6 +25,7 @@ pub struct UpdateLaunchConfigurationInput {
     pub post_launch_actions: Option<PostLaunchActions>,
     pub enable_map_auto_tagging: Option<bool>,
     pub map_auto_tagging_mpe_id: Option<String>,
+    pub map_auto_tagging_key: Option<String>,
     pub account_id: Option<String>,
 }
 
@@ -43,5 +44,6 @@ pub struct UpdateLaunchConfigurationOutput {
     pub post_launch_actions: Option<PostLaunchActions>,
     pub enable_map_auto_tagging: Option<bool>,
     pub map_auto_tagging_mpe_id: Option<String>,
+    pub map_auto_tagging_key: Option<String>,
 }
 

@@ -237,6 +237,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(source_configurations) = input.source_configurations {
             updated.source_configurations = source_configurations;
         }
+        if let Some(definition_type) = input.definition_type {
+            updated.definition_type = Some(definition_type);
+        }
         if let Some(target_deployment) = input.target_deployment {
             updated.target_deployment = Some(target_deployment);
         }
@@ -328,6 +331,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: reported.name,
             description: reported.description,
             source_configurations: reported.source_configurations,
+            definition_type: reported.definition_type,
             target_s3_configuration: reported.target_s3_configuration,
             target_network: reported.target_network,
             target_deployment: reported.target_deployment,

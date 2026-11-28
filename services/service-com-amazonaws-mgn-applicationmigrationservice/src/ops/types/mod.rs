@@ -23,6 +23,7 @@ pub mod create_application_types;
 pub mod create_connector_types;
 pub mod create_launch_configuration_template_types;
 pub mod create_network_migration_definition_types;
+pub mod create_remote_source_action_types;
 pub mod create_replication_configuration_template_types;
 pub mod create_wave_types;
 pub mod delete_application_types;
@@ -30,6 +31,7 @@ pub mod delete_connector_types;
 pub mod delete_job_types;
 pub mod delete_launch_configuration_template_types;
 pub mod delete_network_migration_definition_types;
+pub mod delete_remote_source_action_types;
 pub mod delete_replication_configuration_template_types;
 pub mod delete_source_server_types;
 pub mod delete_vcenter_client_types;
@@ -44,6 +46,7 @@ pub mod disassociate_applications_types;
 pub mod disassociate_source_servers_types;
 pub mod disconnect_from_service_types;
 pub mod finalize_cutover_types;
+pub mod get_launch_configuration_defaults_types;
 pub mod get_launch_configuration_types;
 pub mod get_network_migration_definition_types;
 pub mod get_network_migration_mapper_segment_construct_types;
@@ -65,10 +68,15 @@ pub mod list_network_migration_definitions_types;
 pub mod list_network_migration_deployed_stacks_types;
 pub mod list_network_migration_deployments_types;
 pub mod list_network_migration_executions_types;
+pub mod list_network_migration_insights_types;
 pub mod list_network_migration_mapper_segment_constructs_types;
 pub mod list_network_migration_mapper_segments_types;
 pub mod list_network_migration_mapping_updates_types;
 pub mod list_network_migration_mappings_types;
+pub mod list_remote_source_action_invocation_results_types;
+pub mod list_remote_source_action_invocations_types;
+pub mod list_remote_source_action_jobs_types;
+pub mod list_remote_source_actions_types;
 pub mod list_source_server_actions_types;
 pub mod list_tags_for_resource_types;
 pub mod list_template_actions_types;
@@ -91,6 +99,7 @@ pub mod start_network_migration_code_generation_types;
 pub mod start_network_migration_deployment_types;
 pub mod start_network_migration_mapping_types;
 pub mod start_network_migration_mapping_update_types;
+pub mod start_remote_source_action_job_types;
 pub mod start_replication_types;
 pub mod start_test_types;
 pub mod stop_replication_types;
@@ -101,10 +110,12 @@ pub mod unarchive_wave_types;
 pub mod untag_resource_types;
 pub mod update_application_types;
 pub mod update_connector_types;
+pub mod update_launch_configuration_defaults_types;
 pub mod update_launch_configuration_template_types;
 pub mod update_launch_configuration_types;
 pub mod update_network_migration_definition_types;
 pub mod update_network_migration_mapper_segment_types;
+pub mod update_remote_source_action_types;
 pub mod update_replication_configuration_template_types;
 pub mod update_replication_configuration_types;
 pub mod update_source_server_replication_type_types;
@@ -130,6 +141,8 @@ pub use create_launch_configuration_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_network_migration_definition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_remote_source_action_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_replication_configuration_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_wave_types::*;
@@ -143,6 +156,8 @@ pub use delete_job_types::*;
 pub use delete_launch_configuration_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_network_migration_definition_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_remote_source_action_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_replication_configuration_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -171,6 +186,8 @@ pub use disassociate_source_servers_types::*;
 pub use disconnect_from_service_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use finalize_cutover_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_launch_configuration_defaults_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_launch_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -214,6 +231,8 @@ pub use list_network_migration_deployments_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_network_migration_executions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_network_migration_insights_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_network_migration_mapper_segment_constructs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_network_migration_mapper_segments_types::*;
@@ -221,6 +240,14 @@ pub use list_network_migration_mapper_segments_types::*;
 pub use list_network_migration_mapping_updates_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_network_migration_mappings_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_remote_source_action_invocation_results_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_remote_source_action_invocations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_remote_source_action_jobs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_remote_source_actions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_source_server_actions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -266,6 +293,8 @@ pub use start_network_migration_mapping_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_network_migration_mapping_update_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_remote_source_action_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_replication_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_test_types::*;
@@ -286,6 +315,8 @@ pub use update_application_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_connector_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_launch_configuration_defaults_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_launch_configuration_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_launch_configuration_types::*;
@@ -293,6 +324,8 @@ pub use update_launch_configuration_types::*;
 pub use update_network_migration_definition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_network_migration_mapper_segment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_remote_source_action_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_replication_configuration_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

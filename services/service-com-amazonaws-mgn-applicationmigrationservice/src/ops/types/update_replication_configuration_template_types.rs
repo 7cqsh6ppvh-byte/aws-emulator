@@ -31,6 +31,7 @@ pub struct UpdateReplicationConfigurationTemplateInput {
     pub use_fips_endpoint: Option<bool>,
     pub internet_protocol: Option<String>,
     pub store_snapshot_on_local_zone: Option<bool>,
+    pub outpost_snapshot_location: Option<String>,
     pub storage_configuration: Option<StorageConfiguration>,
 }
 
@@ -55,6 +56,7 @@ pub struct UpdateReplicationConfigurationTemplateOutput {
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub internet_protocol: Option<String>,
     pub store_snapshot_on_local_zone: Option<bool>,
+    pub outpost_snapshot_location: Option<String>,
     pub storage_configuration: Option<StorageConfiguration>,
 }
 

@@ -359,6 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.clone().unwrap_or_default().into_iter().collect(),
             internet_protocol: input.internet_protocol.clone(),
             store_snapshot_on_local_zone: input.store_snapshot_on_local_zone,
+            outpost_snapshot_location: input.outpost_snapshot_location.clone(),
             storage_configuration: input.storage_configuration.clone(),
         };
 

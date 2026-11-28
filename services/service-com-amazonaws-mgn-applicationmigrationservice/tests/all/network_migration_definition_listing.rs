@@ -37,13 +37,14 @@ const GET: &str = "network-migration/GetNetworkMigrationDefinition";
 /// Every member the modelled `NetworkMigrationDefinitionSummary` declares. Source:
 /// `smithy_query(query="closure",operation="ListNetworkMigrationDefinitions")` →
 /// `NetworkMigrationDefinitionSummary`.
-const SUMMARY_MEMBERS: [&str; 6] = [
+const SUMMARY_MEMBERS: [&str; 7] = [
     "networkMigrationDefinitionID",
     "name",
     "sourceEnvironment",
     "arn",
     "tags",
     "scopeTags",
+    "definitionType",
 ];
 
 /// The model's `SourceEnvironment` values, in the order the model lists them. Source:
@@ -171,7 +172,7 @@ fn expected_summary(created: &Value) -> Value {
     {
         summary["sourceEnvironment"] = first["sourceEnvironment"].clone();
     }
-    for member in ["tags", "scopeTags"] {
+    for member in ["tags", "scopeTags", "definitionType"] {
         if !created[member].is_null() {
             summary[member] = created[member].clone();
         }

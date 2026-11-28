@@ -43,17 +43,43 @@ pub use replication_configuration_templates::*;
 mod account_initialization;
 pub use account_initialization::*;
 
+/// The REMOTE SOURCE ACTION concern: the source actions `CreateRemoteSourceAction`
+/// mints and `ListRemoteSourceActions` reports. Re-exported like every other part of
+/// this state.
+mod remote_source_actions;
+pub use remote_source_actions::*;
+
+/// The REMOTE SOURCE ACTION JOB concern: the jobs `StartRemoteSourceActionJob` records
+/// and the per-source-server invocations they run. Re-exported like every other part of
+/// this state.
+mod remote_source_action_jobs;
+pub use remote_source_action_jobs::*;
+
+/// The LAUNCH CONFIGURATION DEFAULTS concern: the volume defaults a source server's
+/// launches are configured from. Re-exported like every other part of this state.
+mod launch_configuration_defaults;
+pub use launch_configuration_defaults::*;
+
+/// The NETWORK MIGRATION INSIGHT concern: the insights the network-migration pipeline's
+/// producers record against a definition, which `ListNetworkMigrationInsights` reports.
+/// Re-exported like every other part of this state.
+mod network_migration_insights;
+pub use network_migration_insights::*;
+
 use crate::ops::types::{
     ApplicationAggregatedStatus, CidrMapping, ConflictException, ConnectorSsmCommandConfig,
     CreateApplicationOutput, CreateConnectorOutput, CreateNetworkMigrationDefinitionOutput,
     CreateReplicationConfigurationTemplateOutput, CreateWaveOutput, DataReplicationInfo,
-    InternalServerException, LaunchedInstance, LifeCycle,
+    InsightMessage, InternalServerException, LaunchedInstance, LifeCycle,
     NetworkMigrationExecution as NetworkMigrationExecutionShape,
-    NetworkMigrationMappingJobDetails, ResourceNotFoundException,
-    ServiceQuotaExceededException, SourceConfiguration, SourceProperties,
-    SourceServerConnectorAction, StorageConfiguration, TargetNetwork, TargetS3Configuration,
-    UninitializedAccountException, UpdateSourceServerOutput, ValidationException,
-    ValidationExceptionField, WaveAggregatedStatus,
+    NetworkMigrationInsight as NetworkMigrationInsightShape, NetworkMigrationMappingJobDetails,
+    RemoteSourceAction as RemoteSourceActionShape,
+    RemoteSourceActionInvocation as RemoteSourceActionInvocationShape,
+    RemoteSourceActionInvocationResult, RemoteSourceActionJob as RemoteSourceActionJobShape,
+    ResourceNotFoundException, ServiceQuotaExceededException, SourceConfiguration,
+    SourceProperties, SourceServerConnectorAction, SourceServerVolumeConfiguration,
+    StorageConfiguration, TargetNetwork, TargetS3Configuration, UninitializedAccountException,
+    UpdateSourceServerOutput, ValidationException, ValidationExceptionField, WaveAggregatedStatus,
 };
 
 /// The region an ARN carries when the request names none: the emulator's default.
@@ -103,6 +129,15 @@ pub const VPC_PROVISIONING_USE_EXISTING: &str = "USE_EXISTING";
 /// `MULTI_ACCOUNT`) — the single account the request was made for, since nothing in a
 /// request that names no target asks for a second account.
 pub const DEFAULT_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
+
+/// The `DefinitionType` a network migration definition is maintained under when the
+/// request that created it named none.
+///
+/// The model documents the resolution on the member itself
+/// (`smithy_query(query="shape",shape="CreateNetworkMigrationDefinitionRequest")` ->
+/// `definitionType`: "If you omit this value, the definition type is `MIGRATION`"), so
+/// it is the service's own value rather than a choice of the emulator's.
+pub const DEFAULT_DEFINITION_TYPE: &str = "MIGRATION";
 
 /// The `VpcProvisioningStrategy` a network migration definition is maintained under
 /// when the request that created it named none.
@@ -258,6 +293,24 @@ pub struct ComAmazonawsMgnApplicationmigrationserviceState {
     /// `DescribeReplicationConfigurationTemplates` pages in a stable order and a
     /// `nextToken` resumes where the previous page stopped.
     pub replication_configuration_template_order: Vec<String>,
+    /// Every source action, by `remoteSourceActionID`.
+    pub remote_source_actions: HashMap<String, RemoteSourceActionRecord>,
+    /// The `remoteSourceActionID`s in creation order, so `ListRemoteSourceActions`
+    /// pages in a stable order and a `nextToken` resumes where the previous page
+    /// stopped.
+    pub remote_source_action_order: Vec<String>,
+    /// Every source action job, by `remoteSourceActionJobID`.
+    pub remote_source_action_jobs: HashMap<String, RemoteSourceActionJobRecord>,
+    /// The `remoteSourceActionJobID`s in start order, so `ListRemoteSourceActionJobs`
+    /// pages in a stable order and the latest run of an action on a source server is
+    /// the last one recorded.
+    pub remote_source_action_job_order: Vec<String>,
+    /// Every network migration insight, by `insightID`.
+    pub network_migration_insights: HashMap<String, NetworkMigrationInsightRecord>,
+    /// The `insightID`s in the order the producers recorded them, so
+    /// `ListNetworkMigrationInsights` pages in a stable order and a `nextToken` resumes
+    /// where the previous page stopped.
+    pub network_migration_insight_order: Vec<String>,
 }
 
 impl ComAmazonawsMgnApplicationmigrationserviceState {
@@ -393,6 +446,29 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         self.source_servers
             .get(source_server_id)
             .filter(|server| server.account_id == account_id)
+    }
+
+    /// [`Self::source_server_of`], for a write: the record of this account, so what a
+    /// write stores is what every later reader of the same store reports. A source
+    /// server of another account stays invisible here too.
+    pub fn source_server_of_mut(
+        &mut self,
+        account_id: &str,
+        source_server_id: &str,
+    ) -> Option<&mut SourceServer> {
+        self.source_servers
+            .get_mut(source_server_id)
+            .filter(|server| server.account_id == account_id)
+    }
+
+    /// The source server of `account_id` the ARN `arn` addresses, or `None`.
+    ///
+    /// An operation that names a source server by ARN addresses the resource the ARN's
+    /// own resource segment names (`source-server/<sourceServerID>`), read in the
+    /// account the request acts on — so an ARN of another account's server resolves to
+    /// nothing here, exactly as its id would.
+    pub fn source_server_by_arn(&self, account_id: &str, arn: &str) -> Option<&SourceServer> {
+        self.source_server_of(account_id, arn_resource_id(arn)?)
     }
 
     /// A fresh `sourceServerID` no stored source server holds.
@@ -929,6 +1005,10 @@ pub struct SourceServer {
     pub fqdn_for_action_framework: Option<String>,
     /// The vCenter client that discovered the server, when one did.
     pub vcenter_client_id: Option<String>,
+    /// The volume defaults this server's launches are configured from, once something
+    /// wrote them; a server nothing has written them for is launched under the
+    /// service's own ([`LaunchConfigurationDefaults`]).
+    pub launch_configuration_defaults: Option<LaunchConfigurationDefaults>,
 }
 
 impl SourceServer {
@@ -1068,6 +1148,9 @@ pub struct NetworkMigrationDefinitionConfiguration {
     pub name: String,
     pub description: Option<String>,
     pub source_configurations: Vec<SourceConfiguration>,
+    /// One of the model's `DefinitionType` values (`MIGRATION`, `NEW_NETWORK`): what
+    /// the caller named, or [`DEFAULT_DEFINITION_TYPE`] for a request that named none.
+    pub definition_type: Option<String>,
     pub target_s3_configuration: TargetS3Configuration,
     pub target_network: TargetNetwork,
     /// One of the model's `TargetDeployment` values (`SINGLE_ACCOUNT`,
@@ -1096,6 +1179,8 @@ impl NetworkMigrationDefinitionConfiguration {
     /// members equal a stored definition's is recognised as the `@idempotent` replay it is
     /// whether or not it spelled the resolved value out.
     pub fn with_service_defaults(mut self) -> Self {
+        self.definition_type
+            .get_or_insert_with(|| DEFAULT_DEFINITION_TYPE.to_string());
         self.target_deployment
             .get_or_insert_with(|| DEFAULT_TARGET_DEPLOYMENT.to_string());
         self.vpc_provisioning_strategy
@@ -1111,6 +1196,7 @@ impl NetworkMigrationDefinitionConfiguration {
     pub fn matches(&self, other: &Self) -> bool {
         self.name == other.name
             && self.description == other.description
+            && self.definition_type == other.definition_type
             && self.target_deployment == other.target_deployment
             && self.vpc_provisioning_strategy == other.vpc_provisioning_strategy
             && self.tags == other.tags
@@ -1211,6 +1297,7 @@ impl NetworkMigrationDefinition {
             name: Some(configuration.name.clone()),
             description: configuration.description.clone(),
             source_configurations: list_shape(&configuration.source_configurations),
+            definition_type: configuration.definition_type.clone(),
             target_s3_configuration: Some(configuration.target_s3_configuration.clone()),
             target_network: Some(configuration.target_network.clone()),
             target_deployment: configuration.target_deployment.clone(),

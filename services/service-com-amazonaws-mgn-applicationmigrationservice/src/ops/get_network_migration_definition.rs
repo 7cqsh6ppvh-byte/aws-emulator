@@ -217,6 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: reported.name,
             description: reported.description,
             source_configurations: reported.source_configurations,
+            definition_type: reported.definition_type,
             target_s3_configuration: reported.target_s3_configuration,
             target_network: reported.target_network,
             target_deployment: reported.target_deployment,

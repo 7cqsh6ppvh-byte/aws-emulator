@@ -330,6 +330,7 @@ pub struct CreateLaunchConfigurationTemplateOutput {
     pub post_launch_actions: Option<PostLaunchActions>,
     pub enable_map_auto_tagging: Option<bool>,
     pub map_auto_tagging_mpe_id: Option<String>,
+    pub map_auto_tagging_key: Option<String>,
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub ec2_launch_template_id: Option<String>,
     pub launch_disposition: Option<String>,
@@ -410,6 +411,7 @@ pub struct CreateNetworkMigrationDefinitionOutput {
     pub name: Option<String>,
     pub description: Option<String>,
     pub source_configurations: Option<Vec<SourceConfiguration>>,
+    pub definition_type: Option<String>,
     pub target_s3_configuration: Option<TargetS3Configuration>,
     pub target_network: Option<TargetNetwork>,
     pub target_deployment: Option<String>,
@@ -433,6 +435,36 @@ pub struct NetworkMigrationMapperSegmentConstruct {
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
     pub properties: Option<std::collections::HashMap<String, String>>,
+    pub enriched_properties: Option<std::collections::HashMap<String, ::aws_smithy_types::Document>>,
+    pub configuration: Option<OperationConfigurationUnion>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mgn#OperationConfigurationUnion")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum OperationConfigurationUnion {
+    securityGroup(SecurityGroupConfiguration),
+    securityGroupRule(SecurityGroupRuleConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#SecurityGroupConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SecurityGroupConfiguration {
+    pub associations: Option<SecurityGroupAssociations>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#SecurityGroupAssociations")]
+#[derive(Debug, Clone, Default)]
+pub struct SecurityGroupAssociations {
+    pub cidrs: Option<Vec<String>>,
+    pub vm_uui_ds: Option<Vec<String>>,
+    pub user_provided_i_ds: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#SecurityGroupRuleConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SecurityGroupRuleConfiguration {
+    pub enable_referencing: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#S3Configuration")]
@@ -461,6 +493,21 @@ pub struct UpdateNetworkMigrationMapperSegmentOutput {
     pub scope_tags: Option<std::collections::HashMap<String, String>>,
     pub target_account: Option<String>,
     pub referenced_segments: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#RemoteSourceActionJob")]
+#[derive(Debug, Clone, Default)]
+pub struct RemoteSourceActionJob {
+    pub remote_source_action_job_id: Option<String>,
+    pub arn: Option<String>,
+    pub status: Option<String>,
+    pub source_server_arns: Option<Vec<String>>,
+    pub remote_source_action_arns: Option<Vec<String>>,
+    pub connector_arn: Option<String>,
+    pub started_at: Option<::aws_smithy_types::DateTime>,
+    pub ended_at: Option<::aws_smithy_types::DateTime>,
+    pub status_reason: Option<String>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#StorageConfiguration")]
@@ -498,6 +545,7 @@ pub struct CreateReplicationConfigurationTemplateOutput {
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub internet_protocol: Option<String>,
     pub store_snapshot_on_local_zone: Option<bool>,
+    pub outpost_snapshot_location: Option<String>,
     pub storage_configuration: Option<StorageConfiguration>,
 }
 
@@ -558,6 +606,7 @@ pub struct DataReplicationInfo {
     pub data_replication_error: Option<DataReplicationError>,
     pub last_snapshot_date_time: Option<String>,
     pub replicator_id: Option<String>,
+    pub staging_outpost_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#DataReplicationInfoReplicatedDisk")]
@@ -724,6 +773,17 @@ pub struct GetLaunchConfigurationOutput {
     pub post_launch_actions: Option<PostLaunchActions>,
     pub enable_map_auto_tagging: Option<bool>,
     pub map_auto_tagging_mpe_id: Option<String>,
+    pub map_auto_tagging_key: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#SourceServerVolumeConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SourceServerVolumeConfiguration {
+    pub volume_type: Option<String>,
+    pub iops: Option<i64>,
+    pub throughput: Option<i64>,
+    pub volume_initialization_rate: Option<i64>,
+    pub delete_on_termination: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#ReplicationConfiguration")]
@@ -747,6 +807,7 @@ pub struct GetReplicationConfigurationOutput {
     pub use_fips_endpoint: Option<bool>,
     pub internet_protocol: Option<String>,
     pub store_snapshot_on_local_zone: Option<bool>,
+    pub outpost_snapshot_location: Option<String>,
     pub storage_configuration: Option<StorageConfiguration>,
 }
 
@@ -849,6 +910,14 @@ pub const DATA_REPLICATION_INITIATION_STEP_STATUS_VALUES: &[&str] = &["FAILED", 
 pub const DATA_REPLICATION_STATE_VALUES: &[&str] = &["BACKLOG", "CONTINUOUS", "CREATING_SNAPSHOT", "DISCONNECTED", "INITIAL_SYNC", "INITIATING", "PAUSED", "PENDING_SNAPSHOT_SHIPPING", "RESCAN", "SHIPPING_SNAPSHOT", "STALLED", "STOPPED"];
 
 
+/// The values `DefinitionType` accepts on the wire.
+pub const DEFINITION_TYPE_VALUES: &[&str] = &["MIGRATION", "NEW_NETWORK"];
+
+
+/// The values `DeleteOnTermination` accepts on the wire.
+pub const DELETE_ON_TERMINATION_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
 /// The values `EncryptionAlgorithm` accepts on the wire.
 pub const ENCRYPTION_ALGORITHM_VALUES: &[&str] = &["SHA256"];
 
@@ -887,6 +956,22 @@ pub const IMPORT_STATUS_VALUES: &[&str] = &["FAILED", "PENDING", "STARTED", "SUC
 
 /// The values `InitiatedBy` accepts on the wire.
 pub const INITIATED_BY_VALUES: &[&str] = &["DIAGNOSTIC", "START_CUTOVER", "START_TEST", "TERMINATE"];
+
+
+/// The values `InsightLevel` accepts on the wire.
+pub const INSIGHT_LEVEL_VALUES: &[&str] = &["CONSTRUCT", "RUN", "SEGMENT"];
+
+
+/// The values `InsightProducerName` accepts on the wire.
+pub const INSIGHT_PRODUCER_NAME_VALUES: &[&str] = &["ANALYZE", "CODE_GENERATION", "DEPLOY", "DEPLOYED_STACKS_DELETION", "MAPPING", "MAPPING_UPDATE"];
+
+
+/// The values `InsightProducerType` accepts on the wire.
+pub const INSIGHT_PRODUCER_TYPE_VALUES: &[&str] = &["API", "JOB"];
+
+
+/// The values `InsightType` accepts on the wire.
+pub const INSIGHT_TYPE_VALUES: &[&str] = &["BEHAVIOR_CHANGE", "CONTEXT", "ERROR", "EXCLUDED", "INFO", "INTENT_GAP", "QUESTION", "WARNING"];
 
 
 /// The values `InternetProtocol` accepts on the wire.
@@ -961,12 +1046,24 @@ pub const NETWORK_MIGRATION_JOB_STATUS_VALUES: &[&str] = &["FAILED", "PENDING", 
 pub const NETWORK_MIGRATION_MAPPER_SEGMENT_TYPE_VALUES: &[&str] = &["APPLIANCE", "WORKLOAD"];
 
 
+/// The values `OutpostSnapshotLocation` accepts on the wire.
+pub const OUTPOST_SNAPSHOT_LOCATION_VALUES: &[&str] = &["OUTPOST", "REGION"];
+
+
 /// The values `PostLaunchActionExecutionStatus` accepts on the wire.
 pub const POST_LAUNCH_ACTION_EXECUTION_STATUS_VALUES: &[&str] = &["FAILED", "IN_PROGRESS", "SUCCESS"];
 
 
 /// The values `PostLaunchActionsDeploymentType` accepts on the wire.
 pub const POST_LAUNCH_ACTIONS_DEPLOYMENT_TYPE_VALUES: &[&str] = &["CUTOVER_ONLY", "TEST_AND_CUTOVER", "TEST_ONLY"];
+
+
+/// The values `RemoteSourceActionInvocationStatus` accepts on the wire.
+pub const REMOTE_SOURCE_ACTION_INVOCATION_STATUS_VALUES: &[&str] = &["CANCELLED", "CANCELLING", "DELAYED", "FAILED", "IN_PROGRESS", "PENDING", "STALLED", "SUCCESS", "TIMED_OUT"];
+
+
+/// The values `RemoteSourceActionJobStatus` accepts on the wire.
+pub const REMOTE_SOURCE_ACTION_JOB_STATUS_VALUES: &[&str] = &["COMPLETED", "FAILED", "PENDING", "RUNNING", "STALLED"];
 
 
 /// The values `ReplicationConfigurationDataPlaneRouting` accepts on the wire.
@@ -994,7 +1091,7 @@ pub const SECURITY_GROUP_MAPPING_STRATEGY_VALUES: &[&str] = &["MAP", "MAP_DHCP",
 
 
 /// The values `SourceEnvironment` accepts on the wire.
-pub const SOURCE_ENVIRONMENT_VALUES: &[&str] = &["AWS_DISCOVERY_COLLECTOR", "CISCO_ACI", "FORTIGATE_FIREWALL", "LOGICAL_MODEL", "MODELIZE_IT", "NSX", "PALO_ALTO_FIREWALL", "VSPHERE"];
+pub const SOURCE_ENVIRONMENT_VALUES: &[&str] = &["AWS_DISCOVERY_COLLECTOR", "CISCO_ACI", "F5_BIGIP", "FORTIGATE_FIREWALL", "LOGICAL_MODEL", "MIGRATION_PLANNING_ARTIFACTS", "MODELIZE_IT", "NSX", "PALO_ALTO_FIREWALL", "VSPHERE"];
 
 
 /// The values `SsmDocumentType` accepts on the wire.

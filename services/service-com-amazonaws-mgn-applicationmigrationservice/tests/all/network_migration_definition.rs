@@ -102,7 +102,7 @@ fn target_s3(bucket: &str) -> Value {
 
 /// The class a `CreateNetworkMigrationDefinition` request spans: the name's length and
 /// shape, the description (absent, empty, long), the source-configuration count (0, 1,
-/// and the modelled maximum of 2), both `TargetNetworkTopology` values with and without
+/// and the modelled maximum of 3), both `TargetNetworkTopology` values with and without
 /// the optional CIDRs, both `TargetDeployment` values, both `VpcProvisioningStrategy`
 /// values, the CIDR-mapping count (0, 1, several) and the tag / scope-tag counts.
 ///
@@ -112,7 +112,7 @@ fn target_s3(bucket: &str) -> Value {
 /// SINGLE_ACCOUNT | MULTI_ACCOUNT, `VpcProvisioningStrategy` CREATE_NEW | USE_EXISTING,
 /// `SourceEnvironment` NSX | VSPHERE | FORTIGATE_FIREWALL | PALO_ALTO_FIREWALL |
 /// CISCO_ACI | LOGICAL_MODEL | MODELIZE_IT | AWS_DISCOVERY_COLLECTOR,
-/// `SourceConfigurationList` len 0..2, `CidrMappingsList` len 0..50).
+/// `SourceConfigurationList` len 0..3, `CidrMappingsList` len 0..50).
 fn creation_cases() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -154,7 +154,7 @@ fn creation_cases() -> Vec<(&'static str, Value)> {
             }),
         ),
         (
-            "two source configurations — the modelled maximum",
+            "two source configurations — inside the modelled maximum",
             json!({
                 "name": "two sources",
                 "sourceConfigurations": [
@@ -654,7 +654,7 @@ async fn values_outside_the_modelled_constraints_are_refused() {
     };
 
     // Bounds from `smithy_query(query="closure",operation="CreateNetworkMigrationDefinition")`:
-    // name len 1..256, description len 0..600, sourceConfigurations len 0..2,
+    // name len 1..256, description len 0..600, sourceConfigurations len 0..3,
     // AccountID len 12..12, Cidr /16../28.
     let refused: Vec<(&str, Value)> = vec![
         ("an empty name — under the length minimum", with("name", json!(""))),
@@ -693,13 +693,14 @@ async fn values_outside_the_modelled_constraints_are_refused() {
             with("targetS3Configuration", json!({"s3Bucket": "b", "s3BucketOwner": "12345678901"})),
         ),
         (
-            "three source configurations — one past the list maximum",
+            "four source configurations — one past the list maximum",
             with(
                 "sourceConfigurations",
                 json!([
                     {"sourceEnvironment": "NSX", "sourceS3Configuration": {"s3Bucket": "b", "s3BucketOwner": EMULATOR_ACCOUNT, "s3Key": "k"}},
                     {"sourceEnvironment": "VSPHERE", "sourceS3Configuration": {"s3Bucket": "b", "s3BucketOwner": EMULATOR_ACCOUNT, "s3Key": "k"}},
                     {"sourceEnvironment": "CISCO_ACI", "sourceS3Configuration": {"s3Bucket": "b", "s3BucketOwner": EMULATOR_ACCOUNT, "s3Key": "k"}},
+                    {"sourceEnvironment": "LOGICAL_MODEL", "sourceS3Configuration": {"s3Bucket": "b", "s3BucketOwner": EMULATOR_ACCOUNT, "s3Key": "k"}},
                 ]),
             ),
         ),

@@ -79,6 +79,9 @@ pub struct ReplicationConfigurationTemplate {
     /// One of the model's `InternetProtocol` values.
     pub internet_protocol: Option<String>,
     pub store_snapshot_on_local_zone: Option<bool>,
+    /// One of the model's `OutpostSnapshotLocation` values (`OUTPOST`, `REGION`): where
+    /// replication snapshots are kept when the staging area subnet is on an Outpost.
+    pub outpost_snapshot_location: Option<String>,
     pub storage_configuration: Option<StorageConfiguration>,
 }
 
@@ -109,6 +112,7 @@ impl ReplicationConfigurationTemplate {
             tags: map_shape(&self.tags),
             internet_protocol: self.internet_protocol.clone(),
             store_snapshot_on_local_zone: self.store_snapshot_on_local_zone,
+            outpost_snapshot_location: self.outpost_snapshot_location.clone(),
             storage_configuration: self.storage_configuration.clone(),
         }
     }

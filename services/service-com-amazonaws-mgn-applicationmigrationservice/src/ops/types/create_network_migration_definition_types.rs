@@ -14,9 +14,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#CreateNetworkMigrationDefinitionRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct CreateNetworkMigrationDefinitionInput {
+    pub client_token: Option<String>,
     pub name: String,
     pub description: Option<String>,
     pub source_configurations: Option<Vec<SourceConfiguration>>,
+    pub definition_type: Option<String>,
     pub target_s3_configuration: TargetS3Configuration,
     pub target_network: TargetNetwork,
     pub target_deployment: Option<String>,

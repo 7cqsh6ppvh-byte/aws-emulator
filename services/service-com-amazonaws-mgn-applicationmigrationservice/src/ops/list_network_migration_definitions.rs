@@ -276,6 +276,7 @@ fn summary(
         arn: Some(definition.arn.clone()),
         tags: definition.tags_shape(),
         scope_tags: definition.scope_tags_shape(),
+        definition_type: definition.configuration.definition_type.clone(),
     }
 }
 

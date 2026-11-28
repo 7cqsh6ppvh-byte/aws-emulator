@@ -41,5 +41,6 @@ pub struct NetworkMigrationDefinitionSummary {
     pub arn: Option<String>,
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub scope_tags: Option<std::collections::HashMap<String, String>>,
+    pub definition_type: Option<String>,
 }
 

@@ -25,6 +25,7 @@ pub struct GetNetworkMigrationDefinitionOutput {
     pub name: Option<String>,
     pub description: Option<String>,
     pub source_configurations: Option<Vec<SourceConfiguration>>,
+    pub definition_type: Option<String>,
     pub target_s3_configuration: Option<TargetS3Configuration>,
     pub target_network: Option<TargetNetwork>,
     pub target_deployment: Option<String>,

@@ -17,6 +17,7 @@ pub struct CreateLaunchConfigurationTemplateInput {
     pub post_launch_actions: Option<PostLaunchActions>,
     pub enable_map_auto_tagging: Option<bool>,
     pub map_auto_tagging_mpe_id: Option<String>,
+    pub map_auto_tagging_key: Option<String>,
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub launch_disposition: Option<String>,
     pub target_instance_type_right_sizing_method: Option<String>,
