@@ -90,6 +90,17 @@ pub struct TargetRegistryEntry {
 pub struct IdempotentRequest {
     pub arn: String,
     pub fingerprint: String,
+    /// The `TargetAddress` the recorded call subscribed to `arn`, when what that call
+    /// wrote was a SUBSCRIPTION rather than the resource itself.
+    ///
+    /// A record may only answer a replay while the write it reports is still in the
+    /// store, so naming the subscription is what lets the store forget the record the
+    /// moment that subscription is dropped — see
+    /// [`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::unregister_target`].
+    /// `None` for a record whose write is the resource `arn` itself, which
+    /// [`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::remove_rule`]
+    /// forgets instead.
+    pub subscribed_address: Option<String>,
 }
 
 /// The most notification rules this account holds in ONE region. The model declares
@@ -162,8 +173,18 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
         entry.subscribed_rules.insert(rule_arn.to_string());
     }
 
-    /// Drop `rule_arn`'s subscription to `address`, and the registry entry with it when
-    /// no rule subscribes to that address any more.
+    /// Drop `rule_arn`'s subscription to `address`, with everything that existed only
+    /// for that subscription: the registry entry when no rule subscribes to the address
+    /// any more, and the idempotency records whose write was this subscription.
+    ///
+    /// Forgetting those records is what keeps a replayed token honest: a token whose
+    /// write is no longer in the store has no memory left, so its replay performs the
+    /// write again instead of reporting a success nothing holds. It is the
+    /// per-subscription counterpart of the whole-resource
+    /// [`Self::forget_idempotent_requests_for`] that [`Self::remove_rule`] applies, and
+    /// it lives here because every path that drops a subscription — `Unsubscribe`,
+    /// `DeleteTarget`, a `Targets` replacement by `UpdateNotificationRule`, the removal
+    /// of the rule itself — drops it through this one function.
     ///
     /// Dropping the empty entry is what keeps the registry bounded: without it, a
     /// caller could grow `targets` without limit by subscribing new addresses and
@@ -177,6 +198,7 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
                 self.targets.remove(address);
             }
         }
+        self.forget_idempotent_subscriptions(rule_arn, address);
     }
 
     /// The ARNs of the rules of THIS REGION that subscribe to `address`.
@@ -275,6 +297,21 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
         let ledger = &mut self.idempotency;
         let order = &mut self.idempotency_order;
         ledger.retain(|_, record| record.arn != arn);
+        order.retain(|key| ledger.contains_key(key));
+    }
+
+    /// Forget every token whose write was the subscription of `address` to `rule_arn`:
+    /// once that subscription is gone, no token may report it as if it were still there.
+    ///
+    /// Narrower than [`Self::forget_idempotent_requests_for`] on purpose: the rule the
+    /// subscription hung off is still in the store, so the records whose write is the
+    /// rule itself keep their memory and a replayed create still reports it.
+    pub fn forget_idempotent_subscriptions(&mut self, rule_arn: &str, address: &str) {
+        let ledger = &mut self.idempotency;
+        let order = &mut self.idempotency_order;
+        ledger.retain(|_, record| {
+            record.arn != rule_arn || record.subscribed_address.as_deref() != Some(address)
+        });
         order.retain(|key| ledger.contains_key(key));
     }
 
@@ -1013,6 +1050,7 @@ mod tests {
                 IdempotentRequest {
                     arn: format!("arn-{index}"),
                     fingerprint: String::new(),
+                    subscribed_address: None,
                 },
             );
         }
@@ -1045,6 +1083,7 @@ mod tests {
                 IdempotentRequest {
                     arn: format!("arn-for-{operation}"),
                     fingerprint: operation.to_string(),
+                    subscribed_address: None,
                 },
             );
         }
@@ -1082,5 +1121,65 @@ mod tests {
             "the last unsubscribe releases the entry, got {:?}",
             state.targets
         );
+    }
+
+    #[test]
+    fn dropping_a_subscription_forgets_only_the_tokens_that_wrote_it() {
+        let dropped = "arn:aws:sns:us-east-1:123456789012:dropped";
+        let kept = "arn:aws:sns:us-east-1:123456789012:kept";
+        // The rows differ in which record the dropped subscription must leave standing:
+        // one whose write is a rule (no address), one that subscribed ANOTHER address to
+        // the same rule, and one that subscribed the SAME address to another rule.
+        for (case, arn, address) in [
+            ("a record whose write is the rule", "rule-a", None),
+            ("another address on this rule", "rule-a", Some(kept)),
+            ("the same address on another rule", "rule-b", Some(dropped)),
+        ] {
+            let mut state =
+                ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::default();
+            state.remember_idempotent_request(
+                "Subscribe",
+                "dropped-token",
+                IdempotentRequest {
+                    arn: "rule-a".to_string(),
+                    fingerprint: "dropped".to_string(),
+                    subscribed_address: Some(dropped.to_string()),
+                },
+            );
+            state.remember_idempotent_request(
+                "Subscribe",
+                "other-token",
+                IdempotentRequest {
+                    arn: arn.to_string(),
+                    fingerprint: "other".to_string(),
+                    subscribed_address: address.map(str::to_string),
+                },
+            );
+
+            state.unregister_target("rule-a", dropped);
+
+            assert!(
+                state
+                    .idempotent_request("Subscribe", "dropped-token")
+                    .is_none(),
+                "case {case:?}: the token that subscribed the dropped address must be \
+                 forgotten, got {:?}",
+                state.idempotency
+            );
+            assert!(
+                state
+                    .idempotent_request("Subscribe", "other-token")
+                    .is_some(),
+                "case {case:?}: an unrelated record must keep its memory, got {:?}",
+                state.idempotency
+            );
+            assert_eq!(
+                state.idempotency.len(),
+                1,
+                "case {case:?}: exactly the dropped subscription's record leaves the \
+                 ledger, got {:?}",
+                state.idempotency
+            );
+        }
     }
 }

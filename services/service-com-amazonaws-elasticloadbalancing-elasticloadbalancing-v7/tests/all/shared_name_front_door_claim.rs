@@ -13,10 +13,11 @@
 //! published there answers that one in its own envelope, as the unresolvable request it is
 //! (the claim `src/service.rs::can_handle` states). A request addressed anywhere else on that
 //! key is left to the service that names itself there, which for the `rpcv2Cbor` peer of this
-//! name is its own `/service/<Service>/operation/<Operation>` path. Nothing on the key may be
-//! claimed twice (`500 AmbiguousService`), and a request this front door declines reaches
-//! nobody here, which is honestly the router's `404 UnknownService` rather than an answer from
-//! an endpoint that does not serve it (the rule `src/service.rs::can_handle` and
+//! name is its own `/service/<Service>/operation/<Operation>` path, and a request naming the
+//! key by its credential SCOPE alone reached no endpoint of this API at all. Nothing on the
+//! key may be claimed twice (`500 AmbiguousService`), and a request this front door declines
+//! reaches nobody here, which is honestly the router's `404 UnknownService` rather than an
+//! answer from an endpoint that does not serve it (the rule `src/service.rs::can_handle` and
 //! `service_common::claims_modeled_path` implement).
 //!
 //! What this suite owns, and what it does NOT: the ROUTER-level tables with every service

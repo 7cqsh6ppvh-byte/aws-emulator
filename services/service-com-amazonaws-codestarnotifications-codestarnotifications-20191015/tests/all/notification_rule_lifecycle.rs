@@ -1948,6 +1948,274 @@ async fn a_target_is_released_when_its_last_rule_goes_away() {
     );
 }
 
+/// Every way this service drops ONE subscription while the rule it hung off stays in the
+/// store. These are the paths the idempotency rule below has to hold over.
+#[derive(Clone, Copy, Debug)]
+enum SubscriptionRemoval {
+    /// `Unsubscribe`, which detaches the address the request names.
+    Unsubscribe,
+    /// `DeleteTarget` with `ForceUnsubscribeAll`, which detaches it from every rule of
+    /// the region that carries it.
+    ForcedDeleteTarget,
+    /// `UpdateNotificationRule` with a `Targets` list the address is not in, which
+    /// replaces the rule's whole target list.
+    TargetsReplacedByUpdate,
+}
+
+/// An address of the form its target type uses. The types are `Target$TargetType`'s own
+/// documented values ("Amazon Q Developer in chat applications topics are specified as
+/// `SNS`", Slack clients as `AWSChatbotSlack`, Microsoft Teams clients as
+/// `AWSChatbotMicrosoftTeams`).
+fn subscription_address(target_type: &str, label: &str) -> String {
+    match target_type {
+        "SNS" => format!("arn:aws:sns:us-east-1:123456789012:{label}"),
+        other => format!(
+            "arn:aws:chatbot::123456789012:chat-configuration/{}/{label}",
+            other.to_ascii_lowercase()
+        ),
+    }
+}
+
+/// Drive one of the removal paths, which must all succeed.
+async fn drop_subscription(
+    emulator: &Emulator,
+    case: &str,
+    removal: SubscriptionRemoval,
+    rule_arn: &str,
+    address: &str,
+    kept_targets: &[Value],
+) {
+    let (path, body) = match removal {
+        SubscriptionRemoval::Unsubscribe => (
+            "/unsubscribe",
+            json!({ "Arn": rule_arn, "TargetAddress": address }),
+        ),
+        SubscriptionRemoval::ForcedDeleteTarget => (
+            "/deleteTarget",
+            json!({ "TargetAddress": address, "ForceUnsubscribeAll": true }),
+        ),
+        SubscriptionRemoval::TargetsReplacedByUpdate => (
+            "/updateNotificationRule",
+            json!({ "Arn": rule_arn, "Targets": kept_targets }),
+        ),
+    };
+    emulator.ok(case, path, &body).await;
+}
+
+/// The addresses one rule reports, sorted so a case asserts the SET it carries rather
+/// than the order a re-subscribe appended in.
+async fn sorted_rule_addresses(emulator: &Emulator, case: &str, rule_arn: &str) -> Vec<String> {
+    let described = emulator
+        .ok(
+            case,
+            "/describeNotificationRule",
+            &json!({ "Arn": rule_arn }),
+        )
+        .await;
+    let mut addresses = target_addresses_of(&described);
+    addresses.sort();
+    addresses
+}
+
+/// The addresses the region's target registry reports, sorted for the same reason.
+async fn sorted_registry_addresses(emulator: &Emulator, case: &str) -> Vec<String> {
+    let listed = emulator.ok(case, "/listTargets", &json!({})).await;
+    let mut addresses = target_addresses_of(&listed);
+    addresses.sort();
+    addresses
+}
+
+/// The table every idempotency-after-removal assertion runs over: one row per removal
+/// path, each with a different target type, so neither the path that drops the
+/// subscription nor the kind of address it holds changes the outcome.
+const SUBSCRIPTION_REMOVALS: [(&str, SubscriptionRemoval, &str); 3] = [
+    (
+        "Unsubscribe, an SNS topic",
+        SubscriptionRemoval::Unsubscribe,
+        "SNS",
+    ),
+    (
+        "a forced DeleteTarget, a Slack client",
+        SubscriptionRemoval::ForcedDeleteTarget,
+        "AWSChatbotSlack",
+    ),
+    (
+        "a Targets replacement by UpdateNotificationRule, a Microsoft Teams client",
+        SubscriptionRemoval::TargetsReplacedByUpdate,
+        "AWSChatbotMicrosoftTeams",
+    ),
+];
+
+/// RULE: an idempotency record may answer a replay only while the write it reports is
+/// still in the store, so dropping a subscription forgets the `Subscribe` tokens that
+/// wrote it — the replayed token subscribes the address again instead of reporting an
+/// association the rule no longer carries — while a record whose write is the RULE keeps
+/// answering for as long as the rule stands.
+#[tokio::test]
+async fn a_dropped_subscription_forgets_the_subscribe_token_that_wrote_it() {
+    for (case, removal, target_type) in SUBSCRIPTION_REMOVALS {
+        let emulator = Emulator::new();
+        let kept = subscription_address("SNS", "kept");
+        let dropped = subscription_address(target_type, "dropped");
+        let kept_targets = vec![json!({ "TargetType": "SNS", "TargetAddress": kept })];
+
+        let create = json!({
+            "Name": "token-after-a-removal",
+            "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+            "DetailType": "BASIC",
+            "EventTypeIds": ["codecommit-repository-pull-request-created"],
+            "Targets": kept_targets,
+            "ClientRequestToken": "create-token",
+        });
+        let created = emulator.ok(case, "/createNotificationRule", &create).await;
+        let arn = string(&created, "Arn");
+
+        let subscribe = json!({
+            "Arn": arn,
+            "Target": { "TargetType": target_type, "TargetAddress": dropped },
+            "ClientRequestToken": "subscribe-token",
+        });
+        let subscribed = emulator.ok(case, "/subscribe", &subscribe).await;
+        assert_eq!(
+            string(&subscribed, "Arn"),
+            arn,
+            "case {case:?}: subscribe answers for the rule it attached the target to, \
+             got {subscribed}"
+        );
+        let mut both = vec![kept.clone(), dropped.clone()];
+        both.sort();
+        let attached = sorted_rule_addresses(&emulator, case, &arn).await;
+        assert_eq!(
+            attached, both,
+            "case {case:?}: expected {both:?} attached, got {attached:?}"
+        );
+
+        drop_subscription(&emulator, case, removal, &arn, &dropped, &kept_targets).await;
+        let remaining = sorted_rule_addresses(&emulator, case, &arn).await;
+        assert_eq!(
+            remaining,
+            vec![kept.clone()],
+            "case {case:?}: the removal must detach the address, got {remaining:?}"
+        );
+
+        // The token's write is gone, so the token has no memory left: the replay performs
+        // the write again rather than reporting it.
+        let replayed = emulator.ok(case, "/subscribe", &subscribe).await;
+        assert_eq!(
+            string(&replayed, "Arn"),
+            arn,
+            "case {case:?}: the replayed subscribe answers for the same rule, got {replayed}"
+        );
+        let reattached = sorted_rule_addresses(&emulator, case, &arn).await;
+        assert_eq!(
+            reattached, both,
+            "case {case:?}: a replayed subscribe token must attach the address again, \
+             expected {both:?}, got {reattached:?}"
+        );
+        let registered = sorted_registry_addresses(&emulator, case).await;
+        assert_eq!(
+            registered, both,
+            "case {case:?}: the re-attached address must be back in the registry, \
+             expected {both:?}, got {registered:?}"
+        );
+
+        // And the rule's OWN record is untouched by a subscription removal: it still
+        // reports the rule it created, and creates no second one.
+        let create_replay = emulator.ok(case, "/createNotificationRule", &create).await;
+        assert_eq!(
+            string(&create_replay, "Arn"),
+            arn,
+            "case {case:?}: the create token must still report the rule it created, \
+             got {create_replay}"
+        );
+        let listed = emulator
+            .ok(case, "/listNotificationRules", &json!({}))
+            .await;
+        let rules = listed
+            .get("NotificationRules")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or_default();
+        assert_eq!(
+            rules, 1,
+            "case {case:?}: the replayed create must not add a second rule, got {listed}"
+        );
+    }
+}
+
+/// RULE, from the other side: the record is remembered exactly while its subscription is
+/// in the store. So the same token carrying DIFFERENT parameters is refused while the
+/// subscription stands, and once it is dropped the token is free to write a new one.
+#[tokio::test]
+async fn a_subscribe_token_is_remembered_exactly_while_its_subscription_stands() {
+    for (case, removal, target_type) in SUBSCRIPTION_REMOVALS {
+        let emulator = Emulator::new();
+        let first = subscription_address(target_type, "first");
+        let second = subscription_address(target_type, "second");
+
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &json!({
+                    "Name": "token-reused-with-other-parameters",
+                    "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+                    "DetailType": "BASIC",
+                    "EventTypeIds": ["codecommit-repository-pull-request-created"],
+                    "Targets": [],
+                }),
+            )
+            .await;
+        let arn = string(&created, "Arn");
+        let token = "subscribe-token";
+        let subscribe_to = |address: &String| {
+            json!({
+                "Arn": arn,
+                "Target": { "TargetType": target_type, "TargetAddress": address },
+                "ClientRequestToken": token,
+            })
+        };
+
+        emulator.ok(case, "/subscribe", &subscribe_to(&first)).await;
+
+        // Remembered: the token cannot be reused for another address.
+        let (status, refused) = emulator.post("/subscribe", &subscribe_to(&second)).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a remembered token carrying other parameters must be \
+             refused, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case:?}: got {refused}"
+        );
+        let attached = sorted_rule_addresses(&emulator, case, &arn).await;
+        assert_eq!(
+            attached,
+            vec![first.clone()],
+            "case {case:?}: the refused reuse must attach nothing, got {attached:?}"
+        );
+
+        drop_subscription(&emulator, case, removal, &arn, &first, &[]).await;
+
+        // Forgotten: the same reuse is now a subscription of its own.
+        let accepted = emulator.ok(case, "/subscribe", &subscribe_to(&second)).await;
+        assert_eq!(
+            string(&accepted, "Arn"),
+            arn,
+            "case {case:?}: the reused token answers for the rule it subscribed, \
+             got {accepted}"
+        );
+        let attached = sorted_rule_addresses(&emulator, case, &arn).await;
+        assert_eq!(
+            attached,
+            vec![second.clone()],
+            "case {case:?}: expected only the newly subscribed address, got {attached:?}"
+        );
+    }
+}
+
 /// A bad enum value is refused rather than stored.
 #[tokio::test]
 async fn an_unmodelled_enum_value_is_refused() {

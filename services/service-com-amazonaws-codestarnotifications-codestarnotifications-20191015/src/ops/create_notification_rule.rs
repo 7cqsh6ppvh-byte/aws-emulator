@@ -365,6 +365,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 st::IdempotentRequest {
                     arn: arn.clone(),
                     fingerprint,
+                    // What this token wrote is the RULE: it keeps its memory for as long
+                    // as the rule stands, however its target list is edited afterwards.
+                    subscribed_address: None,
                 },
             );
         }

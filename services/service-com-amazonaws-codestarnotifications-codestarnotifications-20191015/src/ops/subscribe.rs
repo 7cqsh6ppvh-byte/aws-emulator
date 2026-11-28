@@ -250,6 +250,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 st::IdempotentRequest {
                     arn: arn.clone(),
                     fingerprint,
+                    // What this token wrote is the SUBSCRIPTION, so naming the address is
+                    // what lets the store forget the token when that subscription is
+                    // dropped: a replay then subscribes the address again instead of
+                    // reporting an association the rule no longer carries.
+                    subscribed_address: Some(target.target_address.clone()),
                 },
             );
         }
