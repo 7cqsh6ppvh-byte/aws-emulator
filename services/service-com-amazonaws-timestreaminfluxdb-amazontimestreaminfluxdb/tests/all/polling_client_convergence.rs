@@ -548,3 +548,125 @@ async fn a_cluster_and_the_nodes_it_provisions_cost_a_polling_client_one_probe()
         }
     }
 }
+
+/// How many create → wait → delete → identical re-create rounds the round-trip rows below
+/// walk: more than one, so the cost of the SECOND provision of a name is counted too — one
+/// leg that converges says nothing about a workflow that chains them.
+const ROUND_TRIP_ROUNDS: usize = 3;
+
+/// RULE, for the create-if-absent / re-provision pattern: every round of create → wait for
+/// AVAILABLE → delete (which frees the name) → identical create → wait again costs the
+/// polling client [`PROBES_PER_TRANSITION`] probe per provision, so the whole chain
+/// converges in the probes the client issues rather than in one poll interval per round.
+///
+/// The duplicate name is refused while the instance that owns it is live — a STATE, not an
+/// always-invalid input (`crate::db_instance_lifecycle` asserts that refusal's wording) —
+/// and the re-create after the delete mints an id of its own. The rows are the suite's own:
+/// two Regions, single- and multi-AZ, the minimal create and the one carrying every optional
+/// member.
+#[tokio::test]
+async fn a_delete_and_identical_recreate_round_trip_costs_one_probe_per_round() {
+    for row in rows() {
+        // One router per row, so what the row asserts is about its own state alone.
+        let router = router();
+        let region = row.region;
+        let mut minted: Vec<String> = Vec::new();
+
+        for round in 1..=ROUND_TRIP_ROUNDS {
+            let case = format!("{}: round {round} of the re-provision", row.label);
+
+            // 1. The provision, which the client waits for.
+            let created = ok(
+                &case,
+                call_in(&router, region, "CreateDbInstance", (row.create)(row.name)).await,
+            );
+            let id = id_of(&case, &created);
+            assert!(
+                !minted.contains(&id),
+                "case {case:?}: a re-created instance mints an id of its own, got {id}, \
+                 already used by {minted:?}"
+            );
+
+            // 2. While it is live the identical create is refused for the name it holds.
+            let (status, conflict) =
+                call_in(&router, region, "CreateDbInstance", (row.create)(row.name)).await;
+            assert_eq!(
+                status, 409,
+                "case {case:?}: the name a live instance holds must be refused with the \
+                 modelled conflict, got {status} with {conflict}"
+            );
+
+            // 3. The wait: one probe, counted.
+            let settled = poll_one_leg(
+                &router,
+                region,
+                Family::Instance,
+                &id,
+                &status_of(&case, &created),
+                "CREATING",
+                &case,
+            )
+            .await;
+            assert_eq!(
+                settled["id"].as_str(),
+                Some(id.as_str()),
+                "case {case:?}: the settled record is the one the create minted, got \
+                 {settled}"
+            );
+
+            // 4. Exactly one live instance owns the name, and it is that one.
+            let listed = ok(
+                &case,
+                call_in(&router, region, "ListDbInstances", json!({})).await,
+            );
+            let owners: Vec<&Value> = listed["items"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: expected an `items` list, got {listed}"))
+                .iter()
+                .filter(|item| item["name"].as_str() == Some(row.name))
+                .collect();
+            assert_eq!(
+                owners.len(),
+                1,
+                "case {case:?}: exactly one live instance owns the name, got {listed}"
+            );
+            assert_eq!(
+                owners[0]["id"].as_str(),
+                Some(id.as_str()),
+                "case {case:?}: the instance owning the name is the one just created, got \
+                 {listed}"
+            );
+
+            // 5. The delete frees the name and stops the id resolving, so the next round's
+            //    identical create is accepted.
+            let deleted = ok(
+                &case,
+                call_in(
+                    &router,
+                    region,
+                    "DeleteDbInstance",
+                    json!({ "identifier": &id }),
+                )
+                .await,
+            );
+            assert_eq!(
+                status_of(&case, &deleted),
+                "DELETING",
+                "case {case:?}: the delete must report the record it removed as deleting, \
+                 got {deleted}"
+            );
+            let (status, gone) = call_in(
+                &router,
+                region,
+                "GetDbInstance",
+                json!({ "identifier": &id }),
+            )
+            .await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: the deleted id must stop resolving, got {status} with {gone}"
+            );
+            minted.push(id);
+        }
+    }
+}
