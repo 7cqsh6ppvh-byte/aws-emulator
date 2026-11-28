@@ -48,6 +48,11 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The CBOR implementation the framework's own codec is built on:
+# `tests/all/shield_subscription_and_protections.rs` writes and reads the bodies of the
+# `rpcv2Cbor` protocol this service's model declares with it. Already in the lock, at
+# the version the vendored codec uses.
+aws-smithy-cbor = "0.62.2"
 
 [lints]
 workspace = true

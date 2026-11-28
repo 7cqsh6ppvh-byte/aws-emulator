@@ -26,7 +26,9 @@
 //! `endpointPrefix` therefore reaches ELB Proxy, which is why its claim seam reads that
 //! prefix beside the shared signing name
 //! (`services/service-com-amazonaws-elbproxy-elbproxy/src/service.rs`). Either host, one
-//! claimant: that is the invariant every row below asserts.
+//! claimant: that is the invariant every row below asserts. The endpoint key widens how
+//! the service may be ADDRESSED, not what it claims — the path still says which service of
+//! the family a request is for.
 
 use std::sync::Arc;
 
@@ -98,6 +100,21 @@ const ROWS: &[Row] = &[
         ],
         body: CBOR_EMPTY_MAP,
         claimed_by: &["elbproxy"],
+    },
+    Row {
+        // On that same host the PATH still decides: a cbor path naming a service neither
+        // model publishes is claimed by nobody — the router's `404 UnknownService`, not an
+        // ambiguity. So the endpoint key widens how this service may be ADDRESSED, not
+        // what it claims.
+        case: "an unsigned cbor request naming another service on the ELB Proxy endpoint host",
+        host: PROXY_HOST,
+        uri: "/service/SomeOtherService/operation/ListProxies",
+        headers: &[
+            ("content-type", CBOR_MEDIA_TYPE),
+            ("smithy-protocol", CBOR_PROTOCOL),
+        ],
+        body: CBOR_EMPTY_MAP,
+        claimed_by: &[],
     },
     Row {
         // And the other wire on that same endpoint host: `POST /` with an `Action` form

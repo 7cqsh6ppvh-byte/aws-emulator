@@ -21,11 +21,18 @@
 //!   order, `MaxResults` per page, and emits a `NextToken` only while more remain;
 //! * `DeleteProtection` releases the record and its resource, and cannot be repeated;
 //! * the `ProtectedResourceType` of a protection follows the ARN layouts
-//!   `CreateProtectionRequest$ResourceArn` documents.
+//!   `CreateProtectionRequest$ResourceArn` documents;
+//! * this model declares TWO wire protocols — `rpcv2Cbor` beside `awsJson1_1`
+//!   (`smithy_query(query="service_info")` reports both) — and a service that declares
+//!   several serves each request in the protocol THAT request names, from the one store,
+//!   with that protocol's own framing and error envelope. The cases for that rule are at
+//!   the end of this file.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use aws_smithy_cbor::data::Type;
+use aws_smithy_cbor::{Decoder, Encoder};
 use serde_json::{json, Value};
 use service_com_amazonaws_shield_awsshield_20160616::ops::types::PROTECTED_RESOURCE_TYPE_VALUES;
 use service_com_amazonaws_shield_awsshield_20160616::state::{
@@ -53,11 +60,7 @@ impl Reply {
     /// namespaced (`com.amazonaws.shield#Foo`); the code clients branch on is the
     /// shape name.
     fn error_code(&self) -> &str {
-        self.body
-            .get("__type")
-            .and_then(Value::as_str)
-            .map(|t| t.rsplit('#').next().unwrap_or(t))
-            .unwrap_or_default()
+        error_code_of(&self.body)
     }
 
     /// Assert this reply is the modelled failure `code` with HTTP `status`.
@@ -203,6 +206,16 @@ impl Emulator {
 /// The most pages [`Emulator::list_all_ids`] follows before calling the pagination
 /// broken.
 const MAX_PAGES: usize = 64;
+
+/// The wire error code a body names, as a client branches on it, or `""` for a success. A
+/// `__type` may be namespaced (`com.amazonaws.shield#Foo`); the code clients branch on is
+/// the shape name.
+fn error_code_of(body: &Value) -> &str {
+    body.get("__type")
+        .and_then(Value::as_str)
+        .map(|code| code.rsplit('#').next().unwrap_or(code))
+        .unwrap_or_default()
+}
 
 /// A string member of a JSON object, which must be present.
 fn member(body: &Value, name: &str) -> String {
@@ -851,4 +864,724 @@ async fn protection_operations_need_a_subscription() {
         vec![id],
         "case list after subscribing: expected the protection just created"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The second wire protocol this model declares
+// ---------------------------------------------------------------------------
+//
+// RULE: a service whose model declares several protocol traits serves every request in
+// the protocol THAT request names — `POST /service/{Service}/operation/{Operation}` with
+// `smithy-protocol: rpc-v2-cbor` and a CBOR body for the one, `POST /` with
+// `X-Amz-Target` and a JSON body for the other — decoding both to the same modelled
+// input, serving both from the one store, and answering each in the framing and the error
+// envelope of the protocol that carried the call. A request that names NONE of the
+// declared protocols is not served at all.
+//
+// The rows below differ along what that rule generalises over: which wire carried the
+// call, how a CBOR request writes its container lengths, which operation and which
+// resource it names, and which class of answer it earns.
+
+/// The `{Service}` label of this service's `rpcv2Cbor` request paths: the local name of
+/// the model's service shape (`smithy_query(query="service_info")` reports the service
+/// `AWSShield_20160616`), which is also the prefix of its `awsJson1_1` `X-Amz-Target`.
+const SERVICE_LABEL: &str = "AWSShield_20160616";
+
+/// The header that protocol's specification requires on every one of its requests and
+/// responses, and the value it carries.
+const SMITHY_PROTOCOL: (&str, &str) = ("smithy-protocol", "rpc-v2-cbor");
+
+/// The media type that protocol carries its bodies under.
+const CBOR_MEDIA_TYPE: &str = "application/cbor";
+
+/// A `ProtectionId` no create ever minted, in the exact form the model declares for
+/// `DescribeProtectionRequest$ProtectionId` (length 36..36, pattern `^[a-zA-Z0-9\-]*$`),
+/// so only the absence of the record can decide the answer.
+const UNKNOWN_PROTECTION_ID: &str = "00000000-0000-4000-8000-000000000000";
+
+/// How a CBOR request writes its container headers. Both forms are CBOR and both are what
+/// some client sends, so every case is sent in each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lengths {
+    /// Every map and array declares its entry count up front.
+    Declared,
+    /// Every map and array is opened and closed by a break, as the framework's own
+    /// serializer writes them.
+    Indefinite,
+}
+
+impl Lengths {
+    /// Both framings, for a case that is sent in each.
+    const BOTH: [Self; 2] = [Self::Declared, Self::Indefinite];
+
+    /// How a case names this framing.
+    fn case(self) -> &'static str {
+        match self {
+            Self::Declared => "declared",
+            Self::Indefinite => "indefinite",
+        }
+    }
+}
+
+/// `value` as the CBOR item carrying the same members, with container lengths written as
+/// `lengths` says.
+///
+/// Encoded with the CBOR implementation the framework's own codec is built on, so the
+/// bytes a case sends are the bytes a client of this protocol sends.
+fn cbor_bytes(value: &Value, lengths: Lengths) -> Vec<u8> {
+    fn write(encoder: &mut Encoder, value: &Value, lengths: Lengths) {
+        match value {
+            Value::Null => {
+                encoder.null();
+            }
+            Value::Bool(flag) => {
+                encoder.boolean(*flag);
+            }
+            Value::Number(number) => match number.as_i64() {
+                Some(whole) => {
+                    encoder.long(whole);
+                }
+                None => {
+                    encoder.double(number.as_f64().unwrap_or_default());
+                }
+            },
+            Value::String(text) => {
+                encoder.str(text);
+            }
+            Value::Array(elements) => {
+                match lengths {
+                    Lengths::Declared => encoder.array(elements.len()),
+                    Lengths::Indefinite => encoder.begin_array(),
+                };
+                for element in elements {
+                    write(encoder, element, lengths);
+                }
+                if lengths == Lengths::Indefinite {
+                    encoder.end();
+                }
+            }
+            Value::Object(members) => {
+                match lengths {
+                    Lengths::Declared => encoder.map(members.len()),
+                    Lengths::Indefinite => encoder.begin_map(),
+                };
+                for (name, held) in members {
+                    encoder.str(name);
+                    write(encoder, held, lengths);
+                }
+                if lengths == Lengths::Indefinite {
+                    encoder.end();
+                }
+            }
+        }
+    }
+    let mut encoder = Encoder::new(Vec::new());
+    write(&mut encoder, value, lengths);
+    encoder.into_writer()
+}
+
+/// A CBOR response body as the value a client of this protocol decodes, decoded with the
+/// same implementation rather than scanned as bytes — so what an assertion reads is the
+/// WHOLE decoded answer.
+///
+/// Every number is carried as a double, because the two protocols write one number in
+/// different wire forms and the form is each codec's own; [`agree`] compares the two
+/// answers on their values.
+fn decoded_cbor(body: &[u8]) -> Value {
+    fn read(decoder: &mut Decoder<'_>) -> Value {
+        let datatype = decoder
+            .datatype()
+            .unwrap_or_else(|error| panic!("the body ends where an item was expected: {error}"));
+        match datatype {
+            Type::String | Type::StringIndef => Value::String(
+                decoder
+                    .string()
+                    .unwrap_or_else(|error| panic!("a text item does not read: {error}")),
+            ),
+            Type::Bool => Value::Bool(
+                decoder
+                    .boolean()
+                    .unwrap_or_else(|error| panic!("a boolean does not read: {error}")),
+            ),
+            Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::I8 | Type::I16 | Type::I32
+            | Type::I64 | Type::Int => number(
+                decoder
+                    .long()
+                    .unwrap_or_else(|error| panic!("a whole number does not read: {error}"))
+                    as f64,
+            ),
+            Type::F16 | Type::F32 | Type::F64 => number(
+                decoder
+                    .double()
+                    .unwrap_or_else(|error| panic!("a number does not read: {error}")),
+            ),
+            Type::Null => {
+                decoder.null().expect("a null reads");
+                Value::Null
+            }
+            // A timestamp: this protocol writes one as a TAGGED number of epoch seconds,
+            // where the other wire writes the bare number, so it is read back as that
+            // number and the two answers compare on the same instant.
+            Type::Tag => number(
+                decoder
+                    .timestamp()
+                    .unwrap_or_else(|error| panic!("a timestamp does not read: {error}"))
+                    .as_secs_f64(),
+            ),
+            Type::Array | Type::ArrayIndef => {
+                let declared = decoder
+                    .list()
+                    .unwrap_or_else(|error| panic!("an array header does not read: {error}"));
+                let mut elements = Vec::new();
+                while !at_end(decoder, declared, elements.len()) {
+                    elements.push(read(decoder));
+                }
+                end_container(decoder, declared);
+                Value::Array(elements)
+            }
+            Type::Map | Type::MapIndef => {
+                let declared = decoder
+                    .map()
+                    .unwrap_or_else(|error| panic!("a map header does not read: {error}"));
+                let mut entries = serde_json::Map::new();
+                while !at_end(decoder, declared, entries.len()) {
+                    let key = decoder
+                        .string()
+                        .unwrap_or_else(|error| panic!("a map key is not text: {error}"));
+                    entries.insert(key, read(decoder));
+                }
+                end_container(decoder, declared);
+                Value::Object(entries)
+            }
+            other => panic!("a response body carries no item of type {other:?}"),
+        }
+    }
+
+    /// Whether a container that declared `declared` entries (or none, for an indefinite
+    /// one) ends here, `read` entries in.
+    fn at_end(decoder: &mut Decoder<'_>, declared: Option<u64>, read: usize) -> bool {
+        match declared {
+            Some(entries) => read as u64 == entries,
+            None => matches!(
+                decoder
+                    .datatype()
+                    .unwrap_or_else(|error| panic!("a container ends mid-entry: {error}")),
+                Type::Break
+            ),
+        }
+    }
+
+    /// Consume the break that terminates an indefinite-length container.
+    fn end_container(decoder: &mut Decoder<'_>, declared: Option<u64>) {
+        if declared.is_none() {
+            decoder
+                .skip()
+                .unwrap_or_else(|error| panic!("the break of a container does not read: {error}"));
+        }
+    }
+
+    let mut decoder = Decoder::new(body);
+    read(&mut decoder)
+}
+
+/// `held` as a JSON number, which every finite double is.
+fn number(held: f64) -> Value {
+    serde_json::Number::from_f64(held).map_or(Value::Null, Value::Number)
+}
+
+/// How far apart two numbers may be and still be the same value: one millisecond.
+///
+/// The two protocols write a TIMESTAMP with the precision each of their codecs keeps —
+/// the CBOR one a tagged number of epoch seconds to the millisecond, the JSON one the
+/// bare number to the microsecond — and that precision is the codec's, not part of the
+/// payload. Every other number this service answers is whole, so nothing else turns on
+/// it.
+const SAME_NUMBER: f64 = 0.001;
+
+/// Whether two answers carry the same payload: the same members, the same elements in the
+/// same order, and values equal — numbers to within [`SAME_NUMBER`], since the wire FORM
+/// and the precision a number travels in are each protocol's own.
+fn agree(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(held), Value::Number(other)) => {
+            (held.as_f64().unwrap_or_default() - other.as_f64().unwrap_or_default()).abs()
+                <= SAME_NUMBER
+        }
+        (Value::Array(held), Value::Array(other)) => {
+            held.len() == other.len()
+                && held
+                    .iter()
+                    .zip(other.iter())
+                    .all(|(element, peer)| agree(element, peer))
+        }
+        (Value::Object(held), Value::Object(other)) => {
+            held.len() == other.len()
+                && held
+                    .iter()
+                    .all(|(name, value)| other.get(name).is_some_and(|peer| agree(value, peer)))
+        }
+        _ => left == right,
+    }
+}
+
+/// One answer an `rpcv2Cbor` call earns: the status, the framing markers the response
+/// carries, and its decoded body.
+#[derive(Debug, Clone, PartialEq)]
+struct CborAnswer {
+    status: u16,
+    content_type: String,
+    smithy_protocol: String,
+    body: Value,
+}
+
+/// How one wire answered a refused call: the status, the class a client branches on, and
+/// the sentence it states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stated {
+    status: u16,
+    code: String,
+    message: String,
+}
+
+/// The class and the sentence `body` states, under either spelling an error shape of this
+/// model or the framework's own renderer may use. The class is read with the one reader
+/// both wires share, so the two cannot drift.
+fn stated(status: u16, body: &Value) -> Stated {
+    Stated {
+        status,
+        code: error_code_of(body).to_string(),
+        message: body
+            .get("message")
+            .or_else(|| body.get("Message"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    }
+}
+
+impl Emulator {
+    /// Call `operation` over this service's `rpcv2Cbor` protocol: the operation named by
+    /// the request PATH, the body as CBOR, the framing header, and no `X-Amz-Target` —
+    /// which is what a client of that protocol sends.
+    async fn cbor_call(&self, lengths: Lengths, operation: &str, body: &Value) -> CborAnswer {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("/service/{SERVICE_LABEL}/operation/{operation}"))
+            .header(SMITHY_PROTOCOL.0, SMITHY_PROTOCOL.1)
+            .header("content-type", CBOR_MEDIA_TYPE)
+            .header("accept", CBOR_MEDIA_TYPE)
+            .header(
+                "authorization",
+                "AWS4-HMAC-SHA256 Credential=AKIDEMULATOR/20260101/us-east-1/shield/aws4_request, \
+                 SignedHeaders=host;x-amz-date, Signature=0123456789abcdef",
+            )
+            .body(bytes::Bytes::from(cbor_bytes(body, lengths)))
+            .expect("a well-formed rpc-v2-cbor request");
+        let response = self.router.dispatch(request).await;
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string()
+        };
+        let content_type = header("content-type");
+        let smithy_protocol = header(SMITHY_PROTOCOL.0);
+        let status = response.status().as_u16();
+        let bytes = response.into_body();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            decoded_cbor(&bytes)
+        };
+        CborAnswer {
+            status,
+            content_type,
+            smithy_protocol,
+            body,
+        }
+    }
+
+    /// [`Emulator::cbor_call`] for a call that must succeed, asserting the framing every
+    /// answer of this protocol carries and handing back the decoded output.
+    async fn cbor_ok(&self, case: &str, lengths: Lengths, operation: &str, body: &Value) -> Value {
+        let answer = self.cbor_call(lengths, operation, body).await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {case}: {operation} must succeed over rpc-v2-cbor with {} lengths, got {answer:?}",
+            lengths.case()
+        );
+        assert_eq!(
+            (
+                answer.content_type.as_str(),
+                answer.smithy_protocol.as_str()
+            ),
+            (CBOR_MEDIA_TYPE, SMITHY_PROTOCOL.1),
+            "case {case}: {operation} must declare this protocol's framing, got {answer:?}"
+        );
+        answer.body
+    }
+}
+
+#[tokio::test]
+async fn the_protection_lifecycle_is_served_over_the_rpcv2_cbor_wire() {
+    for lengths in Lengths::BOTH {
+        let emulator = Emulator::new();
+        let case = format!("the lifecycle over rpc-v2-cbor, {} lengths", lengths.case());
+
+        emulator
+            .cbor_ok(&case, lengths, "CreateSubscription", &json!({}))
+            .await;
+        let state = emulator
+            .cbor_ok(&case, lengths, "GetSubscriptionState", &json!({}))
+            .await;
+        assert_eq!(
+            member(&state, "SubscriptionState"),
+            SUBSCRIPTION_STATE_ACTIVE,
+            "case {case}: the account is subscribed, got {state}"
+        );
+
+        // One create per ARN layout `CreateProtectionRequest$ResourceArn` documents, so
+        // the rows differ in the resource protected as well as in the framing.
+        let mut ids = Vec::new();
+        for (arn_case, resource_arn, _) in RESOURCE_ARNS {
+            let row = format!("{case}: {arn_case}");
+            let created = emulator
+                .cbor_ok(
+                    &row,
+                    lengths,
+                    "CreateProtection",
+                    &json!({ "Name": "over-cbor", "ResourceArn": resource_arn }),
+                )
+                .await;
+            let id = member(&created, "ProtectionId");
+            let read = emulator
+                .cbor_ok(
+                    &row,
+                    lengths,
+                    "DescribeProtection",
+                    &json!({ "ProtectionId": id }),
+                )
+                .await;
+            let protection = read
+                .get("Protection")
+                .unwrap_or_else(|| panic!("case {row}: DescribeProtection returned no Protection: {read}"));
+            assert_eq!(
+                (
+                    member(protection, "Id"),
+                    member(protection, "ResourceArn"),
+                    member(protection, "ProtectionArn"),
+                ),
+                (
+                    id.clone(),
+                    (*resource_arn).to_string(),
+                    format!("arn:aws:shield::{ACCOUNT_ID}:protection/{id}"),
+                ),
+                "case {row}: the protection must read back as it was written, got {protection}"
+            );
+            ids.push(id);
+        }
+
+        // An input carrying a nested structure and a list of enum values decodes the same
+        // way off this wire: one filter per documented resource type reports exactly the
+        // protection of that type.
+        for (index, (arn_case, _, resource_type)) in RESOURCE_ARNS.iter().enumerate() {
+            let Some(resource_type) = resource_type else {
+                continue;
+            };
+            let row = format!("{case}: filtering on {arn_case}");
+            let filtered = emulator
+                .cbor_ok(
+                    &row,
+                    lengths,
+                    "ListProtections",
+                    &json!({ "InclusionFilters": { "ResourceTypes": [resource_type] } }),
+                )
+                .await;
+            let matched: Vec<String> = filtered
+                .get("Protections")
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| panic!("case {row}: no Protections in {filtered}"))
+                .iter()
+                .map(|protection| member(protection, "Id"))
+                .collect();
+            assert_eq!(
+                matched,
+                vec![ids[index].clone()],
+                "case {row}: expected exactly the protection created for this ARN layout, which \
+                 is the only one of type {resource_type}"
+            );
+        }
+
+        let listed = emulator
+            .cbor_ok(&case, lengths, "ListProtections", &json!({}))
+            .await;
+        let reported: Vec<String> = listed
+            .get("Protections")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {case}: ListProtections returned no Protections: {listed}"))
+            .iter()
+            .map(|protection| member(protection, "Id"))
+            .collect();
+        assert_eq!(
+            reported, ids,
+            "case {case}: every protection written over this wire is reported once, in creation \
+             order"
+        );
+
+        for id in &ids {
+            emulator
+                .cbor_ok(
+                    &case,
+                    lengths,
+                    "DeleteProtection",
+                    &json!({ "ProtectionId": id }),
+                )
+                .await;
+        }
+        let emptied = emulator
+            .cbor_ok(&case, lengths, "ListProtections", &json!({}))
+            .await;
+        assert_eq!(
+            emptied
+                .get("Protections")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(0),
+            "case {case}: every protection was released, got {emptied}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_resource_written_over_one_declared_wire_is_read_back_through_the_other() {
+    for lengths in Lengths::BOTH {
+        // Each row writes the subscription over one wire and the protection over the
+        // other, so neither record can have been served out of a per-protocol store.
+        for created_over_cbor in [false, true] {
+            let case = format!(
+                "a protection created over {}, {} lengths",
+                if created_over_cbor {
+                    "rpc-v2-cbor"
+                } else {
+                    "awsJson1_1"
+                },
+                lengths.case()
+            );
+            let emulator = Emulator::new();
+            let request = json!({ "Name": "either-wire", "ResourceArn": RESOURCE_ARNS[2].1 });
+            let id = if created_over_cbor {
+                emulator.subscribe().await;
+                member(
+                    &emulator
+                        .cbor_ok(&case, lengths, "CreateProtection", &request)
+                        .await,
+                    "ProtectionId",
+                )
+            } else {
+                emulator
+                    .cbor_ok(&case, lengths, "CreateSubscription", &json!({}))
+                    .await;
+                member(
+                    emulator.call("CreateProtection", &request).await.expect_ok(&case),
+                    "ProtectionId",
+                )
+            };
+
+            // Both wires report the one stored protection, and the one stored
+            // subscription, as the same payload.
+            for operation in ["DescribeProtection", "DescribeSubscription"] {
+                let body = if operation == "DescribeProtection" {
+                    json!({ "ProtectionId": id })
+                } else {
+                    json!({})
+                };
+                let over_cbor = emulator.cbor_ok(&case, lengths, operation, &body).await;
+                let over_json = emulator.call(operation, &body).await;
+                let over_json = over_json.expect_ok(&case).clone();
+                assert!(
+                    agree(&over_cbor, &over_json),
+                    "case {case}: {operation} reports one stored record on both wires, got \
+                     {over_cbor:?} over rpc-v2-cbor and {over_json:?} over awsJson1_1"
+                );
+            }
+
+            // And what was stored is what was submitted, whichever wire submitted it.
+            let read = emulator
+                .cbor_ok(
+                    &case,
+                    lengths,
+                    "DescribeProtection",
+                    &json!({ "ProtectionId": id }),
+                )
+                .await;
+            let protection = read
+                .get("Protection")
+                .unwrap_or_else(|| panic!("case {case}: no Protection in {read}"));
+            assert_eq!(
+                member(protection, "ResourceArn"),
+                RESOURCE_ARNS[2].1,
+                "case {case}: the stored protection carries the submitted resource, got \
+                 {protection}"
+            );
+        }
+    }
+}
+
+/// One call that must be refused, and whether the account holds a subscription when it is
+/// made. Every request is well formed under the model unless the row is ABOUT a modelled
+/// constraint, so nothing but the stated cause can decide the answer.
+struct Refusal {
+    case: &'static str,
+    subscribed: bool,
+    operation: &'static str,
+    request: fn() -> Value,
+    status: u16,
+    code: &'static str,
+}
+
+/// One refusal per class this surface can answer with: a record that is absent, a record
+/// that is already there, a value outside a modelled constraint (a pattern and a length,
+/// on two different members), and a token the service never issued.
+const REFUSALS: &[Refusal] = &[
+    Refusal {
+        case: "a protection id no create minted",
+        subscribed: true,
+        operation: "DescribeProtection",
+        request: || json!({ "ProtectionId": UNKNOWN_PROTECTION_ID }),
+        status: 400,
+        code: "ResourceNotFoundException",
+    },
+    Refusal {
+        case: "a protection list on an account that never subscribed",
+        subscribed: false,
+        operation: "ListProtections",
+        request: || json!({}),
+        status: 400,
+        code: "ResourceNotFoundException",
+    },
+    Refusal {
+        case: "a second subscription for one account",
+        subscribed: true,
+        operation: "CreateSubscription",
+        request: || json!({}),
+        status: 400,
+        code: "ResourceAlreadyExistsException",
+    },
+    Refusal {
+        case: "a resource arn outside the pattern the model declares",
+        subscribed: true,
+        operation: "CreateProtection",
+        request: || json!({ "Name": "refused", "ResourceArn": "not-an-arn" }),
+        status: 400,
+        code: "ValidationException",
+    },
+    Refusal {
+        case: "a protection name outside the length the model declares",
+        subscribed: true,
+        operation: "CreateProtection",
+        request: || json!({ "Name": "", "ResourceArn": RESOURCE_ARNS[0].1 }),
+        status: 400,
+        code: "ValidationException",
+    },
+    Refusal {
+        case: "a pagination token this service never issued",
+        subscribed: true,
+        operation: "ListProtections",
+        request: || json!({ "NextToken": "not-a-token-this-service-issued" }),
+        status: 400,
+        code: "InvalidPaginationTokenException",
+    },
+];
+
+#[tokio::test]
+async fn a_refusal_is_the_same_class_and_sentence_on_both_declared_wires() {
+    for lengths in Lengths::BOTH {
+        for refusal in REFUSALS {
+            let case = format!("{} on both wires, {} lengths", refusal.case, lengths.case());
+
+            // The same call on two accounts in the same state, one asked over each wire.
+            let over_json = Emulator::new();
+            if refusal.subscribed {
+                over_json.subscribe().await;
+            }
+            let json_reply = over_json.call(refusal.operation, &(refusal.request)()).await;
+            let json_stated = stated(json_reply.status, &json_reply.body);
+
+            let over_cbor = Emulator::new();
+            if refusal.subscribed {
+                over_cbor
+                    .cbor_ok(&case, lengths, "CreateSubscription", &json!({}))
+                    .await;
+            }
+            let answer = over_cbor
+                .cbor_call(lengths, refusal.operation, &(refusal.request)())
+                .await;
+            assert_eq!(
+                (
+                    answer.content_type.as_str(),
+                    answer.smithy_protocol.as_str()
+                ),
+                (CBOR_MEDIA_TYPE, SMITHY_PROTOCOL.1),
+                "case {case}: a refusal declares this protocol's framing too, got {answer:?}"
+            );
+            let cbor_stated = stated(answer.status, &answer.body);
+
+            assert_eq!(
+                (cbor_stated.status, cbor_stated.code.as_str()),
+                (refusal.status, refusal.code),
+                "case {case}: expected HTTP {} {}, got {cbor_stated:?}",
+                refusal.status,
+                refusal.code
+            );
+            assert!(
+                !cbor_stated.message.is_empty(),
+                "case {case}: a refusal states why it refused, got {cbor_stated:?}"
+            );
+            assert_eq!(
+                cbor_stated, json_stated,
+                "case {case}: one logical failure is one class, status and sentence on both \
+                 wires, got {cbor_stated:?} over rpc-v2-cbor and {json_stated:?} over awsJson1_1"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_request_naming_neither_declared_protocol_is_not_served() {
+    let emulator = Emulator::new();
+    emulator.subscribe().await;
+
+    // Each row reaches this service — the SigV4 credential scope names its signing name —
+    // but names neither protocol the model declares: no `smithy-protocol` header and no
+    // `rpcv2Cbor` path for the one, no `X-Amz-Target` and no `application/x-amz-json-*`
+    // media type for the other.
+    for (case, content_type) in [
+        ("a bare JSON media type", "application/json"),
+        (
+            "the form-urlencoded media type of the query protocols",
+            "application/x-www-form-urlencoded",
+        ),
+        ("no media type at all", ""),
+    ] {
+        let mut builder = http::Request::builder().method("POST").uri("/").header(
+            "authorization",
+            "AWS4-HMAC-SHA256 Credential=AKIDEMULATOR/20260101/us-east-1/shield/aws4_request, \
+             SignedHeaders=host;x-amz-date, Signature=0123456789abcdef",
+        );
+        if !content_type.is_empty() {
+            builder = builder.header("content-type", content_type);
+        }
+        let request = builder
+            .body(bytes::Bytes::from_static(b"{}"))
+            .expect("a well-formed test request");
+        let status = emulator.router.dispatch(request).await.status().as_u16();
+        assert_eq!(
+            status, 404,
+            "case {case}: a request that names none of the declared protocols is not served, \
+             got HTTP {status}"
+        );
+    }
 }
