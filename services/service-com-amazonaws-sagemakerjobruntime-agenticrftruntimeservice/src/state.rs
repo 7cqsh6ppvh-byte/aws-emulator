@@ -599,13 +599,46 @@ impl AppendRefusal {
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
-/// Answer `None` with a modelled server error, never with a fresh engine.
+/// Answer `None` with a modelled server error, never with a fresh engine — which is what
+/// [`require_service_state`] does, so no operation of this crate writes that branch itself.
 pub fn service_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
 ) -> Option<::engine::ServiceState<ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState>> {
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState>)
+}
+
+/// The sentence a call is reported with when this service is mounted on an engine that
+/// holds no state store at all, and so holds nothing this data plane could serve the call
+/// from.
+///
+/// It names the emulator rather than anything the request carried, because the condition
+/// is a property of how the service was mounted and of no value the caller sent.
+pub const NO_STATE_STORE_MESSAGE: &str = "the AgenticRFT runtime emulator has no state store";
+
+/// This service's store, or the calling operation's OWN modelled `InternalServiceError`
+/// carrying [`NO_STATE_STORE_MESSAGE`]: the one way an operation of this crate reaches
+/// [`service_state`].
+///
+/// The branch itself lives HERE, beside the lookup that decides it, so an operation hands
+/// this its `InternalServiceError` constructor and names nothing but its own enum — no two
+/// of them can come to report a store that answers nothing through a different error or
+/// with a different sentence, which is exactly what four copies of the branch left open.
+/// `InternalServiceError` is the server error every operation of this model binds
+/// (`smithy_query(query="digest")`), at its modelled 500.
+pub fn require_service_state<Eng, E>(
+    engine: &Eng,
+    internal_service_error: impl FnOnce(String) -> E,
+) -> Result<
+    ::engine::ServiceState<ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState>,
+    E,
+>
+where
+    Eng: Send + Sync + 'static,
+{
+    service_state(engine)
+        .ok_or_else(|| internal_service_error(NO_STATE_STORE_MESSAGE.to_string()))
 }
 
 /// The SHARED job directory in the shared engine: call it with a handler's

@@ -85,9 +85,9 @@ async fn handle(
     input: Self::Input,
     ctx: &smithy_server_runtime::OperationContext<'_>,
 ) -> Result<Self::Output, Self::Error> {
-    let Some(state) = crate::state::service_state(&*self.engine) else {
-        return Err(/* mounted on an engine that holds no state: a modelled server error */);
-    };
+    // Mounted on an engine that holds no state, this answers the operation's own
+    // modelled server error: the branch lives in `state.rs`, beside the lookup.
+    let state = crate::state::require_service_state(&*self.engine, internal_service_error)?;
     // A LOCKABLE handle, not the value — read and mutate through the guard:
     state.lock().your_field = /* ... */;
 }
@@ -100,6 +100,8 @@ async fn handle(
 > through `self.engine`, never a fresh engine.
 
 State lives in the SINGLE shared engine, keyed by type. Reach it through
+`crate::state::require_service_state`, the one lookup that answers an engine holding
+no state with the calling operation's own modelled server error; it wraps
 `crate::state::service_state`, which `src/state.rs` generates.
 
 Do not add a second engine crate — the router and every service must share

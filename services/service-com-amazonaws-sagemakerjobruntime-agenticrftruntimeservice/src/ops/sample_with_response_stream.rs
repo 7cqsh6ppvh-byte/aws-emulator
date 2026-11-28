@@ -127,6 +127,13 @@ fn quota_exceeded(message: String) -> SampleWithResponseStreamError {
     .into()
 }
 
+/// This operation's own modelled 500 `InternalServiceError`, which is how it reports a
+/// store that answers nothing (`crate::state::require_service_state`).
+fn internal_service_error(message: String) -> SampleWithResponseStreamError {
+    SampleWithResponseStreamErrorModeled::InternalServiceError(InternalServiceError { message })
+        .into()
+}
+
 /// The `SampleWithResponseStream` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -167,14 +174,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a grant of the non-streaming action is not a grant of the streaming one. The
         // decision is taken ahead of this handler, in the layer every operation of this
         // service is served behind ([`crate::service::authorization`]).
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(SampleWithResponseStreamErrorModeled::InternalServiceError(
-                InternalServiceError {
-                    message: "the AgenticRFT runtime emulator has no state store".to_string(),
-                },
-            )
-            .into());
-        };
+        // The SAME store lookup every operation of this crate reaches the store through
+        // (`crate::state::require_service_state`), which owns the branch an engine holding
+        // no state is reported through; all this operation adds is its OWN modelled server
+        // error.
+        let state = crate::state::require_service_state(&*self.engine, internal_service_error)?;
 
         let now = ::std::time::SystemTime::now();
         let job_arn = input.job_arn.clone();

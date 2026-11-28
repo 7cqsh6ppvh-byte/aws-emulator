@@ -169,6 +169,12 @@ fn same_rewards(recorded: &[f64], requested: &[f64]) -> bool {
             .all(|(left, right)| left.to_bits() == right.to_bits())
 }
 
+/// This operation's own modelled 500 `InternalServiceError`, which is how it reports a
+/// store that answers nothing (`crate::state::require_service_state`).
+fn internal_service_error(message: String) -> UpdateRewardError {
+    UpdateRewardErrorModeled::InternalServiceError(InternalServiceError { message }).into()
+}
+
 /// The `UpdateReward` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -209,14 +215,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the time this runs: the decision is taken in the layer every operation of this
         // service is served behind ([`crate::service::authorization`]), before the
         // trajectory is resolved and before this operation's own request checks run.
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(
-                UpdateRewardErrorModeled::InternalServiceError(InternalServiceError {
-                    message: "the AgenticRFT runtime emulator has no state store".to_string(),
-                })
-                .into(),
-            );
-        };
+        // The SAME store lookup every operation of this crate reaches the store through
+        // (`crate::state::require_service_state`), which owns the branch an engine holding
+        // no state is reported through; all this operation adds is its OWN modelled server
+        // error.
+        let state = crate::state::require_service_state(&*self.engine, internal_service_error)?;
 
         // Request validation comes before the trajectory is looked up, so a call that
         // carries no reward at all is refused as invalid whether or not the trajectory

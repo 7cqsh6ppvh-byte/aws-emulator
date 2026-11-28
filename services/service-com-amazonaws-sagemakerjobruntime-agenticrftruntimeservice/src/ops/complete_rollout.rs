@@ -194,6 +194,12 @@ fn not_found(message: String) -> CompleteRolloutError {
         .into()
 }
 
+/// This operation's own modelled 500 `InternalServiceError`, which is how it reports a
+/// store that answers nothing (`crate::state::require_service_state`).
+fn internal_service_error(message: String) -> CompleteRolloutError {
+    CompleteRolloutErrorModeled::InternalServiceError(InternalServiceError { message }).into()
+}
+
 /// The `CompleteRollout` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -234,14 +240,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the time this runs: the decision is taken in the layer every operation of this
         // service is served behind ([`crate::service::authorization`]), before the
         // trajectory is resolved and before the request's own values are checked.
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(CompleteRolloutErrorModeled::InternalServiceError(
-                InternalServiceError {
-                    message: "the AgenticRFT runtime emulator has no state store".to_string(),
-                },
-            )
-            .into());
-        };
+        // The SAME store lookup every operation of this crate reaches the store through
+        // (`crate::state::require_service_state`), which owns the branch an engine holding
+        // no state is reported through; all this operation adds is its OWN modelled server
+        // error.
+        let state = crate::state::require_service_state(&*self.engine, internal_service_error)?;
 
         // `Status` targets the `CompletionStatus` enum, so only the two values the
         // model declares can seal a trajectory.
