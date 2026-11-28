@@ -4451,6 +4451,12 @@ pub use ceilings::*;
 mod encryption;
 pub use encryption::*;
 
+/// The KMS grant a table encrypted with a KMS key holds on that key, in its own file: it is
+/// one rule, recorded in another service's store by every call that leaves a table encrypted
+/// or stops it being. Reached as `crate::state::encryption_grant::…`, like the other seams
+/// that write another service's store.
+pub mod encryption_grant;
+
 /// The replicas a global table spans — the regional tables of its replication group, the
 /// `ReplicaUpdates` actions that add, change and remove them, and the item replication
 /// between them. Re-exported below, so every caller still names them `crate::state::…`.

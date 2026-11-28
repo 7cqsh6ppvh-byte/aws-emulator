@@ -11,7 +11,9 @@
 //! > the KMS exception the attempt raised, that exception's own sentence, and the context
 //! > of the KMS call (the KMS service name, the status, the error code and the id of the
 //! > call) — rather than a sentence of DynamoDB's own, so a client can tell a key
-//! > that does not exist from one that is disabled from one being destroyed.
+//! > that does not exist from an alias that no alias holds from one that is disabled from one
+//! > being destroyed. The sentence inside the wrapper is KMS's OWN for the kind of thing the
+//! > identifier names, relayed as that service words it.
 //!
 //! > every data-plane request on a table encrypted with a customer managed key resolves
 //! > that key's state against KMS first: while the key is not usable the request is refused
@@ -24,6 +26,7 @@
 //! key is put into; and WHICH data-plane operation the request is.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_kms_trentservice::state as kms_state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::emulator::{
@@ -91,41 +94,79 @@ async fn a_key_kms_does_not_serve_is_refused_with_the_kms_exception_it_raised() 
 
     // Rows differ in the FORM the identifier takes and in the OPERATION carrying it: every
     // identifier KMS resolves to nothing raises the same KMS exception, whichever way it
-    // was spelled and whichever call named it.
-    let cases: [(&str, &str, Value); 5] = [
+    // was spelled and whichever call named it — and the SENTENCE the refusal relays is
+    // KMS's own for the kind of thing that identifier names, which is what tells an alias
+    // that no alias holds from a key that does not exist from an ARN that is no KMS ARN at
+    // all. Each expected sentence is built through that service's own wording
+    // (`service_com_amazonaws_kms_trentservice::state::key_not_found_message`'s two
+    // builders), so the two cannot drift apart.
+    let absent_key_arn = kms_state::key_arn(REGION, "11111111-2222-3333-4444-555555555555");
+    let absent_elsewhere =
+        "arn:aws:kms:eu-west-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+    let cases: [(&str, &str, String, String); 8] = [
         (
             "a key ARN of this Region that names no key",
             "CreateTable",
-            json!(format!(
-                "arn:aws:kms:{REGION}:000000000000:key/11111111-2222-3333-4444-555555555555"
-            )),
+            absent_key_arn.clone(),
+            format!("Key '{absent_key_arn}' does not exist"),
         ),
         (
-            "a bare key id that names no key",
+            "a bare key id that names no key, reported by the key ARN it would have",
             "CreateTable",
-            json!("99999999-8888-7777-6666-555555555555"),
+            "99999999-8888-7777-6666-555555555555".to_string(),
+            format!(
+                "Key '{}' does not exist",
+                kms_state::key_arn(REGION, "99999999-8888-7777-6666-555555555555")
+            ),
         ),
         (
-            "an alias no key carries",
+            "an alias name no alias holds, reported as a missing ALIAS",
             "CreateTable",
-            json!("alias/no-such-key"),
+            "alias/no-such-key".to_string(),
+            kms_state::alias_not_found_message(REGION, "alias/no-such-key"),
         ),
         (
-            "a key ARN of ANOTHER Region",
+            "an alias ARN no alias holds, reported as given",
             "CreateTable",
-            json!("arn:aws:kms:eu-west-1:000000000000:key/11111111-2222-3333-4444-555555555555"),
+            kms_state::alias_arn(REGION, "alias/no-such-alias-arn"),
+            format!(
+                "Alias {} is not found.",
+                kms_state::alias_arn(REGION, "alias/no-such-alias-arn")
+            ),
+        ),
+        (
+            "a key ARN of ANOTHER Region, which this endpoint can never serve",
+            "CreateTable",
+            absent_elsewhere.to_string(),
+            kms_state::not_a_key_arn_message("eu-west-1"),
+        ),
+        (
+            "a value that is no key identifier at all",
+            "CreateTable",
+            "not-a-key-identifier".to_string(),
+            kms_state::invalid_key_id_message("not-a-key-identifier"),
         ),
         (
             "a key ARN of this Region that names no key, carried by an update",
             "UpdateTable",
-            json!(format!(
-                "arn:aws:kms:{REGION}:000000000000:key/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-            )),
+            kms_state::key_arn(REGION, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            format!(
+                "Key '{}' does not exist",
+                kms_state::key_arn(REGION, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+            ),
+        ),
+        (
+            "an alias ARN no alias holds, carried by an update",
+            "UpdateTable",
+            kms_state::alias_arn(REGION, "alias/no-such-alias-on-update"),
+            format!(
+                "Alias {} is not found.",
+                kms_state::alias_arn(REGION, "alias/no-such-alias-on-update")
+            ),
         ),
     ];
 
-    for (case, operation, identifier) in cases {
-        let key = identifier.as_str().unwrap_or_default().to_string();
+    for (case, operation, key, detail) in cases {
         let mut request = encrypted_with(&key);
         request["TableName"] = match operation {
             "CreateTable" => json!(format!("Refused{}", case.len())),
@@ -145,8 +186,8 @@ async fn a_key_kms_does_not_serve_is_refused_with_the_kms_exception_it_raised() 
             "case {case}: a key KMS does not serve is a client error, got {status} with {body}"
         );
         let expected_head = format!(
-            "KMS validation error: {KMS_PACKAGE}.NotFoundException: Key '{key}' does not exist \
-             (Service: AWSKMS; Status Code: 400; Error Code: NotFoundException; Request ID: "
+            "KMS validation error: {KMS_PACKAGE}.NotFoundException: {detail} (Service: AWSKMS; \
+             Status Code: 400; Error Code: NotFoundException; Request ID: "
         );
         assert!(
             refusal.starts_with(&expected_head) && refusal.ends_with(CONTEXT_TAIL),

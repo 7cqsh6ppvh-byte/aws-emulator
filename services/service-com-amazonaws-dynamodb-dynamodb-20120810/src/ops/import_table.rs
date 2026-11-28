@@ -695,9 +695,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         let description = import.describe(now);
         let items = table.items.len();
+        let encryption = table.encryption.clone();
         audited(Self::NAME, ctx, &import, items);
         store.insert_table(table);
         store.insert_import(import);
+        // The imported table is encrypted exactly as a created one is, so it holds the same
+        // permission on its KMS key: the grant for this service, constrained to that table
+        // ([`crate::state::encryption_grant`]). Recorded with this store released, because
+        // the grant lives in the KMS service's own.
+        drop(store);
+        crate::state::encryption_grant::settle_table_grant(
+            &*self.engine,
+            &region,
+            &name,
+            encryption.as_ref(),
+        );
         Ok(ImportTableOutput {
             import_table_description: description,
         })

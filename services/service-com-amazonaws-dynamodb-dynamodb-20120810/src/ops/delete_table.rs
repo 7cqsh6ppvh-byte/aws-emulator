@@ -320,6 +320,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything else the table carries is reported exactly as `DescribeTable` reports
         // it, with only the status moved on.
         description.global_secondary_indexes = None;
+        // The permission the table's items needed on their KMS key goes with the table: a
+        // delete this service accepted is the end of that table's use of the key, so the
+        // grant it held is retired rather than left on a key nothing encrypts under
+        // ([`crate::state::encryption_grant`]). Recorded with this store released, because
+        // the grant lives in the KMS service's own.
+        drop(store);
+        crate::state::encryption_grant::settle_table_grant(&*self.engine, &region, &name, None);
 
         Ok(DeleteTableOutput {
             table_description: Some(description),

@@ -566,7 +566,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(sse_unresolved)?;
         let table = crate::state::mint_table(crate::state::MintedTable {
-            region,
+            region: region.clone(),
             name: name.clone(),
             key_schema,
             attribute_definitions: input.attribute_definitions.clone().unwrap_or_default(),
@@ -591,7 +591,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .apply(input.on_demand_throughput.as_ref()),
         });
         let description = table.describe(now);
+        let encryption = table.encryption.clone();
         store.insert_table(table);
+        // This store is released before the permission the table's items need on their KMS
+        // key is recorded: that grant lives in the KMS service's store and no call holds two
+        // at once ([`crate::state::encryption_grant`]).
+        drop(store);
+        // A table encrypted with a KMS key holds a grant on that key for this service,
+        // constrained to the table: the service asks the key for the data key the items are
+        // encrypted under long after this call has returned, so the permission is KMS's to
+        // hold and the key's owner to audit and revoke. A table on the Amazon Web Services
+        // owned key names no key of the account's and holds none.
+        crate::state::encryption_grant::settle_table_grant(
+            &*self.engine,
+            &region,
+            &name,
+            encryption.as_ref(),
+        );
         // The audit record for a state-changing call: who asked, what was created and that
         // it succeeded. Never a credential — only the access key id the caller presented.
         ::tracing::info!(

@@ -160,12 +160,12 @@ pub fn resolve_sse_key<Eng: Send + Sync + 'static>(
     if kms::state::is_predefined_aws_alias(named) {
         let key = store
             .associate_predefined_aws_alias(region, named)
-            .ok_or_else(|| SseFault::Invalid(unknown_sse_key(named)))?;
+            .ok_or_else(|| SseFault::Invalid(unknown_sse_key(region, named)))?;
         return usable_key_arn(key);
     }
     match store.resolve(region, named) {
         kms::state::KeyRef::Found(key) => usable_key_arn(key),
-        _ => Err(SseFault::Invalid(unknown_sse_key(named))),
+        _ => Err(SseFault::Invalid(unknown_sse_key(region, named))),
     }
 }
 
@@ -221,7 +221,7 @@ pub fn check_table_key_accessible<Eng: Send + Sync + 'static>(
         kms::state::KeyRef::Found(key) => Err(unusable_key_fault(key)),
         // The key the table was created with no longer answers at this endpoint, which is
         // the same KMS fault a request naming a key that never existed raises.
-        _ => Err(unknown_sse_key(&encryption.key_arn)),
+        _ => Err(unknown_sse_key(&table.region, &encryption.key_arn)),
     }
 }
 
@@ -255,11 +255,24 @@ fn unusable_key_fault(
 /// context every wrapped fault states, whichever exception it wraps: the KMS service
 /// name, the status, the error code and the id of the call, which is why this draws the
 /// same builder rather than wording a context of its own.
-pub fn unknown_sse_key(key_id: &str) -> super::RequestError {
+///
+/// The SENTENCE inside the wrapper is KMS's own, read from that service's one wording of a
+/// `KeyId` it cannot resolve
+/// (`service_com_amazonaws_kms_trentservice::state::key_not_found_message`) rather than
+/// worded again here: the fault is KMS's, and KMS words it for the KIND of thing the
+/// identifier names — an alias that no alias holds is reported as a missing ALIAS, a key id
+/// or key ARN as a missing KEY, and an identifier that is no KMS ARN at all as an invalid
+/// ARN. Relaying that one sentence is what makes a client parsing the relayed diagnostic see
+/// the same fault it would see calling KMS itself, and it is how every other service that
+/// relays a key it could not resolve reads it.
+///
+/// `region` is the Region the request was signed for, which is the endpoint the key was
+/// looked up at and so the Region of any ARN that sentence names.
+pub fn unknown_sse_key(region: &str, key_id: &str) -> super::RequestError {
     wrapped_kms_fault(
         KMS_VALIDATION_PREFIX,
         NOT_FOUND_EXCEPTION,
-        &format!("Key '{key_id}' does not exist"),
+        &::service_com_amazonaws_kms_trentservice::state::key_not_found_message(region, key_id),
     )
 }
 

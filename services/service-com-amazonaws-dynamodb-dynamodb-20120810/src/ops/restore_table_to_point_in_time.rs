@@ -548,8 +548,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created, and this one was created holding the restored items.
         table.meter_counters(now);
         let description = table.describe(now);
+        let restored_encryption = table.encryption.clone();
         store.insert_table(table);
-
+        // The restored table is encrypted exactly as a created one is, so it holds the same
+        // permission on its KMS key: the grant for this service, constrained to that table
+        // ([`crate::state::encryption_grant`]). Recorded with this store released, because
+        // the grant lives in the KMS service's own.
+        drop(store);
+        crate::state::encryption_grant::settle_table_grant(
+            &*self.engine,
+            &region,
+            &target,
+            restored_encryption.as_ref(),
+        );
         // The audit record for a state-changing call: who asked, what was created and
         // that it succeeded. Never a credential — only the access key id the caller
         // presented.

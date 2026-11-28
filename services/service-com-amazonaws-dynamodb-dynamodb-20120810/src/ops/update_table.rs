@@ -877,6 +877,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             capacity_in_force.restate(&mut description);
         }
+        // Every regional table of this group and the encryption each HOLDS after the writes
+        // above: the local table and, where the request moved a replication group, each
+        // replica's own table ([`crate::state::encryption_grant::group_settlements`]). Read
+        // here and acted on below with this store released, because the permission each
+        // table's items need on their own KMS key lives in the KMS service's store.
+        let settlements = crate::state::encryption_grant::group_settlements(&store, &region, &name);
+        drop(store);
+        // Each of those tables holds its grant on the key its own items are encrypted under,
+        // constrained to its own ARN: an update that moved a table onto another key, or off a
+        // key altogether, moves the permission with it.
+        crate::state::encryption_grant::settle_table_grants(&*self.engine, &settlements, &name);
         // The audit record for a state-changing call: who asked, what the table carries
         // after the change and that it succeeded. Never a credential — only the access
         // key id the caller presented.
