@@ -210,8 +210,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &group_name,
                     "refused: no such group",
                 );
+                // The detail behind the fixed `AutoScalingGroup name not found - ` prefix is
+                // each operation's own, and the scheduled-action writes and deletes leave it
+                // UNFILLED, so it travels as the literal `null` and carries no part of the
+                // request — the same sentence the puts of a scheduled action state
+                // ([`crate::state::ABSENT_GROUP_MESSAGE_WITHOUT_DETAIL`]).
                 return Err(crate::scaffolded::Scaffolded::validation_error(
-                    crate::state::absent_group_message(&group_name),
+                    crate::state::ABSENT_GROUP_MESSAGE_WITHOUT_DETAIL,
                 ));
             }
             // The delete is the batch form's delete of one name

@@ -197,8 +197,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &group_name,
                     "refused: no such group",
                 );
+                // A group the account does not hold fails the request as a WHOLE rather than
+                // per name, and the detail behind the fixed
+                // `AutoScalingGroup name not found - ` prefix is left UNFILLED, so it travels
+                // as the literal `null` and carries no part of the request — the sentence the
+                // single-action delete and the two puts of a scheduled action state too
+                // ([`crate::state::ABSENT_GROUP_MESSAGE_WITHOUT_DETAIL`]).
                 return Err(crate::scaffolded::Scaffolded::validation_error(
-                    crate::state::absent_group_message(&group_name),
+                    crate::state::ABSENT_GROUP_MESSAGE_WITHOUT_DETAIL,
                 ));
             }
             state.delete_scheduled_actions(&group_name, &requested)

@@ -38,10 +38,10 @@ const VALIDATION_ERROR: &str = "ValidationError";
 /// fixed text naming the subject that was not found, with no part of the request in it.
 const ABSENT_ACTION_MESSAGE: &str = "Scheduled action name not found";
 
-/// The whole message a delete naming a group the account does not hold is refused with.
-fn absent_group_message(group: &str) -> String {
-    format!("AutoScalingGroup name not found - AutoScalingGroup {group} not found")
-}
+/// The whole message a delete naming a group the account does not hold is refused with: the
+/// fixed text this service opens such a refusal with over a detail clause these deletes leave
+/// unfilled, so it travels as the literal `null` and names no part of the request.
+const ABSENT_GROUP_MESSAGE: &str = "AutoScalingGroup name not found - null";
 
 /// Which operation a case deletes through: the two that take one named action out of a
 /// group's collection.
@@ -248,7 +248,7 @@ async fn a_delete_naming_no_action_of_the_group_deletes_nothing() {
             "a group the account does not hold",
             "asg-delete-absent",
             "alpha",
-            absent_group_message("asg-delete-absent"),
+            ABSENT_GROUP_MESSAGE.to_string(),
         ),
     ];
 

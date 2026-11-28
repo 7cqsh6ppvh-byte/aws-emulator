@@ -52,10 +52,10 @@ const VALIDATION_ERROR: &str = "ValidationError";
 /// `ScheduledActionName` member rather than repeated in the message.
 const ABSENT_ACTION_MESSAGE: &str = "Scheduled action name not found";
 
-/// The whole message a call naming a group the account does not hold is refused with.
-fn absent_group_message(name: &str) -> String {
-    format!("AutoScalingGroup name not found - AutoScalingGroup {name} not found")
-}
+/// The whole message a call naming a group the account does not hold is refused with: the
+/// fixed text this service opens such a refusal with over a detail clause this operation
+/// leaves unfilled, so it travels as the literal `null` and carries no part of the request.
+const ABSENT_GROUP_MESSAGE: &str = "AutoScalingGroup name not found - null";
 
 /// The whole message a call stating more names than the bound is refused with: the sentence
 /// this service states for a list member past the bound it has to satisfy, naming the member
@@ -322,11 +322,7 @@ async fn a_call_naming_no_stored_group_is_refused_for_the_group() {
         let (status, code, message, _, body) = batch_delete(&router, absent, &["alpha"]).await;
         assert_eq!(
             (status, code.as_str(), message.as_str()),
-            (
-                400,
-                VALIDATION_ERROR,
-                absent_group_message(absent).as_str()
-            ),
+            (400, VALIDATION_ERROR, ABSENT_GROUP_MESSAGE),
             "a call against the absent group {absent:?} must be refused for the group, got \
              {status} {code:?} {message:?} with {body}"
         );

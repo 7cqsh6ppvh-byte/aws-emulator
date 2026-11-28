@@ -206,7 +206,7 @@ async fn deleting_one_scheduled_action_leaves_every_other_action_of_the_group() 
             "a group this service holds nothing for",
             absent_group,
             "nightly",
-            autoscaling::state::absent_group_message(absent_group),
+            autoscaling::state::ABSENT_GROUP_MESSAGE_WITHOUT_DETAIL.to_string(),
         ),
     ] {
         let (status, body) = query(
