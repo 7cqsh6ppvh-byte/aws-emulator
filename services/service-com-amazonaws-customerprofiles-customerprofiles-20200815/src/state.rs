@@ -68,6 +68,15 @@ pub use event_streams::{
     MAX_EVENT_STREAMS_PER_DOMAIN,
 };
 
+/// The segment membership event stream a domain publishes to: the destination it was
+/// associated with, and the sentences the operations addressing it word their answers with.
+pub mod segment_streams;
+
+pub use segment_streams::{
+    segment_stream_disassociated, segment_stream_not_found, StoredSegmentStream,
+    SEGMENT_STREAM_STATE_RUNNING, SEGMENT_STREAM_STATE_STOPPED,
+};
+
 pub use segment_definitions::{
     segment_criteria_required, segment_definition_arn, segment_definition_exists,
     segment_definition_not_found, StoredSegmentDefinition, MAX_SEGMENT_DEFINITIONS_PER_DOMAIN,
@@ -566,6 +575,12 @@ pub struct Domain {
     /// event-stream operation addresses one by. Ordered, so one page of a listing resumes
     /// where the previous page stopped.
     pub event_streams: BTreeMap<String, StoredEventStream>,
+    /// The domain's segment membership event stream: the destination
+    /// `AssociateStreamForSegments` associated with this domain, or `None` while the domain
+    /// has none. One record, not a map: the association is a domain-level configuration
+    /// addressed by the domain's own name, and "a domain can have only one associated
+    /// stream at a time" ([`StoredSegmentStream`]).
+    pub segment_stream: Option<StoredSegmentStream>,
     /// The domain's recommender schemas, keyed by `RecommenderSchemaName` — the name is
     /// the schema's identity within the domain (`@httpLabel` on every recommender-schema
     /// operation), so the (domain, name) pair identifies exactly one schema. A
@@ -1054,6 +1069,7 @@ impl Domain {
             calculated_attributes: BTreeMap::new(),
             segment_definitions: BTreeMap::new(),
             event_streams: BTreeMap::new(),
+            segment_stream: None,
             recommender_schemas: BTreeMap::new(),
             key_index: HashMap::new(),
             profile_keys: BTreeMap::new(),
