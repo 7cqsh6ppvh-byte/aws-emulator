@@ -648,10 +648,10 @@ async fn a_response_that_does_not_satisfy_the_challenge_is_refused_and_writes_no
             ..CORRECT
         },
         Refused {
-            // A `Session` that resolves to no stored challenge resolves no
-            // challenge THIS request can answer, which is the same fact about
-            // the request as a session started elsewhere — and a different one
-            // from the replay of a session this emulator DID hand out.
+            // A `Session` that resolves to no stored challenge at all is a
+            // value this service never issued — a different fact about the
+            // request from a session it DID issue elsewhere, and from the
+            // replay of this request's own answered session.
             case: "a Session this emulator never handed out",
             session: SessionSource::Unknown,
             status: 400,
@@ -659,17 +659,21 @@ async fn a_response_that_does_not_satisfy_the_challenge_is_refused_and_writes_no
             ..CORRECT
         },
         Refused {
+            // A `Session` this service DID issue, presented under an app client
+            // it was not issued for, is bound to a sign-in this request is not
+            // part of: a session that is not this request's, which is a
+            // different fact from a value nothing issued at all.
             case: "a Session started on another app client",
             session: SessionSource::OtherClient,
             status: 400,
-            code: "CodeMismatchException",
+            code: "NotAuthorizedException",
             ..CORRECT
         },
         Refused {
             case: "a Session started in another user pool",
             session: SessionSource::OtherPool,
             status: 400,
-            code: "CodeMismatchException",
+            code: "NotAuthorizedException",
             ..CORRECT
         },
         Refused {
@@ -735,10 +739,13 @@ async fn a_response_that_does_not_satisfy_the_challenge_is_refused_and_writes_no
             ..CORRECT
         },
         Refused {
+            // The session was started for ONE user, so a response naming
+            // another is no response of its challenge: a session that is not
+            // this request's.
             case: "a USERNAME the session was not started for",
             responded_username: Some("mallory"),
             status: 400,
-            code: "CodeMismatchException",
+            code: "NotAuthorizedException",
             ..CORRECT
         },
         Refused {

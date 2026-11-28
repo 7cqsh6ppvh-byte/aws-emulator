@@ -8,16 +8,15 @@
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so
 //! every rate inside the account's range for the limit is stored and answered as
-//! the limit's `ProvisionedLimitValue` — including the rate a read of the limit
-//! just reported, which is how a client writes the limit from the state it
-//! observed. The one rate the account cannot ask for is a repeat of a rate it
-//! already PROVISIONED for that limit: the limit then holds the account's own
-//! value and asking for it again adjusts nothing, which is refused with
-//! `InvalidParameterException`. A rate outside the range is refused on the bound
-//! it missed: above the ceiling with `ServiceQuotaExceededException`, below the
-//! included rate with `InvalidParameterException`. Every refused request stores
-//! nothing, so the limit a later read reports is the one that was already in
-//! force.
+//! the limit's `ProvisionedLimitValue` — EXCEPT the rate the limit already
+//! reports in force, which is the rate a read of it just reported: asking for
+//! that one adjusts nothing the account is running under and is refused with
+//! `InvalidParameterException`, whether an earlier update provisioned it or it
+//! is the rate the category includes. A rate outside the range is refused on the
+//! bound it missed: above the ceiling with `ServiceQuotaExceededException`, below
+//! the included rate with `InvalidParameterException`. Every refused request
+//! stores nothing, so the limit a later read reports is the one that was already
+//! in force.
 //!
 //! The suite varies the state the rate in force comes from (the included rate,
 //! with nothing provisioned, and a rate a provisioning stored), the width of the
@@ -165,8 +164,8 @@ pub async fn assert_stored(
     );
 }
 
-/// Assert that asking `category` for `requested` is refused as a rate this
-/// account already provisioned and that the limit still reports `expected`.
+/// Assert that asking `category` for `requested` is refused as the rate the
+/// limit already reports in force and that it still reports `expected`.
 async fn assert_refused_as_unchanged(
     router: &MultiServiceRouter,
     case: &str,
@@ -182,7 +181,7 @@ async fn assert_refused_as_unchanged(
             error_message(&payload).to_string()
         ),
         (400, "InvalidParameterException", already_in_force_message()),
-        "case {case:?}: asking for the rate this account provisioned ({requested}) adjusts \
+        "case {case:?}: asking for the rate the limit reports in force ({requested}) adjusts \
          nothing, got {status} with {payload}"
     );
     let reported = read_back(router, case, category.name).await;
@@ -193,17 +192,16 @@ async fn assert_refused_as_unchanged(
 }
 
 #[tokio::test]
-async fn the_rate_a_read_reports_is_stored_when_this_account_provisioned_nothing() {
+async fn the_rate_a_read_reports_is_refused_however_often_it_is_sent_back() {
     // The flow a client converging on a configuration runs: read the limit and
-    // send back the rate it reported. The account has provisioned nothing, so
-    // that rate is the one the category includes and there is no value of this
-    // account's to repeat: the write is stored and answered. Sending it back
-    // AGAIN now repeats the account's own value and is refused, with the limit
-    // left where the accepted write put it. The rows vary the width of the
-    // account's range — none, so the rate in force is both bounds at once, and
-    // one a granted increase opened — and run every API category this account
-    // holds through both, so the rule is asserted over limits with different
-    // included rates rather than over one.
+    // send back the rate it reported. That rate is the one the account is
+    // already running under, so the write adjusts nothing and is refused — every
+    // time, with the limit left exactly where the read found it, so the refusal
+    // is the rule rather than a one-off. The rows vary the width of the account's
+    // range — none, so the rate in force is both bounds at once, and one a
+    // granted increase opened — and run every API category this account holds
+    // through both, so the rule is asserted over limits with different included
+    // rates rather than over one.
     for increase in [0, GRANTED_INCREASE] {
         for category in cognito_idp::state::API_CATEGORIES {
             let (router, engine) = router_and_engine();
@@ -223,20 +221,23 @@ async fn the_rate_a_read_reports_is_stored_when_this_account_provisioned_nothing
                 "case {case:?}: the rate in force is what the read reports, got {baseline}"
             );
 
-            assert_stored(
-                &router,
-                &format!("{case} (applied from the read)"),
-                category,
-                requested,
-            )
-            .await;
-
-            // Sending it back again, more than once: every repeat is refused
-            // the same way now that the account holds that value, so the
-            // refusal is the rule rather than a one-off.
             for repeat in 1..=REPEATS {
                 let case = format!("{case} (re-applied {repeat} of {REPEATS})");
                 assert_refused_as_unchanged(&router, &case, category, requested, &expected).await;
+            }
+
+            // The control: where the granted increase opened room above the rate
+            // in force, the rate ABOVE it is an adjustment and is stored — so
+            // the refusals above are about the request adjusting nothing rather
+            // than about the operation refusing every write.
+            if increase > 0 {
+                assert_stored(
+                    &router,
+                    &format!("{case} (one step above the rate in force)"),
+                    category,
+                    requested + 1,
+                )
+                .await;
             }
         }
     }

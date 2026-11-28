@@ -586,35 +586,36 @@ pub const MISSING_REQUIRED_SCOPES_MESSAGE: &str = "Access Token does not have re
 pub const ACCESS_TOKEN_REVOKED_MESSAGE: &str = "Access Token has been revoked";
 
 /// The message a challenge response owes a `Session` that does not belong to the request
-/// it arrived on: one started for another pool or app client, one naming another user than
+/// it arrived on: one the pool issued for another app client, one naming another user than
 /// the response does, or one whose challenge the stored user no longer owes.
 ///
-/// It reports that the session resolves no challenge THIS request can answer and names
-/// nothing of the request, so the refusal is the same whichever of those it was — a value
-/// this emulator never handed out among them — and it is told apart from the replay of a
-/// spent session ([`SESSION_ALREADY_USED_MESSAGE`]) and from a closed validity window
+/// It reports that the session cannot be used by the app client and user THIS request
+/// presents, and names nothing of the request, so the refusal is the same whichever of
+/// those it was — and it is told apart from a value the pool never issued at all
+/// ([`CHALLENGE_SESSION_MISMATCH_MESSAGE`]), from the replay of a spent session
+/// ([`SESSION_ALREADY_USED_MESSAGE`]) and from a closed validity window
 /// ([`SESSION_EXPIRED_MESSAGE`]).
 ///
-/// It is the sentence the SOFTWARE-TOKEN registration operations word such a session
-/// with; a CHALLENGE RESPONSE words it as a code/session mismatch instead
-/// ([`CHALLENGE_SESSION_MISMATCH_MESSAGE`]).
+/// It is the sentence the SOFTWARE-TOKEN registration operations word a session of
+/// another exchange with, and a CHALLENGE RESPONSE words a session bound elsewhere with
+/// ([`resolve_challenge_session`]).
 pub const SESSION_NOT_FOR_THIS_REQUEST_MESSAGE: &str = "Invalid session for the user.";
 
-/// The message a challenge response owes a `Session` that resolves no outstanding
-/// challenge of its own: a value this service never handed out, one started for another
-/// pool or app client, or one started for another user than the response names.
+/// The message a challenge response owes a `Session` value the pool it names NEVER issued,
+/// so that it resolves no challenge of any app client of that pool.
 ///
 /// A challenge response authenticates with the PAIR of the session and the response
-/// parameters the challenge requires, so a pair whose session half resolves no
-/// outstanding challenge is refused as the pair failing rather than as a session state
-/// this service can report: `CodeMismatchException` is "thrown if the provided code
-/// doesn't match what the server was expecting" and the model gives it HTTP 400 on both
-/// response operations
+/// parameters the challenge requires, so a pair whose session half resolves nothing at
+/// all is refused as the pair failing rather than as a session this service can report
+/// anything about: `CodeMismatchException` is "thrown if the provided code doesn't match
+/// what the server was expecting" and the model gives it HTTP 400 on both response
+/// operations
 /// (`smithy_query(query="operation",operation="AdminRespondToAuthChallenge,RespondToAuthChallenge")`).
 /// The sentence names code and session together and carries no value from the request, so
-/// every such refusal carries it in full; a session this service DID hand out for this
-/// request and has since spent ([`SESSION_ALREADY_USED_MESSAGE`]) or expired
-/// ([`SESSION_EXPIRED_MESSAGE`]) is a state of that session and keeps its own wording.
+/// every such refusal carries it in full; a session the pool DID issue is reported on its
+/// binding ([`SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]) or, where it is this request's own,
+/// on its state — spent ([`SESSION_ALREADY_USED_MESSAGE`]) or expired
+/// ([`SESSION_EXPIRED_MESSAGE`]).
 pub const CHALLENGE_SESSION_MISMATCH_MESSAGE: &str = "Invalid code/session provided";
 
 /// The message a challenge response owes a `Session` this emulator handed out
@@ -2696,15 +2697,19 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             .retain(|_, r| !(r.user_pool_id == user_pool_id && r.username == username));
     }
 
-    /// Revoke every token this emulator issued to `username` in `user_pool_id`,
-    /// and forget its outstanding challenge sessions.
+    /// Revoke every token this emulator issued to `username` in `user_pool_id`.
     ///
     /// A revoked record stays stored and stays refused: the token checks reject a
     /// revoked token wherever one is presented, so a token a caller still holds
     /// authorizes nothing after the user it names is deactivated.
+    ///
+    /// An OUTSTANDING challenge session is not a token this service issued to the
+    /// user, so it is left where it stands: the stored session is what tells a
+    /// response naming it apart from a value this service never issued, and
+    /// whether the user it was started for may still sign in is read when that
+    /// response resolves it
+    /// ([`ChallengeSessionRefusal::UserCannotSignIn`]).
     pub fn revoke_user_tokens(&mut self, user_pool_id: &str, username: &str) {
-        self.auth_sessions
-            .retain(|_, s| !(s.user_pool_id == user_pool_id && s.username == username));
         for record in self.issued_tokens.values_mut() {
             if record.user_pool_id == user_pool_id && record.username == username {
                 record.revoked = true;
@@ -4558,13 +4563,13 @@ impl LimitLookupFailure {
 
 /// Why a requested rate is not one this account can provision for a limit.
 ///
-/// Either the rate is OUTSIDE the account's range for the limit, or it repeats
-/// a rate this account already PROVISIONED for it — a request that would adjust
-/// nothing it had set.
+/// Either the rate is OUTSIDE the account's range for the limit, or it is the
+/// rate the limit already reports in force — a request that would adjust
+/// nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RateRefusal {
-    /// The requested rate is the rate this account already provisioned for the
-    /// limit, so the request asks for no adjustment of what it set.
+    /// The requested rate is the rate the limit already reports in force, so
+    /// the request asks for no adjustment at all.
     AlreadyInForce,
     /// The requested rate is below the rate the limit includes, which is the
     /// lowest rate it can hold.
@@ -4574,8 +4579,8 @@ pub enum RateRefusal {
     AboveQuotaCeiling { requested: i32, ceiling: i32 },
 }
 
-/// What a refusal says for a rate this account already provisioned: fixed text
-/// in full, naming neither the rate asked for nor the one it matched.
+/// What a refusal says for a rate the limit already reports in force: fixed
+/// text in full, naming neither the rate asked for nor the one it matched.
 ///
 /// The request carried the rate, and a read of the limit reports the rate in
 /// force, so the sentence states the rule and quotes nothing back.
@@ -4593,7 +4598,7 @@ impl RateRefusal {
     pub fn message(&self) -> String {
         match self {
             // The rate that adjusts nothing states the RULE and no value: the
-            // rate it asked for is the rate this account already provisioned,
+            // rate it asked for is the rate the limit already reports in force,
             // so a caller holds both numbers already and neither is quoted
             // back.
             Self::AlreadyInForce => RATE_ALREADY_IN_FORCE.to_string(),
@@ -4750,13 +4755,14 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// reads the limit and writes back the rate it reported provisions that
     /// rate, which is what an apply of observed configuration does.
     ///
-    /// The one rate this account cannot ask for is a repeat of a rate it
-    /// already PROVISIONED for the limit: the limit then holds the account's own
-    /// value, and a request for that same value adjusts nothing it set
-    /// ([`RateRefusal::AlreadyInForce`]). A limit nothing has provisioned holds
-    /// no value of this account's to collide with — the rate it reports in force
-    /// is the rate the category includes at no additional cost — so provisioning
-    /// that rate is an ordinary accepted write.
+    /// The one rate this account cannot ask for is the rate the limit ALREADY
+    /// REPORTS in force: a read answers `ProvisionedLimitValue`, "the rate that
+    /// Amazon Cognito currently enforces for your account" (`LimitType` in this
+    /// service's model), so a request for that same rate adjusts nothing the
+    /// account is running under ([`RateRefusal::AlreadyInForce`]) — whether that
+    /// rate is one an earlier update provisioned or the rate the category
+    /// includes at no additional cost, which is what a limit nothing has
+    /// adjusted enforces.
     ///
     /// A rate OUTSIDE the range is refused as well ([`RateRefusal`]), and every
     /// refused call stores nothing, so the limit a later read reports is the one
@@ -4766,14 +4772,12 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         category: &ApiCategory,
         requested: i32,
     ) -> Result<LimitType, RateRefusal> {
-        // What this account PROVISIONED for the limit is compared FIRST, so a
-        // request repeating the account's own value adjusts nothing and is
-        // refused before either bound is considered. The comparison is against
-        // the stored adjustment rather than against the rate a read reports:
-        // while the account has provisioned nothing there is no value of its
-        // own to repeat, and the included rate a read reports is a rate it may
-        // provision like any other in the range.
-        if self.provisioned_api_rates.get(category.name) == Some(&requested) {
+        // The rate in force is compared FIRST, so a request for the rate the
+        // limit already reports adjusts nothing and is refused before either
+        // bound is considered. It is the rate a READ of this limit answers, so
+        // the caller that observed the limit and the account that enforces it
+        // are looking at the same number.
+        if self.api_category_limit(category).provisioned_limit_value == requested {
             return Err(RateRefusal::AlreadyInForce);
         }
         if requested < category.free_rate {

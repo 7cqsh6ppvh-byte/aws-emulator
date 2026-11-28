@@ -634,40 +634,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
             // session.
             let session_token =
                 presented_session.ok_or_else(|| missing_parameter("Session"))?;
-            // The STORED session says which challenge is outstanding and for whom.
-            // A token this emulator never handed out, one the clock has already
-            // expired, or one started for another pool or app client authorizes
-            // nothing.
-            let session = match guard.session(&session_token, now) {
-                crate::state::SessionLookup::Found(session) => session,
-                crate::state::SessionLookup::Expired(_) => return Err(expired_session()),
-                // A session an earlier response already answered is a REPLAY: its
-                // challenge is over, which is a different answer from the one a value
-                // this emulator never handed out gets. A spent session of ANOTHER pool
-                // or app client is not this caller's to be told about, so it is answered
-                // as a session that does not belong to this request.
-                crate::state::SessionLookup::Spent(spent) => {
-                    return Err(
-                        if spent.user_pool_id == input.user_pool_id
-                            && spent.client_id == input.client_id
-                        {
-                            session_already_used()
-                        } else {
-                            invalid_session()
-                        },
-                    );
-                }
-                // A `Session` value this emulator never handed out resolves no
-                // outstanding challenge, so it is no session OF THIS REQUEST and is
-                // answered as one: a value that names nothing and one that names
-                // another request's session are the same fact about this request.
-                crate::state::SessionLookup::Unknown => return Err(invalid_session()),
-            };
-            if session.user_pool_id != input.user_pool_id
-                || session.client_id != input.client_id
-            {
-                return Err(invalid_session());
-            }
+            // The STORED session says which challenge is outstanding and for whom,
+            // and WHICH refusal the presented value earns is decided by the one
+            // rule both response operations resolve a session by
+            // ([`crate::state::resolve_challenge_session`]): a value the pool never
+            // handed out resolves no challenge at all, one it handed out for
+            // another app client is bound to a sign-in this request is not part of,
+            // and only a session of this request is refused on its own state — one
+            // an earlier response answered, one the clock has already expired.
+            let session = guard
+                .challenge_session(
+                    &session_token,
+                    &input.user_pool_id,
+                    &input.client_id,
+                    now,
+                )
+                .map_err(challenge_session_refused)?;
             // `ChallengeName` is "the name of the challenge that you are responding
             // to", so it has to name the challenge this session is waiting on; one
             // that names another answers no challenge, and the state the response
@@ -692,13 +674,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 }
             }
             // A response that names a user answers only the challenge of the
-            // user ITS OWN session was started for.
+            // user ITS OWN session was started for: a session this pool issued
+            // for another user is bound to a sign-in this response is not part
+            // of, which is the refusal a session of another app client earns too.
             if let Some(named) = responses.get(USERNAME) {
                 let pool = guard
                     .pool(&input.user_pool_id)
                     .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
                 if pool.user_storage_key(named) != pool.user_storage_key(&session.username) {
-                    return Err(invalid_session());
+                    return Err(session_not_for_this_request());
                 }
             }
 
@@ -1148,7 +1132,9 @@ fn challenge_refused(
         | crate::state::NewPasswordChallengeRefusal::RequiredAttributeUnset(_) => {
             invalid_parameter(message)
         }
-        crate::state::NewPasswordChallengeRefusal::SessionNotApplicable => invalid_session(),
+        crate::state::NewPasswordChallengeRefusal::SessionNotApplicable => {
+            session_not_for_this_request()
+        }
         crate::state::NewPasswordChallengeRefusal::UserDisabled => not_authorized(&message),
         crate::state::NewPasswordChallengeRefusal::PasswordRejected(_) => {
             invalid_password(message)
@@ -1259,22 +1245,49 @@ fn setup_session_not_presented() -> AdminRespondToAuthChallengeError {
     not_authorized(crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE)
 }
 
-/// The refusal for a `Session` that resolves no outstanding challenge of this
-/// request: one started for another pool or app client, for another user than
-/// the response names, one whose challenge the stored user no longer owes, or a
-/// value that names no stored session at all.
+/// The refusal for a `Session` that resolves no challenge of this request: a
+/// value the pool the request names never handed out.
 ///
 /// The response authenticates with the PAIR of the session and the parameters
-/// the challenge requires, so a session half that resolves no outstanding
-/// challenge is a code/session mismatch — `CodeMismatchException`, HTTP 400,
-/// carrying [`crate::state::CHALLENGE_SESSION_MISMATCH_MESSAGE`] — and not a
-/// state of a session this service is holding for the caller, which is what the
-/// spent and expired refusals report.
+/// the challenge requires, so a session half that resolves nothing at all is a
+/// code/session mismatch — `CodeMismatchException`, HTTP 400, carrying
+/// [`crate::state::CHALLENGE_SESSION_MISMATCH_MESSAGE`] — and not a session of
+/// this pool the caller can be told anything about, which is what the
+/// bound-elsewhere, spent and expired refusals report.
 fn invalid_session() -> AdminRespondToAuthChallengeError {
     AdminRespondToAuthChallengeErrorModeled::CodeMismatchException(CodeMismatchException {
         message: Some(crate::state::CHALLENGE_SESSION_MISMATCH_MESSAGE.to_string()),
     })
     .into()
+}
+
+/// The refusal for a `Session` this service DID issue that this request may not
+/// answer with: one issued for another app client, one issued for another user
+/// than the response names, or one whose user may no longer sign in at all.
+///
+/// Such a session maintains the state of a sign-in this request is not part of,
+/// so it is refused as a session that is not this request's —
+/// `NotAuthorizedException` carrying
+/// [`crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`], the sentence every
+/// operation of this service gives a session another exchange handed out — and
+/// not as the code/session mismatch a value nothing issued earns.
+fn session_not_for_this_request() -> AdminRespondToAuthChallengeError {
+    not_authorized(crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE)
+}
+
+/// How this operation reports the refusal resolving the presented `Session`
+/// decided ([`crate::state::ChallengeSessionRefusal`]): the modelled error each
+/// one amounts to, carrying the one sentence that refusal words.
+fn challenge_session_refused(
+    refusal: crate::state::ChallengeSessionRefusal,
+) -> AdminRespondToAuthChallengeError {
+    use crate::state::ChallengeSessionRefusal as Refusal;
+    match refusal {
+        Refusal::NeverIssued => invalid_session(),
+        Refusal::BoundElsewhere | Refusal::UserCannotSignIn => session_not_for_this_request(),
+        Refusal::AlreadyAnswered => session_already_used(),
+        Refusal::Expired => expired_session(),
+    }
 }
 
 /// The refusal for a `Session` whose validity window has closed.

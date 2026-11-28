@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How a challenge response is refused when its `Session` half resolves no
-//! outstanding challenge, driven through the router exactly as an SDK drives it
-//! (`POST /` with `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`).
+//! How a challenge response is refused when its `Session` half does not answer
+//! the challenge the request claims, driven through the router exactly as an SDK
+//! drives it (`POST /` with `X-Amz-Target:
+//! AWSCognitoIdentityProviderService.<Op>`).
 //!
 //! The rule under test: a challenge response authenticates with the PAIR of its
-//! `Session` and the parameters its challenge requires, so a session half that
-//! resolves no outstanding challenge of the request — a value this service never
-//! handed out, one started for another pool or app client, or one started for
-//! another user than the response names — is refused as that pair failing:
+//! `Session` and the parameters its challenge requires, so a session half this
+//! service never issued resolves nothing and is refused as that pair failing:
 //! `CodeMismatchException`, HTTP 400, "thrown if the provided code doesn't match
 //! what the server was expecting"
 //! (`smithy_query(query="operation",operation="AdminRespondToAuthChallenge,RespondToAuthChallenge")`),
-//! with one sentence that names neither half. A session this service DID hand
-//! out for the request and has since spent is a state of that session and keeps
-//! its own `NotAuthorizedException` wording, and a refused response consumes
-//! nothing: the session it named is still answerable afterwards.
+//! with one sentence that names neither half. A session this service DID issue
+//! for another app client, or for another user than the response names, is
+//! bound to a sign-in this request is not part of and keeps the
+//! `NotAuthorizedException` wording of a session that is not this request's; a
+//! session this request's own earlier response answered keeps its own
+//! single-use wording. A refused response consumes nothing: the session it named
+//! is still answerable afterwards.
 //!
 //! Each table row names the case it asserts and every assertion reports the
 //! value it actually saw.
@@ -47,8 +49,12 @@ const NEW_PASSWORD_REQUIRED: &str = "NEW_PASSWORD_REQUIRED";
 /// The status every refusal of the caller carries on this endpoint.
 const REFUSED: u16 = 400;
 
-/// The sentence a session half that resolves no outstanding challenge earns.
+/// The sentence a session half this service never issued earns.
 const CHALLENGE_SESSION_MISMATCH: &str = "Invalid code/session provided";
+
+/// The sentence a session this service DID issue that this request may not
+/// answer with earns.
+const SESSION_NOT_FOR_THIS_REQUEST: &str = "Invalid session for the user.";
 
 /// The sentence a session this request DID hand out and already answered earns,
 /// whose single-use clause is what tells the two apart.
@@ -236,10 +242,12 @@ enum Presented {
 struct SessionCase {
     case: &'static str,
     presented: Presented,
+    code: &'static str,
+    message: &'static str,
 }
 
 #[tokio::test]
-async fn a_session_that_resolves_no_outstanding_challenge_is_one_code_session_mismatch() {
+async fn a_session_half_that_answers_no_challenge_of_the_request_is_refused_on_its_own_fact() {
     let router = router();
     let here = fixture(&router, "session-class-here").await;
     let elsewhere = fixture(&router, "session-class-elsewhere").await;
@@ -258,34 +266,48 @@ async fn a_session_that_resolves_no_outstanding_challenge_is_one_code_session_mi
         .to_string();
 
     // The rows differ along what the rule generalises over: WHY the session half
-    // resolves no outstanding challenge of this request — a value nothing handed
-    // out, at each bound of the modelled `SessionType` length 20..4096 and
-    // between them; a session of another app client; a session of another pool;
-    // and a session of this request answered for another user.
+    // answers no challenge of this request — a value nothing issued, at each
+    // bound of the modelled `SessionType` length 20..4096 and between them,
+    // which resolves nothing at all; and a session this service DID issue, for
+    // another app client, for an app client of another pool, or for another user
+    // than the response names, which is bound to a sign-in this request is not
+    // part of.
     let rows = [
         SessionCase {
             case: "a session at the modelled minimum length",
             presented: Presented::Unissued("a".repeat(20)),
+            code: "CodeMismatchException",
+            message: CHALLENGE_SESSION_MISMATCH,
         },
         SessionCase {
             case: "a session of a shape a token generator might produce",
             presented: Presented::Unissued(format!("AYABe{}", "Z".repeat(60))),
+            code: "CodeMismatchException",
+            message: CHALLENGE_SESSION_MISMATCH,
         },
         SessionCase {
             case: "a session at the modelled maximum length",
             presented: Presented::Unissued("s".repeat(4096)),
+            code: "CodeMismatchException",
+            message: CHALLENGE_SESSION_MISMATCH,
         },
         SessionCase {
             case: "a session started on another app client of the pool",
             presented: Presented::OtherClient,
+            code: "NotAuthorizedException",
+            message: SESSION_NOT_FOR_THIS_REQUEST,
         },
         SessionCase {
             case: "a session started in another user pool",
             presented: Presented::OtherPool,
+            code: "NotAuthorizedException",
+            message: SESSION_NOT_FOR_THIS_REQUEST,
         },
         SessionCase {
             case: "a response naming another user than the session was started for",
             presented: Presented::AnotherUser,
+            code: "NotAuthorizedException",
+            message: SESSION_NOT_FOR_THIS_REQUEST,
         },
     ];
 
@@ -335,9 +357,9 @@ async fn a_session_that_resolves_no_outstanding_challenge_is_one_code_session_mi
             .await;
             assert_eq!(
                 (status, error_code(&payload), error_message(&payload)),
-                (REFUSED, "CodeMismatchException", CHALLENGE_SESSION_MISMATCH),
-                "case {case:?}: expected the code/session mismatch class, got {status} with \
-                 {payload}"
+                (REFUSED, row.code, row.message),
+                "case {case:?}: expected the {} class, got {status} with {payload}",
+                row.code
             );
             // The sentence reports the pair, so it quotes neither half of it.
             assert!(

@@ -109,12 +109,15 @@ const UNAUTHORIZED_REFRESH_TOKEN: &str = "Invalid Refresh Token.";
 /// answered with.
 const SESSION_ALREADY_USED: &str = "Invalid session for the user, session can only be used once.";
 
-/// The sentence a challenge response answers a session that resolves no outstanding
-/// challenge of its own — one started for another pool or app client, one started for
-/// another user, or a value that names no stored session at all — with: the response
-/// authenticates with the pair of its session and its challenge parameters, so a session
-/// half that resolves nothing is refused as that pair failing.
+/// The sentence a challenge response answers a `Session` value this service never issued
+/// with: the response authenticates with the pair of its session and its challenge
+/// parameters, so a session half that resolves nothing is refused as that pair failing.
 const CHALLENGE_SESSION_MISMATCH: &str = "Invalid code/session provided";
+
+/// The sentence a challenge response answers a session this service DID issue that the
+/// request may not answer with — one issued for another app client or another user — with:
+/// the session is bound to a sign-in this request is not part of.
+const SESSION_NOT_FOR_THIS_REQUEST: &str = "Invalid session for the user.";
 
 /// The sentence `AdminLinkProviderForUser` answers a `SourceUser` naming the pool's own
 /// native provider with.
@@ -1223,10 +1226,10 @@ async fn a_challenge_session_answers_once_and_an_unknown_one_is_a_code_mismatch(
             "case {case:?}: expected the spent-session sentence, got {status} with {payload}"
         );
 
-        // A spent session is NOT this caller's to be told about where the request names
-        // another app client of the pool, or another pool: there it resolves no challenge
-        // the request could answer, which is the refusal a session started elsewhere
-        // owes.
+        // A spent session is NOT this caller's to be told the single-use clause where
+        // the request names another app client of the pool, or another pool: there the
+        // session this service issued is bound to a sign-in the request is not part of,
+        // which is the refusal a session issued elsewhere owes whatever state it is in.
         let elsewhere = create_client(
             &router,
             &user_pool_id,
@@ -1267,7 +1270,7 @@ async fn a_challenge_session_answers_once_and_an_unknown_one_is_a_code_mismatch(
             let (status, payload) = call(&router, replay_operation, &Value::Object(body)).await;
             assert_eq!(
                 (status, error_code(&payload), error_message(&payload)),
-                (400, "CodeMismatchException", CHALLENGE_SESSION_MISMATCH),
+                (400, "NotAuthorizedException", SESSION_NOT_FOR_THIS_REQUEST),
                 "case {case:?} replayed through {elsewhere_case:?}: the spent session must not \
                  be reported to it, got {status} with {payload}"
             );

@@ -14,6 +14,8 @@
 //! A live session of a DIFFERENT exchange maintains state this call is not part
 //! of, so it names no session of this request.
 
+use super::{AuthSession, SessionLookup, SystemTime};
+
 /// Which call issued a stored session
 /// ([`super::AuthSession::issued_by`]).
 ///
@@ -56,3 +58,110 @@ pub const SESSIONS_OF_A_SIGN_IN: &[SessionIssuer] = &[
 /// is what carries the private key the presented code is checked against.
 pub const SESSIONS_OF_AN_ASSOCIATION: &[SessionIssuer] =
     &[SessionIssuer::SoftwareTokenAssociation];
+
+/// Why the `Session` a challenge response presents answers no challenge of THIS
+/// request
+/// ([`super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::challenge_session`]).
+///
+/// The two facts a caller is told apart here are a value this service never
+/// issued at all and a session it DID issue that this request may not answer
+/// with: the first says nothing resolves the value, the second says the session
+/// cannot be used by the client and user the request presents. The remaining two
+/// are states of a session this request may answer with — one its own earlier
+/// response already answered, and one whose validity window has closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChallengeSessionRefusal {
+    /// This service never issued the presented value, so it resolves no
+    /// challenge at all.
+    NeverIssued,
+    /// It was issued for another app client — of this pool or of another — or
+    /// for another user than the response names, so the session is bound to a
+    /// sign-in this request is not part of.
+    BoundElsewhere,
+    /// It was issued for a user that may no longer sign in at all, so the
+    /// challenge it maintains the state of is answerable by nobody.
+    UserCannotSignIn,
+    /// An earlier response of this request already answered the challenge the
+    /// session maintained the state of.
+    AlreadyAnswered,
+    /// The session's validity window has closed.
+    Expired,
+}
+
+impl super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
+    /// Resolve the `Session` a challenge response for the app client `client_id`
+    /// of the pool `user_pool_id` presents, as of `now`.
+    ///
+    /// The ONE rule both challenge-response operations resolve a session by, so
+    /// neither can word a refusal the other does not. Its steps are the
+    /// session's BINDING before the session's state: the value has to resolve to
+    /// a stored session at all ([`ChallengeSessionRefusal::NeverIssued`]), that
+    /// session has to have been issued for the app client the request names
+    /// ([`resolve_challenge_session`]) and for a user that may still sign in
+    /// ([`ChallengeSessionRefusal::UserCannotSignIn`]) — a deactivated user's
+    /// outstanding challenge is answerable by nobody, and is told so without
+    /// anything about the user — and only then do the session's own states
+    /// decide.
+    ///
+    /// A REPORTING resolution: it moves nothing but the expiry sweep every read
+    /// of the session store owes ([`Self::session`]), so no refusal spends the
+    /// session it resolved.
+    pub fn challenge_session(
+        &mut self,
+        token: &str,
+        user_pool_id: &str,
+        client_id: &str,
+        now: SystemTime,
+    ) -> Result<AuthSession, ChallengeSessionRefusal> {
+        let session = resolve_challenge_session(self.session(token, now), user_pool_id, client_id)?;
+        let signs_in = self
+            .pool(user_pool_id)
+            .and_then(|pool| pool.user(&session.username))
+            .is_none_or(|user| user.enabled);
+        if !signs_in {
+            return Err(ChallengeSessionRefusal::UserCannotSignIn);
+        }
+        Ok(session)
+    }
+}
+
+/// Resolve the `Session` a challenge response for the app client `client_id` of
+/// the pool `user_pool_id` presents, as `lookup` found it.
+///
+/// A challenge session is issued FOR one app client of one pool and one user, so
+/// resolving it has two steps that owe different refusals. A value this service
+/// never issued resolves no challenge at all
+/// ([`ChallengeSessionRefusal::NeverIssued`]); a session it DID issue that
+/// belongs to another app client — of this pool or of another one — is bound to
+/// a sign-in this request is not part of, whatever state that session is in
+/// ([`ChallengeSessionRefusal::BoundElsewhere`]) — the refusal a response naming
+/// another user than the session was started for earns too, and the one every
+/// operation of the software-token flow gives a session another exchange handed
+/// out. Only once the session is this request's do its own states decide: one an
+/// earlier response answered, and one past its validity window.
+///
+/// A PURE classification: it moves nothing, so no refusal spends the session it
+/// resolved.
+pub fn resolve_challenge_session(
+    lookup: SessionLookup,
+    user_pool_id: &str,
+    client_id: &str,
+) -> Result<AuthSession, ChallengeSessionRefusal> {
+    let (session, state) = match lookup {
+        SessionLookup::Found(session) => (session, None),
+        SessionLookup::Expired(session) => (session, Some(ChallengeSessionRefusal::Expired)),
+        SessionLookup::Spent(session) => (session, Some(ChallengeSessionRefusal::AlreadyAnswered)),
+        SessionLookup::Unknown => return Err(ChallengeSessionRefusal::NeverIssued),
+    };
+    // The session was issued for ONE app client of ONE pool: presented under
+    // any other it maintains the state of a sign-in this request is not part
+    // of, whether that app client belongs to the pool the request names or to
+    // another one.
+    if session.user_pool_id != user_pool_id || session.client_id != client_id {
+        return Err(ChallengeSessionRefusal::BoundElsewhere);
+    }
+    match state {
+        Some(refusal) => Err(refusal),
+        None => Ok(session),
+    }
+}

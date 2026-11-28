@@ -7,9 +7,8 @@
 //!
 //! Every rate within the account's range for the limit — at least the rate the
 //! category includes at no additional cost, at most the account's maximum — is
-//! stored and echoed back, including the rate a read of the limit just
-//! reported, so a caller can write the limit from the state it observed. Only a
-//! repeat of a rate this account already PROVISIONED adjusts nothing and is
+//! stored and echoed back, except the rate the limit ALREADY reports in force:
+//! asking for that one adjusts nothing the account is running under and is
 //! refused as a bad parameter. A refused request stores nothing, so the limit a
 //! later read reports is the one that was already in force.
 //!
@@ -217,9 +216,9 @@ fn invalid_definition(failure: crate::state::LimitLookupFailure) -> UpdateProvis
 /// "thrown when the Amazon Cognito service encounters an invalid parameter"
 /// (this service's model) — and nothing about the account: a rate below the
 /// rate the limit includes is under the bottom of the range this operation
-/// accepts, and a rate repeating one this account already provisioned asks
-/// this operation to set the provisioned limit to the value the account itself
-/// set, which adjusts nothing.
+/// accepts, and a rate equal to the one the limit already reports in force asks
+/// this operation to set the provisioned limit to the rate the account is
+/// already running under, which adjusts nothing.
 fn refused(refusal: crate::state::RateRefusal) -> UpdateProvisionedLimitError {
     use crate::state::RateRefusal;
     let message = Some(refusal.message());
