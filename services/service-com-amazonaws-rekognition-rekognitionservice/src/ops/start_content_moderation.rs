@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartContentModeration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartContentModeration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartContentModeration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starting a content moderation on a stored video RECORDS A JOB: the video the request names
+//! is confirmed against this emulator's own Amazon S3, the request is written to this
+//! service's video-job store ([`crate::state::video_jobs`]) and the `JobId` that store keyed
+//! it by is what the caller gets back, so the same token sent again answers with that same
+//! job rather than starting a second one. That sequence is the one every `Start…` operation
+//! of this API runs, so it lives once in [`crate::state::video_analysis`]; what this file
+//! owns is the one input member that configures a CONTENT MODERATION analysis — the
+//! confidence floor its labels are to be filtered by — and which modelled error each refusal
+//! is answered with. The labels the analysis reports are the business of
+//! `GetContentModeration`; nothing in this process decodes video, so this handler establishes
+//! nothing about the media beyond the object store serving the object it was given.
 //!
 //! ## Shape of an operation
 //!
@@ -119,6 +122,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// Every modelled error this handler answers with is built through this trait, so each
+// one carries its `Code` member beside its `Message`.
+use crate::state::modeled_error::ModeledError;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -195,18 +202,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartContentModeration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartContentModerationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartContentModeration"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartContentModerationErrorModeled::InternalServerError(
+                crate::state::modeled_error::store_unavailable(),
+            )
+        })?;
+
+        // Starting a stored-video analysis is one sequence for the whole `Start…` family —
+        // the token it may already have committed, the object store's answer about the video,
+        // the ceiling on running jobs, then the job record — so it is run from
+        // [`crate::state::video_analysis`] rather than written out here. What is this
+        // operation's own is the one input member that configures ITS analysis:
+        // `MinConfidence` is "the minimum confidence that Amazon Rekognition must have in
+        // order to return a moderated content label", so it belongs to the job rather than to
+        // the start. A request that left it out states it as absent rather than as the
+        // documented default of 50, which is a property of the ANALYSIS — nothing in this
+        // process runs one — so recording it would report a request the caller did not make.
+        let job_id = crate::state::video_analysis::start(
+            &state,
+            ctx,
+            crate::state::video_analysis::StartRequest {
+                analysis: Self::NAME,
+                video: &input.video,
+                client_request_token: input.client_request_token.as_deref(),
+                job_tag: input.job_tag.as_deref(),
+                notification_channel: input.notification_channel.as_ref(),
+                parameters: vec![(
+                    "MinConfidence".to_string(),
+                    input.min_confidence.map(|confidence| confidence.to_string()),
+                )],
+            },
+        )
+        .await
+        .map_err(not_started)?;
+
+        // "StartContentModeration returns a job identifier (JobId) which you use to get the
+        // results of the analysis", and that is the response's only member.
+        Ok(StartContentModerationOutput {
+            job_id: Some(job_id),
+        })
     }
+}
+
+/// The modelled answer for a start this operation did not carry out: one modelled error per
+/// reason, each carrying the reason's own message.
+fn not_started(reason: crate::state::video_analysis::NotStarted) -> StartContentModerationError {
+    use crate::state::video_analysis::NotStarted;
+    use crate::state::video_source::UnreachableVideo;
+
+    let message = reason.message().to_string();
+    match reason {
+        NotStarted::IdempotentParameterMismatch(_) => {
+            StartContentModerationErrorModeled::IdempotentParameterMismatchException(
+                IdempotentParameterMismatchException::with_message(message),
+            )
+        }
+        NotStarted::ConcurrencyLimitReached(_) => {
+            StartContentModerationErrorModeled::LimitExceededException(
+                LimitExceededException::with_message(message),
+            )
+        }
+        NotStarted::Unreachable(UnreachableVideo::NoObject(_)) => {
+            StartContentModerationErrorModeled::InvalidParameterException(
+                InvalidParameterException::with_message(message),
+            )
+        }
+        NotStarted::Unreachable(UnreachableVideo::Unreadable(_)) => {
+            StartContentModerationErrorModeled::InvalidS3ObjectException(
+                InvalidS3ObjectException::with_message(message),
+            )
+        }
+    }
+    .into()
 }

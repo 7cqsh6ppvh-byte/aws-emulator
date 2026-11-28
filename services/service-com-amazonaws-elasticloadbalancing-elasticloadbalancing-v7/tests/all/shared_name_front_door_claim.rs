@@ -48,8 +48,8 @@ enum Claim {
     Elsewhere,
 }
 
-/// One row: the signing name the request is signed for, the path it is addressed at, and
-/// whose request it is.
+/// One row: the signing name the request is signed for, the `Host` it is addressed to, the
+/// path it is addressed at, and whose request it is.
 struct Row {
     case: &'static str,
     signing_name: &'static str,
