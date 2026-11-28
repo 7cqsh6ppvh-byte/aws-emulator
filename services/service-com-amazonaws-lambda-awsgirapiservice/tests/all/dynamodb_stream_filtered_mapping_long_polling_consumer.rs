@@ -64,7 +64,11 @@ const WAIT_TIME_SECONDS: i64 = 5;
 ///
 /// The call answers as soon as a message is there and otherwise after [`WAIT_TIME_SECONDS`], so
 /// nothing here waits on the clock for a delivery.
-async fn polled_markers(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<String> {
+pub(crate) async fn polled_markers(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+) -> Vec<String> {
     let (status, received) = call_sqs(
         router,
         "ReceiveMessage",
@@ -112,7 +116,7 @@ async fn polled_markers(router: &MultiServiceRouter, case: &str, url: &str) -> V
 ///
 /// The deadline is GENEROUS and bounds nothing the rows are about: a delivery is given room, so
 /// a loaded host cannot turn a slow one into a verdict.
-async fn awaited_markers(
+pub(crate) async fn awaited_markers(
     router: &MultiServiceRouter,
     case: &str,
     url: &str,

@@ -7,6 +7,24 @@ Issue-Commit: 8b958dd9ac2b7b6aba3fca63da2d876136547e6d
 
 # dynamodb__lambda__sqs: a DynamoDB-stream event source mapping with FilterCriteria eventName=[INSERT] reaches no verdict — neither the admitted INSERT nor the suppressed MODIFY is observable inside the replay budget
 
+> _Resolution: the cause as REPORTED — one of the three waits never settling — is NOT present.
+> Driven through the recorded wiring, each of them settles in seconds: the table reports `ACTIVE`
+> with a `LatestStreamArn`, the mapping settles into `Enabled`, the shard is read from the
+> horizon, the one pattern admits the `INSERT` and rejects the `MODIFY`, the handler's own
+> `SendMessage` succeeds and the message is received off the sink queue, after which the queue
+> stays empty and the mapping reports `Enabled` with an `OK` processing result. The wiring order
+> the recorded client uses — the mapping created in the same breath as the function, while that
+> function is still settling into `Active`, which no earlier suite covered — is now pinned by
+> `services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/dynamodb_stream_mapping_wired_before_its_function_is_invocable.rs`,
+> beside the delivery and criteria suites the earlier reports of this check left behind.
+>
+> What remains is the recorded check's own WALL CLOCK, which no AWS rule fixes and the emulator
+> does not own: its collect step keeps long-polling the sink queue after the message it waited for
+> has arrived, and the harness's 60 s cap falls while it is inside `receive_message` — the
+> `_collect#19|Timeout` key this report carries. The spans the emulator itself owes here are
+> seconds (a table reaching `ACTIVE`, a function reaching `Active`, a mapping settling), so the
+> key is NOT evidence that a record is undelivered._
+
 > _Note: this issue was identified against the code base at commit `8b958dd9ac2b7b6aba3fca63da2d876136547e6d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

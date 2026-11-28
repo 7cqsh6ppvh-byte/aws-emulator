@@ -154,6 +154,38 @@ pub(crate) async fn given_function(
     role_arn: &str,
     queue_url: &str,
 ) {
+    create_function(router, case, name, role_arn, queue_url).await;
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let read = call(
+            router,
+            "GET",
+            &format!("{FUNCTIONS_URI}/{name}/configuration"),
+            &Value::Null,
+        )
+        .await;
+        if read.string("State").as_deref() == Some("Active") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the function {name:?} never became Active: {}",
+            read.text()
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// The same function as [`given_function`], left exactly as `CreateFunction` answered: the
+/// caller decides whether to wait for it to become invocable, which is what a client wiring a
+/// mapping straight after the create does not do.
+pub(crate) async fn create_function(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    role_arn: &str,
+    queue_url: &str,
+) {
     let created = call(
         router,
         "POST",
@@ -179,25 +211,6 @@ pub(crate) async fn given_function(
         created.status,
         created.text()
     );
-    let deadline = Instant::now() + BUDGET;
-    loop {
-        let read = call(
-            router,
-            "GET",
-            &format!("{FUNCTIONS_URI}/{name}/configuration"),
-            &Value::Null,
-        )
-        .await;
-        if read.string("State").as_deref() == Some("Active") {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the function {name:?} never became Active: {}",
-            read.text()
-        );
-        tokio::time::sleep(LOOK_AGAIN).await;
-    }
 }
 
 /// The row's mapping on `stream_arn`, carrying the row's patterns as its `FilterCriteria`
