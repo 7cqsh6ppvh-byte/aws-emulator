@@ -48,10 +48,12 @@
 //! The verdict is a statement about the rule the registry HOLDS and about what that rule
 //! POINTS AT ([`crate::state::pull_through_cache_rule_verdict`]): a rule names the upstream
 //! it caches from, an upstream that authenticates its callers carries a credential on the
-//! rule, a credential the rule carries is the kind of ARN its member documents, and the
+//! rule, a credential the rule carries is the kind of ARN its member documents, the
 //! Secrets Manager secret a `credentialArn` names holds a credential that can be retrieved
 //! — "this will retrieve the contents of the Amazon Web Services Secrets Manager secret,
-//! verify the syntax" — which is asked of Secrets Manager's own store. A rule that meets
+//! verify the syntax" — which is asked of Secrets Manager's own store, and the credential
+//! so retrieved is one the upstream registry authenticates — "and then validate that
+//! authentication to the upstream registry is successful". A rule that meets
 //! all of them validates — `isValid: true` with an empty `failure` — and one that does not
 //! is reported `isValid: false` with the `failure` carrying the failure document for the
 //! defect, its `failureCode` and `failureReason`. This emulator opens no outbound

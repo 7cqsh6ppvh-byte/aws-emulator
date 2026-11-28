@@ -6,14 +6,15 @@
 //! handler, the persisted state and serialization — the same path a client takes.
 //!
 //! The rule under test: validation is a verdict on the rule the registry HOLDS, computed
-//! from that stored record and nothing else. A rule validates — HTTP 200 with
-//! `isValid: true` and an empty `failure` — when its stored configuration can
+//! from that stored record and the state of what it points at. A rule validates — HTTP 200
+//! with `isValid: true` and an empty `failure` — when its stored configuration can
 //! authenticate to its upstream: the upstream is one ECR documents as serving
-//! anonymously, or the rule stores a credential of the kind its member documents (a
-//! Secrets Manager `ecr-pullthroughcache/` secret for `credentialArn`, an IAM role for
-//! `customRoleArn`). It is invalid — `isValid: false` — only with a `failure` naming the
-//! stored configuration defect: a missing credential an authenticating upstream needs, a
-//! credential that is not the ARN it has to be, or a rule naming no upstream at all.
+//! anonymously, or it is an upstream whose own identities are this account's — Amazon ECR,
+//! reached by assuming the `customRoleArn` the rule names. It is invalid — `isValid: false`
+//! — with a `failure` document naming the defect: a missing credential an authenticating
+//! upstream needs, a credential that is not the ARN it has to be, a rule naming no
+//! upstream at all, a credential secret whose contents cannot be retrieved, or a
+//! credential the upstream registry does not authenticate.
 //! Nothing about the emulator serving the call — in particular its lack of outbound
 //! connectivity — is part of the verdict, and validating changes nothing.
 
@@ -92,14 +93,14 @@ fn cases() -> Vec<Case<'static>> {
             failure_names: None,
         },
         Case {
-            name: "docker-hub with the secret its authentication needs",
+            name: "docker-hub reached with a credential of this account's secret store",
             prefix: "docker-hub-cache",
             upstream_registry: Some("docker-hub"),
             upstream_registry_url: "registry-1.docker.io",
             credential_arn: Some(SECRET),
             custom_role_arn: None,
-            valid: true,
-            failure_names: None,
+            valid: false,
+            failure_names: Some("UPSTREAM_REGISTRY_ACCESS_DENIED"),
         },
         Case {
             name: "quay with a custom role instead of a secret",
@@ -118,8 +119,8 @@ fn cases() -> Vec<Case<'static>> {
             upstream_registry_url: "contoso.azurecr.io",
             credential_arn: Some(SECRET),
             custom_role_arn: Some(ROLE),
-            valid: true,
-            failure_names: None,
+            valid: false,
+            failure_names: Some("UPSTREAM_REGISTRY_ACCESS_DENIED"),
         },
         Case {
             name: "chainguard, a registry the model documents no URL for",
@@ -128,8 +129,8 @@ fn cases() -> Vec<Case<'static>> {
             upstream_registry_url: "cgr.dev",
             credential_arn: Some(OTHER_SECRET),
             custom_role_arn: None,
-            valid: true,
-            failure_names: None,
+            valid: false,
+            failure_names: Some("UPSTREAM_REGISTRY_ACCESS_DENIED"),
         },
         Case {
             name: "an ECR upstream reached through a custom role",
@@ -148,8 +149,8 @@ fn cases() -> Vec<Case<'static>> {
             upstream_registry_url: "ghcr.io",
             credential_arn: None,
             custom_role_arn: Some(ROLE),
-            valid: true,
-            failure_names: None,
+            valid: false,
+            failure_names: Some("UPSTREAM_REGISTRY_ACCESS_DENIED"),
         },
         Case {
             name: "gitlab-container-registry with an empty customRoleArn beside its secret",
@@ -161,8 +162,8 @@ fn cases() -> Vec<Case<'static>> {
             // legal value — and it names no role, so the secret is what the rule
             // authenticates with.
             custom_role_arn: Some(""),
-            valid: true,
-            failure_names: None,
+            valid: false,
+            failure_names: Some("UPSTREAM_REGISTRY_ACCESS_DENIED"),
         },
         Case {
             name: "a customRoleArn that is not an ARN at all",
@@ -539,6 +540,11 @@ async fn an_upstream_url_alone_decides_whether_a_rule_needs_a_credential() {
 /// and whether that value is a credential ECR could read the upstream's secret from.
 type CredentialRow<'a> = (&'a str, &'a str, bool);
 
+/// A credential a rule stores has to be the ARN its member documents before anything can be
+/// retrieved from it: a value that is not reports `INVALID_CREDENTIAL_ARN` and names the
+/// member, while a value that IS gets as far as the upstream-authentication step, which is
+/// the `UPSTREAM_REGISTRY_ACCESS_DENIED` the failure code moves on to — so the two classes
+/// stay distinguishable to a client that branches on the code.
 #[tokio::test]
 async fn a_credential_the_rule_stores_has_to_be_the_arn_its_member_documents() {
     // The request boundary refuses a `credentialArn` outside `CredentialArn`'s modelled
@@ -617,11 +623,17 @@ async fn a_credential_the_rule_stores_has_to_be_the_arn_its_member_documents() {
             &json!({"ecrRepositoryPrefix": "credential-cache"}),
         )
         .await;
-        assert_verdict(
-            case,
-            usable,
-            (!usable).then_some("credentialArn"),
-            &validated,
+        assert_verdict(case, false, (!usable).then_some("credentialArn"), &validated);
+        assert_eq!(
+            failure_code(case, &validated).as_deref(),
+            Some(if usable {
+                "UPSTREAM_REGISTRY_ACCESS_DENIED"
+            } else {
+                "INVALID_CREDENTIAL_ARN"
+            }),
+            "case {case:?}: a well-formed credential is judged by the upstream and a \
+             malformed one by its own member, got {:?}",
+            failure_code(case, &validated)
         );
         assert_eq!(
             at(&validated, "/credentialArn"),
@@ -676,12 +688,12 @@ struct SecretRow<'a> {
 /// it ("Amazon ECR will attempt to retrieve the contents of the Amazon Web Services Secrets
 /// Manager secret, verify the syntax", `ValidatePullThroughCacheRule`). A rule that does not
 /// validate reports a failure DOCUMENT: a `failureCode` a client branches on and a
-/// `failureReason` stating it.
+/// `failureReason` stating it, and a secret that cannot be RETRIEVED is reported under its
+/// own code rather than under the one the upstream-authentication step answers with.
 ///
 /// The rows differ along the state of what the credential points at — a secret that is
 /// there, one that was never created, one scheduled for deletion, one storing none of the
-/// documented credential fields — and along whether a usable `customRoleArn` stands beside
-/// it, which is a credential of its own.
+/// documented credential fields — and along whether a `customRoleArn` stands beside it.
 #[tokio::test]
 async fn a_credential_secret_that_holds_no_credential_makes_the_rule_invalid() {
     const MISSING_SECRET: &str =
@@ -697,8 +709,8 @@ async fn a_credential_secret_that_holds_no_credential_makes_the_rule_invalid() {
             secret_exists: true,
             secret_deleted: false,
             custom_role_arn: None,
-            valid: true,
-            failure_code: None,
+            valid: false,
+            failure_code: Some("UPSTREAM_REGISTRY_ACCESS_DENIED"),
         },
         SecretRow {
             case: "a credentialArn naming a secret that was never created",
@@ -721,14 +733,15 @@ async fn a_credential_secret_that_holds_no_credential_makes_the_rule_invalid() {
             failure_code: Some("UNABLE_TO_ACCESS_SECRET"),
         },
         SecretRow {
-            case: "a deleted secret beside a customRoleArn, which authenticates on its own",
+            case: "a deleted secret beside a customRoleArn, which is no identity of this \
+                   upstream either",
             prefix: "secret-deleted-with-role",
             credential_arn: DELETED_SECRET,
             secret_exists: true,
             secret_deleted: true,
             custom_role_arn: Some(ROLE),
-            valid: true,
-            failure_code: None,
+            valid: false,
+            failure_code: Some("UNABLE_TO_ACCESS_SECRET"),
         },
     ];
 
@@ -803,30 +816,10 @@ async fn a_credential_secret_that_holds_no_credential_makes_the_rule_invalid() {
 /// The `failureCode` the `failure` member's document carries, or `None` for a rule that
 /// validated and so reports an empty `failure`.
 ///
-/// The member is a string carrying a failure document, so a client parses it: a non-empty
-/// `failure` that is not that document would be a defect, and the panic says so.
+/// The one copy of this question lives in the shared harness, because every suite that reads
+/// a rule's verdict asks it of the same member.
 fn failure_code(case: &str, body: &Value) -> Option<String> {
-    let failure = at(body, "/failure").as_str().unwrap_or_default().to_string();
-    if failure.is_empty() {
-        return None;
-    }
-    let document: Value = serde_json::from_str(&failure).unwrap_or_else(|error| {
-        panic!("case {case:?}: the failure must be a document ({error}): {failure:?}")
-    });
-    let code = at(&document, "/failureCode")
-        .as_str()
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: the failure document must carry a failureCode: {failure:?}")
-        })
-        .to_string();
-    assert!(
-        !at(&document, "/failureReason")
-            .as_str()
-            .unwrap_or_default()
-            .is_empty(),
-        "case {case:?}: the failure document must state a failureReason: {failure:?}"
-    );
-    Some(code)
+    crate::wire::pull_through_cache_failure_code(case, body)
 }
 
 #[tokio::test]

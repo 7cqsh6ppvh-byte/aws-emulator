@@ -3,7 +3,7 @@
 //! The credential a pull through cache rule authenticates to its upstream registry with,
 //! and the verdict `ValidatePullThroughCacheRule` reports about a stored rule.
 //!
-//! Three questions live here, and every operation that writes or reports a rule answers
+//! Four questions live here, and every operation that writes or reports a rule answers
 //! them through this one module, so no two of them can disagree:
 //!
 //! 1. does the rule's upstream authenticate its callers at all
@@ -17,11 +17,29 @@
 //!    retrieve the contents of the Secrets Manager secret, verify the syntax" — which is
 //!    Secrets Manager's fact to state, so it is asked of that service's OWN store
 //!    ([`credential_secret_defect`]), the way this crate's signing jobs ask AWS Signer
-//!    about a signing profile.
+//!    about a signing profile;
+//! 4. is the credential it carries one the upstream registry AUTHENTICATES — "and then
+//!    validate that authentication to the upstream registry is successful"
+//!    ([`upstream_authenticates_rule`]): a registry authenticates the identities it holds,
+//!    and the only upstream holding this account's is Amazon ECR, reached by assuming the
+//!    role the rule names.
 //!
-//! Nothing here depends on reaching the upstream registry: this emulator opens no outbound
-//! connection, and that is a property of the emulator rather than of the rule, so it is
-//! never reported as a rule's verdict.
+//! Every answer is read off the stored rule and the state of what it points at: WHICH
+//! registry the rule names and WHOSE identity each of its credential members carries, never
+//! an attempted connection. Nothing here opens an outbound connection, and the emulator's
+//! own lack of one is a property of the emulator rather than of the rule, so it is never a
+//! verdict — question 4 is not that excuse under another name: it is the question of which
+//! registry holds the account a credential belongs to, and its answer is the same whether or
+//! not anybody ever dials.
+//!
+//! Question 4 belongs to the verdict `ValidatePullThroughCacheRule` reports, which is the
+//! operation that exists to state the authentication outcome. The pull a rule serves asks
+//! LESS of the record: an import turns on the credential REFERENCE being readable — "This is
+//! usually caused because of an issue with the Secrets Manager secret containing the
+//! credentials for the upstream registry" (`UnableToGetUpstreamImageException`) — and what it
+//! caches is content this registry writes and holds ([`registry_pull`]), so it is answered by
+//! [`pull_through_cache_upstream_failure`] and never claims an authentication verdict of its
+//! own.
 
 use super::*;
 
@@ -76,12 +94,32 @@ pub const ANONYMOUS_UPSTREAM_REGISTRIES: [&str; 3] = ["ecr-public", "k8s", "quay
 /// ([`upstream_registry_for_url`]), and a URL naming no supported registry at all is
 /// treated as one that authenticates: nothing says it serves anonymously.
 pub fn upstream_needs_credential(upstream_registry: Option<&str>, upstream_url: &str) -> bool {
-    let registry = match upstream_registry {
+    resolved_upstream_registry(upstream_registry, upstream_url)
+        .is_none_or(|registry| !ANONYMOUS_UPSTREAM_REGISTRIES.contains(&registry))
+}
+
+/// The `UpstreamRegistry` a rule caches from: the one it NAMES, or — for a rule that names
+/// none — the one its `upstreamRegistryUrl` resolves to through the per-registry URL syntax
+/// that member documents ([`upstream_registry_for_url`]). `None` for a URL naming no
+/// registry ECR documents, which says nothing about what is served there.
+///
+/// Every question this module answers about a rule's upstream is asked of this ONE
+/// resolution, so what registry a rule points at cannot be read two ways.
+pub fn resolved_upstream_registry<'a>(
+    upstream_registry: Option<&'a str>,
+    upstream_url: &'a str,
+) -> Option<&'a str> {
+    match upstream_registry {
         Some(registry) => Some(registry),
         None => upstream_registry_for_url(upstream_registry_host(upstream_url)),
-    };
-    registry.is_none_or(|registry| !ANONYMOUS_UPSTREAM_REGISTRIES.contains(&registry))
+    }
 }
+
+/// The `UpstreamRegistry` value naming Amazon ECR itself (smithy_query shape=UpstreamRegistry):
+/// the one upstream whose own registries this account's identities are authenticated at, and
+/// therefore the one a rule's `customRoleArn` is assumed for — "the IAM role to be assumed by
+/// Amazon ECR to authenticate to the ECR upstream registry" (`customRoleArn`).
+pub const AMAZON_ECR_UPSTREAM_REGISTRY: &str = "ecr";
 
 /// The HOST a rule's `upstreamRegistryUrl` addresses: what is left after an optional
 /// scheme, before the path, without the userinfo or the port — so the URL a client wrote
@@ -203,6 +241,13 @@ pub fn is_iam_role_arn(value: &str) -> bool {
 /// deleted. `failure` is modelled as a free `PTCValidateFailure` string rather than an enum,
 /// so the codes below are named for the defect they state in the same vocabulary.
 pub const FAILURE_UNABLE_TO_ACCESS_SECRET: &str = "UNABLE_TO_ACCESS_SECRET";
+
+/// The failure code of a rule whose credential reads but does not authenticate to the
+/// upstream registry the rule caches from: `isValid` is true only "If Amazon ECR was able to
+/// reach the upstream registry and authentication was successful", so a credential the
+/// upstream does not authenticate is reported under its own code rather than under the
+/// secret-access one.
+pub const FAILURE_UPSTREAM_REGISTRY_ACCESS_DENIED: &str = "UPSTREAM_REGISTRY_ACCESS_DENIED";
 
 /// The failure code of a rule whose credential secret can be read but does not store an
 /// upstream credential: its value does not state the fields a pull through cache
@@ -369,13 +414,16 @@ pub fn credential_secret_defect<Eng: Send + Sync + 'static>(
 ///    caches from, the kind of ARN each credential member carries, and whether an upstream
 ///    that authenticates its callers was given a credential at all;
 /// 2. for a rule whose upstream authenticates its callers, whether the credential it stores
-///    can really be used: a `credentialArn` whose Secrets Manager secret holds no retrievable
-///    credential ([`credential_secret_defect`]) leaves the rule with nothing to authenticate
-///    with, which is the state the recorded corpus reports
-///    [`FAILURE_UNABLE_TO_ACCESS_SECRET`] for. A valid `customRoleArn` is a credential of its
-///    own — "the IAM role to be assumed by Amazon ECR to authenticate to the ECR upstream
-///    registry" — so a rule that carries one is authenticated by it and its secret is not
-///    what validation turns on.
+///    can be retrieved: a `credentialArn` whose Secrets Manager secret holds no retrievable
+///    credential ([`credential_secret_defect`]) leaves the rule with nothing to present
+///    upstream, which is the state the recorded corpus reports
+///    [`FAILURE_UNABLE_TO_ACCESS_SECRET`] for;
+/// 3. the last step validation takes — "and then validate that authentication to the upstream
+///    registry is successful": whether the credential the rule carries is one the upstream it
+///    names authenticates ([`upstream_authenticates_rule`]). A rule whose credential reads but
+///    is not authenticated there is reported
+///    [`FAILURE_UPSTREAM_REGISTRY_ACCESS_DENIED`], so a client can tell a credential that
+///    cannot be retrieved from one the upstream does not accept.
 ///
 /// Call it with NO lock of this service's store held (see [`credential_secret_defect`]).
 pub fn pull_through_cache_rule_verdict<Eng: Send + Sync + 'static>(
@@ -386,23 +434,83 @@ pub fn pull_through_cache_rule_verdict<Eng: Send + Sync + 'static>(
         return Some(failure);
     }
     let url = rule.upstream_registry_url.as_deref().unwrap_or_default();
+    let upstream = resolved_upstream_registry(rule.upstream_registry.as_deref(), url);
     if !upstream_needs_credential(rule.upstream_registry.as_deref(), url) {
         return None;
     }
-    // A role the rule carries is already known to be an IAM role ARN (step 1), so it is a
-    // credential: the upstream is reached by assuming it.
-    if rule
-        .custom_role_arn
+    // The credential has to be RETRIEVED before it can be presented upstream: a secret that
+    // holds no retrievable credential is a verdict of its own, and is the one state that is
+    // not about authentication.
+    if let Some(credential) = rule
+        .credential_arn
         .as_deref()
-        .is_some_and(|role| !role.trim().is_empty())
+        .filter(|arn| !arn.trim().is_empty())
     {
+        if let Some(defect) = credential_secret_defect(engine, credential) {
+            return Some(defect.failure(credential));
+        }
+    }
+
+    if upstream_authenticates_rule(rule) {
         return None;
     }
+    Some(upstream_registry_access_denied(rule, upstream.unwrap_or(url)))
+}
+
+/// Whether the upstream registry the `rule` caches from authenticates the credential the rule
+/// carries — the question `isValid` answers ("If Amazon ECR was able to reach the upstream
+/// registry and authentication was successful"). Asked only of a rule whose upstream
+/// authenticates its callers at all and whose credential reference reads (see
+/// [`pull_through_cache_rule_verdict`]).
+///
+/// A registry authenticates the identities IT holds, and the one upstream whose identities are
+/// this account's is Amazon ECR: "the IAM role to be assumed by Amazon ECR to authenticate to
+/// the ECR upstream registry. This role must be in the same account as the registry that you
+/// are configuring" (`customRoleArn`) — so an Amazon ECR upstream is authenticated by the role
+/// the rule names, a role of this account that is already known to be an IAM role ARN
+/// ([`pull_through_cache_rule_failure`]).
+///
+/// Every other upstream is a registry of its own: the `credentialArn` secret holds "the
+/// credentials to authenticate to the upstream registry" — a user name and an access token of
+/// an account at THAT registry, issued by it and held by it — and no identity of this account
+/// is one of them, so a rule reaching such an upstream with a credential of this account's
+/// store is not authenticated there.
+pub fn upstream_authenticates_rule(rule: &PullThroughCacheRule) -> bool {
+    let url = rule.upstream_registry_url.as_deref().unwrap_or_default();
+    let holds_role = rule
+        .custom_role_arn
+        .as_deref()
+        .is_some_and(|role| !role.trim().is_empty());
+    resolved_upstream_registry(rule.upstream_registry.as_deref(), url)
+        .is_some_and(|registry| registry == AMAZON_ECR_UPSTREAM_REGISTRY)
+        && holds_role
+}
+
+/// The verdict for a rule whose credential reads and is not authenticated by the upstream
+/// registry `upstream` names: the code a client branches on
+/// ([`FAILURE_UPSTREAM_REGISTRY_ACCESS_DENIED`]) and the sentence stating which credential of
+/// the rule was not authenticated where.
+fn upstream_registry_access_denied(
+    rule: &PullThroughCacheRule,
+    upstream: &str,
+) -> PullThroughCacheRuleFailure {
+    let prefix = rule.ecr_repository_prefix.as_deref().unwrap_or_default();
     let credential = rule
         .credential_arn
         .as_deref()
-        .filter(|arn| !arn.trim().is_empty())?;
-    credential_secret_defect(engine, credential).map(|defect| defect.failure(credential))
+        .filter(|arn| !arn.trim().is_empty());
+    let reason = match credential {
+        Some(credential) => format!(
+            "authentication to the upstream registry '{upstream}' with the credential the \
+             Amazon Web Services Secrets Manager secret '{credential}' holds was not \
+             successful for the pull through cache rule for '{prefix}'"
+        ),
+        None => format!(
+            "authentication to the upstream registry '{upstream}' with the credential the pull \
+             through cache rule for '{prefix}' stores was not successful"
+        ),
+    };
+    PullThroughCacheRuleFailure::new(FAILURE_UPSTREAM_REGISTRY_ACCESS_DENIED, reason)
 }
 
 /// The failure the SHAPE of the stored `rule` earns, or `None` when its shape is complete.

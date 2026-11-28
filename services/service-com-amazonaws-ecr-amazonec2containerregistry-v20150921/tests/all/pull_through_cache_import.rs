@@ -210,8 +210,16 @@ async fn a_first_read_under_a_rule_caches_the_upstream_image_and_creates_the_rep
         given_rule(&router, &row).await;
         let repository = cached_repository(&row);
 
-        // A rule the registry reports as valid is one an image can be pulled through, so
-        // the verdict and the import cannot disagree.
+        // The registry's own verdict on the same rule, which answers a different question
+        // from the import's: an import turns on the rule's stored credential REFERENCE being
+        // readable — "This is usually caused because of an issue with the Secrets Manager
+        // secret containing the credentials for the upstream registry"
+        // (`UnableToGetUpstreamImageException`) — and caches content this registry writes,
+        // while validation goes one step further and asks whether the upstream
+        // AUTHENTICATES the account that reference names, which a credential of this
+        // account's own secret store is not at a registry holding its own accounts. So a row
+        // caching through a secret reports that step, and every other row validates.
+        let expected_code = row.credential_arn.map(|_| "UPSTREAM_REGISTRY_ACCESS_DENIED");
         let validated = ok(
             &router,
             case,
@@ -221,9 +229,17 @@ async fn a_first_read_under_a_rule_caches_the_upstream_image_and_creates_the_rep
         .await;
         assert_eq!(
             at(&validated, "/isValid"),
-            json!(true),
-            "case {case:?}: expected the registered rule to validate, got {validated:?}"
+            json!(expected_code.is_none()),
+            "case {case:?}: expected isValid {}, got {validated:?}",
+            expected_code.is_none()
         );
+        if let Some(code) = expected_code {
+            let failure = at(&validated, "/failure").as_str().unwrap_or_default().to_string();
+            assert!(
+                failure.contains(code),
+                "case {case:?}: expected the failure code {code}, got {failure:?}"
+            );
+        }
 
         // Nothing is cached under the prefix yet: the registry holds no such repository.
         let before = call(

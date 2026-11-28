@@ -361,9 +361,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             custom_role_arn: input.custom_role_arn,
             upstream_repository_prefix,
             upstream_registry,
-            // Nothing has changed the rule since it was created, so that instant is also
-            // the one it was last updated at.
-            updated_at: Some(now),
+            // `updatedAt` is "the date and time ... when the pull through cache rule was
+            // last updated", so a rule nothing has updated has none: the member stays unset
+            // until `UpdatePullThroughCacheRule` changes the record, which is what lets a
+            // client tell a freshly created rule from one that was retargeted since.
+            updated_at: None,
         };
 
         // The response is the stored rule projected onto this operation's output shape,

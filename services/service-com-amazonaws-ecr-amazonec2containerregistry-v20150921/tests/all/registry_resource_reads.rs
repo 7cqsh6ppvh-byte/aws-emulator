@@ -739,9 +739,15 @@ async fn deregister_pull_time_update_exclusion_removes_one_registered_principal(
 }
 
 /// One row of the validation table: the case, the rule's `upstreamRegistry`, its
-/// `upstreamRegistryUrl`, the credential it stores, and whether the stored configuration
-/// is missing a credential the upstream requires — which is what makes the rule invalid.
-type ValidationRow<'a> = (&'a str, Option<&'a str>, &'a str, Option<&'a str>, bool);
+/// `upstreamRegistryUrl`, the credential it stores, and the `failureCode` its verdict
+/// carries — `None` for a rule that validates.
+type ValidationRow<'a> = (
+    &'a str,
+    Option<&'a str>,
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+);
 
 /// Updating and validating a pull through cache rule resolve the prefix against the
 /// stored rules, and the update is visible to the next read of the same rule.
@@ -891,7 +897,7 @@ async fn pull_through_cache_rule_update_and_validate_resolve_the_prefix() {
             Some("docker-hub"),
             "registry-1.docker.io",
             None,
-            true,
+            Some("UPSTREAM_REQUIRES_AUTHENTICATION"),
         ),
         (
             // Quay is one of the upstreams ECR caches from anonymously, so a rule for it
@@ -900,53 +906,53 @@ async fn pull_through_cache_rule_update_and_validate_resolve_the_prefix() {
             Some("quay"),
             "quay.io",
             None,
-            false,
+            None,
         ),
         (
-            "chainguard with a credential",
+            "chainguard with a credential of this account's secret store",
             Some("chainguard"),
             "cgr.dev",
             Some(SECRET),
-            false,
+            Some("UPSTREAM_REGISTRY_ACCESS_DENIED"),
         ),
         (
             "ecr-public needs no credential",
             Some("ecr-public"),
             "public.ecr.aws",
             None,
-            false,
+            None,
         ),
         (
             "k8s needs no credential",
             Some("k8s"),
             "registry.k8s.io",
             None,
-            false,
+            None,
         ),
         (
             "no upstream registry named, an anonymous host",
             None,
             "https://public.ecr.aws",
             None,
-            false,
+            None,
         ),
         (
             "no upstream registry named, an anonymous host with a port and odd case",
             None,
             "https://PUBLIC.ECR.AWS:443/v2/",
             None,
-            false,
+            None,
         ),
         (
             "no upstream registry named, an authenticating host",
             None,
             "https://ghcr.io",
             None,
-            true,
+            Some("UPSTREAM_REQUIRES_AUTHENTICATION"),
         ),
     ];
 
-    for (case, upstream_registry, url, credential, expect_missing_credential) in &validations {
+    for (case, upstream_registry, url, credential, expected_failure_code) in &validations {
         let prefix = "validated";
         seed_pull_through_cache_rule(&engine, prefix, *upstream_registry, url, *credential, None);
         let body = ok(
@@ -958,20 +964,21 @@ async fn pull_through_cache_rule_update_and_validate_resolve_the_prefix() {
         .await;
         assert_eq!(
             body["isValid"].as_bool(),
-            Some(!*expect_missing_credential),
-            "case {case:?}: the verdict is the stored rule's own completeness: {body:?}"
+            Some(expected_failure_code.is_none()),
+            "case {case:?}: the verdict is the stored rule's own: {body:?}"
         );
         let failure = body["failure"].as_str().unwrap_or_default();
         assert_eq!(
             !failure.is_empty(),
-            *expect_missing_credential,
+            expected_failure_code.is_some(),
             "case {case:?}: only a rule that did not validate carries a failure: {body:?}"
         );
-        assert_eq!(
-            failure.contains("requires authentication"),
-            *expect_missing_credential,
-            "case {case:?}: wrong failure reason {failure:?}"
-        );
+        if let Some(code) = expected_failure_code {
+            assert!(
+                failure.contains(code),
+                "case {case:?}: expected the failure code {code}, got {failure:?}"
+            );
+        }
         assert_eq!(
             body["upstreamRegistryUrl"].as_str(),
             Some(*url),

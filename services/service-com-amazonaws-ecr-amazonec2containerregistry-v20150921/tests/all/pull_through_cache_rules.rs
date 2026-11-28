@@ -315,11 +315,13 @@ async fn a_created_rule_is_what_describe_reports() {
             case.name,
             at(&rules[0], "/createdAt")
         );
-        // Nothing has changed the rule since it was created.
+        // Nothing has updated the rule since it was created, so it reports no updatedAt at
+        // all: the member is "the date and time ... when the pull through cache rule was
+        // last updated" (smithy_query shape=PullThroughCacheRule, member updatedAt).
         assert_eq!(
             at(&rules[0], "/updatedAt"),
-            at(&created, "/createdAt"),
-            "case {:?}: an untouched rule was last updated when it was created, got {:?}",
+            Value::Null,
+            "case {:?}: a rule nothing has updated carries no updatedAt, got {:?}",
             case.name,
             at(&rules[0], "/updatedAt")
         );

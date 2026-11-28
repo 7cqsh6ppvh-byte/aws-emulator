@@ -727,6 +727,44 @@ pub async fn call_in_region(
     Answer { status, body }
 }
 
+/// The `failureCode` the `failure` member of a `ValidatePullThroughCacheRule` answer carries,
+/// or `None` for a rule that validated and so reports an empty `failure`.
+///
+/// The member is a string carrying a failure DOCUMENT, so a client parses it: a non-empty
+/// `failure` that is not that document, or one stating no reason, would be a defect, and the
+/// panic says so. It lives here because every suite that reads a rule's verdict asks the same
+/// question of the same member.
+pub fn pull_through_cache_failure_code(case: &str, body: &Value) -> Option<String> {
+    let failure = body
+        .pointer("/failure")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if failure.is_empty() {
+        return None;
+    }
+    let document: Value = serde_json::from_str(&failure).unwrap_or_else(|error| {
+        panic!("case {case:?}: the failure must be a document ({error}): {failure:?}")
+    });
+    assert!(
+        !document
+            .pointer("/failureReason")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .is_empty(),
+        "case {case:?}: the failure document must state a failureReason: {failure:?}"
+    );
+    Some(
+        document
+            .pointer("/failureCode")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the failure document must carry a failureCode: {failure:?}")
+            })
+            .to_string(),
+    )
+}
+
 /// A successful [`call_in_region`], or a panic naming the case and what came back.
 pub async fn ok_in_region(
     router: &MultiServiceRouter,
