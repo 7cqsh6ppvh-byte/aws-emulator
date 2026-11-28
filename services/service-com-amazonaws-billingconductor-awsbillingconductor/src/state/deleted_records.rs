@@ -14,7 +14,8 @@
 //! Every versioned resource a delete removes ([`VersionedResource`]) answers those
 //! questions the same way, so they are written once: a resource's own deleted-record type
 //! is this one applied to its record ([`DeletedBillingGroupRecord`],
-//! [`DeletedPricingRuleRecord`]), and neither can drift from the other.
+//! [`DeletedPricingRuleRecord`], [`DeletedPricingPlanRecord`]), and none can drift from
+//! the others.
 
 use super::*;
 
@@ -199,6 +200,16 @@ pub type DeletedBillingGroupRecord = DeletedRecord<BillingGroupRecord>;
 /// of its own takes it out of the period the call is made in and every later one, and out
 /// of no earlier one.
 pub type DeletedPricingRuleRecord = DeletedRecord<PricingRuleRecord>;
+
+/// A pricing plan a delete removed — the record of the billing periods it EXISTED in.
+///
+/// A pricing plan is read for a billing period exactly as a pricing rule and a billing
+/// group are ("the billing period for which the described pricing plans are applicable":
+/// a period-scoped listing reports it only for the periods it existed in, with the `Size`
+/// its associations held there, and the reads that address one plan by ARN agree with that
+/// listing), so a delete that names no range of its own takes it out of the period the
+/// call is made in and every later one, and out of no earlier one.
+pub type DeletedPricingPlanRecord = DeletedRecord<PricingPlanRecord>;
 
 impl DeletedBillingGroupRecord {
     /// The name this group carried in `billing_period` — the name it OCCUPIED there —

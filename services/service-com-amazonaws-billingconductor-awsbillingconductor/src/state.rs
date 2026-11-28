@@ -19,6 +19,7 @@ mod billing_period_checks;
 mod pagination;
 mod deleted_records;
 mod period_history;
+mod pricing_plan_periods;
 mod tagging;
 mod charges;
 pub use association_periods::*;
@@ -2830,9 +2831,10 @@ const TRANSFER_DIRECTIONS: &[&str] = &["inbound", "outbound"];
 /// * `deleted_billing_groups` keeps the record of the groups a delete removed, so the
 ///   billing periods they billed in still hold them; at most
 ///   [`MAX_DELETED_BILLING_GROUPS`], oldest deletion forgotten first, which reads back
-///   as a period that never held that group. `deleted_pricing_rules` keeps the same
-///   record of the rules a delete removed, at most [`MAX_DELETED_PRICING_RULES`], bounded
-///   and forgotten the same way.
+///   as a period that never held that group. `deleted_pricing_rules` and
+///   `deleted_pricing_plans` keep the same record of the rules and the plans a delete
+///   removed, at most [`MAX_DELETED_PRICING_RULES`] and [`MAX_DELETED_PRICING_PLANS`],
+///   bounded and forgotten the same way.
 /// * `custom_line_items` holds one entry per custom line item, at most
 ///   [`MAX_CUSTOM_LINE_ITEMS`], and each item at most
 ///   [`MAX_RESOURCES_PER_CUSTOM_LINE_ITEM`] associated resources — as many as there
@@ -2903,6 +2905,20 @@ pub struct ComAmazonawsBillingconductorAwsbillingconductorState {
     pub pricing_rule_names: BTreeMap<String, String>,
     /// Pricing plans by full ARN.
     pub pricing_plans: BTreeMap<String, PricingPlanRecord>,
+    /// The pricing plans a delete removed, oldest deletion first, at most
+    /// [`MAX_DELETED_PRICING_PLANS`] of them.
+    ///
+    /// Every read of a pricing plan is scoped to a BILLING PERIOD, so deleting it does
+    /// not erase the periods it existed in: the record of each deleted plan is kept here,
+    /// which is what lets a read scoped to one of the periods before the delete still
+    /// report the plan as it stood then, with the associations it held then (see
+    /// [`pricing_plans_in`](ComAmazonawsBillingconductorAwsbillingconductorState::pricing_plans_in)),
+    /// the way `deleted_pricing_rules` and `deleted_billing_groups` do for the sibling
+    /// resources. Written only by
+    /// [`remove_pricing_plan`](ComAmazonawsBillingconductorAwsbillingconductorState::remove_pricing_plan),
+    /// which is where the cap is enforced; the oldest deletion is forgotten first, which
+    /// reads back as a period that never held that plan.
+    pub deleted_pricing_plans: VecDeque<DeletedPricingPlanRecord>,
     /// Pricing plan name -> ARN; the uniqueness index behind the name conflict
     /// ("The names must be unique to each pricing plan").
     pub pricing_plan_names: BTreeMap<String, String>,
@@ -3949,9 +3965,21 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
     ///
     /// A plan's rule ASSOCIATIONS live on its own record, so they go with it; the
     /// rules themselves are separate resources and outlive the plan.
+    ///
+    /// What the delete does NOT erase is the plan's own record of the billing periods it
+    /// existed in: like every other billing-period-scoped record a delete that names no
+    /// range of its own ends, the plan stops being reported FROM the billing period the
+    /// delete is made in and never earlier ([`BillingPeriodSpan::ending_now`]), so the
+    /// removed record is kept as a [`DeletedPricingPlanRecord`] and a read scoped to one of
+    /// the periods before the delete still reports the plan as it stood then — with the
+    /// generation and the rule associations it really held there
+    /// ([`Self::pricing_plans_in`], [`Self::pricing_plan_in`]) — the same thing
+    /// [`Self::remove_pricing_rule`] and [`Self::remove_billing_group`] keep for the
+    /// sibling resources.
     pub fn remove_pricing_plan(&mut self, plan_arn: &str) -> Option<PricingPlanRecord> {
         let removed = self.pricing_plans.remove(plan_arn)?;
         self.pricing_plan_names.remove(&removed.name);
+        self.record_deleted_pricing_plan(removed.clone(), now_millis());
 
         self.release_idempotent_arns(plan_arn);
 
@@ -4026,23 +4054,28 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
             .collect()
     }
 
-    /// The ARNs of every stored pricing plan that associates this pricing rule IN
-    /// `billing_period`. A plan may name a rule in either spelling the
-    /// `PricingRuleArn` pattern allows, so both sides are normalised, and an
-    /// association that had not started by `billing_period` is not in force then.
+    /// The ARNs of every pricing plan `billing_period` holds that associates this pricing
+    /// rule IN that period. A plan may name a rule in either spelling the `PricingRuleArn`
+    /// pattern allows, so both sides are normalised, and an association that had not
+    /// started by `billing_period` is not in force then.
+    ///
+    /// The plans that period holds are [`Self::pricing_plans_in`]'s, so this inverse index
+    /// reports a plan for exactly the periods the plan's own listing reports it for — a
+    /// plan a delete has since removed included, for the periods before that delete, which
+    /// are closed bills it really associated the rule in.
     pub fn pricing_plans_referencing_rule(
         &self,
         rule_arn: &str,
         billing_period: &str,
     ) -> Vec<String> {
-        self.pricing_plans
-            .iter()
-            .filter(|(_, plan)| {
+        self.pricing_plans_in(billing_period)
+            .into_iter()
+            .filter(|(_, (plan, _))| {
                 plan.associated_rule_arns(billing_period)
                     .iter()
                     .any(|arn| arn == rule_arn)
             })
-            .map(|(arn, _)| arn.clone())
+            .map(|(arn, _)| arn)
             .collect()
     }
 
@@ -4091,15 +4124,15 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
     /// a read scoped to that period reports?
     ///
     /// The period-scoped half of [`Self::pricing_plan_exists`], and the plan-side twin of
-    /// [`Self::pricing_rule_exists_in`]: a stored plan exists from the period it was
-    /// created in on ([`VersionedResource::exists_in`]), while an AWS-managed plan exists
-    /// without the caller creating it and so exists in every period.
+    /// [`Self::pricing_rule_exists_in`]: the plans that period holds are
+    /// [`Self::pricing_plans_in`]'s — a stored plan from the period it was created in on
+    /// ([`VersionedResource::exists_in`]) and a plan a delete has since removed up to, but
+    /// not including, the period that delete was made in ([`Self::pricing_plan_in`]) —
+    /// while an AWS-managed plan exists without the caller creating it and so exists in
+    /// every period.
     pub fn pricing_plan_exists_in(&self, plan_arn: &str, billing_period: &str) -> bool {
         is_aws_managed_pricing_plan(plan_arn)
-            || self
-                .pricing_plans
-                .get(plan_arn)
-                .is_some_and(|plan| plan.exists_in(billing_period))
+            || self.pricing_plan_in(plan_arn, billing_period).is_some()
     }
 
     /// True when the pricing plan ARN can be used by a billing group: either the
@@ -4263,8 +4296,7 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
             return None;
         }
         Some(
-            self.pricing_plans
-                .get(plan_arn)
+            self.pricing_plan_in(plan_arn, billing_period)
                 .map(|plan| plan.associated_rule_arns(billing_period))
                 .unwrap_or_default(),
         )
@@ -4580,6 +4612,16 @@ pub const MAX_DELETED_BILLING_GROUPS: usize = 1000;
 /// OLDEST deletion is forgotten first, which reads back the way that period read before
 /// the rule existed.
 pub const MAX_DELETED_PRICING_RULES: usize = 1000;
+
+/// How many DELETED pricing plans this emulator keeps the record of, so a billing period a
+/// deleted plan existed in still reports it.
+///
+/// A CHOSEN bound, not an AWS limit, decided the way [`MAX_DELETED_BILLING_GROUPS`] is and
+/// of the same order as [`MAX_PRICING_PLANS`], since that is how many plans can be deleted
+/// at once: each delete is one more record to answer a past period from, and the OLDEST
+/// deletion is forgotten first, which reads back the way that period read before the plan
+/// existed.
+pub const MAX_DELETED_PRICING_PLANS: usize = 1000;
 
 /// How many of a consolidated billing family's billing groups may have automatic
 /// account association enabled at once.

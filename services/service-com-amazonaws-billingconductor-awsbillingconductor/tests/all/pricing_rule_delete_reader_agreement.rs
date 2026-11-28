@@ -374,8 +374,9 @@ async fn a_rule_is_deletable_once_the_plan_holding_its_association_is_gone() {
         );
         // The delete ends the rule FROM the billing period it was made in, so the periods
         // before it — the ones this row backdated the rule's creation into — still report
-        // it, and every one of them reports no association, because the plan that held
-        // the association is gone.
+        // it. The plan's delete ends the plan at the same bound, so each of those periods
+        // goes on reporting the plan it really associated the rule in, and only the
+        // periods from the deletes on report neither.
         for period in probe_periods(&start, &now) {
             let before_the_delete = period_months(&period) >= period_months(&start)
                 && period_months(&period) < period_months(&now);
@@ -392,10 +393,15 @@ async fn a_rule_is_deletable_once_the_plan_holding_its_association_is_gone() {
                 "case {case:?}: expected HTTP {expected_status} reading the plans of the deleted \
                  rule in {period}, got {status} with {plans:?}"
             );
-            assert!(
-                plans.is_empty(),
-                "case {case:?}: the deleted plan held the only association, so {period} must \
-                 report no plan for {rule}, got {plans:?}"
+            let expected_plans: Vec<String> = if before_the_delete {
+                vec![plan.clone()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                plans, expected_plans,
+                "case {case:?}: expected {period} to report {expected_plans:?} for {rule}, got \
+                 {plans:?}"
             );
         }
     }

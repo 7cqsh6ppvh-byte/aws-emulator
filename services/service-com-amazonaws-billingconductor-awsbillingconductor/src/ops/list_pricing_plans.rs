@@ -79,11 +79,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// The billing-period versioning rule a read of a pricing plan is answered from
-/// (`exists_in` / `effective_in`), implemented once for every versioned resource of this
-/// store.
-use crate::state::VersionedResource;
-
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -207,8 +202,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `BillingPeriod` selects the month the listing is READ FOR — "the billing
         // period for which the described pricing plans are applicable" — and a request
         // that names no period asks about the current one. So a plan is reported only for
-        // the periods it existed in, with the values that held in the period asked about:
-        // the generation in force then
+        // the periods it existed in — which, for a plan a delete has since removed, are
+        // the periods before that delete was made in — with the values that held in the
+        // period asked about: the generation in force then
         // ([`crate::state::PricingPlanRecord::effective_in`]) and the rule associations in
         // force then, which is what `Size` counts.
         let billing_period = input
@@ -216,20 +212,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or_else(crate::state::current_billing_period);
 
-        // `pricing_plans` is ordered by ARN, and an ARN carries the monotonic id this
-        // service mints, so the sequence is creation order and a `NextToken` names the
-        // same cut point on the next call. The AWS-managed plans belong to no account
-        // and are not stored, so they are not this account's plans to report. The page is
-        // cut FIRST, so the generation each reported plan stood at is projected for at
+        // `pricing_plans_in` is the crate's ONE answer to "which plans does this billing
+        // period hold, and as which generation of themselves": the stored plans that
+        // existed by then and the plans a delete has since removed, for the periods before
+        // that delete took effect. It is keyed by ARN, and an ARN carries the monotonic id
+        // this service mints, so the sequence is creation order and a `NextToken` names
+        // the same cut point on the next call. The AWS-managed plans belong to no account
+        // and are stored by nobody, so they are not this account's plans to report. The
+        // page is cut FIRST, so the `Size` each reported plan carries is derived for at
         // most one page of plans.
-        let selected: Vec<(String, &crate::state::PricingPlanRecord)> = state
-            .pricing_plans
-            .iter()
-            .filter(|(arn, plan)| {
-                wanted.as_ref().is_none_or(|wanted| wanted.contains(*arn))
-                    && plan.exists_in(&billing_period)
-            })
-            .map(|(arn, plan)| (arn.clone(), plan))
+        let selected: Vec<(
+            String,
+            (
+                &crate::state::PricingPlanRecord,
+                crate::state::PricingPlanVersion,
+            ),
+        )> = state
+            .pricing_plans_in(&billing_period)
+            .into_iter()
+            .filter(|(arn, _)| wanted.as_ref().is_none_or(|wanted| wanted.contains(arn)))
             .collect();
 
         // The token is minted for this listing AND the month it is answered for
@@ -247,13 +248,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(ListPricingPlansErrorModeled::ValidationException)?;
         let pricing_plans: Vec<PricingPlanListElement> = page
             .iter()
-            .filter_map(|plan| {
-                let version = plan.effective_in(&billing_period)?;
+            .map(|(plan, version)| {
                 let size = state
                     .associated_pricing_rule_arns(&plan.arn, &billing_period)
                     .map(|arns| i64::try_from(arns.len()).unwrap_or(i64::MAX))
                     .unwrap_or_default();
-                Some(element(plan, &version, size))
+                element(plan, version, size)
             })
             .collect();
 

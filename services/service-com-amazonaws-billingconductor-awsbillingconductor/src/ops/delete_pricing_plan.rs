@@ -16,6 +16,12 @@
 //! `MISMATCHED_PRICINGPLAN_ARN`, the same answer `UpdatePricingPlan` gives them,
 //! because they belong to no account. Every refusal writes nothing.
 //!
+//! A plan is a billing-period-scoped record, so the delete ends it FROM the billing
+//! period the call is made in and never earlier: the record of the deleted plan is kept
+//! ([`crate::state::DeletedPricingPlanRecord`]) and every read scoped to one of the
+//! periods before the delete still reports the plan as it stood there — the same thing
+//! `DeletePricingRule` and `DeleteBillingGroup` leave behind for the sibling resources.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -255,7 +261,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // One state method removes the plan and the index entries that only existed
         // because of it: its name-index entry (so the name can be reused) and the
-        // idempotency entries that named it.
+        // idempotency entries that named it. It keeps the plan's own record of the
+        // billing periods it existed in, which the delete ends at the period the call is
+        // made in rather than erasing: the periods before it are closed bills the plan
+        // really priced, and they go on reporting it and its associations.
         state.remove_pricing_plan(&plan_arn);
 
         // The audit record for a state-changing call: who asked, what changed and that
