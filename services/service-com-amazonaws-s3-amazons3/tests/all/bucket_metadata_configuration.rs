@@ -687,17 +687,18 @@ async fn a_kms_algorithm_without_a_key_arn_is_refused_for_every_table() {
     let router = router();
 
     // (the table container whose encryption configuration the row names, the rest of the
-    // configuration that container sits in).
+    // configuration that container sits in). The annotation table is enabled with the role it
+    // is managed through, because an enabled annotation table always has one: what this row
+    // names is the encryption container, not the role.
+    let annotation_state =
+        format!("<ConfigurationState>ENABLED</ConfigurationState><Role>{ANNOTATION_ROLE}</Role>");
     let rows: [(&str, &str); 3] = [
         ("JournalTableConfiguration", ""),
         (
             "InventoryTableConfiguration",
             "<ConfigurationState>ENABLED</ConfigurationState>",
         ),
-        (
-            "AnnotationTableConfiguration",
-            "<ConfigurationState>ENABLED</ConfigurationState>",
-        ),
+        ("AnnotationTableConfiguration", annotation_state.as_str()),
     ];
 
     for (index, (member, state)) in rows.iter().enumerate() {

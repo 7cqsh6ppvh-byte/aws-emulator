@@ -1093,6 +1093,33 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
                 &crate::state::MAX_ANNOTATION_RESULTS_BOUNDS,
             ),
         ),
+        // `CreateBucketMetadataConfiguration`'s `MetadataConfiguration` document: every
+        // member of it whose value the model confines to a published set names a STATE the
+        // configuration is to be created in — which table is enabled
+        // (`AnnotationTableConfiguration$ConfigurationState`,
+        // `InventoryTableConfiguration$ConfigurationState`), whether journal records expire
+        // (`RecordExpiration$Expiration`), and the encryption a table is created under
+        // (`MetadataTableEncryptionConfiguration$SseAlgorithm`). A value outside its set names
+        // no state S3 can create the configuration in, so what is refused is the REQUEST
+        // rather than the shape of the document, which validates as a document: S3 answers it
+        // with the code of a request it cannot carry out
+        // ([`crate::state::INVALID_REQUEST_CODE`]) under that refusal's own terse fixed
+        // sentence, where the generic schema refusal would blame the document's shape and the
+        // generic enum clause would quote the modelled member path.
+        //
+        // Nothing else in the container is refused here: every other rule it breaks is one the
+        // model cannot state, which the handler refuses itself (the record-expiration range,
+        // the KMS key a KMS algorithm needs, and the role an enabled annotation table is
+        // filled through).
+        "metadataConfiguration" => {
+            if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
+                return None;
+            }
+            (
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE.to_string(),
+            )
+        }
         _ => return None,
     };
     Some(Refused {

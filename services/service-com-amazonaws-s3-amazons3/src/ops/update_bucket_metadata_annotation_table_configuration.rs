@@ -351,14 +351,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // table in service is read THROUGH such a role, so an enabled annotation table always
         // has one — the role this request names, or failing that the one the configuration
         // already carries. An enable that would leave the table with no role at all is a
-        // request S3 cannot carry out, which is what `InvalidRequest` (400) reports, with the
-        // sentence the modelled shape states for itself. A disable needs none: there is no
-        // table left to read.
-        if enabling && updates.role.is_none() && role_in_effect.is_none() {
+        // request S3 cannot carry out, which is what `InvalidRequest` (400) reports, carrying
+        // that condition's own fixed sentence; judged through the one place that owns the
+        // rule ([`crate::state::metadata_annotation_role::missing_role_refusal`], which the
+        // create that first records the table is judged by too). A disable needs none: there
+        // is no table left to read.
+        if let Some(message) = crate::state::metadata_annotation_role::missing_role_refusal(
+            &updates.configuration_state,
+            updates.role.as_deref().or(role_in_effect.as_deref()),
+        ) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_REQUEST_CODE,
                 crate::state::INVALID_REQUEST_STATUS,
-                crate::state::INVALID_REQUEST_MESSAGE,
+                message,
             ));
         }
 

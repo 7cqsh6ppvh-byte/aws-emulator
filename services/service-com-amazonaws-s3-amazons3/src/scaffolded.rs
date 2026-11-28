@@ -1925,6 +1925,25 @@ impl<E> Scaffolded<E> {
         )
     }
 
+    /// The refusal the ANNOTATION operations answer an `x-amz-object-if-match` whose value
+    /// this API does not accept with ([`crate::state::object_if_match_is_unacceptable`]
+    /// decides it): the `InvalidArgument` above carrying that refusal's own fixed sentence
+    /// ([`crate::state::OBJECT_IF_MATCH_NOT_ACCEPTED_MESSAGE`]) and the `<ArgumentName>`
+    /// naming the header the caller has to change.
+    ///
+    /// The pair carries the field's NAME and no value: the sentence states that the value
+    /// sent is not one this API takes, and a caller may have written anything into it.
+    ///
+    /// One place, so the write and the delete that carry the member refuse it identically —
+    /// as an argument of the request rather than as a precondition that did not hold.
+    pub fn object_if_match_not_accepted() -> Self {
+        Self::invalid_argument(
+            crate::state::OBJECT_IF_MATCH_CONDITION,
+            None,
+            crate::state::OBJECT_IF_MATCH_NOT_ACCEPTED_MESSAGE,
+        )
+    }
+
     /// The refusal every operation that takes an `x-amz-copy-source` answers a value that
     /// names no source object with: the `InvalidArgument` above carrying the sentence the
     /// fault publishes ([`crate::state::CopySourceFault::message`]), and the

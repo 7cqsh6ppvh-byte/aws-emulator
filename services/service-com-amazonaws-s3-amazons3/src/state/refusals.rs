@@ -691,6 +691,15 @@ pub const COPY_SOURCE_IF_UNMODIFIED_SINCE_CONDITION: &str =
 /// See [`IF_MATCH_CONDITION`] — the header the annotation operations bind their own
 /// conditional member from (`PutObjectAnnotationRequest$ObjectIfMatch`).
 pub const OBJECT_IF_MATCH_CONDITION: &str = "x-amz-object-if-match";
+/// The `<Message>` S3 refuses an annotation operation's `x-amz-object-if-match` with when the
+/// value it carries is not one this API accepts
+/// ([`crate::state::object_if_match_is_unacceptable`] decides it).
+///
+/// Recorded behaviour: the whole sentence is this refusal's FIXED text, interpolating nothing
+/// from the request — the header the caller has to change travels in the `<ArgumentName>`
+/// beside it ([`OBJECT_IF_MATCH_CONDITION`], the name the model binds the member from).
+pub const OBJECT_IF_MATCH_NOT_ACCEPTED_MESSAGE: &str =
+    "We don't accept the provided value of Object-If-Match header for this API";
 /// See [`IF_MATCH_CONDITION`] — the four headers `RenameObject` binds its SOURCE conditions
 /// from (`smithy_query(query="operation",operation="RenameObject")` reports `SourceIfMatch:
 /// {httpHeader: "x-amz-rename-source-if-match"}` and the three beside it), which is the name
@@ -1434,6 +1443,16 @@ pub const UNSATISFIED_ARN_CONSTRAINT_MESSAGE: &str =
 /// — see [`CorsConfigurationRejection::code`] — where [`INVALID_ARGUMENT_CODE`] is the
 /// code for a value that is wrong for the PARAMETER carrying it.
 pub const INVALID_REQUEST_CODE: &str = "InvalidRequest";
+
+/// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a `MetadataConfiguration`
+/// member whose VALUE is outside the set its own shape publishes.
+///
+/// Recorded behaviour: the whole of it is this refusal's FIXED text, interpolating nothing
+/// from the request — a terse statement that the request, as given, is not one the service can
+/// carry out. It belongs to the value, not to the document's shape: the document validates as
+/// a document, so what is refused is the state it asks for rather than its schema
+/// ([`MALFORMED_XML_CODE`], which is what a document that does not validate is refused with).
+pub const METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE: &str = "Request invalid";
 
 /// The code S3 answers a request whose HEADERS ask for functionality the service does not
 /// implement for the resource addressed: "NotImplemented — A header you provided implies

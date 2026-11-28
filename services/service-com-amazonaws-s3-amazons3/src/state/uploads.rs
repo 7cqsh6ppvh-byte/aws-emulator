@@ -518,6 +518,51 @@ pub fn unmet_write_precondition(
 /// of any ETag" (`DeleteObjectRequest$IfMatch`).
 pub const ANY_ENTITY_TAG: &str = "*";
 
+/// Whether the `x-amz-object-if-match` an ANNOTATION operation carries holds a value that
+/// operation does not accept — which is any value that is not ONE entity tag.
+///
+/// The member is the operation's own argument rather than the standard HTTP precondition:
+/// `smithy_query(query="operation",operation="PutObjectAnnotation,DeleteObjectAnnotation")`
+/// reports `ObjectIfMatch: {httpHeader: "x-amz-object-if-match"}` on each, and what it asks
+/// is that "the object's ETag matches the provided value"
+/// (`PutObjectAnnotationRequest$ObjectIfMatch`) — a single tag to compare against. So the
+/// wildcard the HTTP header's own members accept ([`ANY_ENTITY_TAG`]), a list of tags, a weak
+/// tag and a value that is no tag at all are not values this API can compare: they are
+/// refused as the ARGUMENT they are ([`crate::scaffolded::Scaffolded::object_if_match_not_accepted`]),
+/// before any precondition is evaluated, rather than reported as a condition that did not
+/// hold — a client answered 412 would re-read the object and retry a request that can never
+/// succeed.
+///
+/// A tag is recognised by the FORM S3 publishes one in ([`is_entity_tag_shaped`]), with or
+/// without the double quotes HTTP's quoted-string syntax wraps it in, and with its
+/// surrounding whitespace trimmed the way every other entity-tag condition here reads one.
+///
+/// ONE place for the rule, so the write and the delete that carry the member judge it
+/// identically.
+#[must_use]
+pub fn object_if_match_is_unacceptable(object_if_match: Option<&str>) -> bool {
+    object_if_match.is_some_and(|value| !is_entity_tag_shaped(value.trim()))
+}
+
+/// Whether the `x-amz-object-if-match` an ANNOTATION operation carries does NOT hold against
+/// the entity tag of the object version the request addressed.
+///
+/// "If specified, the operation only succeeds if the object's ETag matches the provided
+/// value" (`PutObjectAnnotationRequest$ObjectIfMatch`), so a request carrying none holds.
+/// The two tags are compared by VALUE ([`etag_value`]): a client may send a tag back with or
+/// without the double quotes HTTP's quoted-string syntax wraps it in, and both name the same
+/// object — exactly as the conditional write and the conditional delete compare theirs
+/// ([`unmet_write_precondition`]).
+///
+/// A value this API does not accept at all never reaches here
+/// ([`object_if_match_is_unacceptable`] refuses it first), so what this answers is only
+/// whether the tag the caller named is the tag the object carries.
+#[must_use]
+pub fn object_if_match_is_unmet(object_if_match: Option<&str>, held_etag: &str) -> bool {
+    object_if_match
+        .is_some_and(|expected| etag_value(expected.trim()) != etag_value(held_etag))
+}
+
 /// Whether the `If-None-Match` a WRITE carries asks for a conditional the service does not
 /// implement — which is any value but [`ANY_ENTITY_TAG`].
 ///

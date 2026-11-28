@@ -464,10 +464,13 @@ async fn a_conditional_delete_only_succeeds_on_a_matching_object_etag() {
             "PreconditionFailed",
         ),
         (
+            // A value this API does not accept is refused as the ARGUMENT it is, before any
+            // precondition is evaluated — the conditional-header suite in this crate carries
+            // the whole class.
             "a value that is no entity tag at all",
             "\"not-a-digest\"".to_string(),
-            412,
-            "PreconditionFailed",
+            400,
+            "InvalidArgument",
         ),
         ("the object's own entity tag", etag.clone(), 204, ""),
     ];

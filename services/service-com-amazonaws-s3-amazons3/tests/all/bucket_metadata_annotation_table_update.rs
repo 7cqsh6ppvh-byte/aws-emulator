@@ -430,9 +430,9 @@ async fn an_enable_that_would_leave_no_managing_role_is_refused_and_records_noth
     );
     assert_eq!(
         refused.error_message(),
-        "A parameter or header in your request isn't valid. For details, see the description \
-         of this API operation.",
-        "a refusal carries the text the modelled shape states for that code"
+        "When AnnotationTableConfiguration is set to ENABLED, Role must be specified. Specify \
+         a valid Role ARN, and then try again.",
+        "a refusal carries the fixed text of the condition it reports"
     );
     let unchanged = get_metadata_configuration(&router, bucket, &[]).await;
     assert_eq!(

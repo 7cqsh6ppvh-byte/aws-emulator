@@ -324,12 +324,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // An `ENABLED` annotation table is read THROUGH the role the configuration names for
+        // it, so `Role` is required exactly when the state asks for the table — the
+        // conditional requirement the model cannot express, judged through the one place that
+        // owns it ([`crate::state::metadata_annotation_role::missing_role_refusal`], which the
+        // update that enables the same table is judged by too) and BEFORE anything is written,
+        // so a configuration that could not work is not recorded at all. `InvalidRequest`
+        // (HTTP 400) is the class of a request S3 cannot carry out, carrying that condition's
+        // own fixed sentence.
+        let annotation = configuration.annotation_table_configuration.as_ref();
+        if let Some(message) = annotation.and_then(|table| {
+            crate::state::metadata_annotation_role::missing_role_refusal(
+                &table.configuration_state,
+                table.role.as_deref(),
+            )
+        }) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                message,
+            ));
+        }
+
         // Whether the annotation table this create would provision can be filled through the
         // role the configuration names it — asked of IAM BEFORE this service's guard is
         // taken, so no lock is held across the hop, and only for a configuration that asks
         // for that table at all ([`crate::state::metadata_annotation_role`], the one rule the
         // update that enables the same table is judged by too).
-        let annotation = configuration.annotation_table_configuration.as_ref();
         let annotation_failure = match annotation.filter(|table| {
             table.configuration_state == crate::state::METADATA_CONFIGURATION_STATE_ENABLED
         }) {

@@ -53,6 +53,48 @@ pub const ANNOTATION_ROLE_PERMISSIONS_MESSAGE: &str =
      Metadata table, you must delete the S3 Metadata configuration for this bucket, and then \
      create a new S3 Metadata configuration.";
 
+/// The `<Message>` S3 refuses a call that would leave the ANNOTATION table of a metadata
+/// configuration `ENABLED` with no role to manage it with ([`missing_role_refusal`] decides
+/// it), at [`super::INVALID_REQUEST_CODE`] (HTTP 400).
+///
+/// Recorded behaviour: the whole string is this refusal's FIXED text, interpolating nothing
+/// from the request — it names the member whose state asks for the table and the member that
+/// has to name the role, which is the whole of what the caller has to change.
+pub const ANNOTATION_ROLE_REQUIRED_MESSAGE: &str =
+    "When AnnotationTableConfiguration is set to ENABLED, Role must be specified. Specify a \
+     valid Role ARN, and then try again.";
+
+/// Why a call that leaves the annotation table in `configuration_state` with `role_in_effect`
+/// as the role behind it cannot be carried out, or `None` when it can.
+///
+/// "If you include an `AnnotationTableConfiguration` with an IAM role, the role must have a
+/// trust policy that allows the Amazon S3 metadata service to assume it, and a permissions
+/// policy that grants the actions needed to read annotations from your bucket"
+/// (`CreateBucketMetadataConfiguration`'s own documentation): an annotation table is filled
+/// THROUGH such a role, so an `ENABLED` one always has one and `Role` is REQUIRED exactly
+/// when the state asks for the table — the conditional requirement the model cannot express,
+/// since `AnnotationTableConfiguration$Role` is optional
+/// (`smithy_query(query="shape",shape="AnnotationTableConfiguration")`) and nothing refuses a
+/// configuration without it at the boundary. A `DISABLED` table needs none: there is no table
+/// to read.
+///
+/// `role_in_effect` is the role that would be in force once the call is served — the one the
+/// call names, or failing that the one the configuration already carries — and a role written
+/// as blank names none.
+///
+/// ONE rule for every call that leaves that table in a state: the create that records a whole
+/// configuration and the update that enables the table on one, so the two cannot drift apart
+/// and nothing is written for a configuration that could not work.
+#[must_use]
+pub fn missing_role_refusal(
+    configuration_state: &str,
+    role_in_effect: Option<&str>,
+) -> Option<&'static str> {
+    let enabled = configuration_state == super::METADATA_CONFIGURATION_STATE_ENABLED;
+    (enabled && role_in_effect.is_none_or(|role| role.trim().is_empty()))
+        .then_some(ANNOTATION_ROLE_REQUIRED_MESSAGE)
+}
+
 /// Why an annotation table provisioned NOW under `role` could not be created, or `None` when
 /// nothing IAM answered stops it.
 ///
