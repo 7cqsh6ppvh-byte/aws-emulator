@@ -563,7 +563,10 @@ async fn round(emulator: &Emulator, pool_id: &str) -> (Vec<Served>, Vec<String>)
             "a minted OpenID token",
             Caller::Anonymous,
             "GetOpenIdToken",
-            &json!({"IdentityId": &identity_id}),
+            &json!({
+                "IdentityId": &identity_id,
+                "Logins": {LOGIN_PROVIDER: LOGIN_TOKEN},
+            }),
         )
         .await;
     let (vend_status, vended) = emulator
@@ -626,7 +629,7 @@ async fn round(emulator: &Emulator, pool_id: &str) -> (Vec<Served>, Vec<String>)
             caller: Caller::Anonymous,
             request_id: token.request_id,
             served: true,
-            redacted_logins: Vec::new(),
+            redacted_logins: vec![LOGIN_PROVIDER.to_string()],
         },
         Served {
             case: "an anonymous vend the pool's configuration refuses",

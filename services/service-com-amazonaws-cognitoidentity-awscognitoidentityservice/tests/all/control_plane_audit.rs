@@ -486,8 +486,16 @@ async fn no_record_carries_a_secret_the_call_held() {
     let identity_id = emulator
         .identity(&pool_id, Some(json!({LOGIN_PROVIDER: LOGIN_TOKEN})))
         .await;
+    // The mint presents a login OF the identity, which is what authorizes a call naming one
+    // a login has been linked to — and another secret the record must not carry.
     let minted = emulator
-        .ok("GetOpenIdToken", &json!({"IdentityId": &identity_id}))
+        .ok(
+            "GetOpenIdToken",
+            &json!({
+                "IdentityId": &identity_id,
+                "Logins": {LOGIN_PROVIDER: LOGIN_TOKEN},
+            }),
+        )
         .await;
     let token = minted["Token"]
         .as_str()

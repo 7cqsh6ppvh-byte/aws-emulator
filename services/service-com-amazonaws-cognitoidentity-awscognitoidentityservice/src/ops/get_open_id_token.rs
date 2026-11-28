@@ -18,6 +18,13 @@
 //! belongs to another account and is refused with the modelled
 //! `ResourceConflictException`.
 //!
+//! An identity id is no secret — every read of this service answers one — so what authorizes
+//! the mint is a LOGIN of the identity the request names, exactly as it authorizes the
+//! enhanced flow's vend of the same identity ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_identity_access`]):
+//! an identity a login has ever been linked to mints nothing for a call that proves none of
+//! its logins, and the unauthenticated mint — the call presenting no login at all — is served
+//! only by a pool whose `AllowUnauthenticatedIdentities` admits one.
+//!
 //! Which authentication methods the token names is decided by the logins THIS call
 //! presented ([`crate::state::authentication_methods`]), exactly as the flow of a vend is:
 //! a call presenting a login is an authenticated one, a call presenting none is an
@@ -297,6 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
             )
             .into());
         };
+        let pool_admits_unauthenticated = pool.allow_unauthenticated_identities;
         // This operation IS the entry point of the basic (classic) authentication flow (its
         // token is what a client then exchanges with STS itself), and it is served only by a
         // pool whose stored configuration serves that flow — the flag that enables it, and
@@ -327,14 +335,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         // login of that identity — one the pool has indexed against it, or a token THIS
         // service minted for it, which is what still reaches an identity an unlink left
         // linked to no provider. A call presenting only logins of some other user, or logins
-        // of no user of this pool at all, has proven nothing about the identity it named. A
-        // call presenting no login at all asks nothing of a login and is not this refusal's.
-        if !logins.is_empty()
-            && !store.logins_name_identity(&identity_pool_id, &input.identity_id, &logins, now)
-        {
+        // of no user of this pool at all, has proven nothing about the identity it named; and
+        // a call presenting NO login at all has proven nothing either, so an identity a login
+        // has ever been linked to — a federated or a developer-authenticated user's — is not
+        // reached by its id alone, which is no secret: `GetId`, `DescribeIdentity`,
+        // `ListIdentities`, `LookupDeveloperIdentity` and `MergeDeveloperIdentities` all
+        // answer it. That is the same decision the enhanced flow's vend takes for the same
+        // identity ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_identity_access`]),
+        // so one identity is reachable by one set of logins whichever flow asks for it, and
+        // the refusal is taken before anything is linked or minted.
+        if let Some(refusal) = store.refuse_identity_access(identity, &logins, now) {
             return Err(GetOpenIdTokenErrorModeled::NotAuthorizedException(
                 NotAuthorizedException {
-                    message: Some(crate::state::UNMATCHED_LOGINS_MESSAGE.to_string()),
+                    message: Some(refusal.message(&input.identity_id)),
+                },
+            )
+            .into());
+        }
+        // A call presenting no login at all IS the unauthenticated mint, and only a pool whose
+        // `AllowUnauthenticatedIdentities` admits one serves it — "identities from this
+        // identity pool and the associated IAM roles can only be used with authenticated
+        // identity providers" otherwise
+        // (`CreateIdentityPoolInput$AllowUnauthenticatedIdentities`, this service's model) —
+        // so a pool that admits none hands out no unauthenticated token, exactly as the
+        // enhanced flow's vend and `GetId` answer the same call.
+        if logins.is_empty() && !pool_admits_unauthenticated {
+            return Err(GetOpenIdTokenErrorModeled::NotAuthorizedException(
+                NotAuthorizedException {
+                    message: Some(crate::state::UNAUTHENTICATED_ACCESS_MESSAGE.to_string()),
                 },
             )
             .into());

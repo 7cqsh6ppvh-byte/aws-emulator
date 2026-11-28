@@ -892,7 +892,8 @@ async fn an_unsupported_developer_provider_is_a_bad_parameter_not_an_access_deci
 /// call that presents one for it presents a login that is not its own and is refused with a
 /// 400 `NotAuthorizedException` naming the login mismatch, while a call that presents none
 /// has authorized itself for the identity in no way at all and is refused as the forbidden
-/// access that is; the pool's administrative reads still answer for the record.
+/// access that is, whichever flow it is in; the pool's administrative reads still answer for
+/// the record.
 #[tokio::test]
 async fn a_disabled_identity_can_no_longer_be_reached_through_a_login() {
     let emulator = Emulator::new();
@@ -930,6 +931,23 @@ async fn a_disabled_identity_can_no_longer_be_reached_through_a_login() {
              {status} with {body}"
         );
     }
+
+    // A token this service minted for the identity WHILE it still carried its login is a
+    // login of that identity, held here so the rows below can present it after the unlink:
+    // what the unlink takes off is the provider, not the proof a call already made.
+    let own_token = emulator
+        .ok(
+            "GetOpenIdToken",
+            &json!({
+                "IdentityId": &identity_id,
+                "Logins": logins_map(&[(PUBLIC_PROVIDER, token.clone())]),
+            }),
+        )
+        .await["Token"]
+        .as_str()
+        .expect("GetOpenIdToken returns a Token")
+        .to_string();
+
     emulator
         .ok(
             "UnlinkIdentity",
@@ -1007,47 +1025,32 @@ async fn a_disabled_identity_can_no_longer_be_reached_through_a_login() {
         );
     }
 
-    // A vend that presents NO login has not authorized itself for this identity at all:
-    // nothing is linked to it any more, so there is no login of it to present and the vend
-    // is refused as forbidden access to the identity rather than served as the
-    // unauthenticated exchange a guest identity's id is all of.
-    let (status, refused_vend) = emulator
-        .call(
-            "GetCredentialsForIdentity",
-            &json!({"IdentityId": &identity_id}),
-        )
-        .await;
-    assert_eq!(
-        (status, error_code(&refused_vend).as_str()),
-        (400, "NotAuthorizedException"),
-        "a vend presenting no login for a disabled identity is refused, got {status} with \
-         {refused_vend}"
-    );
-    assert_eq!(
-        error_message("a vend presenting no login", &refused_vend),
-        format!("Access to Identity '{identity_id}' is forbidden."),
-        "expected the forbidden-identity message, got {refused_vend}"
-    );
-
-    // The basic flow asks nothing of a login for the identity it already names, so a token
-    // is still minted for the record — which is how a client holding the id reaches it at
-    // all — and the administrative reads still report it.
-    let minted = emulator
-        .ok("GetOpenIdToken", &json!({"IdentityId": &identity_id}))
-        .await;
-    assert_eq!(
-        minted["IdentityId"],
-        json!(identity_id),
-        "a token asked for with no login still names the disabled identity, got {minted}"
-    );
+    // A call that presents NO login has not authorized itself for this identity at all:
+    // nothing is linked to it any more, so there is no login of it to present, and the id
+    // alone — which every read of this service answers — proves nothing. Both flows answer
+    // that the same way: the basic flow mints no token for it and the enhanced flow vends no
+    // session, each refusing access to the identity the call named rather than serving it as
+    // the unauthenticated exchange a guest identity's id is all of.
+    for operation in ["GetCredentialsForIdentity", "GetOpenIdToken"] {
+        let (status, refused) = emulator
+            .call(operation, &json!({"IdentityId": &identity_id}))
+            .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "NotAuthorizedException"),
+            "case {operation:?}: a call presenting no login for a disabled identity is \
+             refused, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_message(operation, &refused),
+            format!("Access to Identity '{identity_id}' is forbidden."),
+            "case {operation:?}: expected the forbidden-identity message, got {refused}"
+        );
+    }
 
     // And a login that DOES name this identity is still one of its own: a token this service
     // minted for it, presented under this service's own provider name, is a valid login for
     // that identity, so the vend presenting it is served rather than refused for a mismatch.
-    let own_token = minted["Token"]
-        .as_str()
-        .expect("GetOpenIdToken returns a Token")
-        .to_string();
     let exchanged = emulator
         .ok(
             "GetCredentialsForIdentity",
