@@ -31,8 +31,8 @@ use super::*;
 /// Nothing sleeps for it: each stage's due instant is stored and materialised by the next call
 /// that reads the job ([`TrainingJob::settle_status`]), so a client reading as the stages fall
 /// due observes them in order, and one reading coarsely observes the terminal status. The stage
-/// that runs the CONTAINER is in effect for as long as that container's own work took besides
-/// ([`MAX_REVEALED_CONTAINER_WORK`]).
+/// that runs the CONTAINER is in effect for as long as that container's own work took besides,
+/// up to the ceiling the clock reveals of it ([`MAX_REVEALED_CONTAINER_WORK`]).
 pub const TRAINING_JOB_PHASE_SPAN: Duration =
     crate::state::stage_span(TRAINING_JOB_ENDS_AFTER, TRAINING_JOB_WALK_STAGES);
 
@@ -68,15 +68,30 @@ pub const TRAINING_JOB_ENDS_AFTER: Duration = crate::state::LIFECYCLE_WALK_SETTL
 /// client polling a job whose container really works for a while, instead of a lifecycle that
 /// is over before the first poll.
 ///
+/// The window matters beyond this job: a job that is still running is a job whose capacity is
+/// still TAKEN, so everything a client observes about contention — the quota share whose unit a
+/// dispatched AWS Batch service job holds, the next claimant waiting behind it — is observable
+/// only for as long as the work is. A window of one stage's span is gone before a client that
+/// polls on its own cadence can read anything else about the resource, so the stage is revealed
+/// over several such spans instead ([`REVEALED_WORK_WALKS`] whole clock-owed walks).
+///
 /// THIS CEILING IS THE EMULATOR'S: the schedule is read against this host's own clock, so a
 /// program stating hours of work would leave the job non-terminal for hours and no waiter would
 /// terminate — and a client that waits out this lifecycle before it can start the next one pays
-/// every second of it. It is therefore one stage's span, which keeps the whole of a job's work
-/// inside a window a client's poll loop can traverse however much work the container
-/// states. Past it the work is still COUNTED in full — the job's own runtime, and what its
-/// `StoppingCondition` is measured against, is the whole stated time
+/// every second of it. Past the ceiling the work is still COUNTED in full — the job's own
+/// runtime, and what its `StoppingCondition` is measured against, is the whole stated time
 /// ([`TrainingJob::reported_runtime`]) — and only how much of it the clock reveals is bounded.
-pub const MAX_REVEALED_CONTAINER_WORK: Duration = TRAINING_JOB_PHASE_SPAN;
+pub const MAX_REVEALED_CONTAINER_WORK: Duration =
+    crate::state::LIFECYCLE_WALK_SETTLES_AFTER.saturating_mul(REVEALED_WORK_WALKS);
+
+/// How many whole clock-owed walks ([`crate::state::LIFECYCLE_WALK_SETTLES_AFTER`]) of its
+/// container's stated work the clock reveals a job over ([`MAX_REVEALED_CONTAINER_WORK`]).
+///
+/// More than one, so a client that polls at the cadence a whole lifecycle settles on observes
+/// the work IN PROGRESS over several reads and can read the resources it occupies while it
+/// holds them; few enough that a client waiting a job out, and every lifecycle that waits on
+/// this one, still settles inside one budget of its own.
+const REVEALED_WORK_WALKS: u32 = 2;
 
 /// When the clock owes the stage that FOLLOWS `stages_before` stages of work which the
 /// accepting call performed server-side and reported at `reported_at`.
