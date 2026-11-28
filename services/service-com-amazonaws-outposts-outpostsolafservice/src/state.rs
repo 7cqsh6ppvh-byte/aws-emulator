@@ -36,7 +36,11 @@
 //!   order progress the CLOCK owes, materialised by the read that comes after them.
 //! * [`conflicts`] — the work this store still owes a resource and the resources
 //!   still associated with one: the facts a refusal is answered on.
+//! * [`availability_zones`] — which zone NAME and which zone ID are the two
+//!   identities of one Availability Zone: the account's own pairing, read off the
+//!   inventory Amazon EC2 owns.
 
+mod availability_zones;
 mod billing;
 mod capacity;
 mod catalog;
@@ -45,6 +49,8 @@ mod ec2_instances;
 mod lifecycle;
 mod quotes;
 mod store;
+
+pub use availability_zones::{availability_zone, availability_zone_id};
 
 pub use billing::{
     OutpostBilling, BILLING_SUBSCRIPTION_PAGE, SUBSCRIPTION_ID_PREFIX,
@@ -2917,9 +2923,9 @@ pub fn resolve_resource_arn(arn: &str, region: &str) -> Option<(String, Resolved
 ///
 /// Whether `zone` is an Availability Zone NAME of `region`: exactly the region
 /// code, followed by a zone letter that names one of this region's zones (see
-/// [`zone_name_parts`], which also keeps `us-east-1` from claiming `us-east-12a`).
+/// [`zone_name_region`], which also keeps `us-east-1` from claiming `us-east-12a`).
 pub fn zone_name_in_region(zone: &str, region: &str) -> bool {
-    zone_name_parts(zone).is_some_and(|(named, _)| named == region.to_ascii_lowercase())
+    zone_name_region(zone).is_some_and(|named| named == region.to_ascii_lowercase())
 }
 
 /// Whether `zone_id` is an Availability Zone ID of `region`: the region's
@@ -2933,21 +2939,22 @@ pub fn zone_id_in_region(zone_id: &str, region: &str) -> bool {
     })
 }
 
-/// The `(region code, zone index)` an Availability Zone NAME names, or `None` when
-/// the value names no zone.
+/// The region code an Availability Zone NAME belongs to, or `None` when the value
+/// names no zone.
 ///
-/// A zone name is a region code plus ONE zone letter, and the letters that name a
-/// zone are the ones [`zone_index`] pairs with an index this API can number a zone
-/// by — so a region code with no letter, or a letter past the last index, names no
-/// zone.
-fn zone_name_parts(zone: &str) -> Option<(String, u32)> {
+/// A zone name is a region code plus ONE zone letter, and the letters that can name a
+/// zone are the ones [`zone_index`] gives a position this API can number a zone by —
+/// so a region code with no letter, or a letter past the last position, names no
+/// zone. WHICH zone of that region the name is mapped onto is the account's own fact
+/// ([`availability_zone_id`]).
+fn zone_name_region(zone: &str) -> Option<String> {
     if !zone.is_ascii() || zone.is_empty() {
         return None;
     }
     let zone = zone.to_ascii_lowercase();
     let (region, letter) = zone.split_at(zone.len() - 1);
-    let index = zone_index(*letter.as_bytes().first()?)?;
-    Some((region.to_string(), index))
+    zone_index(*letter.as_bytes().first()?)?;
+    Some(region.to_string())
 }
 
 /// The `(region abbreviation, zone index)` an Availability Zone ID names, or `None`
@@ -3002,9 +3009,9 @@ pub fn availability_zone_refusal(
 /// Why `zone` is not an Availability Zone name `region` can place a resource in,
 /// or `None` when it is one of its zones.
 fn zone_name_refusal(zone: &str, region: &str) -> Option<String> {
-    match zone_name_parts(zone) {
+    match zone_name_region(zone) {
         // It names a zone, so the only thing left to refuse is the region it is in.
-        Some((named, _)) => (named != region.to_ascii_lowercase()).then(|| wrong_region(zone)),
+        Some(named) => (named != region.to_ascii_lowercase()).then(|| wrong_region(zone)),
         // It names no zone at all, so there is no region for it to mismatch.
         None => Some(names_no_zone(zone, region)),
     }
@@ -3025,14 +3032,15 @@ fn zone_id_refusal(zone_id: &str, region: &str) -> Option<String> {
 /// zone, or `None` when they do — or when the request named at most one of them,
 /// which names one zone by itself.
 ///
-/// A zone's name and its id are one zone's two identities (a 1:1 mapping, which
-/// this service fixes as the [`zone_index`] bijection and resolves the missing
-/// identity with), so a pair the mapping does not pair describes a zone that cannot
-/// exist. Either direction is enough to pair them, so a pair one direction cannot
-/// map is still confirmed by the other. A pair NEITHER direction can map — both
-/// identities in a region whose code carries no zone-ID abbreviation — is a pair
-/// this service cannot read as two zones either, so it is taken on trust exactly as
-/// the region part of such an id is ([`zone_id_in_region`]).
+/// A zone's name and its id are one zone's two identities, paired by the account's
+/// own zone inventory ([`availability_zone_id`], which resolves the missing identity
+/// from the same pairing), so a pair that inventory does not pair describes a zone
+/// that cannot exist. Either direction is enough to pair them, so a pair one
+/// direction cannot map is still confirmed by the other. A pair NEITHER direction
+/// can map — both identities of a zone the inventory publishes no entry for, a
+/// region whose code carries no zone-ID abbreviation above all — is a pair this
+/// service cannot read as two zones either, so it is taken on trust exactly as the
+/// region part of such an id is ([`zone_id_in_region`]).
 fn zone_pair_refusal(zone: Option<&str>, zone_id: Option<&str>) -> Option<String> {
     let (zone, zone_id) = (zone?, zone_id?);
     let named_id = availability_zone_id(zone);
@@ -3204,42 +3212,17 @@ fn region_from_abbreviation(abbreviation: &str) -> Option<String> {
     Some(region)
 }
 
-/// The `az<n>` index the emulator pairs an Availability Zone's letter with.
+/// Which position among a region's zone letters an Availability Zone's letter is,
+/// counting from 1, or `None` for a byte that is no zone letter of this API at all.
 ///
-/// AWS maps zone names to zone ids per account and publishes no formula for the
-/// index, so this service fixes ONE stable bijection — `…a` <-> `…-az1`, `…b` <->
-/// `…-az2`, and so on — and resolves in both directions with it, so a zone named
-/// either way always resolves to the same pair.
+/// It says whether a value CARRIES a zone letter, not which zone it is: which zone a
+/// name is mapped onto is the account's own fact and is read off its inventory
+/// ([`availability_zone_id`]). A letter past the last position this API can number a
+/// zone by ([`MAX_ZONE_INDEX`]) names no zone, since the id of such a zone could not
+/// be written in the modelled form.
 fn zone_index(letter: u8) -> Option<u32> {
     let index = u32::from(letter.to_ascii_lowercase().checked_sub(b'a')?) + 1;
     (letter.is_ascii_alphabetic() && index <= MAX_ZONE_INDEX).then_some(index)
-}
-
-/// The Availability Zone letter an `az<n>` index names. The inverse of
-/// [`zone_index`].
-fn zone_letter(index: u32) -> Option<char> {
-    (1..=MAX_ZONE_INDEX)
-        .contains(&index)
-        .then(|| char::from(b'a' + u8::try_from(index - 1).unwrap_or(0)))
-}
-
-/// The `AvailabilityZoneId` of the zone an `AvailabilityZone` name names
-/// (`us-west-2b` -> `usw2-az2`), or `None` when the name carries no region and zone
-/// letter to resolve one from.
-pub fn availability_zone_id(zone: &str) -> Option<String> {
-    let (region, index) = zone_name_parts(zone)?;
-    Some(format!("{}-az{index}", region_abbreviation(&region)?))
-}
-
-/// The `AvailabilityZone` name of the zone an `AvailabilityZoneId` names
-/// (`usw2-az2` -> `us-west-2b`): the inverse of [`availability_zone_id`].
-pub fn availability_zone(zone_id: &str) -> Option<String> {
-    let (abbreviation, index) = zone_id_parts(zone_id)?;
-    let letter = zone_letter(index)?;
-    Some(format!(
-        "{}{letter}",
-        region_from_abbreviation(&abbreviation)?
-    ))
 }
 
 /// A string member the caller may have sent as the empty string, which carries no

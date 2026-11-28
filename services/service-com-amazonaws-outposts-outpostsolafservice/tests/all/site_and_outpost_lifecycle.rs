@@ -288,14 +288,22 @@ impl Outposts {
         Self { router, engine }
     }
 
-    /// One `ec2Query` call to the Amazon EC2 service mounted beside this one, in
-    /// [`HOME_REGION`]: `Action=<operation>` and `params` as form fields, answered with
-    /// the HTTP status and the XML body.
+    /// One `ec2Query` call to the Amazon EC2 service mounted beside this one:
+    /// `Action=<operation>` and `params` as form fields, answered with the HTTP status
+    /// and the XML body.
     ///
     /// EC2 speaks `ec2Query` — an `application/x-www-form-urlencoded` POST answered with
     /// XML — and the envelope is selected by the `ec2` signing name in the credential
     /// scope, so the hop carries one of those rather than this service's.
-    pub(crate) async fn ec2(&self, action: &str, params: &[(&str, &str)]) -> (u16, String) {
+    ///
+    /// A Region's own facts — the Availability Zones it has above all — are answered by
+    /// the endpoint of that Region, so the call names the Region it asks about.
+    pub(crate) async fn ec2_in(
+        &self,
+        region: &str,
+        action: &str,
+        params: &[(&str, &str)],
+    ) -> (u16, String) {
         let mut body = format!("Action={action}&Version=2016-11-15");
         for (name, value) in params {
             body.push('&');
@@ -304,12 +312,12 @@ impl Outposts {
             body.push_str(&form_value(value));
         }
         let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential=AKIDTESTOUTPOSTS/20260101/{HOME_REGION}/ec2/aws4_request, \
+            "AWS4-HMAC-SHA256 Credential=AKIDTESTOUTPOSTS/20260101/{region}/ec2/aws4_request, \
              SignedHeaders=host;x-amz-date, Signature=0000000000000000000000000000000000000000"
         );
         let request = http::Request::builder()
             .method("POST")
-            .uri(format!("https://ec2.{HOME_REGION}.amazonaws.com/"))
+            .uri(format!("https://ec2.{region}.amazonaws.com/"))
             .header("content-type", "application/x-www-form-urlencoded")
             .header("authorization", authorization)
             .body(bytes::Bytes::from(body))
@@ -321,12 +329,23 @@ impl Outposts {
         )
     }
 
-    /// One `ec2Query` call that must succeed, answering its XML body.
+    /// One `ec2Query` call in [`HOME_REGION`] that must succeed, answering its XML
+    /// body.
     pub(crate) async fn ec2_ok(&self, action: &str, params: &[(&str, &str)]) -> String {
-        let (status, body) = self.ec2(action, params).await;
+        self.ec2_ok_in(HOME_REGION, action, params).await
+    }
+
+    /// The same, addressed to `region`. See [`Outposts::ec2_in`].
+    pub(crate) async fn ec2_ok_in(
+        &self,
+        region: &str,
+        action: &str,
+        params: &[(&str, &str)],
+    ) -> String {
+        let (status, body) = self.ec2_in(region, action, params).await;
         assert_eq!(
             status, 200,
-            "{action} must succeed, got HTTP {status} with body {body}"
+            "{action} in {region} must succeed, got HTTP {status} with body {body}"
         );
         body
     }

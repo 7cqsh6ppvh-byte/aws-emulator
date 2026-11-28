@@ -19,6 +19,11 @@
 //!    resource it changed — its output declares no member — so it answers
 //!    [`TAG_MUTATION_SUCCESS_STATUS`] with no member in the body, while the change
 //!    itself is visible to the next read.
+//! 4. Rule 2 generalised to every operation that projects a taggable resource: a
+//!    resource's tag map is part OF the resource, and an operation whose input
+//!    declares no `Tags` member can neither change it nor drop it — so each of them
+//!    reports the whole map the resource holds at that moment, for both kinds of
+//!    resource this API tags (a site and an Outpost).
 
 use std::collections::BTreeMap;
 
@@ -523,6 +528,271 @@ async fn every_tag_mutation_answers_the_no_content_status() {
             reported_tags(&listed),
             mutation.expected,
             "case {case:?}: the tags after the mutation must be what it wrote, got {listed:?}"
+        );
+    }
+}
+
+/// One tag history to put a resource through: a row of rule 4.
+struct History {
+    case: &'static str,
+    /// The `Tags` the create carried, or `null` for a create that carried none.
+    at_create: Value,
+    /// The tags a `TagResource` applies after the create, or `null` for none.
+    applied: Value,
+    /// The keys an `UntagResource` then removes.
+    removed: &'static [&'static str],
+}
+
+/// The list entry whose `member` is `id`, or `Value::Null` when the list does not
+/// report it.
+fn listed(output: &Value, list: &str, member: &str, id: &str) -> Value {
+    output
+        .get(list)
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| text(item, member) == id)
+                .cloned()
+        })
+        .unwrap_or(Value::Null)
+}
+
+/// Put `arn` through one tag history and answer the map the resource then holds.
+async fn with_history(outposts: &Outposts, arn: &str, history: &History) -> BTreeMap<String, String> {
+    let mut held = tag_map(&history.at_create);
+    let applied = tag_map(&history.applied);
+    if !applied.is_empty() {
+        let tags: serde_json::Map<String, Value> = applied
+            .iter()
+            .map(|(key, value)| (key.clone(), json!(value)))
+            .collect();
+        outposts
+            .no_content(
+                "POST",
+                &format!("/tags/{}", segment(arn)),
+                Some(&json!({ "Tags": Value::Object(tags) })),
+            )
+            .await;
+        held.extend(applied);
+    }
+    if !history.removed.is_empty() {
+        let keys: Vec<String> = history
+            .removed
+            .iter()
+            .map(|key| format!("tagKeys={}", query_value(key)))
+            .collect();
+        outposts
+            .no_content(
+                "DELETE",
+                &format!("/tags/{}?{}", segment(arn), keys.join("&")),
+                None,
+            )
+            .await;
+        for key in history.removed {
+            held.remove(*key);
+        }
+    }
+    held
+}
+
+/// One projection asked of a resource: the operation that answered it, the tags it
+/// reported and the tags the resource holds.
+type Projection = (&'static str, BTreeMap<String, String>, BTreeMap<String, String>);
+
+/// Rule 4, over every operation of this API that projects a taggable resource and
+/// takes no `Tags` member of its own, for both kinds of resource it tags.
+///
+/// The rows differ along how the resource came to hold the tags it holds: none at all,
+/// tags given at the create, tags applied afterwards (including a key that replaces one
+/// the create carried, and one whose value is the resource's OWN ARN — a value no
+/// caller can know before the create), and tags removed again, down to the empty map.
+/// Each row then asks EVERY projection, so an operation that answered a tagless
+/// projection — or one that dropped the stored tags as it wrote the member it does
+/// take — fails here, whichever of them it is.
+#[tokio::test]
+async fn every_projection_of_a_resource_reports_the_tags_it_holds() {
+    let outposts = Outposts::new();
+    let rows: Vec<History> = vec![
+        History {
+            case: "no tags at all",
+            at_create: json!(null),
+            applied: json!(null),
+            removed: &[],
+        },
+        History {
+            case: "tags given at the create only",
+            at_create: json!({ "Env": "prod", "team": "platform" }),
+            applied: json!(null),
+            removed: &[],
+        },
+        History {
+            case: "one tag applied after the create",
+            at_create: json!(null),
+            applied: json!({ "owner": "sre" }),
+            removed: &[],
+        },
+        History {
+            case: "several applied over the ones the create carried",
+            at_create: json!({ "Env": "dev" }),
+            applied: json!({ "Env": "staging", "tier": "gold", "window": "sat 02:00" }),
+            removed: &[],
+        },
+        History {
+            case: "one applied key removed again",
+            at_create: json!({ "Env": "dev" }),
+            applied: json!({ "team": "platform", "tier": "gold" }),
+            removed: &["team"],
+        },
+        History {
+            case: "every key removed again",
+            at_create: json!({ "Env": "dev" }),
+            applied: json!({ "team": "platform" }),
+            removed: &["Env", "team"],
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+
+        // The site, and the Outpost standing on it: both are taggable resources of
+        // this API, and each row puts both through the same history.
+        let mut site_request = json!({ "Name": format!("projected site: {case}") });
+        let mut outpost_request = json!({ "Name": format!("projected outpost: {case}") });
+        if row.at_create.is_object() {
+            site_request["Tags"] = row.at_create.clone();
+            outpost_request["Tags"] = row.at_create.clone();
+        }
+        let site = create_site(&outposts, &site_request).await["Site"].clone();
+        let site_id = text(&site, "SiteId");
+        let site_arn = text(&site, "SiteArn");
+        outpost_request["SiteId"] = json!(site_id);
+        let outpost = outposts.create_outpost(&outpost_request).await;
+        let outpost_id = text(&outpost, "OutpostId");
+        let outpost_arn = text(&outpost, "OutpostArn");
+
+        // The tag whose value is the resource's own ARN arrives through the tagging
+        // API, since no caller can know the ARN before the create.
+        let history_for = |arn: &str| {
+            let mut applied = tag_map(&row.applied);
+            applied.insert(OWN_ARN_KEY.to_string(), arn.to_string());
+            History {
+                case,
+                at_create: row.at_create.clone(),
+                applied: json!(applied),
+                removed: row.removed,
+            }
+        };
+        let site_tags = with_history(&outposts, &site_arn, &history_for(&site_arn)).await;
+        let outpost_tags = with_history(&outposts, &outpost_arn, &history_for(&outpost_arn)).await;
+
+        // Every operation that projects the site, and every one that projects the
+        // Outpost: the reads, the list entries, the partial updates — which take a
+        // name, a description, notes, rack properties or a form factor, and no tag —
+        // and the tag listing itself.
+        let projections: Vec<Projection> = vec![
+            (
+                "GetSite",
+                reported_tags(&outposts.get_site(&site_id).await),
+                site_tags.clone(),
+            ),
+            (
+                "ListSites",
+                reported_tags(&listed(
+                    &outposts.list_sites("").await,
+                    "Sites",
+                    "SiteId",
+                    &site_id,
+                )),
+                site_tags.clone(),
+            ),
+            (
+                "UpdateSite",
+                reported_tags(
+                    &outposts
+                        .ok(
+                            "PATCH",
+                            &format!("/sites/{site_id}"),
+                            Some(&json!({ "Name": format!("renamed site: {case}") })),
+                        )
+                        .await["Site"],
+                ),
+                site_tags.clone(),
+            ),
+            (
+                "UpdateSiteRackPhysicalProperties",
+                reported_tags(
+                    &outposts
+                        .ok(
+                            "PATCH",
+                            &format!("/sites/{site_id}/rackPhysicalProperties"),
+                            Some(&json!({ "PowerDrawKva": "POWER_10_KVA" })),
+                        )
+                        .await["Site"],
+                ),
+                site_tags.clone(),
+            ),
+            (
+                "ListTagsForResource on the site",
+                reported_tags(&outposts.ok("GET", &format!("/tags/{}", segment(&site_arn)), None).await),
+                site_tags.clone(),
+            ),
+            (
+                "GetOutpost",
+                reported_tags(&outposts.get_outpost(&outpost_id).await),
+                outpost_tags.clone(),
+            ),
+            (
+                "ListOutposts",
+                reported_tags(&listed(
+                    &outposts.list_outposts("").await,
+                    "Outposts",
+                    "OutpostId",
+                    &outpost_id,
+                )),
+                outpost_tags.clone(),
+            ),
+            (
+                "UpdateOutpost",
+                reported_tags(
+                    &outposts
+                        .ok(
+                            "PATCH",
+                            &format!("/outposts/{outpost_id}"),
+                            Some(&json!({ "Description": format!("re-described: {case}") })),
+                        )
+                        .await["Outpost"],
+                ),
+                outpost_tags.clone(),
+            ),
+            (
+                "ListTagsForResource on the Outpost",
+                reported_tags(
+                    &outposts
+                        .ok("GET", &format!("/tags/{}", segment(&outpost_arn)), None)
+                        .await,
+                ),
+                outpost_tags.clone(),
+            ),
+        ];
+        for (operation, reported, expected) in projections {
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: {operation} must report the tags the resource holds, \
+                 got {reported:?}"
+            );
+        }
+
+        // The updates above wrote the members they do take; the tags they do not take
+        // are still exactly what the history left, as the next read of each resource
+        // reports.
+        assert_eq!(
+            (
+                reported_tags(&outposts.get_site(&site_id).await),
+                reported_tags(&outposts.get_outpost(&outpost_id).await),
+            ),
+            (site_tags.clone(), outpost_tags.clone()),
+            "case {case:?}: the updates must leave the tag maps as they were"
         );
     }
 }

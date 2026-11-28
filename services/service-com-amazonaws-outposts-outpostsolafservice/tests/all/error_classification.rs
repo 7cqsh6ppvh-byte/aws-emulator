@@ -361,7 +361,10 @@ async fn create_outpost_refuses_an_availability_zone_of_another_region() {
             "both, another region",
             "us-west-2",
             Some("us-west-2b"),
-            Some("usw2-az2"),
+            // The id this account's zone inventory pairs with that NAME: a zone name
+            // is mapped onto a zone per account, so `us-west-2b` is this account's
+            // FIRST zone (see `crate::availability_zone_identity`).
+            Some("usw2-az1"),
         ),
         (
             "compound direction",

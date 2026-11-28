@@ -21,6 +21,7 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::availability_zone_identity::published_pairs;
 use crate::site_and_outpost_lifecycle::{
     ids, install_hardware, orderable_site, query_value, settle, text, without, Outposts,
 };
@@ -33,7 +34,9 @@ use crate::site_and_outpost_lifecycle::{
 /// for `us-east-1`, `usw2-az2` for `us-west-2`, `apse2-az1` for `ap-southeast-2` and
 /// `usgw1-az1` for `us-gov-west-1` — of which the rows below span the compound
 /// directions (`southeast`, `northeast`), the single-word ones (`east`, `west`,
-/// `north`, `south`, `central`) and a partition segment (`gov`).
+/// `north`, `south`, `central`) and a partition segment (`gov`). Which zone each id
+/// belongs to is the account's pairing, which
+/// [`crate::availability_zone_identity::published_pairs`] states.
 const REGIONS: &[(&str, &str)] = &[
     ("us-east-1", "use1"),
     ("us-west-2", "usw2"),
@@ -49,10 +52,6 @@ const REGIONS: &[(&str, &str)] = &[
     ("me-south-1", "mes1"),
     ("us-gov-west-1", "usgw1"),
 ];
-
-/// The highest `az<n>` index the modelled `AvailabilityZoneId` pattern
-/// `^[a-zA-Z]+\d-[a-zA-Z]+\d$` can name: it ends in exactly ONE digit.
-const MAX_ZONE_INDEX: u32 = 9;
 
 /// Whether a value is the modelled `AvailabilityZoneId` form
 /// (`^[a-zA-Z]+\d-[a-zA-Z]+\d$`, len 1..255).
@@ -258,10 +257,13 @@ async fn an_empty_tag_map_in_a_request_is_refused() {
 }
 
 /// Rule B, exhaustively over the whole domain the rule has: every region in
-/// [`REGIONS`] crossed with every zone index the modelled one-digit
-/// `AvailabilityZoneId` can name, named BOTH ways round — so no generator is needed
-/// to cover it. Each create is ADDRESSED to the region whose zone it names, because a
-/// zone is only usable in its own region.
+/// [`REGIONS`] crossed with every zone that region HAS, named BOTH ways round — so no
+/// generator is needed to cover it. Each create is ADDRESSED to the region whose zone
+/// it names, because a zone is only usable in its own region.
+///
+/// Which zone a name and an id are the two identities of is the account's own pairing,
+/// stated once in [`crate::availability_zone_identity::published_pairs`] and checked
+/// against the service that owns the zone inventory there.
 #[tokio::test]
 async fn an_outpost_reports_both_availability_zone_identities() {
     let outposts = Outposts::new();
@@ -272,11 +274,7 @@ async fn an_outpost_reports_both_availability_zone_identities() {
         let site_id = outposts
             .site_id_in(region, &format!("zone site {region}"))
             .await;
-        for index in 1..=MAX_ZONE_INDEX {
-            let letter = char::from(b'a' + u8::try_from(index - 1).unwrap_or(0));
-            let zone = format!("{region}{letter}");
-            let zone_id = format!("{abbreviation}-az{index}");
-
+        for (zone, zone_id) in published_pairs(region, abbreviation) {
             // Named by the zone name, and named by the zone id: either way the
             // stored Outpost carries the same pair.
             let named_by = [
