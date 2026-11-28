@@ -44,6 +44,10 @@
 //! holds and — where that policy delegates to the account — the role's own IAM policies have
 //! to let that role use the key ([`crate::state::role_cannot_use_key`]), and a configuration
 //! they do not is refused with the modelled `ValidationException` leaving no channel behind.
+//! The key's own KIND is read first: a delivery wraps its records under a data key it asks
+//! KMS for, which only a symmetric encryption CMK answers, so a key of any other spec or
+//! usage ([`crate::state::key_cannot_encrypt_delivery`]) is refused the same way before the
+//! documents over it are weighed at all.
 //!
 //! ## Shape of an operation
 //!
@@ -750,10 +754,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The KMS half of the create, judged the same way: "the service checks the
         // EncryptionConfiguration.KeyId synchronously with the ServiceExecutionRoleARN", so
-        // a configuration whose role could never use its key creates no channel at all. It
-        // follows the assume above, because a role this service cannot take on at all is one
-        // no key policy decides anything further about.
+        // a configuration whose key could never encrypt a delivery creates no channel at
+        // all. It follows the assume above, because a role this service cannot take on at
+        // all is one no key decides anything further about.
         if let Some(configuration) = input.encryption_configuration.as_ref() {
+            // The key's KIND first: a key that is not a symmetric encryption CMK answers
+            // neither of the two operations an envelope-encrypted delivery needs, so it is
+            // refused whatever the documents over it grant
+            // ([`crate::state::key_cannot_encrypt_delivery`]).
+            if crate::state::key_cannot_encrypt_delivery(ctx, &region, &configuration.key_id).await
+            {
+                audit(&akid, &region, "refused");
+                return Err(validation(
+                    crate::state::UNSUPPORTED_ENCRYPTION_KEY_KIND_MESSAGE.to_string(),
+                ));
+            }
             if crate::state::role_cannot_use_key(
                 ctx,
                 &region,

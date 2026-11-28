@@ -43,6 +43,7 @@
 
 pub mod channel_delivery;
 mod channel_key_access;
+mod channel_key_kind;
 mod channels;
 mod data_freshness;
 mod expiry_instant;
@@ -59,6 +60,7 @@ mod subscriptions;
 pub use subscriptions::*;
 
 pub use channel_key_access::*;
+pub use channel_key_kind::*;
 pub use channels::*;
 pub use data_freshness::*;
 pub use expiry_instant::*;

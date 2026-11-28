@@ -77,35 +77,87 @@ pub enum KeyState {
 /// PendingDeletion | PendingImport | PendingReplicaDeletion | Unavailable | Updating").
 const KEY_STATE_DISABLED: &str = "Disabled";
 
-/// Ask KMS what state the key `key_id` names is in.
+/// What KMS reported about one key it DID resolve: the facts a caller judges the key by,
+/// each exactly as KMS stated it (`KeyMetadata`), and `None` for one it did not state —
+/// which establishes nothing and therefore refuses nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyFacts {
+    /// The ARN KMS reports the key under (`KeyMetadata$Arn`), which is what a refusal names
+    /// and what a policy's statements are written about.
+    pub arn: String,
+    /// The lifecycle state KMS reports (`KeyMetadata$KeyState`).
+    pub state: Option<String>,
+    /// The kind of key material the key holds (`KeyMetadata$KeySpec`).
+    pub key_spec: Option<String>,
+    /// The cryptographic operations the key may be used for (`KeyMetadata$KeyUsage`).
+    pub key_usage: Option<String>,
+}
+
+impl KeyFacts {
+    /// Whether KMS reported the key as not enabled.
+    #[must_use]
+    pub fn is_disabled(&self) -> bool {
+        self.state.as_deref() == Some(KEY_STATE_DISABLED)
+    }
+
+    /// `true` when KMS reported a spec or a usage that is NOT a symmetric encryption CMK's —
+    /// the only kind of key a service can wrap data under, since envelope encryption asks the
+    /// key for a data key and decrypts with it.
+    ///
+    /// Grounded in what KMS ANSWERED: a fact KMS did not state decides nothing, so a
+    /// metadata answer carrying neither member reports `false`.
+    #[must_use]
+    pub fn is_not_symmetric_encryption(&self) -> bool {
+        let wrong_spec = self
+            .key_spec
+            .as_deref()
+            .is_some_and(|spec| spec != ::aws_sdk_kms::types::KeySpec::SymmetricDefault.as_str());
+        let wrong_usage = self.key_usage.as_deref().is_some_and(|usage| {
+            usage != ::aws_sdk_kms::types::KeyUsageType::EncryptDecrypt.as_str()
+        });
+        wrong_spec || wrong_usage
+    }
+}
+
+/// What KMS answered when asked to describe one key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyAnswer {
+    /// KMS resolved the identifier and stated these facts about the key.
+    Described(KeyFacts),
+    /// KMS reported that this account and region hold no key the identifier resolves to.
+    NoSuchKey,
+    /// KMS said nothing about the key itself. Not a negative, so not a refusal.
+    Unknown,
+}
+
+/// Ask KMS to describe the key `key_id` names.
 ///
 /// `DescribeKey` is the read, because it resolves every form `KeyId` takes (a key id, a key
-/// or alias ARN, an alias name, and the service's own predefined alias) and reports both the
-/// key's ARN — which is what a refusal names — and its state. A definite negative is only
-/// KMS's own "no such key" answer with the client status it came with; see the module docs
-/// for why everything else is [`KeyState::Unknown`].
-pub async fn key_state(
+/// or alias ARN, an alias name, and the service's own predefined alias) and reports the
+/// key's ARN — which is what a refusal names — beside its state and the kind of key it is. A
+/// definite negative is only KMS's own "no such key" answer with the client status it came
+/// with; see the module docs for why everything else is [`KeyAnswer::Unknown`].
+pub async fn described_key(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     key_id: &str,
-) -> KeyState {
+) -> KeyAnswer {
     let Some(client) = kms_client(ctx, region) else {
-        return KeyState::Unknown;
+        return KeyAnswer::Unknown;
     };
     let error = match client.describe_key().key_id(key_id).send().await {
         Ok(answer) => {
             let Some(metadata) = answer.key_metadata() else {
-                return KeyState::Unknown;
+                return KeyAnswer::Unknown;
             };
-            // A key KMS reported without an ARN is still the key the request named, so the
-            // identifier it was named by stands in for it.
-            let arn = metadata.arn().unwrap_or(key_id).to_string();
-            return if metadata.key_state().map(|state| state.as_str()) == Some(KEY_STATE_DISABLED)
-            {
-                KeyState::Disabled(arn)
-            } else {
-                KeyState::Usable(arn)
-            };
+            return KeyAnswer::Described(KeyFacts {
+                // A key KMS reported without an ARN is still the key the request named, so
+                // the identifier it was named by stands in for it.
+                arn: metadata.arn().unwrap_or(key_id).to_string(),
+                state: metadata.key_state().map(|state| state.as_str().to_string()),
+                key_spec: metadata.key_spec().map(|spec| spec.as_str().to_string()),
+                key_usage: metadata.key_usage().map(|usage| usage.as_str().to_string()),
+            });
         }
         Err(error) => error,
     };
@@ -117,7 +169,7 @@ pub async fn key_state(
         .raw_response()
         .is_some_and(|response| response.status().is_client_error());
     if about_the_key && client_error {
-        return KeyState::NoSuchKey;
+        return KeyAnswer::NoSuchKey;
     }
     // Visible to an operator: an answer nothing can be read from refuses nothing, so
     // without this line it would be indistinguishable from a key KMS reported as usable.
@@ -125,7 +177,22 @@ pub async fn key_state(
         error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
         "KMS gave no answer about this key, so nothing is refused on its state"
     );
-    KeyState::Unknown
+    KeyAnswer::Unknown
+}
+
+/// Ask KMS what state the key `key_id` names is in: the lifecycle half of
+/// [`described_key`], which is what a caller that only encrypts under an ENABLED key reads.
+pub async fn key_state(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    key_id: &str,
+) -> KeyState {
+    match described_key(ctx, region, key_id).await {
+        KeyAnswer::Described(facts) if facts.is_disabled() => KeyState::Disabled(facts.arn),
+        KeyAnswer::Described(facts) => KeyState::Usable(facts.arn),
+        KeyAnswer::NoSuchKey => KeyState::NoSuchKey,
+        KeyAnswer::Unknown => KeyState::Unknown,
+    }
 }
 
 /// The key policy KMS holds for `key_id`, or `None` when KMS did not answer with one —

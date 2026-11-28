@@ -16,6 +16,13 @@
 //! `ValidationException` with the fixed sentence the service publishes for it, and NO channel
 //! exists afterwards — `ListChannels` does not show the name.
 //!
+//! The key's KIND is weighed FIRST, before either document over it: a delivery wraps the
+//! records it writes under a data key it asks KMS for and decrypts that data key to read them
+//! back, which only a symmetric encryption customer managed key answers, so a create naming a
+//! key of any other spec or usage — an asymmetric key pair, a MAC key — is refused HTTP 400
+//! `ValidationException` with the fixed sentence the service publishes for it, whatever the
+//! documents over that key grant, and leaves no channel behind.
+//!
 //! The recorded flows this was derived from create a channel under a key whose policy denies
 //! the data-key actions, and one under a role whose policy omits them, which are rows of the
 //! table below. The rows differ along what the rule generalises over: which document carries
@@ -35,6 +42,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
     CHANNEL_ACTIVE, ROLE_NOT_AUTHORIZED_FOR_KEY_MESSAGE, STREAM_ACTIVE, STREAM_MODE_ON_DEMAND,
+    UNSUPPORTED_ENCRYPTION_KEY_KIND_MESSAGE,
 };
 use service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -45,6 +53,15 @@ use crate::stream_tags::{error_code, error_message, poll_until, stream_arn, REGI
 /// The `X-Amz-Target` prefix of each JSON service a case drives.
 const KINESIS_TARGET_PREFIX: &str = "Kinesis_20131202";
 const KMS_TARGET_PREFIX: &str = "TrentService";
+
+/// The one kind of key a channel's delivery can be encrypted under: a symmetric encryption
+/// customer managed key. Source: the KMS model's own catalogs,
+/// `smithy_query(query="shape",shape="KeySpec,KeyUsageType",
+/// model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`,
+/// whose `SYMMETRIC_DEFAULT` spec is the "symmetric encryption KMS key" and whose
+/// `ENCRYPT_DECRYPT` usage is the one covering `GenerateDataKey` and `Decrypt`.
+const SYMMETRIC_ENCRYPTION_KEY_SPEC: &str = "SYMMETRIC_DEFAULT";
+const SYMMETRIC_ENCRYPTION_KEY_USAGE: &str = "ENCRYPT_DECRYPT";
 
 /// Kinesis, KMS and IAM over ONE engine, so the key and the role a create names are the
 /// records those services' own handlers hold.
@@ -187,9 +204,28 @@ impl Emulator {
         arn
     }
 
-    /// A key of this account carrying `policy`, as its `(KeyId, Arn)`.
+    /// A symmetric encryption key of this account carrying `policy`, as its `(KeyId, Arn)` —
+    /// the only kind of key a channel can be encrypted under.
     async fn key(&self, case: &str, policy: Option<&Value>) -> (String, String) {
-        let mut body = json!({});
+        self.key_of_kind(
+            case,
+            SYMMETRIC_ENCRYPTION_KEY_SPEC,
+            SYMMETRIC_ENCRYPTION_KEY_USAGE,
+            policy,
+        )
+        .await
+    }
+
+    /// A key of this account of `key_spec` under `key_usage` carrying `policy`, as its
+    /// `(KeyId, Arn)`.
+    async fn key_of_kind(
+        &self,
+        case: &str,
+        key_spec: &str,
+        key_usage: &str,
+        policy: Option<&Value>,
+    ) -> (String, String) {
+        let mut body = json!({ "KeySpec": key_spec, "KeyUsage": key_usage });
         if let Some(policy) = policy {
             body["Policy"] = json!(policy.to_string());
         }
@@ -552,4 +588,204 @@ fn channel_arn_of(name: &str) -> String {
         "arn:aws:kinesis:{REGION}:{}:channel/{name}",
         engine::EMULATOR_ACCOUNT_ID
     )
+}
+
+/// One row of the KEY KIND table: the kind of key the create names, and whether a channel can
+/// be encrypted under it.
+struct KindRow {
+    case: &'static str,
+    /// The `KeySpec` the key is created with.
+    key_spec: &'static str,
+    /// The `KeyUsage` it is created under.
+    key_usage: &'static str,
+    /// Whether the create names the key by its ARN rather than by its key id.
+    by_arn: bool,
+    /// Whether a channel can be encrypted under a key of this kind.
+    served: bool,
+}
+
+/// The kinds the rule is checked over: the symmetric encryption key both operations a
+/// delivery needs are defined for, and around it a MAC key at two digest sizes, an
+/// asymmetric key pair carrying the `ENCRYPT_DECRYPT` usage itself, a sign-and-verify pair
+/// of each asymmetric family, a key-agreement pair and an encapsulation pair.
+///
+/// Every spec and usage named here is an entry of the KMS model's own catalogs — see
+/// [`SYMMETRIC_ENCRYPTION_KEY_SPEC`] for the `smithy_query` that lists them.
+fn kind_rows() -> Vec<KindRow> {
+    vec![
+        KindRow {
+            case: "channel-kind-symmetric-by-id",
+            key_spec: SYMMETRIC_ENCRYPTION_KEY_SPEC,
+            key_usage: SYMMETRIC_ENCRYPTION_KEY_USAGE,
+            by_arn: false,
+            served: true,
+        },
+        // The same kind named by its key ARN: the form the create names the key by decides
+        // nothing about its kind.
+        KindRow {
+            case: "channel-kind-symmetric-by-arn",
+            key_spec: SYMMETRIC_ENCRYPTION_KEY_SPEC,
+            key_usage: SYMMETRIC_ENCRYPTION_KEY_USAGE,
+            by_arn: true,
+            served: true,
+        },
+        KindRow {
+            case: "channel-kind-hmac-256",
+            key_spec: "HMAC_256",
+            key_usage: "GENERATE_VERIFY_MAC",
+            by_arn: true,
+            served: false,
+        },
+        KindRow {
+            case: "channel-kind-hmac-512",
+            key_spec: "HMAC_512",
+            key_usage: "GENERATE_VERIFY_MAC",
+            by_arn: false,
+            served: false,
+        },
+        // An asymmetric key pair under the very usage a delivery needs: the usage alone is
+        // not enough, because no data key can be generated under an asymmetric key.
+        KindRow {
+            case: "channel-kind-rsa-encrypt-decrypt",
+            key_spec: "RSA_2048",
+            key_usage: SYMMETRIC_ENCRYPTION_KEY_USAGE,
+            by_arn: false,
+            served: false,
+        },
+        KindRow {
+            case: "channel-kind-rsa-sign-verify",
+            key_spec: "RSA_4096",
+            key_usage: "SIGN_VERIFY",
+            by_arn: true,
+            served: false,
+        },
+        KindRow {
+            case: "channel-kind-ecc-sign-verify",
+            key_spec: "ECC_NIST_P384",
+            key_usage: "SIGN_VERIFY",
+            by_arn: false,
+            served: false,
+        },
+        KindRow {
+            case: "channel-kind-ecc-key-agreement",
+            key_spec: "ECC_NIST_P256",
+            key_usage: "KEY_AGREEMENT",
+            by_arn: false,
+            served: false,
+        },
+        KindRow {
+            case: "channel-kind-ml-kem-encapsulation",
+            key_spec: "ML_KEM_512",
+            key_usage: "ENCAPSULATE_DECAPSULATE",
+            by_arn: true,
+            served: false,
+        },
+    ]
+}
+
+/// A create is served exactly where the key it names is a symmetric encryption customer
+/// managed key, whatever the documents over that key grant — and a create refused on the
+/// key's kind leaves no channel behind.
+#[tokio::test]
+async fn a_create_is_served_only_where_its_key_is_a_symmetric_encryption_key() {
+    let emulator = Emulator::new();
+    let source = emulator
+        .on_demand_stream("channel-kind-source", "channel-kind-source")
+        .await;
+    // ONE role for every row, granted both delivery actions on every key: the only thing a
+    // row varies is the KIND of the key, so an authorization refusal cannot stand in for the
+    // one under test.
+    let role = emulator
+        .role(
+            "channel-kind-role",
+            "channel-kind-role",
+            &allowing(&DELIVERY_ACTIONS),
+        )
+        .await;
+
+    for row in kind_rows() {
+        let case = row.case;
+        let (key_id, key_arn) = emulator
+            .key_of_kind(case, row.key_spec, row.key_usage, None)
+            .await;
+        let named_by = if row.by_arn { &key_arn } else { &key_id };
+
+        let body = json!({
+            "ChannelName": case,
+            "ServiceExecutionRoleARN": role,
+            "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+            "S3DestinationConfiguration": {
+                "StorageConfiguration": storage_configuration("channel-kind-bucket"),
+            },
+            "EncryptionConfiguration": { "EncryptionType": "KMS", "KeyId": named_by },
+        });
+        let (status, response) = emulator.call("CreateChannel", &body).await;
+
+        if row.served {
+            assert_eq!(
+                status, 200,
+                "case {case}: expected a create naming a {} {} key to be served, got {status} \
+                 with body {response}",
+                row.key_spec, row.key_usage
+            );
+            let created = description(case, &response);
+            assert_eq!(
+                member(case, &created, "ChannelName"),
+                case,
+                "case {case}: expected the created channel reported back, got {response}"
+            );
+            assert_eq!(
+                created["EncryptionConfiguration"]["KeyId"].as_str(),
+                Some(named_by.as_str()),
+                "case {case}: expected the key the create named echoed back, got {response}"
+            );
+            // The channel is a real one: it settles and reports the same key on a read back.
+            poll_until(case, "the channel reports ACTIVE", || async {
+                let (status, response) = emulator
+                    .send(
+                        KINESIS_TARGET_PREFIX,
+                        "DescribeChannel",
+                        &json!({ "ChannelARN": channel_arn_of(case) }),
+                    )
+                    .await;
+                status == 200
+                    && response["ChannelDescription"]["ChannelStatus"].as_str()
+                        == Some(CHANNEL_ACTIVE)
+            })
+            .await;
+            let read = emulator
+                .ok(
+                    case,
+                    "DescribeChannel",
+                    &json!({ "ChannelARN": channel_arn_of(case) }),
+                )
+                .await;
+            assert_eq!(
+                description(case, &read)["EncryptionConfiguration"]["KeyId"].as_str(),
+                Some(named_by.as_str()),
+                "case {case}: expected the stored channel to report the key it was created \
+                 under, got {read}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case}: expected a create naming a {} {} key refused with the modelled \
+             error, got {status} with body {response}",
+            row.key_spec,
+            row.key_usage
+        );
+        assert_eq!(
+            error_message(&response),
+            UNSUPPORTED_ENCRYPTION_KEY_KIND_MESSAGE,
+            "case {case}: expected the sentence the service publishes for a key that is no \
+             symmetric encryption key, got {response}"
+        );
+        assert!(
+            !emulator.lists_channel(case, case).await,
+            "case {case}: a create refused on its key's kind leaves no channel behind"
+        );
+    }
 }
