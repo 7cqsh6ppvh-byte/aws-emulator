@@ -24,6 +24,7 @@ pub struct UpdateDomainConfigInput {
     pub access_policies: Option<String>,
     pub ip_address_type: Option<String>,
     pub log_publishing_options: Option<std::collections::HashMap<String, LogPublishingOption>>,
+    pub catalog_options: Option<CatalogOptions>,
     pub encryption_at_rest_options: Option<EncryptionAtRestOptions>,
     pub domain_endpoint_options: Option<DomainEndpointOptions>,
     pub node_to_node_encryption_options: Option<NodeToNodeEncryptionOptions>,

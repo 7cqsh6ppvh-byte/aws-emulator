@@ -68,6 +68,8 @@
 //!   protection. You cannot restore your domain to points in time when snapshots are
 //!   suspended. Use this feature only for short-term operational needs such as migrations or
 //!   maintenance windows. Maximum suspension duration: 3 days.
+//! * `CatalogOptions` (CatalogOptions) — Options for publishing the domain's data to a data
+//!   catalog, such as a service-managed Amazon S3 Tables catalog.
 //! * `ClusterConfig` (ClusterConfig) — Container for the cluster configuration of a domain.
 //! * `CognitoOptions` (CognitoOptions) — Key-value pairs to configure Amazon Cognito
 //!   authentication. For more information, see Configuring Amazon Cognito authentication for
@@ -154,6 +156,7 @@ use crate::state::{
     DEFAULT_ENGINE_MODE, DEFAULT_ENGINE_VERSION, DEFAULT_USE_CASE, DOMAIN_QUOTA,
     OPT_ACCESS_POLICIES, OPT_ADVANCED_OPTIONS, OPT_ADVANCED_SECURITY_OPTIONS, OPT_AIML_OPTIONS,
     OPT_AUTOMATED_SNAPSHOT_PAUSE_OPTIONS, OPT_AUTO_TUNE_OPTIONS, OPT_CLUSTER_CONFIG,
+    OPT_CATALOG_OPTIONS,
     OPT_COGNITO_OPTIONS, OPT_DEPLOYMENT_STRATEGY_OPTIONS, OPT_DOMAIN_ENDPOINT_OPTIONS,
     OPT_EBS_OPTIONS, OPT_ENCRYPTION_AT_REST_OPTIONS, OPT_ENGINE_MODE, OPT_ENGINE_VERSION,
     OPT_IDENTITY_CENTER_OPTIONS, OPT_IP_ADDRESS_TYPE, OPT_LOG_PUBLISHING_OPTIONS,
@@ -871,6 +874,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             automated_snapshot_pause_options: input
                 .automated_snapshot_pause_options
                 .map(stored_automated_snapshot_pause_options),
+            // This request carries the `CatalogOptions` shape the record stores and
+            // every read path reports, so there is nothing to project.
+            catalog_options: input.catalog_options,
             tags,
             created_at: now,
             updated_at: now,
@@ -989,6 +995,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 OPT_AUTOMATED_SNAPSHOT_PAUSE_OPTIONS,
                 domain.automated_snapshot_pause_options.is_some(),
             ),
+            (OPT_CATALOG_OPTIONS, domain.catalog_options.is_some()),
         ] {
             if supplied {
                 touched.push(option);

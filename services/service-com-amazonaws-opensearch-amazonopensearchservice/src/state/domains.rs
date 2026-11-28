@@ -164,6 +164,13 @@ pub struct Domain {
     pub aiml_options: Option<AIMLOptionsOutput>,
     pub deployment_strategy_options: Option<DeploymentStrategyOptions>,
     pub automated_snapshot_pause_options: Option<AutomatedSnapshotPauseOptions>,
+    /// The domain's integration with a data CATALOG, as the create or the update that
+    /// configured it supplied it: whether the domain publishes its data to a catalog as
+    /// tables, and which catalog it publishes to. `DomainStatus` reports this value and
+    /// `DomainConfig` reports it wrapped in its own `*Status`, so both read paths report
+    /// the one stored value. A domain no call has configured a catalog on holds none, and
+    /// reports no container for it.
+    pub catalog_options: Option<CatalogOptions>,
     /// The resource tags attached to this domain: the ONE copy `CreateDomain`'s
     /// `TagList`, `AddTags`, `RemoveTags` and `ListTags` all write and read, so no
     /// two of them can report the same domain's tags differently. See [`TagSet`].
@@ -1200,6 +1207,10 @@ impl Domain {
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect()
             }),
+            // "The catalog options for the domain": the one value the configuration
+            // container below reports, so a caller reading a domain's catalog
+            // integration off either descriptor reads the same thing.
+            catalog_options: self.catalog_options.clone(),
             // The same record `RollbackServiceSoftwareUpdate` answers about, read
             // through its own projection.
             service_software_options: Some(self.service_software.to_options()),
@@ -1311,6 +1322,14 @@ impl Domain {
                         .collect(),
                 ),
                 status: self.option_status(OPT_LOG_PUBLISHING_OPTIONS),
+            }),
+            catalog_options: self.option_status(OPT_CATALOG_OPTIONS).and_then(|status| {
+                self.catalog_options
+                    .clone()
+                    .map(|options| CatalogOptionsStatus {
+                        options: Some(options),
+                        status: Some(status),
+                    })
             }),
             domain_endpoint_options: self
                 .domain_endpoint_options

@@ -282,6 +282,7 @@ use crate::ops::types::{
     AutoTuneOptionsStatus, AutoTuneStatus, AutomatedSnapshotPauseOptions,
     AutomatedSnapshotPauseOptionsStatus, AutomatedSnapshotPauseRequestOptions, BaseException,
     CapabilityBaseRequestConfig, CapabilityBaseResponseConfig, CapabilityExtendedResponseConfig,
+    CatalogOptions, CatalogOptionsStatus,
     ChangeProgressDetails, ChangeProgressStage, ChangeProgressStatusDetails, ClusterConfig,
     ClusterConfigStatus,
     CategoryDiffResult, ClonedBlueGreenScheduledAction, ClonedBlueGreenUpgradeDetails,
@@ -1036,6 +1037,8 @@ pub const OPT_AIML_OPTIONS: &str = "AIMLOptions";
 pub const OPT_DEPLOYMENT_STRATEGY_OPTIONS: &str = "DeploymentStrategyOptions";
 /// `DomainConfig$AutomatedSnapshotPauseOptions`.
 pub const OPT_AUTOMATED_SNAPSHOT_PAUSE_OPTIONS: &str = "AutomatedSnapshotPauseOptions";
+/// `DomainConfig$CatalogOptions`.
+pub const OPT_CATALOG_OPTIONS: &str = "CatalogOptions";
 /// `DomainConfig$UseCase`.
 pub const OPT_USE_CASE: &str = "UseCase";
 /// `DomainConfig$EngineMode`.

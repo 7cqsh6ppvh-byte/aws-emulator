@@ -273,6 +273,7 @@ pub struct DomainOptions {
     pub(super) aiml_options: Option<AIMLOptionsOutput>,
     pub(super) deployment_strategy_options: Option<DeploymentStrategyOptions>,
     pub(super) automated_snapshot_pause_options: Option<AutomatedSnapshotPauseOptions>,
+    pub(super) catalog_options: Option<CatalogOptions>,
     pub(super) use_case: String,
     pub(super) engine_mode: String,
 }
@@ -301,6 +302,7 @@ impl DomainOptions {
             aiml_options: domain.aiml_options.clone(),
             deployment_strategy_options: domain.deployment_strategy_options.clone(),
             automated_snapshot_pause_options: domain.automated_snapshot_pause_options.clone(),
+            catalog_options: domain.catalog_options.clone(),
             use_case: domain.use_case.clone(),
             engine_mode: domain.engine_mode.clone(),
         }
@@ -329,6 +331,7 @@ impl DomainOptions {
         domain.aiml_options = self.aiml_options;
         domain.deployment_strategy_options = self.deployment_strategy_options;
         domain.automated_snapshot_pause_options = self.automated_snapshot_pause_options;
+        domain.catalog_options = self.catalog_options;
         domain.use_case = self.use_case;
         domain.engine_mode = self.engine_mode;
     }

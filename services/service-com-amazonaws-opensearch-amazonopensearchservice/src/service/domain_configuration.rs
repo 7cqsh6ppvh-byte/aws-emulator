@@ -28,6 +28,7 @@ use crate::state::{
     datetime, ConfigChange, Domain, AUTO_TUNE_STATE_DISABLED,
     OPT_ACCESS_POLICIES, OPT_ADVANCED_OPTIONS, OPT_ADVANCED_SECURITY_OPTIONS, OPT_AIML_OPTIONS,
     OPT_AUTOMATED_SNAPSHOT_PAUSE_OPTIONS, OPT_AUTO_TUNE_OPTIONS, OPT_CLUSTER_CONFIG,
+    OPT_CATALOG_OPTIONS,
     OPT_COGNITO_OPTIONS, OPT_DEPLOYMENT_STRATEGY_OPTIONS, OPT_DOMAIN_ENDPOINT_OPTIONS,
     OPT_EBS_OPTIONS, OPT_ENCRYPTION_AT_REST_OPTIONS, OPT_ENGINE_MODE, OPT_ENGINE_VERSION,
     OPT_IDENTITY_CENTER_OPTIONS, OPT_IP_ADDRESS_TYPE, OPT_LOG_PUBLISHING_OPTIONS,
@@ -1227,6 +1228,32 @@ fn option_value(domain: &Domain, option: &str) -> Option<Value> {
                     "StartTime",
                     options.start_time.map(|at| Value::from(at.secs())),
                 ),
+            ])
+        }
+        OPT_CATALOG_OPTIONS => {
+            let options = domain.catalog_options.as_ref()?;
+            object(vec![
+                (
+                    "Catalog",
+                    options.catalog.as_ref().map(|catalog| match catalog {
+                        CatalogConfiguration::ServiceManagedS3Tables(tables) => object(vec![(
+                            "ServiceManagedS3Tables",
+                            Some(object(vec![(
+                                "EncryptionConfiguration",
+                                tables.encryption_configuration.as_ref().map(|encryption| {
+                                    object(vec![
+                                        ("Enabled", encryption.enabled.map(Value::from)),
+                                        (
+                                            "KmsKeyArn",
+                                            encryption.kms_key_arn.clone().map(Value::from),
+                                        ),
+                                    ])
+                                }),
+                            )])),
+                        )]),
+                    }),
+                ),
+                ("Enabled", Some(Value::from(options.enabled))),
             ])
         }
         OPT_AUTO_TUNE_OPTIONS => {

@@ -84,6 +84,8 @@
 //!   protection. You cannot restore your domain to points in time when snapshots are
 //!   suspended. Use this feature only for short-term operational needs such as migrations or
 //!   maintenance windows. Maximum suspension duration: 3 days.
+//! * `CatalogOptions` (CatalogOptions) — Options for publishing the domain's data to a data
+//!   catalog, such as a service-managed Amazon S3 Tables catalog.
 //! * `ClusterConfig` (ClusterConfig) — Changes that you want to make to the cluster
 //!   configuration, such as the instance type and number of EC2 instances.
 //! * `CognitoOptions` (CognitoOptions) — Key-value pairs to configure Amazon Cognito
@@ -166,6 +168,7 @@ use crate::state::{
     stored_automated_snapshot_pause_options, stored_identity_center_options,
     Domain, OPT_ACCESS_POLICIES, OPT_ADVANCED_OPTIONS, OPT_ADVANCED_SECURITY_OPTIONS,
     OPT_AIML_OPTIONS, OPT_AUTOMATED_SNAPSHOT_PAUSE_OPTIONS, OPT_AUTO_TUNE_OPTIONS,
+    OPT_CATALOG_OPTIONS,
     OPT_CLUSTER_CONFIG, OPT_COGNITO_OPTIONS, OPT_DEPLOYMENT_STRATEGY_OPTIONS,
     OPT_DOMAIN_ENDPOINT_OPTIONS, OPT_EBS_OPTIONS, OPT_ENCRYPTION_AT_REST_OPTIONS, OPT_ENGINE_MODE,
     OPT_IDENTITY_CENTER_OPTIONS, OPT_IP_ADDRESS_TYPE, OPT_LOG_PUBLISHING_OPTIONS,
@@ -335,6 +338,13 @@ fn merge(
             automated_snapshot_pause_options,
         ));
         touched.push(OPT_AUTOMATED_SNAPSHOT_PAUSE_OPTIONS);
+    }
+    if let Some(catalog_options) = input.catalog_options {
+        // The request carries the shape the record stores, so there is nothing to
+        // project; a supplied container REPLACES the catalog integration the domain
+        // held, as every option of this request does.
+        domain.catalog_options = Some(catalog_options);
+        touched.push(OPT_CATALOG_OPTIONS);
     }
     if let Some(use_case) = input.use_case {
         domain.use_case = use_case;
