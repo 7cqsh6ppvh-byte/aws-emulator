@@ -30,7 +30,9 @@
 //! before anything is written: the call publishes an `autoscaling:TEST_NOTIFICATION` message
 //! to the target the hook would stand with, under the role it would stand with, so a role IAM
 //! answers may not publish there refuses the call with `ValidationError` and stores no hook
-//! ([`crate::state::lifecycle_hook_test_notification`]).
+//! ([`crate::state::lifecycle_hook_test_notification`]). A hook that would stand with a
+//! target and NO role is refused for the pair itself, since there would be no role to publish
+//! under at all ([`crate::state::lifecycle_hooks`]).
 //!
 //! ## Shape of an operation
 //!
@@ -351,9 +353,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // it now stands and delivered once the store's lock is released: the target has
             // to receive it for the pair to be usable, and the role was already answered for
             // above.
-            let test_messages: Vec<
-                crate::state::lifecycle_hook_test_notification::PendingTestMessage,
-            > = proved
+            let test_messages: Vec<crate::state::PendingTargetMessage> = proved
                 .as_ref()
                 .and_then(|(target, _role)| {
                     state.groups.get(&group_name).and_then(|group| {
@@ -369,7 +369,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect();
             (held, test_messages)
         };
-        crate::state::lifecycle_hook_test_notification::publish(ctx, &test_messages).await;
+        crate::state::lifecycle_hook_notifications::deliver(ctx.callback(), &test_messages).await;
         // The hold this stored hook took is announced as every hold is, by the one pump
         // that publishes what the clock owes. The store's lock was released above: the pump
         // takes it itself.

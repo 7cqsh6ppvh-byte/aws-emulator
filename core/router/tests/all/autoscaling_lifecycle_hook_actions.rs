@@ -598,18 +598,16 @@ fn assert_announcement(
         instance_id.starts_with("i-"),
         "case {case:?}: the detail must name the instance being held, got {envelope}"
     );
-    // The event names every resource it is about: the group, and the instance being held.
+    // The event announcing a HELD action names the Auto Scaling GROUP alone: the instance the
+    // hold is about is reported in the detail (`EC2InstanceId`) rather than as a resource of
+    // the envelope — unlike the event announcing a COMPLETED step, which names the instance
+    // that moved beside the group. The AWS documentation's own
+    // "EC2 Instance-launch Lifecycle Action" example carries exactly the group's ARN there,
+    // and so does the recorded event.
     assert_eq!(
         envelope["resources"],
-        json!([
-            group_arn,
-            format!(
-                "arn:aws:ec2:{REGION}:{}:instance/{instance_id}",
-                engine::emulator_account_id()
-            )
-        ]),
-        "case {case:?}: expected the group's and the instance's ARNs in resources, got \
-         {envelope}"
+        json!([group_arn]),
+        "case {case:?}: expected the group's ARN alone in resources, got {envelope}"
     );
     let token = envelope["detail"]["LifecycleActionToken"]
         .as_str()

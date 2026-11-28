@@ -270,6 +270,12 @@ pub mod sns_notifications;
 /// and the refusal of a hook whose role may not publish to that target.
 pub mod lifecycle_hook_test_notification;
 
+/// The notification target of a lifecycle hook: the message each hold that hook takes owes
+/// it, and the one delivery every message of a hook travels by.
+pub mod lifecycle_hook_notifications;
+
+pub use lifecycle_hook_notifications::PendingTargetMessage;
+
 pub use lifecycle_events::{
     drive_lifecycle_clock, FailedLifecycleStep, InstanceLifecycle, InstanceLifecycleChange,
     InstanceMove, LifecycleEndpoint, PendingLifecycleEvent, StepOutcome,

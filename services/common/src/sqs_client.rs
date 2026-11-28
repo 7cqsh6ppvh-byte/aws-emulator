@@ -30,10 +30,27 @@ pub fn sqs_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_sqs::Client {
+    sqs_client_over_callback(ctx.callback(), region)
+}
+
+/// The SAME client for a delivery made with no operation context in hand: the callback itself,
+/// which is all the construction above reads out of one.
+///
+/// Work a service owes the CLOCK rather than one request — a queued delivery drained by a
+/// background task — is handed a clone of the callback
+/// ([`smithy_server_runtime::EmbeddedEmulator`], which is `Clone` and `'static`) and no
+/// context, exactly as the EventBridge and Amazon SNS clients beside this one are
+/// ([`super::eventbridge_client`], [`super::sns_client`]). One construction for both, so a
+/// delivery made by a request and one made by the clock take the same hop.
+#[must_use]
+pub fn sqs_client_over_callback(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+) -> ::aws_sdk_sqs::Client {
     let config = ::aws_sdk_sqs::Config::builder()
         .behavior_version(::aws_sdk_sqs::config::BehaviorVersion::latest())
-        .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
+        .http_client(callback.http_client())
+        .credentials_provider(callback.aws_credentials_provider())
         .region(::aws_sdk_sqs::config::Region::new(region.to_string()))
         .endpoint_url(format!("https://sqs.{region}.amazonaws.com"))
         .retry_config(::aws_sdk_sqs::config::retry::RetryConfig::disabled())

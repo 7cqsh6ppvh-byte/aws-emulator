@@ -81,7 +81,7 @@ pub(crate) const SNS_ARN_VENDOR: &str = "sns";
 
 /// The `Service` every notification this service publishes names itself by, as Amazon EC2
 /// Auto Scaling words it in the message a subscriber receives.
-const NOTIFICATION_SERVICE: &str = "AWS Auto Scaling";
+pub(crate) const NOTIFICATION_SERVICE: &str = "AWS Auto Scaling";
 
 /// The event a notification configuration is CONFIRMED on its topic by, from this
 /// service's own catalog ([`super::AUTO_SCALING_NOTIFICATION_TYPES`]).

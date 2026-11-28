@@ -27,6 +27,12 @@
 //!   the hook's own `NotificationMetadata` and a freshly minted `LifecycleActionToken` — the
 //!   token being the only thing a client can complete the action with, which is why it has
 //!   to be published;
+//! * the same held action is DELIVERED to the notification target the hook stands with, when
+//!   it stands with one ([`super::lifecycle_hook_notifications`]): the target exists to be
+//!   notified "when an instance is in a wait state for the lifecycle hook"
+//!   (`PutLifecycleHookType$NotificationTargetARN`), and the message carries the same hold
+//!   the event does, so a client watching the queue or the topic rather than the bus gets the
+//!   same token;
 //! * the hold ENDS when the client passes that token (or the instance id) back through
 //!   `CompleteLifecycleAction`, or when the clock times the action out — the hook's
 //!   `HeartbeatTimeout` since the hold started or since the last
@@ -67,7 +73,7 @@ use super::{
     StoredLifecycleHook, LIFECYCLE_ACTION_CONTINUE, LIFECYCLE_PENDING, LIFECYCLE_TERMINATING,
     LIFECYCLE_TRANSITION,
 };
-use super::lifecycle_events::{instance_arn, publish_events, InstanceMove, OutboundEvent};
+use super::lifecycle_events::{publish_events, InstanceMove, OutboundEvent};
 use super::sns_notifications::insert_text;
 
 /// The transition a hook holds a SCALE-OUT at, from the model's own documentation for
@@ -326,6 +332,15 @@ pub struct PendingLifecycleActionEvent {
     /// you want to include any time Amazon EC2 Auto Scaling sends a message to the
     /// notification target" (`PutLifecycleHookType$NotificationMetadata`).
     pub notification_metadata: Option<String>,
+    /// The hook's `NotificationTargetARN`, when it stands with one: the target this hold owes
+    /// its own message to ([`super::lifecycle_hook_notifications`]), copied out of the hook
+    /// when the hold started for the same reason every other member of it is — the hold is
+    /// what that hook said at that instant.
+    pub notification_target_arn: Option<String>,
+    /// The id the message to that target reports this hold under, minted once per hold from
+    /// this store's own source of ids, so the notification and a repeat delivery of it name
+    /// one hold.
+    pub request_id: String,
     /// The instant from which the event may be published, which is when the hold started.
     pub due: SystemTime,
 }
@@ -671,6 +686,7 @@ impl AutoScalingState {
             let mut actions = Vec::with_capacity(hooks.len());
             for (hook_name, hook) in &hooks {
                 let token = self.mint_lifecycle_action_token();
+                let request_id = self.mint_resource_id();
                 let heartbeat = hold_timeout(hook.heartbeat_timeout);
                 actions.push(StoredLifecycleAction {
                     token: token.clone(),
@@ -693,6 +709,8 @@ impl AutoScalingState {
                     hook_name: hook_name.clone(),
                     token,
                     notification_metadata: hook.notification_metadata.clone(),
+                    notification_target_arn: hook.notification_target_arn.clone(),
+                    request_id,
                     due: now,
                 });
             }
@@ -1565,7 +1583,13 @@ fn lifecycle_action_detail(event: &PendingLifecycleActionEvent) -> ::serde_json:
 }
 
 /// Publish `events` onto the account's default event bus, through the one request loop every
-/// event of this service goes out by ([`publish_events`]).
+/// event of this service goes out by ([`publish_events`]), and deliver the message each of
+/// those holds owes the notification target of the hook that took it.
+///
+/// One hold is reported ONCE, to the bus and to the hook's own target together — both
+/// rendered from the same queued hold — so the two reports of one wait state cannot disagree
+/// and neither can be delivered twice. A hook standing with no notification target owes no
+/// message, and only the bus is told.
 ///
 /// Called with NO store lock held, by the same drain that publishes the group's instance
 /// lifecycle events and over the same in-process callback.
@@ -1581,15 +1605,22 @@ pub(crate) async fn publish(
             // The event's `time` is when the instance entered the wait state, not when the
             // queue was drained.
             time: event.due,
-            // The event names every resource it is about: the group, and the instance being
-            // held.
-            resources: vec![
-                event.group_arn.clone(),
-                instance_arn(&event.region, &event.instance_id),
-            ],
+            // The event names the Auto Scaling GROUP and nothing else: the instance the hold
+            // is about is reported in the detail (`EC2InstanceId`) rather than as a resource
+            // of the envelope — the AWS documentation's own "EC2 Instance-launch Lifecycle
+            // Action" example (Amazon EC2 Auto Scaling User Guide, the lifecycle-hook events
+            // a hook publishes) carries exactly the group's ARN there. The event announcing a
+            // COMPLETED step is the other way round: it names the instance that moved beside
+            // the group ([`super::lifecycle_events`]), because that instance is what moved.
+            resources: vec![event.group_arn.clone()],
             detail: lifecycle_action_detail(event).to_string(),
             subject: event.instance_id.clone(),
         })
         .collect();
     publish_events(callback, &outbound).await;
+    let messages: Vec<super::lifecycle_hook_notifications::PendingTargetMessage> = events
+        .iter()
+        .filter_map(super::lifecycle_hook_notifications::owed_for_hold)
+        .collect();
+    super::lifecycle_hook_notifications::deliver(callback, &messages).await;
 }
