@@ -32,6 +32,27 @@
 //! the way `mount` fails, rather than succeeding against a file system the client has no
 //! network path to.
 //!
+//! # How a client NAMES the server
+//!
+//! An address is one of two ways to name that server, and the documented one is the other:
+//! Amazon EFS publishes a DNS name per FILE SYSTEM — `<file-system-id>.efs.<region>.
+//! amazonaws.com`, which "resolves to the IP address of the mount target in the same
+//! Availability Zone as the client" — and a zone-specific name beside it,
+//! `<availability-zone>.<file-system-id>.efs.<region>.amazonaws.com`, which names ONE zone's
+//! mount target (Amazon EFS User Guide, "Mounting file systems using DNS names"). That name is
+//! what a console command, an `/etc/fstab` entry and the mount helper all write, so a mount
+//! target answering only at its raw address would leave the documented mount failing.
+//!
+//! An export therefore answers at every name the server is reached by from where this client
+//! stands ([`NfsClient::export_named`]): each address the mount target reports, its own zone's
+//! name, and — for a client standing in that zone — the FILE SYSTEM's name, which is a name
+//! resolved per zone and resolves to the mount target of the resolving client's own. So a
+//! client in a zone the file system has no mount target in reaches it by the zone-specific
+//! name of another zone's mount target, or by that mount target's address, and not by the
+//! file system's own name, which names nothing where that client stands. A name of a file
+//! system no mount target of this client's VPC serves answers nothing, exactly as an address
+//! nothing answers at does.
+//!
 //! # Who runs these programs, and where
 //!
 //! Mounting happens INSIDE a machine, and the machine belongs to the service that owns
@@ -82,20 +103,57 @@ pub const NFS_STATFS_TYPE: &str = "nfs";
 /// ([`::service_common::posix_shell_mounts::is_mount_program`]).
 const SERVED_MOUNT_TYPES: &[&str] = &[NFS4_FILE_SYSTEM_TYPE, NFS_FILE_SYSTEM_TYPE];
 
-/// ONE export this emulator's NFS server offers: the address it answers at, the file system
-/// behind it and the files that file system holds.
+/// ONE export this emulator's NFS server offers: the mount target serving it, every name that
+/// mount target is reached by, the file system behind it and the files that file system holds.
 #[derive(Debug, Clone)]
 struct NfsExport {
-    /// The address a client mounts it by — `MountTargetDescription$IpAddress` or its
-    /// `$Ipv6Address`, which is the address the control plane told the client to use.
-    address: String,
-    /// The mount target serving it, which is the record whose lifecycle state said the
-    /// address is serving.
+    /// The mount target serving it, and the names it is reached by.
+    served: ServedMountTarget,
+    /// The files the file system behind it holds, shared with every other client that mounted
+    /// the same file system.
+    files: MountedFileSystem,
+}
+
+/// ONE `available` mount target of the client's own VPC, as this store reports it: which file
+/// system it serves, and every name it is reached by from inside that VPC.
+#[derive(Debug, Clone)]
+struct ServedMountTarget {
+    /// Creation order of the mount target, which is the order the exports of one file system
+    /// are offered in.
+    ordinal: u64,
+    /// The addresses a client mounts it by — `MountTargetDescription$IpAddress` and its
+    /// `$Ipv6Address`, which are the addresses the control plane told the client to use.
+    addresses: Vec<String>,
+    /// The mount target itself, which is the record whose lifecycle state said the address is
+    /// serving.
     mount_target_id: String,
+    /// The zone that mount target is in — `MountTargetDescription$AvailabilityZoneName`,
+    /// which is the zone the file system's own name resolves to THIS export in.
+    availability_zone_name: String,
+    /// The DNS name Amazon EFS publishes for the FILE SYSTEM, and `None` where this emulator
+    /// knows no Region to publish it in — then only the addresses above answer.
+    file_system_name: Option<String>,
+    /// The zone-specific DNS name it publishes for THIS mount target, `None` for the same
+    /// reason.
+    zone_name: Option<String>,
     /// The file system reached through it.
     file_system_id: String,
-    /// The files that file system holds, shared with every other client that mounted it.
-    files: MountedFileSystem,
+}
+
+/// Where the client that mounts a file system STANDS, which is what decides what it reaches:
+/// the VPC its machine is in, and the Availability Zone of that machine.
+///
+/// Both are the MACHINE's facts, held by the service that owns instances, so the caller that
+/// reaches into the machine resolves them and hands them over. A field this caller could not
+/// resolve is `None`: a client this emulator can place in no VPC reaches no export at all, and
+/// one it can place in no zone stands in none, so the per-zone name of a file system resolves
+/// nothing for it — it reaches an export by that export's own zone name or by its address.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClientPlacement<'a> {
+    /// `Instance$VpcId` — the VPC the client's machine is in.
+    pub vpc_id: Option<&'a str>,
+    /// `Placement$AvailabilityZone` — the zone that machine is in.
+    pub availability_zone_name: Option<&'a str>,
 }
 
 /// The NFS client of ONE machine: the exports reachable from where that machine stands, and
@@ -104,11 +162,27 @@ struct NfsExport {
 pub struct NfsClient {
     /// The exports this client can reach — the mount targets of its own VPC.
     exports: Vec<NfsExport>,
+    /// The zone this client's machine stands in, which is the zone a file system's own name
+    /// resolves in for it ([`NfsClient::export_named`]).
+    availability_zone_name: Option<String>,
 }
 
-/// The NFS client programs for a machine in `client_vpc_id`, as that machine's session
-/// performs them — and `None` when this engine holds no store for this service, which is an
-/// emulator with no Amazon EFS beside the machine at all.
+/// The NFS client programs for a machine standing at `client`, as that machine's session
+/// performs them — the [`NfsClient`] below as the programs an environment provides, which is
+/// how the component that reaches into a machine installs it.
+#[must_use]
+pub fn nfs_client_programs<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    now: SystemTime,
+    client: ClientPlacement<'_>,
+) -> Option<Box<dyn EnvironmentPrograms>> {
+    let client = nfs_client(engine, now, client)?;
+    Some(Box::new(client))
+}
+
+/// The NFS client of a machine standing at `client`: what it reaches, and what it mounts them
+/// with — and `None` when this engine holds no store for this service, which is an emulator
+/// with no Amazon EFS beside the machine at all.
 ///
 /// The exports are read at the instant the run starts: the transitions the clock has already
 /// made due are materialised first, because a mount target whose `creating` span has elapsed
@@ -119,50 +193,86 @@ pub struct NfsClient {
 /// owned handles rather than a guard, so a caller may call it with no guard of its own store
 /// held.
 #[must_use]
-pub fn nfs_client_programs<Eng: Send + Sync + 'static>(
+pub fn nfs_client<Eng: Send + Sync + 'static>(
     engine: &Eng,
     now: SystemTime,
-    client_vpc_id: Option<&str>,
-) -> Option<Box<dyn EnvironmentPrograms>> {
+    client: ClientPlacement<'_>,
+) -> Option<NfsClient> {
     let state = service_state(engine)?;
     let mut store = state.lock();
     // The move to `available` every mount target was already owed: owed at its own instant
     // whether or not anybody called, and it is what decides whether the address serves.
     store.materialize_due_transitions(now);
-    let serving: Vec<(String, String, String)> = store
+    let mut serving: Vec<ServedMountTarget> = store
         .mount_targets
         .values()
         .filter(|mount_target| mount_target.life_cycle_state == LIFE_CYCLE_AVAILABLE)
-        .filter(|mount_target| client_vpc_id == Some(mount_target.vpc_id.as_str()))
-        .flat_map(|mount_target| {
-            mount_target
-                .ip_address
-                .iter()
-                .chain(mount_target.ipv6_address.iter())
-                .map(|address| {
-                    (
-                        address.clone(),
-                        mount_target.mount_target_id.clone(),
-                        mount_target.file_system_id.clone(),
+        .filter(|mount_target| client.vpc_id == Some(mount_target.vpc_id.as_str()))
+        .map(|mount_target| {
+            // The Region the names are published in is the FILE SYSTEM's own, read off the ARN
+            // that names it; where this store holds no such record there is no Region to
+            // publish a name in, and only the addresses below answer.
+            let region = store
+                .file_systems
+                .get(&mount_target.file_system_id)
+                .and_then(|file_system| super::arn_region(&file_system.file_system_arn))
+                .map(str::to_string);
+            ServedMountTarget {
+                ordinal: mount_target.ordinal,
+                addresses: mount_target
+                    .ip_address
+                    .iter()
+                    .chain(mount_target.ipv6_address.iter())
+                    .cloned()
+                    .collect(),
+                mount_target_id: mount_target.mount_target_id.clone(),
+                availability_zone_name: mount_target.availability_zone_name.clone(),
+                file_system_name: region
+                    .as_deref()
+                    .map(|region| file_system_dns_name(&mount_target.file_system_id, region)),
+                zone_name: region.as_deref().map(|region| {
+                    zone_dns_name(
+                        &mount_target.availability_zone_name,
+                        &mount_target.file_system_id,
+                        region,
                     )
-                })
-                .collect::<Vec<_>>()
+                }),
+                file_system_id: mount_target.file_system_id.clone(),
+            }
         })
         .collect();
+    // In the order the mount targets were created, so which export answers a name no zone of
+    // this client's picks out is this store's own order and not a map's.
+    serving.sort_by_key(|served| served.ordinal);
     let mut exports: Vec<NfsExport> = Vec::new();
-    for (address, mount_target_id, file_system_id) in serving {
+    for served in serving {
         // The files are the FILE SYSTEM's own, handed out as the shared handle every client
         // of it is given; a file system this store no longer holds offers nothing.
-        if let Some(files) = store.mounted_file_system(&file_system_id) {
-            exports.push(NfsExport {
-                address,
-                mount_target_id,
-                file_system_id,
-                files,
-            });
+        if let Some(files) = store.mounted_file_system(&served.file_system_id) {
+            exports.push(NfsExport { served, files });
         }
     }
-    Some(Box::new(NfsClient { exports }))
+    Some(NfsClient {
+        exports,
+        availability_zone_name: client.availability_zone_name.map(str::to_string),
+    })
+}
+
+/// The DNS name Amazon EFS publishes for a FILE SYSTEM:
+/// `<file-system-id>.efs.<region>.amazonaws.com` ("Mounting file systems using DNS names"),
+/// which resolves to the mount target in the client's own Availability Zone.
+fn file_system_dns_name(file_system_id: &str, region: &str) -> String {
+    format!("{file_system_id}.efs.{region}.amazonaws.com")
+}
+
+/// The name it publishes for ONE zone's mount target of that file system:
+/// `<availability-zone>.<file-system-id>.efs.<region>.amazonaws.com` (same source), which is
+/// how a client names a mount target of a zone that is not its own.
+fn zone_dns_name(availability_zone_name: &str, file_system_id: &str, region: &str) -> String {
+    format!(
+        "{availability_zone_name}.{}",
+        file_system_dns_name(file_system_id, region)
+    )
 }
 
 impl EnvironmentPrograms for NfsClient {
@@ -200,19 +310,15 @@ impl NfsClient {
         files: &mut dyn ProgramFiles,
     ) -> Option<ProgramOutcome> {
         let invocation = mount_invocation(arguments)?;
-        let (address, export_path) = nfs_source(&invocation.source)?;
+        let (named, export_path) = nfs_source(&invocation.source)?;
         let failed = Some(ProgramOutcome {
             status: MOUNT_FAILURE,
             output: Vec::new(),
         });
-        // The address has to be one an export of this client's own VPC answers at: that is
-        // what "the NFS server is reachable at the mount target's address from inside the
-        // VPC" means, and no other address answers.
-        let Some(export) = self
-            .exports
-            .iter()
-            .find(|export| export.address == address)
-        else {
+        // The source has to name a server an export of this client's own VPC answers as: that
+        // is what "the NFS server is reachable at the mount target's address from inside the
+        // VPC" means, and nothing else answers ([`Self::export_at`] states which names do).
+        let Some(export) = self.export_at(&named) else {
             return failed;
         };
         let facts = MountFacts {
@@ -233,19 +339,64 @@ impl NfsClient {
         })
     }
 
-    /// Which file system is reached through the export at `address`, and the mount target
+    /// The export `named` reaches from where this client stands, and `None` for a name nothing
+    /// this client can reach answers as.
+    ///
+    /// Three kinds of name reach one server, every one of which a documented mount is written
+    /// with:
+    ///
+    /// * one of the ADDRESSES the mount target reports, which is how any NFS mount names its
+    ///   server;
+    /// * the ZONE-SPECIFIC name of a mount target, which names that one zone's mount target
+    ///   wherever the client stands;
+    /// * the FILE SYSTEM's own name, which "resolves to the IP address of the mount target in
+    ///   the same Availability Zone as the client" — so it is answered by the export in THIS
+    ///   client's own zone, and by nothing where that zone holds no mount target of the file
+    ///   system: such a client reaches the file system by another zone's zone-specific name or
+    ///   by that mount target's address, which is how a mount across zones is written.
+    ///
+    /// A name is compared as a name is resolved, without regard to case; an address is
+    /// compared exactly.
+    fn export_at(&self, named: &str) -> Option<&NfsExport> {
+        if let Some(export) = self.exports.iter().find(|export| {
+            export
+                .served
+                .addresses
+                .iter()
+                .any(|address| address == named)
+        }) {
+            return Some(export);
+        }
+        if let Some(export) = self.exports.iter().find(|export| {
+            export
+                .served
+                .zone_name
+                .as_deref()
+                .is_some_and(|zone_name| zone_name.eq_ignore_ascii_case(named))
+        }) {
+            return Some(export);
+        }
+        let standing_in = self.availability_zone_name.as_deref()?;
+        self.exports.iter().find(|export| {
+            export.served.availability_zone_name == standing_in
+                && export
+                    .served
+                    .file_system_name
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(named))
+        })
+    }
+
+    /// Which file system is reached through the export `named` names, and the mount target
     /// serving it — what a caller that has to report the mount it made reads.
     #[must_use]
-    pub fn export_at(&self, address: &str) -> Option<(&str, &str)> {
-        self.exports
-            .iter()
-            .find(|export| export.address == address)
-            .map(|export| {
-                (
-                    export.file_system_id.as_str(),
-                    export.mount_target_id.as_str(),
-                )
-            })
+    pub fn export_named(&self, named: &str) -> Option<(&str, &str)> {
+        self.export_at(named).map(|export| {
+            (
+                export.served.file_system_id.as_str(),
+                export.served.mount_target_id.as_str(),
+            )
+        })
     }
 }
 

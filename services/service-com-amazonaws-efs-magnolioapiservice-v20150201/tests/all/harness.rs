@@ -82,15 +82,62 @@ impl Emulator {
         }
     }
 
+    /// The Region this emulator's requests are signed in, which is the Region the handlers read
+    /// off them — what a suite that names a Region-bearing value builds it from.
+    pub fn region(&self) -> &str {
+        &self.region
+    }
+
     /// The NFS client programs this service hands the component that reaches into a machine
     /// standing in `vpc_id`, with the exports this data plane offers read AT `at` — the seam
     /// a guest's own shell session performs `mount` and `umount` through.
     ///
     /// The instant is the caller's, exactly as it is for the component that delivers a program
     /// to a machine, so a suite names the instant it wants the exports read at instead of
-    /// waiting for one.
+    /// waiting for one. A machine this form places in no Availability Zone is the client whose
+    /// zone the caller could not resolve; [`Self::nfs_client_in_zone`] is the one that stands
+    /// somewhere.
     pub fn nfs_client(&self, at: SystemTime, vpc_id: Option<&str>) -> Box<dyn EnvironmentPrograms> {
-        state::nfs_client_programs(&*self.engine, at, vpc_id)
+        self.nfs_client_at(at, state::ClientPlacement {
+            vpc_id,
+            availability_zone_name: None,
+        })
+    }
+
+    /// [`Self::nfs_client`] for a machine standing in `zone` of `vpc_id`, which is where every
+    /// machine of this account really stands: the zone decides which mount target the name
+    /// Amazon EFS publishes for a file system resolves to.
+    pub fn nfs_client_in_zone(
+        &self,
+        at: SystemTime,
+        vpc_id: Option<&str>,
+        zone: &str,
+    ) -> Box<dyn EnvironmentPrograms> {
+        self.nfs_client_at(at, state::ClientPlacement {
+            vpc_id,
+            availability_zone_name: Some(zone),
+        })
+    }
+
+    /// The NFS client programs for a machine standing at `placement`.
+    fn nfs_client_at(
+        &self,
+        at: SystemTime,
+        placement: state::ClientPlacement<'_>,
+    ) -> Box<dyn EnvironmentPrograms> {
+        state::nfs_client_programs(&*self.engine, at, placement)
+            .expect("the engine this service is mounted on must hold its store")
+    }
+
+    /// The NFS CLIENT itself for a machine standing at `placement` — the same handle the
+    /// programs above are made of, read so a suite can ask which export a NAME reaches from
+    /// where that machine stands.
+    pub fn nfs_client_handle(
+        &self,
+        at: SystemTime,
+        placement: state::ClientPlacement<'_>,
+    ) -> state::NfsClient {
+        state::nfs_client(&*self.engine, at, placement)
             .expect("the engine this service is mounted on must hold its store")
     }
 

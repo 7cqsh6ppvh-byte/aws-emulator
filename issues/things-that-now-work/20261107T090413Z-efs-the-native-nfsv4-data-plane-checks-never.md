@@ -46,4 +46,28 @@ Both checks are tagged concern:data-plane / dp:native / plane:data and declare S
 3. Minimal repro of cause 1: CreateFileSystem(CreationToken=<token>) and poll DescribeFileSystems(FileSystemId=...) until LifeCycleState == "available"; create a VPC with a public subnet and a security group allowing TCP 2049 from itself; CreateMountTarget(FileSystemId=..., SubnetId=..., SecurityGroups=[sg]) and poll DescribeMountTargets(MountTargetId=...) until LifeCycleState == "available"; read its IpAddress. Launch an EC2 instance in that subnet with an SSM-enabled instance profile, wait for instance_running and for DescribeInstanceInformation PingStatus == "Online".
 4. SendCommand(DocumentName="AWS-RunShellScript") with: `mount -t nfs4 -o nfsvers=4.1,hard,timeo=600,retrans=2,noresvport <IpAddress>:/ /mnt/x`; write a marker file through the mount; `cat` it back; `findmnt -no FSTYPE /mnt/x`; `stat -f -c %T /mnt/x`. Expect GetCommandInvocation Status "Success", the marker read back byte-for-byte, FSTYPE exactly `nfs4` and statfs magic `nfs`. Observe that the invocation never reaches a terminal status / the mount never succeeds.
 5. Minimal repro of cause 2: with the same file system, create a mount target in a SECOND availability zone's subnet and launch one instance per zone; run concurrently on both nodes a script that (a) creates and fsyncs a barrier file and waits for the peer's, (b) appends 200 checksum-stamped 512-byte records with O_APPEND+fsync into one shared file, (c) on node A writes two blobs, `os.mkdir`s a directory, `os.link`s two paths to one file and creates a non-empty directory, (d) on node B reads A's bytes back, stats both links expecting one inode and st_nlink 2, calls os.rmdir on the non-empty directory expecting OSError errno ENOTEMPTY with the directory and its occupant intact, and watches `live` across A's os.rename seeing only whole contents, (e) on A rmdir's the directory once B has emptied it, expecting success.
-6. Expect both nodes to see each other's barrier files (proving one shared filesystem), every record to be whole and checksum-valid, and the non-empty rmdir to be refused with ENOTEMPTY while the post-clear rmdir succeeds. Observe none of it: no node ever mounts the filesystem.
+## Resolution note (added when this report was moved)
+
+Cause 1 is fixed: `efs.efs-nfs-mount-write-read-round-trip` passes, and its replay key is reported `fixed`.
+
+Cause 2 is fixed on the side this report names as the EFS data plane's, and NOT on the compute
+side the same scenario needs. Fixed here: one shared backing store served over NFSv4.1 by EVERY
+mount target of a file system, reachable by every name a client mounts it with — the name Amazon
+EFS publishes for the file system, resolved to the mount target of the resolving client's own
+Availability Zone, and a mount target's zone-specific name or address from any zone. The
+scenario's waits all converge now: the file system and both zones' mount targets reach
+`available`, both instances run and report SSM `PingStatus` `Online`, both sends are accepted,
+both invocations reach a terminal status, and both node scripts mount the shared file system.
+
+Still open, and filed as its own report —
+`issues/things-that-do-not-work/20261123T134708Z-efs-2-net-new-causes-the-two-node.md`, whose
+replay key (`…|_node_result#33|AssertionError|assert invocation["Status"] == "Success"`) is the
+one that check now fails on: the per-node POSIX driver is a `python3` program, and the guest's
+contained interpreter is handed only the program, its argv and its environment
+(`services/service-com-amazonaws-ssm-amazonssm/src/state/guest_python.rs` passes
+`file_systems: &[]`), so its `open`/`os.link`/`os.stat`/`os.rename`/`os.rmdir` under the mount
+point reach no mounted filesystem. Closing that needs a file-system seam from a guest shell
+session's NFS mounts into that interpreter, POSIX hard links with inode identity and `st_nlink`
+in `services/common/src/posix_shell_volume.rs`, and waits that really pass for a cross-node
+barrier.
+

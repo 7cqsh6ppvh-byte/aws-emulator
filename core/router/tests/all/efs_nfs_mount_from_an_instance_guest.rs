@@ -648,6 +648,42 @@ fn written(report: &Value) -> String {
         .to_string()
 }
 
+/// The DNS name Amazon EFS publishes for a FILE SYSTEM, written from the form the Amazon EFS
+/// User Guide documents ("Mounting file systems using DNS names"):
+/// `<file-system-id>.efs.<region>.amazonaws.com`, which resolves inside the VPC to the mount
+/// target in the resolving client's own Availability Zone.
+fn published_name(file_system_id: &str) -> String {
+    format!("{file_system_id}.efs.{REGION}.amazonaws.com")
+}
+
+/// The ZONE-SPECIFIC name it publishes beside it, from the same source:
+/// `<availability-zone>.<file-system-id>.efs.<region>.amazonaws.com`, which names ONE zone's
+/// mount target wherever the client stands — the documented way of mounting from a zone that
+/// has no mount target of its own.
+fn published_zone_name(zone: &str, file_system_id: &str) -> String {
+    format!("{zone}.{}", published_name(file_system_id))
+}
+
+/// The zone Amazon EC2 reports `subnet` is in, read through the service that owns subnets.
+fn subnet_zone(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    case: &str,
+    subnet: &str,
+) -> String {
+    let described = ec2_ok(
+        router,
+        runtime,
+        case,
+        "DescribeSubnets",
+        &[("SubnetId.1", subnet)],
+    );
+    elements(&described, "availabilityZone")
+        .first()
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: EC2 must report the zone of {subnet}"))
+}
+
 #[test]
 fn an_available_mount_target_is_mounted_written_and_read_from_inside_the_guest() {
     std::thread::Builder::new()
@@ -821,6 +857,176 @@ fn an_available_mount_target_is_mounted_written_and_read_from_inside_the_guest()
                 !output.contains("FSTYPE:"),
                 "nothing must be probed after a mount that did not happen, got {output:?}"
             );
+        })
+        .expect("a sized thread")
+        .join()
+        .expect("the suite thread");
+}
+
+/// RULE: the name Amazon EFS publishes for a FILE SYSTEM is what a client mounts it by, and it
+/// resolves inside the VPC to the mount target in the RESOLVING CLIENT's own Availability Zone
+/// — so a node in a zone that has a mount target mounts the file system by that one name, while
+/// a node in a zone that has none reaches it by the zone-specific name of another zone's mount
+/// target and not by the file system's own name. What either name reaches is the one tree, so
+/// the second node reads what the first wrote.
+///
+/// This is the mount a console command, an `/etc/fstab` entry and the EFS mount helper all
+/// write, and the zone the name resolves in is the NODE's — a fact Amazon EC2 holds — so this
+/// drives it end to end through the assembled router rather than through the data plane's own
+/// seam.
+#[test]
+fn the_file_systems_published_name_is_mounted_from_the_zone_that_has_its_mount_target() {
+    std::thread::Builder::new()
+        .name("efs-nfs-mount-by-name".to_string())
+        .stack_size(BOOT_STACK_SIZE)
+        .spawn(|| {
+            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+            let mut router = build_router(engine);
+            router.set_request_authentication(false);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("a current-thread runtime");
+
+            create_profile(&router, &runtime, "efs-by-name-node", "efs-by-name-role");
+            let image = image_id(&router, &runtime);
+            let [served_subnet, unserved_subnet] = dedicated_subnets(&router, &runtime);
+            let served_zone = subnet_zone(&router, &runtime, "the served zone", &served_subnet);
+
+            // ONE mount target, in ONE of the two zones: that is the zone the file system's own
+            // name resolves in.
+            let file_system = available_file_system(&router, &runtime, "efs-mount-by-name");
+            let address = available_mount_target(
+                &router,
+                &runtime,
+                "the served zone",
+                &file_system,
+                &served_subnet,
+            );
+            let published = published_name(&file_system);
+            assert!(
+                !published.contains(&address),
+                "the published name is a name, not the address it resolves to: {published}"
+            );
+
+            let node_in_zone = launch(
+                &router,
+                &runtime,
+                "the node in the served zone",
+                &image,
+                &served_subnet,
+                "efs-by-name-node",
+            );
+            let node_elsewhere = launch(
+                &router,
+                &runtime,
+                "the node in the zone with no mount target",
+                &image,
+                &unserved_subnet,
+                "efs-by-name-node",
+            );
+            when_managed(&router, &runtime, "the node in the served zone", &node_in_zone);
+            when_managed(
+                &router,
+                &runtime,
+                "the node in the zone with no mount target",
+                &node_elsewhere,
+            );
+
+            // The node whose own zone has the mount target: the file system's published name is
+            // all it names, and the round trip through the mount completes.
+            let marker = "marker-by-published-name";
+            let report = ran_in_guest(
+                &router,
+                &runtime,
+                "the published name in its own zone",
+                &node_in_zone,
+                &mount_write_read_script(&published, marker),
+            );
+            assert_eq!(
+                report["Status"].as_str(),
+                Some(SUCCESS_STATUS),
+                "a node in the mount target's own zone must mount the file system by the name \
+                 Amazon EFS publishes for it, got {report}"
+            );
+            let output = written(&report);
+            for expected in [
+                format!("CONTENT:{marker}"),
+                format!("FSTYPE:{MOUNT_FSTYPE}"),
+                format!("MAGIC:{STATFS_TYPE}"),
+            ] {
+                assert!(
+                    output.lines().any(|line| line == expected),
+                    "the mount by name must complete the round trip and write {expected:?}, got \
+                     {output:?}"
+                );
+            }
+
+            // The node in the other zone: the file system's own name resolves to the mount
+            // target of the resolving client's zone, and that zone has none — so its mount
+            // fails the way `mount` fails and nothing of the script after it runs.
+            let unresolved = vec![
+                "set -e".to_string(),
+                format!("sudo mkdir -p {MOUNT_POINT}"),
+                format!("sudo mount -t nfs4 -o {MOUNT_OPTIONS} {published}:/ {MOUNT_POINT}"),
+                format!("echo FSTYPE:$(findmnt -no FSTYPE {MOUNT_POINT})"),
+            ];
+            let report = ran_in_guest(
+                &router,
+                &runtime,
+                "the published name from a zone with no mount target",
+                &node_elsewhere,
+                &unresolved,
+            );
+            assert_eq!(
+                (report["Status"].as_str(), report["ResponseCode"].as_i64()),
+                (Some(FAILED_STATUS), Some(MOUNT_FAILURE)),
+                "a node in a zone with no mount target of the file system must not mount it by \
+                 the file system's own name, got {report}"
+            );
+            let output = written(&report);
+            assert!(
+                !output.contains("FSTYPE:"),
+                "nothing must be probed after a mount that did not happen, got {output:?}"
+            );
+
+            // ... and the documented way for that node to reach the same file system: the
+            // ZONE-SPECIFIC name of the mount target that does serve it, which names that one
+            // zone's mount target wherever the client stands. What it reaches is the one tree,
+            // so it reads what the first node wrote.
+            let zone_specific = published_zone_name(&served_zone, &file_system);
+            let across = vec![
+                "set -e".to_string(),
+                format!("sudo mkdir -p {MOUNT_POINT}"),
+                format!("sudo mount -t nfs4 -o {MOUNT_OPTIONS} {zone_specific}:/ {MOUNT_POINT}"),
+                format!("echo SEEN:$(cat {MOUNT_POINT}/{marker}.txt)"),
+                format!("echo FSTYPE:$(findmnt -no FSTYPE {MOUNT_POINT})"),
+                format!("sudo umount {MOUNT_POINT}"),
+            ];
+            let report = ran_in_guest(
+                &router,
+                &runtime,
+                "the zone-specific name from another zone",
+                &node_elsewhere,
+                &across,
+            );
+            assert_eq!(
+                report["Status"].as_str(),
+                Some(SUCCESS_STATUS),
+                "a node in another zone must mount the file system by the zone-specific name of \
+                 the mount target that serves it, got {report}"
+            );
+            let output = written(&report);
+            for expected in [
+                format!("SEEN:{marker}"),
+                format!("FSTYPE:{MOUNT_FSTYPE}"),
+            ] {
+                assert!(
+                    output.lines().any(|line| line == expected),
+                    "the mount by the zone-specific name must reach the file system's own tree \
+                     and write {expected:?}, got {output:?}"
+                );
+            }
         })
         .expect("a sized thread")
         .join()

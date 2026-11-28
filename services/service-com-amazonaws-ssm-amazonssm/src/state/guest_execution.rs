@@ -435,14 +435,19 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
     // is taken, because it is a read of this service's own node store.
     let packages = agent_package_programs(engine, region, instance_id);
     // ... and the NFS client of the node's own VPC, which is how a script MOUNTS a file system
-    // of Amazon EFS: which address serves NFS, which file system is behind it and the files
-    // that file system holds are facts of that service, read through its own data-plane
-    // accessor before the store that owns the guest is taken.
-    let node_vpc_id = node_vpc_id(engine, instance_id);
+    // of Amazon EFS: which name and address serve NFS, which file system is behind them and the
+    // files that file system holds are facts of that service, read through its own data-plane
+    // accessor before the store that owns the guest is taken. WHERE the node stands is handed
+    // over with the ask, because the name Amazon EFS publishes for a file system resolves to
+    // the mount target of the resolving client's own zone.
+    let node = node_placement(engine, instance_id);
     let nfs = ::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::nfs_client_programs(
         engine,
         now,
-        node_vpc_id.as_deref(),
+        ::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::ClientPlacement {
+            vpc_id: node.vpc_id.as_deref(),
+            availability_zone_name: node.availability_zone_name.as_deref(),
+        },
     );
     // ... and the file-system client of S3 Files, read the same way and for the same reason: a
     // script that mounts one of ITS file systems names the file system itself or the address
@@ -452,7 +457,7 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
     let s3_files = ::service_com_amazonaws_s3files_s3files::state::mount_client_programs(
         engine,
         now,
-        node_vpc_id.as_deref(),
+        node.vpc_id.as_deref(),
     );
     // ... and the PYTHON INTERPRETER the inline programs of such a script are written in
     // ([`super::guest_python`]): the one contained engine this workspace embeds for running
@@ -695,22 +700,41 @@ pub fn perform_delivery<Eng: Send + Sync + 'static>(
     run
 }
 
-/// The VPC the node `instance_id` names is IN, as the service that owns instances reports it
-/// — and `None` for an instance that service holds none, or that it can place in no VPC.
+/// WHERE a node stands, as the service that owns instances reports it: the VPC it is in and
+/// the Availability Zone it was placed in. A field that store holds nothing for is `None`.
+#[derive(Debug, Clone, Default)]
+struct NodePlacement {
+    /// `Instance$VpcId`.
+    vpc_id: Option<String>,
+    /// `Placement$AvailabilityZone`.
+    availability_zone_name: Option<String>,
+}
+
+/// Where the node `instance_id` names stands ([`NodePlacement`]) — empty for an instance that
+/// service holds none.
 ///
 /// Which VPC a machine stands in decides which addresses of the account it can reach at all,
 /// so a program of its guest that reaches a resource by a private address is offered the ones
-/// of that VPC and no other. The fact is EC2's own — an instance's interface is in a subnet,
-/// and the subnet is in the VPC — so it is read off that store rather than kept a second time
-/// here.
+/// of that VPC and no other; which ZONE it stands in decides which endpoint a name a service
+/// publishes per zone resolves to for it. Both facts are EC2's own — an instance's interface
+/// is in a subnet, the subnet is in the VPC, and the instance's placement names the zone — so
+/// they are read off that store rather than kept a second time here.
 ///
 /// LOCK ORDER: this takes the EC2 store's lock and holds no other while it does, and is called
 /// BEFORE that store is taken for the run itself.
-fn node_vpc_id<Eng: Send + Sync + 'static>(engine: &Eng, instance_id: &str) -> Option<String> {
-    let ec2 = ec2_store::service_state(engine)?;
+fn node_placement<Eng: Send + Sync + 'static>(engine: &Eng, instance_id: &str) -> NodePlacement {
+    let Some(ec2) = ec2_store::service_state(engine) else {
+        return NodePlacement::default();
+    };
     let store = ec2.lock();
-    let instance = store.instances.get(instance_id)?;
-    store.instance_vpc_id(instance)
+    let Some(instance) = store.instances.get(instance_id) else {
+        return NodePlacement::default();
+    };
+    NodePlacement {
+        vpc_id: store.instance_vpc_id(instance),
+        availability_zone_name: (!instance.placement_az.is_empty())
+            .then(|| instance.placement_az.clone()),
+    }
 }
 
 /// The package-query client for the guest of the node `instance_id` names in `region`, or
