@@ -34,3 +34,38 @@ No assertion in the check body was ever reached: the flow is _create_network -> 
 3. elbv2.create_target_group twice in that VPC (target_type ip): one left unused, one attached to an internet-facing ALB listener.
 4. ecs.create_service twice with desiredCount=1 and awsvpc networkConfiguration on those subnets — once with no loadBalancers block, once with loadBalancers=[{'targetGroupArn': <wired tg>, 'containerName': 'app', 'containerPort': 80}].
 5. Poll ecs.describe_services for runningCount==1 on both, then elbv2.describe_target_health(TargetGroupArn=<wired tg>) for one target: AWS registers it; the emulator never does, and describe_target_health on the wired group stays empty while the check's budget expires.
+
+## Resolution
+Cause 1 of 1 is not a defect of this emulator, and the evidence it lacked is now in the tree.
+
+Driving exactly this flow through the real operations over one shared engine
+(`core/router/tests/all/ecs_target_registration_over_every_path_to_the_registry.rs`, four rows)
+gives: both Fargate services reach runningCount 1 / pendingCount 0; the wired group reports
+exactly one TargetHealthDescription whose Target.Id is the task's ENI private IPv4 address and
+whose Target.Port is the bound containerPort; the unreferenced group reports `[]` throughout the
+window the tasks come up in and after; and DescribeServices reports `loadBalancers: []` for the
+service created without the block. It converges in about 3 s per row, and the target appears with
+NO Amazon ECS call made between CreateService and the registration — each row waits for it through
+DescribeTargetHealth alone — so the registration is the scheduler's, not a side effect of reading
+the service. The rows differ along where the placement's default route off the VPC lives (the
+VPC's own main route table versus a table associated with each subnet) and whether the load
+balancer and the tasks share one self-referencing security group.
+
+The registration path is `services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/load_balancer_targets.rs`
+(`load_balancer_target_registrations`, `reconcile_target_group_registrations`,
+`settle_load_balancer_targets`), settled after the clock pass by every door that moves a task
+(`ops/create_service.rs`, `ops/update_service.rs`, `ops/delete_service.rs`,
+`ops/describe_services.rs`, `ops/list_tasks.rs`, `ops/describe_tasks.rs`, `ops/stop_task.rs`) and
+between calls by the clock pump (`state/task_events.rs`); whether the task runs at all is decided
+by `state/image_pull.rs` over the route table that applies to the placement's subnet.
+
+Why the replay key cannot clear, and why a later scan should not re-file it as this defect: the
+check body ENDS with a 60 s sustained-emptiness window over the unreferenced group
+(`_wait_running_count(...,360)` -> `_wait_target_count(tg_wired,1,180)` -> a 60 s loop asserting
+`describe_target_health(tg_unused) == []`), while the replay harness kills a check at 60.0 s. The
+check therefore cannot complete inside its own budget however fast the emulator converges — the
+recorded AWS run of it took longer than 60 s too — and the timeout now lands in the check body's
+own loop (`run#14|Timeout|while time.monotonic() < deadline:`) rather than in the poll helper the
+earlier filings of this same check named (`_poll_until#11|Timeout|last = probe()`,
+`_poll_until#9|Timeout|time.sleep(interval_s)`): the positive control is reached, and what
+consumes the remaining budget is the negative window.
