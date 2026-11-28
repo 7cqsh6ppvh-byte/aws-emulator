@@ -383,6 +383,9 @@ fn selection_cursor(
             action_types,
             criteria,
         ),
+        // The selection is what these cases are about, so the cursor names a
+        // position in it and no item of it.
+        resume_after: None,
     })
 }
 

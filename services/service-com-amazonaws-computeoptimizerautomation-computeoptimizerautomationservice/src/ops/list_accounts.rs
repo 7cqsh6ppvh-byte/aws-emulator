@@ -10,8 +10,8 @@
 //!
 //! The store is a map, so the sequence a page is a window onto is ordered by
 //! account id (see `crate::state`'s `accounts_in_order`), and the page is cut by
-//! `maxResults`, with an opaque `nextToken` resuming exactly where the previous
-//! page stopped.
+//! `maxResults`, with an opaque `nextToken` naming the account the previous page
+//! stopped after, so the next one resumes at the account that follows it.
 //!
 //! ## Shape of an operation
 //!
@@ -179,7 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::page_fingerprint` — there is nothing else to bind.
         let query_fingerprint = crate::state::page_fingerprint(Self::NAME, &());
         // Where this call resumes, by the one rule every paginated operation of
-        // this service enters its walk under: `crate::state::page_entry_offset`.
+        // this service enters its walk under: `crate::state::page_entry_cursor`.
         // Both refusals it answers are ONE refusal here — a token this listing
         // never issued, whichever way it fails to be one: it decodes to no
         // cursor at all (every spelling but the one
@@ -188,9 +188,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // position no page of this listing ever stopped at. One refusal, worded
         // once, because this listing takes no query a token could have been
         // taken for a different value of.
-        let offset =
-            crate::state::page_entry_offset(input.next_token.as_deref(), &query_fingerprint)
-                .map_err(|_| unissued_token())?;
+        let cursor = crate::state::page_entry_cursor(
+            input.next_token.as_deref(),
+            &query_fingerprint,
+        )
+        .map_err(|_| unissued_token())?;
 
         // The model bounds this operation's `maxResults` at 1..=1000, so a
         // caller may ask for a page larger than the default this service serves
@@ -225,12 +227,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let accounts = guard.accounts_in_order(at, &hierarchy);
         // The page walk is the one every paginated listing of this service
-        // performs, entered the way a cursor enters it: `crate::state::resume_page`
-        // answers nothing for a cursor naming a position this sequence does not
-        // reach, which is a token this listing never minted and so the same
-        // refusal as one that does not decode at all.
-        let served: Option<(Vec<AccountInfo>, Option<String>)> =
-            crate::state::resume_page(accounts, offset, page_size, query_fingerprint);
+        // performs, entered the way a cursor over a sequence ordered BY A KEY of
+        // its items enters it: this sequence is ordered by account id, and the
+        // store it is derived from takes an entry for any account an association
+        // names, so an account enrolled between two pages of one walk lands
+        // wherever its id sorts — including before the cursor, which moves every
+        // later account one position on. So the cursor names the account the
+        // previous page stopped after rather than a count off the front, and the
+        // resumed page is the accounts whose id sorts after it:
+        // `crate::state::resume_keyed_page`. It answers nothing for a cursor
+        // naming a position this sequence does not reach, which is a token this
+        // listing never minted and so the same refusal as one that does not
+        // decode at all.
+        let served: Option<(Vec<AccountInfo>, Option<String>)> = crate::state::resume_keyed_page(
+            accounts,
+            cursor.as_ref(),
+            page_size,
+            query_fingerprint,
+            |account| account.account_id.clone(),
+        );
         let Some((page, next_token)) = served else {
             return Err(unissued_token());
         };

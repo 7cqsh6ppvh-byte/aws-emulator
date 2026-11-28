@@ -185,20 +185,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::page_fingerprint`.
         let query_fingerprint = crate::state::page_fingerprint(Self::NAME, &input.target_type);
         // Where this call resumes, by the one rule every paginated operation of
-        // this service enters its walk under: `crate::state::page_entry_offset`.
+        // this service enters its walk under: `crate::state::page_entry_cursor`.
         // Only the WORDING of each refusal is this operation's own, because it
         // names what the token had to have been taken for.
-        let offset =
-            crate::state::page_entry_offset(input.next_token.as_deref(), &query_fingerprint)
-                .map_err(|refusal| match refusal {
-                    crate::state::PageEntryRefusal::Unissued => unissued_token(),
-                    crate::state::PageEntryRefusal::OtherQuery => {
-                        invalid_parameter(crate::state::constraint_report(
-                            "nextToken",
-                            "Member must be a token returned for the same target type",
-                        ))
-                    }
-                })?;
+        let cursor = crate::state::page_entry_cursor(
+            input.next_token.as_deref(),
+            &query_fingerprint,
+        )
+        .map_err(|refusal| match refusal {
+            crate::state::PageEntryRefusal::Unissued => unissued_token(),
+            crate::state::PageEntryRefusal::OtherQuery => {
+                invalid_parameter(crate::state::constraint_report(
+                    "nextToken",
+                    "Member must be a token returned for the same target type",
+                ))
+            }
+        })?;
 
         // The model bounds this operation's `maxResults` at 1..=1000, so a
         // caller may ask for a page larger than the default this service serves
@@ -233,13 +235,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let configurations =
             guard.organization_enrollment_configurations_in_order(input.target_type.as_deref());
         // The page walk is the one every paginated listing of this service
-        // performs, entered the way a cursor enters it:
-        // `crate::state::resume_page` answers nothing for a cursor naming a
-        // position this sequence does not reach, which is a token this listing
-        // never minted and so the same refusal as one that does not decode at
-        // all.
+        // performs, entered the way a cursor over a sequence ordered BY A KEY of
+        // its items enters it: this sequence is ordered by target id, and a
+        // configuration written or removed between two pages of one walk lands
+        // wherever its target id sorts — including before the cursor, which
+        // moves every later configuration one position on. So the cursor names
+        // the configuration the previous page stopped after rather than a count
+        // off the front, and the resumed page is the configurations whose target
+        // id sorts after it: `crate::state::resume_keyed_page`. It answers
+        // nothing for a cursor naming a position this sequence does not reach,
+        // which is a token this listing never minted and so the same refusal as
+        // one that does not decode at all.
         let served: Option<(Vec<OrganizationEnrollmentConfiguration>, Option<String>)> =
-            crate::state::resume_page(configurations, offset, page_size, query_fingerprint);
+            crate::state::resume_keyed_page(
+                configurations,
+                cursor.as_ref(),
+                page_size,
+                query_fingerprint,
+                |configuration| configuration.target_id.clone(),
+            );
         let Some((page, next_token)) = served else {
             return Err(unissued_token());
         };

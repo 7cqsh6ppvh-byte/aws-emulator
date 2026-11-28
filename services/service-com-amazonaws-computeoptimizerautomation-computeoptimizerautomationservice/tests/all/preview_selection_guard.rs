@@ -373,6 +373,9 @@ async fn a_preview_page_token_is_bound_to_its_operation_and_selection() {
                         &both_types,
                         &Criteria::default(),
                     ),
+                    // The aggregate listing reports one row per selection, so
+                    // its cursor names a position rather than an item.
+                    resume_after: None,
                 }),
             ));
             continue;

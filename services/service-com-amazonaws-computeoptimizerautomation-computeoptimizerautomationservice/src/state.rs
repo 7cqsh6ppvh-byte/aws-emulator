@@ -3614,7 +3614,11 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// The store is a map, whose iteration order is its own business, so the
     /// ORDER is imposed here: ascending account id is the same sequence on every
     /// call, which is what paging over it requires — the pages of one walk must
-    /// be windows onto ONE sequence rather than samples of a shifting one.
+    /// be windows onto ONE sequence rather than samples of a shifting one. That
+    /// order is a KEY of the accounts themselves, which is how a page token of
+    /// this listing names where the next page starts, rather than counting items
+    /// off the front of a sequence an association can lengthen anywhere
+    /// ([`crate::state::resume_keyed_page`]).
     ///
     /// A READ: it stores nothing. `at` is only what
     /// [`EnrollmentConfig::to_account_info`] falls back to for an entry that
@@ -4304,53 +4308,89 @@ pub fn priority_violation(priority: &str) -> Option<String> {
     })
 }
 
-/// Where a page of a paginated list operation resumed from: how far into the
+/// Where a page of a paginated list operation resumed from: where in the
 /// filtered sequence the previous page stopped, and a fingerprint of the filters
 /// it was taken with, so resuming with different filters is refused instead of
 /// returning a page of a different result set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageCursor {
+    /// How many items of the sequence the walk has served so far, which is what
+    /// a cursor that names no item resumes by.
     pub offset: usize,
     pub filter_fingerprint: String,
+    /// The KEY of the last item the previous page served, in the order the
+    /// listing imposes: the item the next page starts AFTER.
+    ///
+    /// A listing whose sequence is ordered by a key its items carry names its
+    /// position this way ([`resume_keyed_page`]), because the sequence is
+    /// re-derived on every call: an item inserted into or removed from the
+    /// middle of it between two pages of one walk moves every later item to
+    /// another position, so a count off the front stops denoting the item the
+    /// previous page stopped before — while that item's own key still names it,
+    /// and names the suffix after it even once the item itself is gone. `None`
+    /// for a listing whose order is not a key of its items, which resumes by
+    /// [`Self::offset`] alone.
+    pub resume_after: Option<String>,
 }
 
 /// Encode a cursor as the opaque `nextToken` every paginated operation of this
-/// service describes (`^[A-Za-z0-9+/=]+$`). Hex of `<offset>:<fingerprint>` satisfies that
-/// pattern and carries the cursor itself, so a page token needs no server-side
-/// entry and a read never writes.
+/// service describes (`^[A-Za-z0-9+/=]+$`). Hex of `<offset>:<fingerprint>`,
+/// with `:<key>` after it when the cursor names the item it stopped after,
+/// satisfies that pattern and carries the cursor itself, so a page token needs
+/// no server-side entry and a read never writes.
+///
+/// The key comes LAST because it is the one part whose spelling the items
+/// decide: a fingerprint is hex of a digest and an offset is decimal, so
+/// neither can hold the separator, and a key that holds one still reads back
+/// whole ([`decode_page_token`]).
 pub fn encode_page_token(cursor: &PageCursor) -> String {
-    hex::encode(format!("{}:{}", cursor.offset, cursor.filter_fingerprint))
+    let body = match &cursor.resume_after {
+        Some(key) => format!("{}:{}:{}", cursor.offset, cursor.filter_fingerprint, key),
+        None => format!("{}:{}", cursor.offset, cursor.filter_fingerprint),
+    };
+    hex::encode(body)
 }
 
 /// Decode a `nextToken` produced by [`encode_page_token`]. `None` when the token
 /// was not produced by this service.
 ///
 /// A token this service produced is EXACTLY what the encoder writes for some
-/// cursor, both halves of the spelling included: the lowercase hex `hex::encode`
-/// emits, of `<offset>:<fingerprint>` whose offset is the single decimal
-/// `usize`'s `Display` renders. The readers underneath accept more than that —
+/// cursor, every part of the spelling included: the lowercase hex `hex::encode`
+/// emits, of `<offset>:<fingerprint>` — plus the `:<key>` of a cursor that names
+/// the item it stopped after — whose offset is the single decimal `usize`'s
+/// `Display` renders. The readers underneath accept more than that —
 /// `hex::decode` reads the same bytes spelled with uppercase digits, and
-/// `usize::from_str` reads a leading `+` and leading zeros — so each is pinned to
-/// the spelling the encoder emits, else a cursor this service never minted would
-/// decode and resume a walk on nothing but its fingerprint.
+/// `usize::from_str` reads a leading `+` and leading zeros — so the decoding is
+/// accepted only once the cursor it produced re-encodes to the very token
+/// presented, else a cursor this service never minted would decode and resume a
+/// walk on nothing but its fingerprint.
+///
+/// A cursor whose key is empty is likewise none of this service's: a keyed
+/// listing takes the key from the member its order is imposed on, which every
+/// item carries.
 ///
 /// What a decoded cursor may resume is the caller's own check: it compares the
 /// cursor's fingerprint against the one it would have issued for this request,
-/// and serves the page through [`resume_page`], which refuses a cursor naming a
-/// position its sequence does not reach.
+/// and serves the page through [`resume_page`] or [`resume_keyed_page`].
 pub fn decode_page_token(token: &str) -> Option<PageCursor> {
     let bytes = hex::decode(token).ok()?;
-    // The hex half: a decoding is this service's token only when it re-encodes
-    // to the very string presented.
-    if hex::encode(&bytes) != token {
-        return None;
-    }
     let decoded = String::from_utf8(bytes).ok()?;
-    let (offset, fingerprint) = decoded.split_once(':')?;
-    Some(PageCursor {
+    let (offset, rest) = decoded.split_once(':')?;
+    // The key is the last part, so one that holds the separator itself still
+    // reads back whole.
+    let (fingerprint, resume_after) = match rest.split_once(':') {
+        Some((fingerprint, key)) if !key.is_empty() => (fingerprint, Some(key.to_string())),
+        Some(_) => return None,
+        None => (rest, None),
+    };
+    let cursor = PageCursor {
         offset: canonical_offset(offset)?,
         filter_fingerprint: fingerprint.to_string(),
-    })
+        resume_after,
+    };
+    // A decoding is this service's token only when it re-encodes to the very
+    // string presented.
+    (encode_page_token(&cursor) == token).then_some(cursor)
 }
 
 /// The offset `spelling` names, when it is the ONE spelling
@@ -4381,29 +4421,30 @@ pub enum PageEntryRefusal {
     OtherQuery,
 }
 
-/// Where a paginated listing resumes, from the caller's optional `nextToken`.
+/// Which cursor a paginated listing resumes at, from the caller's optional
+/// `nextToken`.
 ///
 /// One rule for every paginated operation of this service, beside the rules
-/// [`page_size`], [`decode_page_token`] and [`resume_page`] already state, so the
-/// decision each one makes on the way INTO its walk is made once rather than
-/// copied per operation: a request carrying no token starts at the beginning; a
-/// token that does not decode is one this service never minted
-/// ([`PageEntryRefusal::Unissued`]); a token that decodes but carries a
-/// fingerprint other than `query_fingerprint` — the one this very call would
-/// mint — was taken for another walk and cannot resume this one
-/// ([`PageEntryRefusal::OtherQuery`]), because its offset indexes a different
-/// sequence; otherwise the cursor's own offset is where the previous page
-/// stopped.
+/// [`page_size`], [`decode_page_token`], [`resume_page`] and
+/// [`resume_keyed_page`] already state, so the decision each one makes on the way
+/// INTO its walk is made once rather than copied per operation: a request
+/// carrying no token starts at the beginning (`None`); a token that does not
+/// decode is one this service never minted ([`PageEntryRefusal::Unissued`]); a
+/// token that decodes but carries a fingerprint other than `query_fingerprint` —
+/// the one this very call would mint — was taken for another walk and cannot
+/// resume this one ([`PageEntryRefusal::OtherQuery`]), because its position is a
+/// position in a different sequence; otherwise the cursor itself is where the
+/// previous page stopped.
 ///
 /// The fingerprint is compared AFTER the token decodes, so a token that is no
 /// cursor at all is reported as the token this service never issued rather than
 /// as one taken for another query.
-pub fn page_entry_offset(
+pub fn page_entry_cursor(
     next_token: Option<&str>,
     query_fingerprint: &str,
-) -> Result<usize, PageEntryRefusal> {
+) -> Result<Option<PageCursor>, PageEntryRefusal> {
     let Some(token) = next_token else {
-        return Ok(0);
+        return Ok(None);
     };
     let Some(cursor) = decode_page_token(token) else {
         return Err(PageEntryRefusal::Unissued);
@@ -4411,7 +4452,18 @@ pub fn page_entry_offset(
     if cursor.filter_fingerprint != query_fingerprint {
         return Err(PageEntryRefusal::OtherQuery);
     }
-    Ok(cursor.offset)
+    Ok(Some(cursor))
+}
+
+/// Where a paginated listing resumes, as the POSITION a listing that pages by
+/// position reads off that cursor: [`page_entry_cursor`], reduced to the count
+/// of items the walk has already served, which is zero for a request carrying no
+/// token.
+pub fn page_entry_offset(
+    next_token: Option<&str>,
+    query_fingerprint: &str,
+) -> Result<usize, PageEntryRefusal> {
+    Ok(page_entry_cursor(next_token, query_fingerprint)?.map_or(0, |cursor| cursor.offset))
 }
 
 /// How many items one page of a paginated listing serves, from the caller's
@@ -4447,7 +4499,8 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 /// be issued under, so a token can only resume the query it was minted for.
 ///
 /// A handler reaches this through [`resume_page`], which adds the one thing a
-/// caller-supplied cursor has to satisfy and a first page does not.
+/// caller-supplied cursor has to satisfy and a first page does not, or through
+/// [`resume_keyed_page`], where the sequence is ordered by a key its items carry.
 pub fn serve_page<T, I>(
     selected: I,
     offset: usize,
@@ -4457,7 +4510,8 @@ pub fn serve_page<T, I>(
 where
     I: IntoIterator<Item = T>,
 {
-    let (page, next_token, _) = walk_page(selected, offset, page_size, filter_fingerprint);
+    let (page, next_token, _) =
+        walk_page(selected, offset, None, page_size, filter_fingerprint, |_| None);
     (page, next_token)
 }
 
@@ -4485,36 +4539,111 @@ pub fn resume_page<T, I>(
 where
     I: IntoIterator<Item = T>,
 {
-    let (page, next_token, reached) = walk_page(selected, offset, page_size, filter_fingerprint);
+    let (page, next_token, reached) =
+        walk_page(selected, offset, None, page_size, filter_fingerprint, |_| None);
     reached.then_some((page, next_token))
 }
 
-/// The walk both entry points above perform, answering additionally whether the
-/// sequence reached `offset` at all — which is what tells a resumed walk apart
-/// from one asked to start past the end of its sequence.
-fn walk_page<T, I>(
+/// Serve the page a cursor asks for over a sequence ordered by a KEY its items
+/// carry, where `key` is that key: the one every listing whose order is a member
+/// of its items pages through.
+///
+/// The walk of [`resume_page`], entered the way such a sequence has to be
+/// entered. The sequence is re-derived on every call, so a write that lands in
+/// the MIDDLE of it between two pages of one walk — an item inserted under a key
+/// the walk has already passed, or one removed from before the cursor — moves
+/// every later item to another position, and a count off the front then denotes
+/// an item some page already served or skips one no page served. The key does
+/// not move: a resumed page is the items whose key sorts AFTER the last key the
+/// previous page reported, so the pages of one walk stay windows onto one
+/// sequence — each item reported once, in order, whatever was written between
+/// them — and a cursor whose own item is gone still names the suffix after it.
+/// `key` must order `selected` ascending, and each item must carry one
+/// ([`PageCursor::resume_after`]).
+///
+/// `cursor` is what [`page_entry_cursor`] answered: `None` — a request carrying
+/// no token — starts at the front of the sequence, and a cursor that names no
+/// item (one minted before this listing ordered its sequence by a key) resumes
+/// by position, under the rule [`resume_page`] states, refusal included.
+pub fn resume_keyed_page<T, I, K>(
     selected: I,
-    offset: usize,
+    cursor: Option<&PageCursor>,
     page_size: usize,
     filter_fingerprint: String,
+    key: K,
+) -> Option<(Vec<T>, Option<String>)>
+where
+    I: IntoIterator<Item = T>,
+    K: Fn(&T) -> String,
+{
+    let (page, next_token, reached) = walk_page(
+        selected,
+        cursor.map_or(0, |cursor| cursor.offset),
+        cursor.and_then(|cursor| cursor.resume_after.as_deref()),
+        page_size,
+        filter_fingerprint,
+        |item| Some(key(item)),
+    );
+    reached.then_some((page, next_token))
+}
+
+/// The walk every entry point above performs, answering additionally whether the
+/// sequence reached the position it was asked to resume at — which is what tells
+/// a resumed walk apart from one asked to start past the end of its sequence.
+///
+/// `after` is the key the previous page stopped after, for a sequence ordered by
+/// the key `key` reads off an item; `offset` is how many items the walk has
+/// served, which is where a walk with no key resumes and what the token it mints
+/// reports either way.
+fn walk_page<T, I, K>(
+    selected: I,
+    offset: usize,
+    after: Option<&str>,
+    page_size: usize,
+    filter_fingerprint: String,
+    key: K,
 ) -> (Vec<T>, Option<String>, bool)
 where
     I: IntoIterator<Item = T>,
+    K: Fn(&T) -> Option<String>,
 {
     let mut items = selected.into_iter();
-    // What the page resumes after, COUNTED rather than discarded, so the walk
-    // knows whether the sequence holds the position it was asked to resume at.
-    let before = items.by_ref().take(offset).count();
-    let mut page: Vec<T> = items.take(page_size.saturating_add(1)).collect();
+    // Where this page starts, and whether the sequence holds the position the
+    // walk was asked to resume at.
+    let (resumed_at, reached) = match after {
+        // Keyed: the first item the previous page's last key sorts before. Every
+        // key is a position this sequence either still holds or has had the item
+        // of removed, and the suffix after a removed key is the walk's own
+        // remainder, so there is no position here to refuse.
+        Some(after) => (
+            items
+                .by_ref()
+                .find(|item| key(item).is_none_or(|item_key| item_key.as_str() > after)),
+            true,
+        ),
+        // By position: what the page resumes after, COUNTED rather than
+        // discarded, so a sequence that ends before it is one no page of this
+        // walk ever stopped that far into.
+        None => {
+            let before = items.by_ref().take(offset).count();
+            (None, before == offset)
+        }
+    };
+    let mut page: Vec<T> = resumed_at
+        .into_iter()
+        .chain(items)
+        .take(page_size.saturating_add(1))
+        .collect();
     let has_more = page.len() > page_size;
     page.truncate(page_size);
     let next_token = has_more.then(|| {
         encode_page_token(&PageCursor {
             offset: offset.saturating_add(page.len()),
             filter_fingerprint,
+            resume_after: page.last().and_then(&key),
         })
     });
-    (page, next_token, before == offset)
+    (page, next_token, reached)
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

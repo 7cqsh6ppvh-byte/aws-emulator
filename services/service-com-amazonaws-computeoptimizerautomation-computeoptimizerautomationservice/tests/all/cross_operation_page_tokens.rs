@@ -145,6 +145,9 @@ fn token_for(fingerprint: &str) -> String {
     state::encode_page_token(&PageCursor {
         offset: 1,
         filter_fingerprint: fingerprint.to_string(),
+        // The fingerprint is what these cases are about, so the cursor names a
+        // position and no item of any listing's sequence.
+        resume_after: None,
     })
 }
 

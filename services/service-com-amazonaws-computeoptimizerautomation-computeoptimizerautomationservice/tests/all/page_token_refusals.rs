@@ -252,6 +252,7 @@ async fn a_page_token_taken_for_another_query_is_refused() {
     let foreign = state::encode_page_token(&state::PageCursor {
         offset: 0,
         filter_fingerprint: "nofingerprintofanyqueryofthisservice".to_string(),
+        resume_after: None,
     });
 
     for (operation, body, requirement) in paginated_operations(&event_id) {
@@ -424,6 +425,7 @@ fn the_shared_page_entry_rule_answers_one_outcome_per_token_form() {
         let token = state::encode_page_token(&state::PageCursor {
             offset,
             filter_fingerprint: mine.clone(),
+            resume_after: None,
         });
         let entered = state::page_entry_offset(Some(&token), &mine);
         assert_eq!(
@@ -436,6 +438,7 @@ fn the_shared_page_entry_rule_answers_one_outcome_per_token_form() {
         let foreign = state::encode_page_token(&state::PageCursor {
             offset,
             filter_fingerprint: another.clone(),
+            resume_after: None,
         });
         let entered = state::page_entry_offset(Some(&foreign), &mine);
         assert_eq!(
@@ -471,6 +474,7 @@ async fn every_paginated_operation_enters_its_walk_through_the_shared_rule() {
     let foreign_query = state::encode_page_token(&state::PageCursor {
         offset: 0,
         filter_fingerprint: "nofingerprintofanyqueryofthisservice".to_string(),
+        resume_after: None,
     });
 
     for (operation, request, requirement) in paginated_operations(&event_id) {

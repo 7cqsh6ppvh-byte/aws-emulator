@@ -544,8 +544,11 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// no target type — "returns configurations for every target type".
     ///
     /// The ORDER is imposed by the store's own key order, so it is the same
-    /// sequence on every call, which is what paging over it requires. A READ: it
-    /// stores nothing.
+    /// sequence on every call, which is what paging over it requires. That order
+    /// is a KEY of the configurations themselves, which is how a page token of
+    /// this listing names where the next page starts, rather than counting items
+    /// off the front of a sequence a put or a delete can change anywhere
+    /// ([`crate::state::resume_keyed_page`]). A READ: it stores nothing.
     pub fn organization_enrollment_configurations_in_order(
         &self,
         target_type: Option<&str>,

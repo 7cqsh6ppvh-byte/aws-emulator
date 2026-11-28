@@ -154,10 +154,15 @@ fn respellings(offset: usize) -> Vec<(String, String)> {
 }
 
 /// A cursor under `fingerprint`, as the opaque token a client presents.
+///
+/// The cursor names a POSITION and no item, which is what every spelling below
+/// is a spelling of: a listing that pages by position mints exactly this, and
+/// one that pages by a key of its items accepts it as the position it names.
 fn token_at(offset: usize, fingerprint: &str) -> String {
     state::encode_page_token(&PageCursor {
         offset,
         filter_fingerprint: fingerprint.to_string(),
+        resume_after: None,
     })
 }
 
@@ -328,6 +333,7 @@ fn only_the_spelling_the_encoder_writes_decodes_to_a_cursor() {
             Some(PageCursor {
                 offset,
                 filter_fingerprint: fingerprint.clone(),
+                resume_after: None,
             }),
             "case {offset}: the cursor the encoder wrote must decode back to itself, got {token:?}"
         );

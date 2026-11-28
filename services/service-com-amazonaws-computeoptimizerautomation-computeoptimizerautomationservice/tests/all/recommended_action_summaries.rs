@@ -950,6 +950,9 @@ async fn a_token_resumes_only_the_filters_it_was_taken_with() {
         encode_page_token(&PageCursor {
             offset,
             filter_fingerprint: fingerprint.to_string(),
+            // This listing reports one aggregate row per selection, so its
+            // cursor names a position rather than an item.
+            resume_after: None,
         })
     };
 

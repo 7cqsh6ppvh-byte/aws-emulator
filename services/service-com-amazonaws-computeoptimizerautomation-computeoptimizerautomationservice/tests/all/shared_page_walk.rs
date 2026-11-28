@@ -348,6 +348,9 @@ fn the_shared_page_walk_serves_a_slice_and_mints_the_token_that_resumes_it() {
                     Some(PageCursor {
                         offset: offset + served,
                         filter_fingerprint: FINGERPRINT.to_string(),
+                        // `state::serve_page` pages by position, so the cursor it
+                        // mints names one and no item of the sequence.
+                        resume_after: None,
                     }),
                     "case {case:?}: the token must resume at {} under this selection, got \
                      {cursor:?}",

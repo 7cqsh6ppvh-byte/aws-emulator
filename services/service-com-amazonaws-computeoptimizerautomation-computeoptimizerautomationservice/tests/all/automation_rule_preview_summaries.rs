@@ -747,6 +747,9 @@ async fn a_token_resumes_only_the_selection_it_was_taken_with() {
                 &both_types,
                 &Criteria::default(),
             ),
+            // This listing reports one aggregate row per selection, so its
+            // cursor names a position rather than an item.
+            resume_after: None,
         })
     };
 
