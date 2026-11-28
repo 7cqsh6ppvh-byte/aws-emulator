@@ -498,19 +498,22 @@ async fn a_name_and_a_qualifier_that_disagree_are_refused_with_one_sentence() {
     }
 }
 
-/// The variables of an environment whose SERIALIZED form measures exactly `measured`
-/// bytes, spread over `count` variables.
+/// The variables of an environment that MEASURES exactly `measured` bytes against the
+/// budget, spread over `count` variables.
 ///
-/// The budget is on the set as one object, so a row states the size it wants and this
-/// builds a set of that size: the keys are plain, so the serialized form is the entries
-/// and the punctuation between them and nothing is escaped.
+/// The budget is on the variables in aggregate — the bytes of every name and every value,
+/// summed — so a row states the size it wants and this builds a set of that size, counting
+/// those bytes HERE rather than asking the service for them: what the refusal reports is then
+/// a size this suite stated, and a change of counting convention fails these rows.
 fn environment_of(count: usize, measured: usize) -> BTreeMap<String, String> {
+    let aggregate = |variables: &BTreeMap<String, String>| -> usize {
+        variables.iter().map(|(key, value)| key.len() + value.len()).sum()
+    };
     let mut variables: BTreeMap<String, String> = (0..count)
         .map(|index| (format!("VAR_{index}"), String::new()))
         .collect();
-    let empty = serde_json::to_string(&variables).expect("a map of strings serializes");
     let padding = measured
-        .checked_sub(empty.len())
+        .checked_sub(aggregate(&variables))
         .expect("the requested size must fit the keys");
     let last = variables
         .keys()
@@ -518,25 +521,23 @@ fn environment_of(count: usize, measured: usize) -> BTreeMap<String, String> {
         .expect("at least one variable")
         .clone();
     variables.insert(last, "v".repeat(padding));
-    let rendered = serde_json::to_string(&variables).expect("a map of strings serializes");
     assert_eq!(
-        rendered.len(),
+        aggregate(&variables),
         measured,
         "the built environment must measure exactly {measured} bytes"
     );
     variables
 }
 
-/// RULE: the published 4 KB environment budget is measured on the variables as ONE
-/// serialized object — a set measuring exactly 4096 bytes is accepted and one measuring
-/// 4097 is refused, with the string that was measured in the refusal — and both write paths
-/// apply it.
+/// RULE: the published 4 KB environment budget is measured on the variables IN AGGREGATE —
+/// the bytes of every name and every value, summed — so a set measuring exactly 4096 bytes is
+/// accepted and one measuring 4097 is refused, with the SIZE that was measured in the
+/// refusal, and both write paths apply it.
 ///
 /// The rows span what the rule generalises over: the measured size (just under, exactly at,
-/// one byte over and far over the budget) and how many variables carry it, which changes
-/// the punctuation the measure counts.
+/// one byte over and far over the budget) and how many variables carry it.
 #[tokio::test]
-async fn the_environment_budget_is_measured_on_the_serialized_variables() {
+async fn the_environment_budget_is_measured_on_the_variables_in_aggregate() {
     /// The published quota, in bytes ("Environment variables: 4 KB").
     const BUDGET: usize = 4 * 1024;
 
@@ -559,7 +560,6 @@ async fn the_environment_budget_is_measured_on_the_serialized_variables() {
 
     for (index, (case, count, measured)) in rows.iter().enumerate() {
         let variables = environment_of(*count, *measured);
-        let rendered = serde_json::to_string(&variables).expect("a map of strings serializes");
         let environment = json!({ "Variables": variables });
         let refused = *measured > BUDGET;
         // Each row starts from a settled function, whatever the row before it changed.
@@ -587,7 +587,7 @@ async fn the_environment_budget_is_measured_on_the_serialized_variables() {
             let expected = format!(
                 "Lambda was unable to configure your environment variables because the \
                  environment variables you have provided exceeded the 4KB limit. String \
-                 measured: {rendered}"
+                 measured: {measured}"
             );
             assert_refused(
                 &format!("CreateFunction with {case}"),

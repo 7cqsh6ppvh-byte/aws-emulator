@@ -60,6 +60,9 @@ const TYPE_MEMBER: &str = "type";
 const ACTION_MEMBER: &str = "action";
 /// See [`TYPE_MEMBER`].
 const ID_MEMBER: &str = "id";
+/// See [`TYPE_MEMBER`]: the id of the operation this one runs INSIDE, which
+/// `OperationUpdate$ParentId` names.
+const PARENT_ID_MEMBER: &str = "parentId";
 /// See [`TYPE_MEMBER`].
 const NAME_MEMBER: &str = "name";
 /// See [`TYPE_MEMBER`].
@@ -251,6 +254,11 @@ pub struct Checkpoint {
     pub action: String,
     /// The operation's own id, which `Event$Id` reports.
     pub id: Option<String>,
+    /// The id of the operation this one runs INSIDE, which `OperationUpdate$ParentId` names
+    /// ("the unique identifier of the parent operation, if this operation is running within a
+    /// child context") and `Event$ParentId` reports. `None` for an operation the execution
+    /// itself runs rather than one a child context does.
+    pub parent_id: Option<String>,
     /// The operation's customer-provided name, which `Event$Name` reports.
     pub name: Option<String>,
     /// Which attempt of the operation this checkpoint is of, which
@@ -345,6 +353,7 @@ impl Checkpoint {
             operation: text(TYPE_MEMBER)?,
             action: text(ACTION_MEMBER)?,
             id: text(ID_MEMBER),
+            parent_id: text(PARENT_ID_MEMBER),
             name: text(NAME_MEMBER),
             attempt: whole(ATTEMPT_MEMBER).unwrap_or_default().max(0),
             next_attempt_delay_seconds: whole(NEXT_ATTEMPT_DELAY_MEMBER)
@@ -400,6 +409,10 @@ pub fn append_checkpoint(
     };
     let mut event = execution.next_event(event_type, now);
     event.id = checkpoint.id.clone();
+    // The operation this one runs INSIDE, when a child context runs it: `Event$ParentId` is
+    // what a reader of the history reconstructs that nesting from, and it is the operation's
+    // own fact rather than one of this event.
+    event.parent_id = checkpoint.parent_id.clone();
     // The operation's own name, kept at the length the model gives one.
     event.name = checkpoint
         .name

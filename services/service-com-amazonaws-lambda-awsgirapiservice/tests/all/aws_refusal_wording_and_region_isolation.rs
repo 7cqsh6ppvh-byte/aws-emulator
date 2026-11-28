@@ -85,30 +85,8 @@ const ASYNCHRONOUS_QUOTA: usize = 1024 * 1024;
 const RESPONSE_QUOTA: usize = 6_291_556;
 
 /// AWS's published quota for all of a function's environment variables combined, which its
-/// own refusal for a set past it states as `4KB`, measured on the whole mapping as one
-/// serialized JSON object.
+/// own refusal for a set past it states as `4KB`, measured on the variables in aggregate.
 const ENVIRONMENT_QUOTA: usize = 4 * 1024;
-
-/// The string the environment budget is measured on, as the service itself renders it —
-/// read from the service rather than restated here, so this suite and the handler cannot
-/// disagree about what was counted.
-fn measured_environment(variables: &Value) -> String {
-    let set: std::collections::BTreeMap<String, String> = variables
-        .as_object()
-        .map(|object| {
-            object
-                .iter()
-                .map(|(name, value)| {
-                    (
-                        name.clone(),
-                        value.as_str().unwrap_or_default().to_string(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    service_com_amazonaws_lambda_awsgirapiservice::state::measured_environment(&set)
-}
 
 /// What a dispatched request answered.
 struct Answer {
@@ -883,13 +861,14 @@ async fn an_environment_is_refused_for_its_budget_and_for_a_reserved_key() {
          variables you have provided";
 
     // Each row is one variable set and the message it must be refused with, or `None` for a
-    // set that must be accepted. The budget is measured on the whole mapping as ONE
-    // serialized JSON object, which is the string the refusal reports it measured — so a
-    // row's punctuation counts as much as its names and values: `{"BULK":"…"}` is eleven
-    // bytes of frame around the value.
-    let frame = measured_environment(&json!({ "BULK": "" })).len();
-    let at_budget = "v".repeat(ENVIRONMENT_QUOTA - frame);
-    let over_budget = "v".repeat(ENVIRONMENT_QUOTA - frame + 1);
+    // set that must be accepted. The budget is measured on the variables IN AGGREGATE — the
+    // bytes of every name and every value, summed — and the refusal reports that size, so a
+    // row's name counts as much as its value: `BULK` is four of the bytes its row measures.
+    // Every size below is stated by the row itself rather than read from the service, so the
+    // counting convention is what these assertions constrain.
+    let bulk = "BULK";
+    let at_budget = "v".repeat(ENVIRONMENT_QUOTA - bulk.len());
+    let over_budget = "v".repeat(ENVIRONMENT_QUOTA - bulk.len() + 1);
     let two_over = json!({ "A": over_budget.clone(), "B": over_budget.clone() });
     let rows: Vec<(&str, Value, Option<String>)> = vec![
         ("an empty set", json!({}), None),
@@ -908,7 +887,8 @@ async fn an_environment_is_refused_for_its_budget_and_for_a_reserved_key() {
             json!({ "BULK": over_budget.clone() }),
             Some(format!(
                 "{OPENING} exceeded the 4KB limit. String measured: {}",
-                measured_environment(&json!({ "BULK": over_budget.clone() }))
+                // The name's four bytes and the value's, which is one past the budget.
+                ENVIRONMENT_QUOTA + 1
             )),
         ),
         (
@@ -916,7 +896,9 @@ async fn an_environment_is_refused_for_its_budget_and_for_a_reserved_key() {
             two_over.clone(),
             Some(format!(
                 "{OPENING} exceeded the 4KB limit. String measured: {}",
-                measured_environment(&two_over)
+                // Two one-byte names and two values of the same length, each one past the
+                // budget on its own.
+                2 * (1 + over_budget.len())
             )),
         ),
         (

@@ -4264,25 +4264,33 @@ const RESERVED_ENVIRONMENT_KEYS: &[&str] = &[
     "_X_AMZN_TRACE_ID",
 ];
 
-/// What the environment budget is measured on: the variables as ONE serialized JSON
-/// object, which is the string AWS's refusal reports it measured.
+/// How large a set of environment variables measures against the budget: the bytes of every
+/// key and every value in it, summed.
 ///
-/// The quota is on the set rather than on any one variable, so what counts is the whole
-/// mapping as it travels — every key, every value and the punctuation that separates them
-/// — and not the bare key and value bytes, which would admit a set AWS refuses. Written
-/// through `serde_json`, so a character a JSON string cannot hold literally contributes
-/// the bytes of its escape, exactly as it does on the wire.
+/// The quota is on the variables "in aggregate" rather than on any one of them, and what it
+/// counts is the variables THEMSELVES — each name and each value, in the UTF-8 bytes they
+/// travel and reach the execution environment as — and not the punctuation of any one
+/// rendering of the mapping, which belongs to the rendering rather than to the environment it
+/// describes. It is the number AWS's refusal reports it measured
+/// ([`environment_too_large_message`]), so one quantity is both compared against the budget
+/// and reported.
 #[must_use]
-pub fn measured_environment(variables: &BTreeMap<String, String>) -> String {
-    ::serde_json::to_string(variables).unwrap_or_default()
+pub fn measured_environment_bytes(variables: &BTreeMap<String, String>) -> usize {
+    variables
+        .iter()
+        .map(|(key, value)| key.len().saturating_add(value.len()))
+        .fold(0_usize, usize::saturating_add)
 }
 
 /// The refusal a set of environment variables past [`MAX_ENVIRONMENT_BYTES`] gets.
 ///
-/// Fixed text, with the string the quota was measured on as its one variable part, which
-/// is what tells a caller what was counted.
+/// Fixed text, with the SIZE the quota was measured on as its one variable part: the bytes
+/// the variables measure in aggregate ([`measured_environment_bytes`]). That number is what
+/// tells a caller how far over the limit it is, and it is the only part of the request the
+/// refusal carries — a refusal that quoted the mapping itself would hand the whole
+/// environment back, values included.
 #[must_use]
-pub fn environment_too_large_message(measured: &str) -> String {
+pub fn environment_too_large_message(measured: usize) -> String {
     format!(
         "Lambda was unable to configure your environment variables because the environment \
          variables you have provided exceeded the 4KB limit. String measured: {measured}"
@@ -4310,7 +4318,7 @@ pub fn reserved_environment_keys_message(reserved: &[&str]) -> String {
 /// `Err` carries the message of the refusal, in the words AWS gives each: the set names a
 /// key Lambda reserves for the runtime, or it is larger than the documented quota. Both
 /// state what Lambda could not do and then the part of the REQUEST that stopped it — the
-/// reserved keys the request used, and the whole set as it was measured — so a caller can
+/// reserved keys the request used, and the SIZE the set was measured at — so a caller can
 /// see which of its own variables to change. Every operation that accepts an `Environment`
 /// applies the same two rules, so the check lives here rather than once per operation.
 pub fn environment_variables(
@@ -4330,9 +4338,9 @@ pub fn environment_variables(
     if !reserved.is_empty() {
         return Err(reserved_environment_keys_message(&reserved));
     }
-    let measured = measured_environment(&variables);
-    if measured.len() > MAX_ENVIRONMENT_BYTES {
-        return Err(environment_too_large_message(&measured));
+    let measured = measured_environment_bytes(&variables);
+    if measured > MAX_ENVIRONMENT_BYTES {
+        return Err(environment_too_large_message(measured));
     }
     Ok(variables)
 }

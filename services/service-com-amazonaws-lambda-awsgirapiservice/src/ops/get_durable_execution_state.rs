@@ -363,6 +363,9 @@ fn operations_of(execution: &crate::state::DurableExecutionRecord) -> Vec<Operat
             }
         }
     }
+    // The state data of operations nested below a context that has COMPLETED is not part of
+    // what a replay resumes from, which is what that context's own `ReplayChildren` reports.
+    prune_the_children_of_completed_contexts(&mut operations);
     operations
 }
 
@@ -729,6 +732,74 @@ const DEFAULT_PAGE_SIZE: usize = 100;
 /// The most operations one page reports, from the same sentence and from the member's own
 /// `@range(min: 0, max: 1000)`.
 const MAX_PAGE_SIZE: usize = 1_000;
+
+/// Apply the rule the operation's own documentation states about a context that has
+/// COMPLETED: "completed operations with children don't include child operation details
+/// since they don't need to be replayed".
+///
+/// A CONTEXT is the operation a durable handler runs other operations INSIDE, and its
+/// children name it as their `ParentId` (`crate::state::durable_steps` records that nesting
+/// from `OperationUpdate$ParentId`). While the context is still running, a resuming run has to
+/// replay what happened inside it, so the children's state data is reported; once the context
+/// has completed, its own result is what a replay uses and the data of the operations it ran
+/// is no longer part of the state to replay — so each child, and each operation nested below
+/// it, is reported WITHOUT its details. The operations themselves still appear, with their
+/// identity, nesting, status and instants, because the response states the shape of the
+/// execution; it is the state DATA that is left out, which is exactly what
+/// `ContextDetails$ReplayChildren` governs ("whether the state data of child operations of
+/// this completed context should be included") and what each context already reports
+/// ([`update_of`]).
+fn prune_the_children_of_completed_contexts(operations: &mut [Operation]) {
+    // Every context and whether it is still RUNNING, which is what decides the children
+    // below it.
+    let contexts: ::std::collections::BTreeMap<String, bool> = operations
+        .iter()
+        .filter(|operation| operation.r#type == CONTEXT_TYPE)
+        .map(|operation| (operation.id.clone(), operation.status == STATUS_STARTED))
+        .collect();
+    // Which operations are nested below a COMPLETED context: a child of one, and anything
+    // nested below such a child. Resolved by walking each operation's parents, so the depth
+    // of the nesting is not assumed and a parent chain that closes on itself cannot loop.
+    let parents: ::std::collections::BTreeMap<String, String> = operations
+        .iter()
+        .filter_map(|operation| {
+            operation
+                .parent_id
+                .clone()
+                .map(|parent| (operation.id.clone(), parent))
+        })
+        .collect();
+    let pruned: ::std::collections::BTreeSet<String> = operations
+        .iter()
+        .filter(|operation| {
+            let mut at = operation.parent_id.clone();
+            let mut walked = 0_usize;
+            while let Some(parent) = at {
+                if contexts.get(&parent) == Some(&false) {
+                    return true;
+                }
+                walked += 1;
+                if walked > operations.len() {
+                    return false;
+                }
+                at = parents.get(&parent).cloned();
+            }
+            false
+        })
+        .map(|operation| operation.id.clone())
+        .collect();
+    for operation in operations.iter_mut() {
+        if !pruned.contains(&operation.id) {
+            continue;
+        }
+        operation.execution_details = None;
+        operation.context_details = None;
+        operation.step_details = None;
+        operation.wait_details = None;
+        operation.callback_details = None;
+        operation.chained_invoke_details = None;
+    }
+}
 
 /// The modelled 400 this operation refuses a request it cannot satisfy with.
 fn invalid_parameter(message: String) -> GetDurableExecutionStateError {

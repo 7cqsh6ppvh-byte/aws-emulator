@@ -454,6 +454,10 @@ fn planned_update(
                 operation: operation.to_string(),
                 action: update.action.clone(),
                 id: Some(update.id.clone()),
+                // "The unique identifier of the parent operation, if this operation is
+                // running within a child context": the nesting is the operation's own, so it
+                // is recorded with it and read back by the replay state.
+                parent_id: update.parent_id.clone(),
                 name: update.name.clone(),
                 // Which attempt of the operation this checkpoint is of is counted off the
                 // execution's history where it is applied.
