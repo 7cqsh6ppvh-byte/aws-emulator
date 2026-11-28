@@ -132,11 +132,15 @@ pub fn service_arn(value: &str) -> Option<ServiceArn<'_>> {
 /// so an ARN naming another service's namespace or another catalog satisfies it
 /// while naming no assessment of this catalog. The partition, region and account
 /// are the caller's: this service serves one catalog, whatever region a caller
-/// signs for, so they do not select the record.
+/// signs for, so they do not select the record — they are judged for their
+/// characters alone.
 ///
 /// Whether the identifier is an ARN of this service's namespace at all is
-/// [`service_arn`]'s decision; the extra condition here is that its resource
-/// portion names an assessment of `catalog`.
+/// [`service_arn`]'s decision; the extra conditions here are the characters each
+/// remaining field may carry — the published ARN alternative states a class for
+/// every one of them, so a field outside its class is no identifier of this
+/// service however it is read — and that its resource portion names an
+/// assessment of `catalog`.
 pub fn assessment_id_of<'a>(identifier: &'a str, catalog: &str) -> Option<&'a str> {
     if !(1..=ASSESSMENT_IDENTIFIER_MAX).contains(&identifier.chars().count()) {
         return None;
@@ -145,10 +149,34 @@ pub fn assessment_id_of<'a>(identifier: &'a str, catalog: &str) -> Option<&'a st
         return Some(identifier);
     }
     let fields = service_arn(identifier)?;
+    // The partition is a NON-EMPTY run of the identifier's ARN field class
+    // (`[a-zA-Z0-9-]+`) and the region a possibly empty one (`[a-zA-Z0-9-]*`):
+    // both name where an assessment lives, but a value outside those classes is
+    // not an ARN at all, so it is refused for its syntax rather than read as
+    // one. The account is digits, the one field this service admits beyond what
+    // its own published string spells ([`ASSESSMENT_IDENTIFIER_PATTERN`]).
+    if fields.partition.is_empty() || !fields.partition.chars().all(is_assessment_arn_field) {
+        return None;
+    }
+    if !fields.region.chars().all(is_assessment_arn_field) {
+        return None;
+    }
+    if !fields.account.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     let id = fields
         .resource
         .strip_prefix(&format!("{catalog}/{ASSESSMENT_ARN_RESOURCE_TYPE}/"))?;
     is_assessment_id(id).then_some(id)
+}
+
+/// Whether `c` is one of the characters the ARN alternative of
+/// [`ASSESSMENT_IDENTIFIER_PATTERN`] admits inside its partition and region
+/// fields: the ASCII letters, digits and `-` of its `[a-zA-Z0-9-]` runs, which is
+/// also the class the modelled `@pattern` puts on those two fields
+/// (`smithy_query(query="shape", shape="AssessmentIdentifier")`).
+fn is_assessment_arn_field(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-'
 }
 
 /// The syntax the service publishes for `AssessmentIdentifier`, which it reports
@@ -165,11 +193,14 @@ pub fn assessment_id_of<'a>(identifier: &'a str, catalog: &str) -> Option<&'a st
 /// that pre-validates an identifier against the advertised regex gets the one
 /// the service advertises.
 ///
-/// [`assessment_id_of`] is wider than this string on the ARN alternative — the
-/// account field of an ARN names where an assessment lives, not which one it is,
-/// so an ARN carrying one resolves — and stricter on everything the shape of an
+/// [`assessment_id_of`] is wider than this string on the ARN alternative in ONE
+/// field — the account field of an ARN names where an assessment lives, not
+/// which one it is, so an ARN carrying one of the digits the modelled `@pattern`
+/// admits there (`[0-9]*`) resolves — and stricter on everything the shape of an
 /// ARN cannot say: one naming another service's namespace or another catalog
-/// names no assessment of this catalog and is refused too.
+/// names no assessment of this catalog and is refused too. Every OTHER field is
+/// held to exactly the class written here, the partition's non-emptiness
+/// included.
 ///
 /// The string states no length, so the shape's `@length(min: 1, max: 2048)`
 /// ([`ASSESSMENT_IDENTIFIER_MAX`]) is enforced by [`assessment_id_of`] beside it.
