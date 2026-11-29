@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListGeofences
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListGeofences`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports a page of the geofences the named collection holds (see
+//! [`crate::state::GeofenceCollection::geofences`]), each entry carrying the
+//! geofence as it was stored — its id, the geometry it was put with, its `Status`,
+//! its `CreateTime`/`UpdateTime` and the properties stored with it. Entries are
+//! ordered by `GeofenceId` and paged with an opaque `NextToken` this service mints;
+//! a token it did not mint is a `ValidationException` and an unknown collection a
+//! `ResourceNotFoundException`.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListGeofences::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! REPORTING: the model marks this operation `@readonly` ("Lists geofences stored in
+//! a given geofence collection"), so it reads the store and writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +157,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListGeofences` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListGeofencesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListGeofences"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListGeofencesErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // A cursor this service did not mint is refused rather than read as a
+        // geofence id: a client cannot be silently handed the wrong page.
+        let start = match input.next_token.as_deref() {
+            Some(token) => Some(
+                crate::state::decode_next_token(crate::state::GEOFENCES_CURSOR, token).map_err(
+                    |why| {
+                        ListGeofencesErrorModeled::ValidationException(ValidationException {
+                            message: why.clone(),
+                            reason: "FieldValidationFailed".to_string(),
+                            field_list: vec![ValidationExceptionField {
+                                name: "NextToken".to_string(),
+                                message: why,
+                            }],
+                        })
+                    },
+                )?,
+            ),
+            None => None,
+        };
+        let limit = crate::state::page_size(input.max_results);
+
+        let store = state.lock();
+        let collection = store
+            .geofence_collections
+            .get(&input.collection_name)
+            .ok_or_else(|| {
+                ListGeofencesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::resource_not_found(
+                        crate::state::GEOFENCE_COLLECTION_RESOURCE,
+                        &input.collection_name,
+                    ),
+                })
+            })?;
+
+        let lower = match start.as_deref() {
+            Some(key) => ::std::ops::Bound::Included(key),
+            None => ::std::ops::Bound::Unbounded,
+        };
+
+        let mut entries = Vec::new();
+        let mut next_token = None;
+        for geofence in collection
+            .geofences
+            .range::<str, _>((lower, ::std::ops::Bound::Unbounded))
+            .map(|(_, geofence)| geofence)
+        {
+            if entries.len() == limit {
+                // One geofence beyond the page: its id is the next page's inclusive
+                // start key.
+                next_token = Some(crate::state::encode_next_token(
+                    crate::state::GEOFENCES_CURSOR,
+                    &geofence.geofence_id,
+                ));
+                break;
+            }
+            entries.push(ListGeofenceResponseEntry {
+                geofence_id: geofence.geofence_id.clone(),
+                // "The returned geometry will always match the geometry format used
+                // when the geofence was created": the stored geometry is reported as
+                // it was put, never converted to another member.
+                geometry: geofence.geometry.clone(),
+                status: geofence.status.clone(),
+                create_time: crate::state::to_date_time(geofence.create_time),
+                update_time: crate::state::to_date_time(geofence.update_time),
+                geofence_properties: geofence.reported_properties(),
+            });
+        }
+
+        Ok(ListGeofencesOutput {
+            entries,
+            next_token,
+        })
     }
 }

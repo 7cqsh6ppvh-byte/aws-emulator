@@ -145,7 +145,8 @@ fn field_name_cases() -> Vec<FieldNameCase> {
             },
             quoted: "Geometry.MultiPolygon[1][0]",
             name: "Geometry.MultiPolygon",
-            message: "'Geometry.MultiPolygon[1][0]' must be closed: its first and last vertex must be the same.",
+            message: "'Geometry.MultiPolygon[1][0]' contains an open ring. Close the ring by \
+                      ensuring the first and last positions are equal.",
         },
         FieldNameCase {
             case: "a polygon ring that crosses the antimeridian",

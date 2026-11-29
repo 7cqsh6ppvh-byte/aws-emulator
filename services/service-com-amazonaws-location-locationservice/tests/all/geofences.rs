@@ -534,8 +534,8 @@ fn rejected_cases() -> Vec<RejectedCase> {
                 })
             },
             member: "Geometry.Polygon[0]",
-            message:
-                "'Geometry.Polygon[0]' must be closed: its first and last vertex must be the same.",
+            message: "'Geometry.Polygon[0]' contains an open ring. Close the ring by ensuring \
+                      the first and last positions are equal.",
         },
         RejectedCase {
             case: "a polygon vertex outside the latitude domain",
@@ -574,7 +574,8 @@ fn rejected_cases() -> Vec<RejectedCase> {
                 })
             },
             member: "Geometry.MultiPolygon[1][0]",
-            message: "'Geometry.MultiPolygon[1][0]' must be closed: its first and last vertex must be the same.",
+            message: "'Geometry.MultiPolygon[1][0]' contains an open ring. Close the ring by \
+                      ensuring the first and last positions are equal.",
         },
         RejectedCase {
             case: "a multipolygon past the vertex budget",

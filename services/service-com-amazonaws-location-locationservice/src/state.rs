@@ -285,6 +285,27 @@ pub struct Geofence {
     pub properties: BTreeMap<String, String>,
 }
 
+impl Geofence {
+    /// The `GeofenceProperties` member a read reports for this geofence.
+    ///
+    /// The member is optional in the model, so a geofence put without properties
+    /// reports an ABSENT member rather than an empty map. Here rather than in one
+    /// operation's file because every read of a geofence reports the same
+    /// projection: `GetGeofence` reports one geofence and `ListGeofences` a page of
+    /// them, and the two must agree member for member.
+    pub fn reported_properties(&self) -> Option<std::collections::HashMap<String, String>> {
+        if self.properties.is_empty() {
+            return None;
+        }
+        Some(
+            self.properties
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        )
+    }
+}
+
 /// One stored device position sample.
 #[derive(Debug, Clone)]
 pub struct StoredPosition {
@@ -820,6 +841,10 @@ pub const TRACKERS_CURSOR: &str = "trackers";
 
 /// The cursor tag for `ListGeofenceCollections`.
 pub const GEOFENCE_COLLECTIONS_CURSOR: &str = "geofence-collections";
+
+/// The cursor tag for `ListGeofences`, whose page key is the `GeofenceId` of the
+/// next page's first geofence: a collection holds its geofences keyed by that id.
+pub const GEOFENCES_CURSOR: &str = "geofences";
 
 /// The cursor tag for `GetDevicePositionHistory`, whose page key is the INCLUSIVE
 /// sample time (epoch milliseconds) of the next page's first sample rather than a

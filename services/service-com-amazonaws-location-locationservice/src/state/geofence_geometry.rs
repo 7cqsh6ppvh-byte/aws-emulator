@@ -14,7 +14,11 @@
 //!
 //! Each refusal names the member path it concerns and states it, in single quotes,
 //! then what that member has to satisfy — `'Geometry.Polygon[0]' must be oriented
-//! counter-clockwise.` names the geometry's first linear ring. The one exception is a
+//! counter-clockwise.` names the geometry's first linear ring. A ring that is not
+//! closed is the one requirement stated the other way round, as the defect and the
+//! remedy (`'Geometry.Polygon[0]' contains an open ring. Close the ring by ensuring
+//! the first and last positions are equal.`), which is the sentence this API answers
+//! an open ring with wherever one is read. The one exception is a
 //! coordinate outside its axis's WGS 84 domain, which keeps the fixed sentence this
 //! service already refuses one with ([`super::wgs84_position`]), so a client matches
 //! the same text wherever a coordinate was read. The only variable parts of a
@@ -282,13 +286,7 @@ fn validate_polygon(
         }
         // "the first and last vertex are the same (to form a closed boundary)".
         if coords.first() != coords.last() {
-            return Err(GeometryRefusal::new(
-                path.ring(index),
-                format!(
-                    "'{}' must be closed: its first and last vertex must be the same.",
-                    path.ring(index)
-                ),
-            ));
+            return Err(open_ring(&path.ring(index)));
         }
         validate_meridian_span(&path.ring(index), &coords)?;
         let closed = closed_ring(&coords);
@@ -372,6 +370,26 @@ const EXTERIOR_WINDING: WindingOrder = WindingOrder::CounterClockwise;
 /// The sequence the vertices of an interior ring must be listed in, per the same
 /// doc: "Vertices for all interior rings must be listed in clockwise sequence."
 const INTERIOR_WINDING: WindingOrder = WindingOrder::Clockwise;
+
+/// The sentence a linear ring whose last position does not repeat its first is
+/// refused with: the ring's own member path, then the defect and the way to close
+/// it.
+///
+/// Fixed text apart from that path — the ring's vertices are `@sensitive`, so no
+/// position read from the request appears in it. The requirement it states is the
+/// `GeofenceGeometry$Polygon` doc's "A linear ring is an array of 4 or more
+/// vertices, where the first and last vertex are the same (to form a closed
+/// boundary)", and this service states the same sentence for every ring it reads,
+/// a `Polygon`'s and a `MultiPolygon` component's alike.
+fn open_ring(ring_path: &str) -> GeometryRefusal {
+    GeometryRefusal::new(
+        ring_path,
+        format!(
+            "'{ring_path}' contains an open ring. Close the ring by ensuring the first and \
+             last positions are equal."
+        ),
+    )
+}
 
 /// The sentence a polygon whose rings intersect, touch, nest wrongly or enclose no
 /// area at all is refused with: the member's note list in one sentence.

@@ -201,19 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: geofence.status.clone(),
             create_time: crate::state::to_date_time(geofence.create_time),
             update_time: crate::state::to_date_time(geofence.update_time),
-            geofence_properties: if geofence.properties.is_empty() {
-                // A geofence put without properties reports an absent member, not
-                // an empty map: the member is optional in the model.
-                None
-            } else {
-                Some(
-                    geofence
-                        .properties
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect(),
-                )
-            },
+            geofence_properties: geofence.reported_properties(),
         })
     }
 }

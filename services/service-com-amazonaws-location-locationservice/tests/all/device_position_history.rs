@@ -658,6 +658,15 @@ async fn a_cursor_this_service_did_not_mint_is_refused() {
             "case {case:?}: expected ValidationException, got {:?}",
             answer.error_code()
         );
+        // The sentence is the fixed per-member one this service states for every way
+        // a cursor can fail to name a page: no token value and no internal
+        // collection name appears in it.
+        assert_eq!(
+            answer.message(),
+            "'NextToken' must be a valid token.",
+            "case {case:?}: expected the service's token sentence, got {:?}",
+            answer.message()
+        );
     }
 }
 

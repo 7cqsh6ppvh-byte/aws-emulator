@@ -363,6 +363,38 @@ fn tile_over_ground(
     );
 }
 
+/// A closed, COUNTER-CLOCKWISE square of side `2 * half` about `(longitude,
+/// latitude)`: the ring form and winding a geofence's exterior ring requires, per
+/// the `GeofenceGeometry$Polygon` doc ("A linear ring is an array of 4 or more
+/// vertices, where the first and last vertex are the same" and "The vertices for
+/// the exterior ring must be listed in counter-clockwise sequence").
+///
+/// Here rather than in one suite because every geofence suite that writes a valid
+/// ring needs the same one, and two copies could drift on what "closed and
+/// counter-clockwise" means.
+pub fn counter_clockwise_ring(longitude: f64, latitude: f64, half: f64) -> Value {
+    json!([
+        [longitude - half, latitude - half],
+        [longitude + half, latitude - half],
+        [longitude + half, latitude + half],
+        [longitude - half, latitude + half],
+        [longitude - half, latitude - half],
+    ])
+}
+
+/// The same square listed the other way round: the winding an INTERIOR ring
+/// requires ("Vertices for all interior rings must be listed in clockwise
+/// sequence"), and the one an exterior ring may not have.
+pub fn clockwise_ring(longitude: f64, latitude: f64, half: f64) -> Value {
+    json!([
+        [longitude - half, latitude - half],
+        [longitude - half, latitude + half],
+        [longitude + half, latitude + half],
+        [longitude + half, latitude - half],
+        [longitude - half, latitude - half],
+    ])
+}
+
 /// The wire form of a timestamp inside a JSON body.
 ///
 /// Every timestamp member of this model targets one shape and that shape carries
