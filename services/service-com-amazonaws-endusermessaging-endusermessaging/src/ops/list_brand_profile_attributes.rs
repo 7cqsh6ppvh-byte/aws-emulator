@@ -174,13 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(
                 crate::state::decode_page_token(TOKEN_MARKER, token).ok_or_else(|| {
                     ListBrandProfileAttributesErrorModeled::ValidationException(
-                        ValidationException {
-                            message: crate::state::INVALID_PAGE_TOKEN.to_string(),
-                            field_list: Some(vec![ValidationExceptionField {
-                                path: "nextToken".to_string(),
-                                message: crate::state::INVALID_PAGE_TOKEN.to_string(),
-                            }]),
-                        },
+                        crate::state::invalid_page_token(),
                     )
                 })?,
             ),

@@ -39,6 +39,9 @@
 //! * a refusal this service words ITSELF names the member at fault in `fieldList` by the
 //!   member's own name, and the identifier-format gate states there the one sentence it
 //!   states in `message`;
+//! * a continuation token this service did not issue is refused with the pagination
+//!   gate's own fixed sentence, about the resume point rather than about the member the
+//!   token arrived on, so that refusal names no member in `fieldList` at all;
 //! * that same spelling holds for every gate this service words itself, whichever
 //!   operation and member: a member of the request itself is named by its own name alone,
 //!   and only a member nested inside a list is named by the JSON pointer that also names
@@ -71,6 +74,12 @@ use crate::brand_profile_attributes::{GIF, PNG};
 /// declared by its parent, here, with a `#[path]` relative to this file's own directory.
 #[path = "brand_profile_refusal_bodies/identifier_format_gate.rs"]
 mod identifier_format_gate;
+
+/// The pagination-token gate's envelope, read over every paginated operation of this
+/// service. Another child module of this suite, in
+/// `tests/all/brand_profile_refusal_bodies/`, declared here for the same reason.
+#[path = "brand_profile_refusal_bodies/pagination_token_gate.rs"]
+mod pagination_token_gate;
 
 /// This service's sigv4 signing name, from the model (`OPERATIONS.md`, "Wire protocol").
 const SIGNING_NAME: &str = "end-user-messaging";

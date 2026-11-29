@@ -782,6 +782,24 @@ pub fn notify_code_configuration_view(
 /// they already share, so one refusal class is not worded two ways.
 pub const INVALID_PAGE_TOKEN: &str = "Invalid or expired pagination token";
 
+/// `ValidationException` for a continuation token this service did not issue, or
+/// issued for another operation.
+///
+/// A token that satisfies `NextToken`'s own `@length(1..2048)` and `^.+$` violates no
+/// constraint of the member it arrived on: what is wrong with it is that it names no
+/// page of this operation, which the service reads off its own token rather than off
+/// the request. The refusal is therefore a statement about the resume point — the
+/// request as a whole — rather than about one member, so no `fieldList` names a
+/// member at fault, exactly as [`idempotency_mismatch`] and [`nothing_to_update`]
+/// name none. Every paginated operation of this service refuses such a token through
+/// here, so one refusal class has one body.
+pub fn invalid_page_token() -> crate::ops::types::ValidationException {
+    crate::ops::types::ValidationException {
+        message: INVALID_PAGE_TOKEN.to_string(),
+        field_list: None,
+    }
+}
+
 /// An opaque pagination continuation token for a page that ended at
 /// `last_returned_key`.
 ///
