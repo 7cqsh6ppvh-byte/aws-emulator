@@ -1674,13 +1674,11 @@ pub fn run_batch_on(
     };
     for sql in sqls {
         run.timeout = deadline.saturating_duration_since(Instant::now());
-        let mut execution = run_sql(&mut database, sql, parameters, Binding::Referenced, &mut run);
-        // A statement of a BATCH reports no warehouse query id: the Data API
-        // leaves `SubStatementData.RedshiftQueryId` at its modelled default for
-        // the statements of a batch submission, so the id the database ran this
-        // one under stays in that database's query log — where the system view
-        // of its query history reports it — and is not reported here.
-        execution.redshift_query_id = NO_WAREHOUSE_QUERY_ID;
+        // Each statement of a batch is a query of its own on the warehouse, so
+        // each one keeps the identifier the database gave it: that id is what
+        // the database's query log holds the statement's row under, so the
+        // statement and that log name one query.
+        let execution = run_sql(&mut database, sql, parameters, Binding::Referenced, &mut run);
         let failed = execution.status == StatementStatus::Failed;
         executions.push(execution);
         // Everything this transaction did is about to be rolled back, so there

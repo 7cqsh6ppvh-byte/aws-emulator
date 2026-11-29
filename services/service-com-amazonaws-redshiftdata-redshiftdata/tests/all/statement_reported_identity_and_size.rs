@@ -17,8 +17,9 @@
 //!   finished returning none, the -1 null marker being for a statement with no
 //!   size to report at all;
 //! * `RedshiftQueryId` is the identifier the WAREHOUSE generated for the query,
-//!   the one its query log holds that query under, and the modelled default 0 for
-//!   a statement the warehouse recorded no query of its own for.
+//!   the one its query log holds that query under — for a statement of a batch as
+//!   much as for one submitted on its own — and the modelled default 0 for a
+//!   statement the warehouse recorded no query of its own for.
 
 use serde_json::{json, Value};
 
@@ -292,10 +293,10 @@ async fn each_statement_of_a_batch_reports_its_own_size() {
 // The query the warehouse ran a statement as
 // ---------------------------------------------------------------------------
 
-/// A statement submitted on its own reports the identifier the WAREHOUSE gave its
-/// query — the one that database's query log holds it under — and the statements
-/// of a batch, which the Data API reports no warehouse query id for, report the
-/// member's modelled default.
+/// A statement reports the identifier the WAREHOUSE gave its query — the one that
+/// database's query log holds it under — whether it was submitted on its own or
+/// as one statement of a batch, while the BATCH itself, which is not a query,
+/// reports the member's modelled default.
 #[tokio::test]
 async fn the_reported_query_id_is_the_one_the_warehouse_logged() {
     let emulator = Emulator::new();
@@ -341,7 +342,8 @@ async fn the_reported_query_id_is_the_one_the_warehouse_logged() {
         );
     }
 
-    // A statement of a BATCH reports no warehouse query id at all.
+    // A BATCH is not itself a query, so it reports the absent marker, while each
+    // of its statements reports the query the warehouse ran it as.
     let batched = emulator
         .batch_and_wait(&json!({
             "ClusterIdentifier": "my-cluster",
@@ -356,12 +358,21 @@ async fn the_reported_query_id_is_the_one_the_warehouse_logged() {
         0,
         "a batch is not itself a query, so no query id names it, got {described}"
     );
+    let mut batch_ids: Vec<i64> = Vec::new();
     for (index, sub) in list(&described, "SubStatements").iter().enumerate() {
-        assert_eq!(
-            number(sub, "RedshiftQueryId"),
-            0,
-            "case statement {}: a statement of a batch reports the modelled default, got {sub}",
+        let reported = number(sub, "RedshiftQueryId");
+        assert!(
+            reported > 0,
+            "case statement {}: a statement of a batch ran as a query, so it reports the id the \
+             warehouse gave it, got {sub}",
             index + 1
         );
+        assert!(
+            !batch_ids.contains(&reported),
+            "case statement {}: each statement of a batch ran as its own query, got {reported} \
+             again after {batch_ids:?}",
+            index + 1
+        );
+        batch_ids.push(reported);
     }
 }
