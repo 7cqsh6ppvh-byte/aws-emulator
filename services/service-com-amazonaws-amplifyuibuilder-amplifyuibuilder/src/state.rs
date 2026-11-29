@@ -1038,19 +1038,10 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     }
 
     /// Mint an unused component id. `Component$id` targets `Uuid`, so the id is
-    /// laid out as a version 4 UUID; the loop skips an id already taken in that
-    /// environment.
+    /// laid out as a version 4 UUID; [`Self::mint_unused_id`] skips an id already
+    /// taken in that environment.
     pub fn mint_component_id(&mut self, key: &EnvironmentKey) -> String {
-        loop {
-            let id = self.next_uuid();
-            if self
-                .components
-                .get(key)
-                .is_none_or(|components| components.iter().all(|c| c.id != id))
-            {
-                return id;
-            }
-        }
+        self.mint_unused_id(key, |store| &store.components, |component| &component.id)
     }
 
     /// Materialise every codegen-job status transition the clock has already made
@@ -1150,35 +1141,17 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     }
 
     /// Mint an unused codegen job id. `CodegenJob$id` targets `Uuid`, so the id is
-    /// laid out as a version 4 UUID; the loop skips an id already taken in that
-    /// environment.
+    /// laid out as a version 4 UUID; [`Self::mint_unused_id`] skips an id already
+    /// taken in that environment.
     pub fn mint_codegen_job_id(&mut self, key: &EnvironmentKey) -> String {
-        loop {
-            let id = self.next_uuid();
-            if self
-                .codegen_jobs
-                .get(key)
-                .is_none_or(|jobs| jobs.iter().all(|job| job.id != id))
-            {
-                return id;
-            }
-        }
+        self.mint_unused_id(key, |store| &store.codegen_jobs, |job| &job.id)
     }
 
     /// Mint an unused form id. `Form$id` targets `Uuid`, so the id is laid out
-    /// as a version 4 UUID; the loop skips an id already taken in that
-    /// environment.
+    /// as a version 4 UUID; [`Self::mint_unused_id`] skips an id already taken in
+    /// that environment.
     pub fn mint_form_id(&mut self, key: &EnvironmentKey) -> String {
-        loop {
-            let id = self.next_uuid();
-            if self
-                .forms
-                .get(key)
-                .is_none_or(|forms| forms.iter().all(|form| form.id != id))
-            {
-                return id;
-            }
-        }
+        self.mint_unused_id(key, |store| &store.forms, |form| &form.id)
     }
 
     /// The themes stored for one app environment, in creation order.
@@ -1286,19 +1259,10 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     }
 
     /// Mint an unused theme id. `Theme$id` targets `Uuid`, like a component's,
-    /// so the id is laid out the same way; the loop skips an id already taken in
-    /// that environment.
+    /// so the id is laid out the same way; [`Self::mint_unused_id`] skips an id
+    /// already taken in that environment.
     pub fn mint_theme_id(&mut self, key: &EnvironmentKey) -> String {
-        loop {
-            let id = self.next_uuid();
-            if self
-                .themes
-                .get(key)
-                .is_none_or(|themes| themes.iter().all(|theme| theme.id != id))
-            {
-                return id;
-            }
-        }
+        self.mint_unused_id(key, |store| &store.themes, |theme| &theme.id)
     }
 
     /// Materialise the expiry the clock has ALREADY made due: forget every token
@@ -1445,6 +1409,35 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         self.provider_token_sessions.values().any(|session| {
             session.provider == provider && session.code_digest.as_deref() == Some(digest.as_str())
         })
+    }
+
+    /// An id no record of its kind holds in the app environment addressed: draw a
+    /// candidate from [`Self::next_uuid`], and draw again while a record of that
+    /// kind in that (appId, environmentName) already carries it.
+    ///
+    /// The one place the minting rule lives: every resource of this service that
+    /// is addressed by (appId, environmentName, id) mints its id the same way, so
+    /// the per-kind methods above ([`Self::mint_component_id`] and its
+    /// counterparts) differ only in which collection they search and where the
+    /// record carries its id — the same shape [`classify_id_miss`] and
+    /// [`record_named`] factor the two sibling rules into. `collections` reads the
+    /// kind's collection out of the store, because the candidate is drawn from the
+    /// store itself between the checks.
+    fn mint_unused_id<T>(
+        &mut self,
+        key: &EnvironmentKey,
+        collections: impl Fn(&Self) -> &HashMap<EnvironmentKey, Vec<T>>,
+        record_id: impl Fn(&T) -> &str,
+    ) -> String {
+        loop {
+            let id = self.next_uuid();
+            if collections(self)
+                .get(key)
+                .is_none_or(|records| records.iter().all(|record| record_id(record) != id))
+            {
+                return id;
+            }
+        }
     }
 
     /// One candidate id: a version 4 UUID whose 122 free bits are the leading
