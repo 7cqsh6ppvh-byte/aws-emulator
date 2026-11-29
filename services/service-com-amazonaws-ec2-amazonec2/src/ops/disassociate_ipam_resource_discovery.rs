@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateIpamResourceDiscovery
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateIpamResourceDiscovery`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateIpamResourceDiscovery::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: takes down the stored [`IpamResourceDiscoveryAssociation`] the request names
+//! (see
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::begin_ipam_resource_discovery_disassociation`]),
+//! answers it in `disassociate-in-progress` with the instant the clock owes the end of the
+//! link recorded beside it, and recounts the IPAM's `ResourceDiscoveryAssociationCount` once
+//! that instant passes and the association leaves the store. An association already being
+//! taken down, and the DEFAULT association an IPAM came up with, are refused with
+//! `IncorrectState`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -137,18 +136,100 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateIpamResourceDiscovery` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateIpamResourceDiscoveryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateIpamResourceDiscovery"))
+        use crate::ops::describe_ipam_resource_discovery_associations::{
+            invalid_ipam_resource_discovery_association_id_not_found,
+            require_well_formed_ipam_resource_discovery_association_id,
+        };
+        use crate::state;
+
+        // `ctx` carries request metadata only; this operation reads none of it — an association
+        // belongs to the two resources it links, so every member the answer carries comes from
+        // the stored association rather than from the Region this call was signed for. The
+        // store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // The request's own FORM first, before anything is resolved and before the DryRun arm
+        // below: "not an id of this kind at all" is a malformed request rather than a resource
+        // that does not exist, which is the order every resource of this crate asks the two
+        // questions in (`crate::state::require_well_formed_id`).
+        let association_id = input.ipam_resource_discovery_association_id.as_str();
+        require_well_formed_ipam_resource_discovery_association_id(association_id)?;
+
+        // "A check for whether you have the required permissions for the action WITHOUT
+        // ACTUALLY MAKING THE REQUEST and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation"
+        // (`DisassociateIpamResourceDiscoveryRequest$DryRun`): the flag asks about PERMISSION,
+        // not about the resource the request names, so it is answered once the request's own
+        // form has been checked and before anything is resolved. Every caller of this emulator
+        // is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // The clock first, the way every other state-touching handler in this crate starts: an
+        // association whose `associate-complete` move has fallen due is already in that state,
+        // and one whose disassociation has finished is already gone, so the questions below are
+        // asked of what the store ACTUALLY holds.
+        store.materialize_due_transitions();
+
+        // "A resource discovery association ID" (`$IpamResourceDiscoveryAssociationId`): a
+        // well-formed id the account holds no association for is `.NotFound`, in this
+        // resource's own wording — the same refusal its describe answers.
+        let association = store
+            .ipam_resource_discovery_associations
+            .get(association_id)
+            .cloned()
+            .ok_or_else(|| {
+                invalid_ipam_resource_discovery_association_id_not_found(association_id)
+            })?;
+
+        // An association a disassociate has already been asked for has no link left to take
+        // down, so a second call is refused rather than restarting the clock on it — in EC2's
+        // own wording for a resource refused SOLELY for the state it is in. The state named is
+        // the one the store holds.
+        if association.state.as_deref()
+            == Some(state::IPAM_ASSOCIATION_STATE_DISASSOCIATE_IN_PROGRESS)
+        {
+            return Err(state::incorrect_state_of(
+                "IPAM resource discovery association",
+                association_id,
+                state::IPAM_ASSOCIATION_STATE_DISASSOCIATE_IN_PROGRESS,
+            ));
+        }
+
+        // "When you create an IPAM, a default resource discovery is created for your IPAM and
+        // it's associated with your IPAM" (`IpamResourceDiscoveryAssociation$IsDefault`), and
+        // the IPAM names that association for as long as it exists
+        // (`Ipam$DefaultResourceDiscoveryAssociationId`): it is part of the IPAM rather than a
+        // link a caller made, so a request naming it is refused with the code EC2 answers when
+        // the resource a request names is not one this action can be taken on — the same
+        // refusal `DeleteIpamScope` answers for a default scope — and the sentence states that
+        // rule for the association the REQUEST named. Such an association goes away with the
+        // IPAM it came up with, through `DeleteIpam`.
+        if association.is_default == Some(true) {
+            return Err(state::incorrect_state(format!(
+                "The IPAM resource discovery association ({association_id}) is a default \
+                 association and cannot be disassociated."
+            )));
+        }
+
+        // "A resource discovery association"
+        // (`DisassociateIpamResourceDiscoveryResult$IpamResourceDiscoveryAssociation`): the
+        // association as the move this call started STORED it, so the caller sees what a later
+        // reader will see rather than a value built here.
+        let view = store
+            .begin_ipam_resource_discovery_disassociation(association_id)
+            .ok_or_else(|| {
+                crate::scaffolded::Scaffolded::internal_error(format!(
+                    "the resource discovery association '{association_id}' resolved a moment \
+                     ago is not in the store any more"
+                ))
+            })?;
+
+        Ok(DisassociateIpamResourceDiscoveryOutput {
+            ipam_resource_discovery_association: Some(view),
+        })
     }
 }

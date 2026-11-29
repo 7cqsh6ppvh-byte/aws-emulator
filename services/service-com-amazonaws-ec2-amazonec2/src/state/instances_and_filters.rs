@@ -1159,6 +1159,13 @@ impl ComAmazonawsEc2Amazonec2State {
                 // more.
                 false
             });
+        // An association a `DisassociateIpamResourceDiscovery` left `disassociate-in-progress`
+        // is GONE once the instant that call recorded for it has passed, whether or not
+        // anybody called again — the other end of the same association's life, owed and
+        // applied on the same clock as the move above, and a REMOVAL for the reason
+        // `begin_ipam_resource_discovery_disassociation` gives: a disassociated association
+        // links nothing, so it is not left behind for a describe to report.
+        self.materialize_due_ipam_resource_discovery_disassociations(now);
         // A Verified Access endpoint `CreateVerifiedAccessEndpoint` answered as `pending`
         // reaches `active` once its due instant has passed, whether or not anybody called —
         // the same contract as a `pending` VPC's move above, and the reason the endpoint's

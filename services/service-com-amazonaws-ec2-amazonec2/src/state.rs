@@ -1453,7 +1453,12 @@
 //! writer of a caller-made association. It too is answered in a non-terminal state, so its
 //! own due instant lives in
 //! [`ComAmazonawsEc2Amazonec2State::ipam_resource_discovery_association_complete_at`] — the
-//! IPAM's entry above covers only the default association that came up with it.
+//! IPAM's entry above covers only the default association that came up with it. A
+//! `DisassociateIpamResourceDiscovery` takes such a link down the same way round: the
+//! association is answered `disassociate-in-progress` and the instant its record LEAVES this
+//! store is recorded in
+//! [`ComAmazonawsEc2Amazonec2State::ipam_resource_discovery_association_removal_at`], on that
+//! same clock, because a disassociated association links nothing.
 //!
 //! ## IPAM prefix list resolvers and the targets created against them
 //!

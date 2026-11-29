@@ -3095,6 +3095,17 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// The DEFAULT association of an IPAM is not listed here: it is completed by the one
     /// entry [`Self::ipam_create_complete_at`] holds for the IPAM it came up with.
     pub ipam_resource_discovery_association_complete_at: BTreeMap<String, Instant>,
+    /// When each resource discovery association a `DisassociateIpamResourceDiscovery` took
+    /// down leaves this store, for the associations that have been disassociated.
+    ///
+    /// The other end of the same association's life, on the same clock as
+    /// [`Self::ipam_resource_discovery_association_complete_at`]: the disassociate answers the
+    /// association in the non-terminal `disassociate-in-progress` state, so the clock owes it
+    /// the END of the association [`TRANSITION_DELAY`] later — the record LEAVES the store
+    /// then ([`Self::remove_ipam_resource_discovery_association`], applied by
+    /// [`Self::materialize_due_transitions`]) rather than being left behind for a describe to
+    /// report a link that no longer links anything.
+    pub ipam_resource_discovery_association_removal_at: BTreeMap<String, Instant>,
     /// An `AssociateIpamResourceDiscovery` `ClientToken` and the association it minted, so a
     /// repeat of the same request answers with that association instead of making a second
     /// one.
@@ -4390,6 +4401,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             ipam_resource_discoveries: BTreeMap::new(),
             ipam_resource_discovery_associations: BTreeMap::new(),
             ipam_resource_discovery_association_complete_at: BTreeMap::new(),
+            ipam_resource_discovery_association_removal_at: BTreeMap::new(),
             ipam_resource_discovery_association_client_tokens: HashMap::new(),
             ipam_resource_discovery_create_complete_at: BTreeMap::new(),
             ipam_resource_discovery_client_tokens: HashMap::new(),

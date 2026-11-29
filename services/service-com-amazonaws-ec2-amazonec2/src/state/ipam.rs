@@ -673,6 +673,12 @@ pub const IPAM_ASSOCIATION_STATE_ASSOCIATE_IN_PROGRESS: &str = "associate-in-pro
 /// The state an association reaches once it is made: `associate-complete`.
 pub const IPAM_ASSOCIATION_STATE_ASSOCIATE_COMPLETE: &str = "associate-complete";
 
+/// A resource discovery association AWS is still taking down: the
+/// `IpamResourceDiscoveryAssociationState` enum's `disassociate-in-progress` member, which
+/// `DisassociateIpamResourceDiscovery` answers with and the clock then ends
+/// ([`ComAmazonawsEc2Amazonec2State::begin_ipam_resource_discovery_disassociation`]).
+pub const IPAM_ASSOCIATION_STATE_DISASSOCIATE_IN_PROGRESS: &str = "disassociate-in-progress";
+
 /// "`active` - Connection or permissions required to read the results of the resource
 /// discovery are intact" (`IpamResourceDiscoveryAssociation$ResourceDiscoveryStatus`): the
 /// status of a discovery the IPAM owns itself, which nothing can stop sharing.
@@ -1629,6 +1635,101 @@ impl ComAmazonawsEc2Amazonec2State {
             .count();
         if let Some(ipam) = self.ipams.get_mut(ipam_id) {
             ipam.resource_discovery_association_count = i32::try_from(associations).ok();
+        }
+    }
+
+    /// Take down the resource discovery association `association_id` names and answer it as
+    /// the store then holds it — `None` when the store holds no such association.
+    ///
+    /// The exact counterpart of
+    /// [`Self::insert_ipam_resource_discovery_association`]: the association is left in the
+    /// TRANSIENT [`IPAM_ASSOCIATION_STATE_DISASSOCIATE_IN_PROGRESS`] state with the clock
+    /// owing it the END of the link one [`TRANSITION_DELAY`] later
+    /// ([`Self::ipam_resource_discovery_association_removal_at`], applied by
+    /// [`Self::materialize_due_transitions`] through
+    /// [`Self::remove_ipam_resource_discovery_association`]) — the same arrangement, on the
+    /// same clock, as the `associate-in-progress` it started in, so a caller that reads
+    /// straight back still sees the disassociation under way and a later one finds the
+    /// association gone. The span is never zero and nothing is slept for.
+    ///
+    /// Any move the clock still owed this association is superseded: a link being taken down
+    /// is not going to land in the state its creation was moving it to.
+    pub fn begin_ipam_resource_discovery_disassociation(
+        &mut self,
+        association_id: &str,
+    ) -> Option<IpamResourceDiscoveryAssociation> {
+        let association = self
+            .ipam_resource_discovery_associations
+            .get_mut(association_id)?;
+        association.state = Some(IPAM_ASSOCIATION_STATE_DISASSOCIATE_IN_PROGRESS.to_string());
+        let view = association.clone();
+        self.ipam_resource_discovery_association_complete_at
+            .remove(association_id);
+        self.ipam_resource_discovery_association_removal_at
+            .insert(association_id.to_string(), Instant::now() + TRANSITION_DELAY);
+        Some(view)
+    }
+
+    /// Remove one resource discovery association, giving the bytes it held back to the store's
+    /// budget and recounting the IPAM it linked.
+    ///
+    /// The reverse of [`Self::insert_ipam_resource_discovery_association`]: exactly the share
+    /// that writer charged — the record's tags, the `ClientToken`s that name it and the one
+    /// record's [`STORED_RECORD_OVERHEAD_BYTES`] — is given back, those tokens go with the
+    /// record (a token left naming a record the store no longer holds would replay into a
+    /// dangling id), every move the clock still owed it is dropped, and
+    /// `Ipam$ResourceDiscoveryAssociationCount` is recounted from the associations that remain
+    /// ([`Self::recount_ipam_resource_discovery_associations`]).
+    pub(super) fn remove_ipam_resource_discovery_association(&mut self, association_id: &str) {
+        let Some(association) = self
+            .ipam_resource_discovery_associations
+            .remove(association_id)
+        else {
+            return;
+        };
+        let mut released = STORED_RECORD_OVERHEAD_BYTES
+            .saturating_add(tag_list_bytes(association.tags.as_deref().unwrap_or_default()));
+        let tokens: Vec<String> = self
+            .ipam_resource_discovery_association_client_tokens
+            .iter()
+            .filter(|(_, minted)| minted.as_str() == association_id)
+            .map(|(token, _)| token.clone())
+            .collect();
+        for token in tokens {
+            released = released.saturating_add(token.len());
+            self.ipam_resource_discovery_association_client_tokens
+                .remove(&token);
+        }
+        self.release_stored_bytes(released);
+        self.ipam_resource_discovery_association_complete_at
+            .remove(association_id);
+        self.ipam_resource_discovery_association_removal_at
+            .remove(association_id);
+        if let Some(ipam_id) = association.ipam_id.as_deref() {
+            self.recount_ipam_resource_discovery_associations(ipam_id);
+        }
+    }
+
+    /// Apply every resource discovery association removal `now` owes: an association a
+    /// `DisassociateIpamResourceDiscovery` left `disassociate-in-progress` is GONE once its
+    /// due instant has passed, whether or not anybody called again.
+    ///
+    /// The association's member of the clock-owed REMOVALS
+    /// [`Self::materialize_due_transitions`] applies, for the reason
+    /// [`Self::begin_ipam_resource_discovery_disassociation`] gives: a disassociated
+    /// association is one `DescribeIpamResourceDiscoveryAssociations` stops carrying.
+    pub(super) fn materialize_due_ipam_resource_discovery_disassociations(
+        &mut self,
+        now: Instant,
+    ) {
+        let due: Vec<String> = self
+            .ipam_resource_discovery_association_removal_at
+            .iter()
+            .filter(|(_, due_at)| now >= **due_at)
+            .map(|(association_id, _)| association_id.clone())
+            .collect();
+        for association_id in due {
+            self.remove_ipam_resource_discovery_association(&association_id);
         }
     }
 

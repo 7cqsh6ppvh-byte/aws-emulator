@@ -229,6 +229,8 @@ impl ComAmazonawsEc2Amazonec2State {
             self.ipam_resource_discovery_associations.remove(&association_id);
             self.ipam_resource_discovery_association_complete_at
                 .remove(&association_id);
+            self.ipam_resource_discovery_association_removal_at
+                .remove(&association_id);
         }
         self.ipam_delete_at.remove(ipam_id);
         self.ipam_create_complete_at.remove(ipam_id);
