@@ -21,11 +21,13 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. This service serves every modelled operation behind the shared front
+//!   door, which is where a refusal of the request BODY is worded (see
+//!   [`body_door`]); every other request resolves through the generated routing table.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. This service returns `None`: the one refusal it words
+//!   itself cannot be placed from the violations alone, so it is worded at the door
+//!   each operation is served behind. See [`body_door`].
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -55,116 +57,28 @@
 //! names the workspace, the announced endpoint's workspace path, or the host the real
 //! service publishes for a workspace — and served from the two seams below;
 //! [`workspace_api`] is the module that answers it.
+//!
+//! ## How a refusal of a request this service would not read is worded
+//!
+//! This service's control plane sits behind a request validator that reads the request
+//! BODY, and refuses a body that breaks the operation's schema in its own words, while a
+//! value the request carried outside that body keeps the modelled refusal the service
+//! raises. WHICH half a violated member belongs to is a fact about the OPERATION, so it is
+//! decided at the door each modelled operation is served behind rather than at
+//! `override_refusal`, which is handed the violations alone: [`body_door`] is that door's
+//! per-service half and states the whole rule.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
 pub mod authorization;
+pub mod body_door;
 pub mod no_content_framing;
 pub mod workspace_api;
 
 use no_content_framing::NoContentRestJson;
-
-/// The error code the service's request validator answers a request whose BODY
-/// does not satisfy the model's own rules with, and the message it states.
-///
-/// This is recorded behaviour, not a modelled error: Amazon Managed Grafana
-/// fronts its control plane with a request validator that checks the request body
-/// against the operation's schema and refuses one that fails it with the
-/// unmodelled code `BadRequestException` and the message "Invalid request body" —
-/// the message names the body because the body is what it validated. A member
-/// bound to the URI (a `@httpLabel` path segment, a `@httpQuery` parameter) is not
-/// part of that body, so a refusal of one keeps the modelled `ValidationException`
-/// the service itself raises.
-const BAD_REQUEST_CODE: &str = "BadRequestException";
-const INVALID_REQUEST_BODY: &str = "Invalid request body";
-
-/// The members this service carries in the request URI rather than in the body:
-/// every `@httpLabel` and `@httpQuery` member of any operation of
-/// `com.amazonaws.grafana#AWSGrafanaControlPlane`.
-///
-/// Source: the model, read per operation with
-/// `smithy_query(query="operation", operation="...")` — the labels are the
-/// segments of the operations' own `@http` URIs (`/workspaces/{workspaceId}`,
-/// `/workspaces/{workspaceId}/licenses/{licenseType}`,
-/// `/workspaces/{workspaceId}/apikeys/{keyName}`,
-/// `/workspaces/{workspaceId}/serviceaccounts/{serviceAccountId}/tokens/{tokenId}`,
-/// `/tags/{resourceArn}`) and the query members are the pagination and filter
-/// parameters (`maxResults`, `nextToken`, `tagKeys`, `userId`, `userType`,
-/// `groupId`, and `ListVersions`' own `workspace-id`).
-///
-/// `keyName` is deliberately NOT here: `CreateWorkspaceApiKeyRequest` carries it
-/// in the BODY, and the refusal renderer is handed the violated member without the
-/// operation, so the member is classified by the binding it has where a request
-/// body carries it at all.
-const URI_BOUND_MEMBERS: [&str; 11] = [
-    "workspaceId",
-    "licenseType",
-    "serviceAccountId",
-    "tokenId",
-    "resourceArn",
-    "maxResults",
-    "nextToken",
-    "tagKeys",
-    "userId",
-    "userType",
-    "groupId",
-];
-
-/// How this service words the refusal of a URI-bound member whose value is outside
-/// the `@pattern` the model declares for it: `The <member> should satisfy the
-/// pattern <pattern>.`
-///
-/// Recorded behaviour: Amazon Managed Grafana states a pattern violation from the
-/// member's OWN constraint — it names the member and the pattern the model carries
-/// and does NOT echo the rejected value, where the framework's multi-service default
-/// quotes the value back. The code and the status stay the modelled
-/// `ValidationException` / 400, which is what this service raises for a member it
-/// reads out of the request URI.
-fn pattern_refusal(member: &str, pattern: &str) -> Refused {
-    Refused {
-        code: VALIDATION_CODE.to_string(),
-        message: format!("The {member} should satisfy the pattern {pattern}."),
-    }
-}
-
-/// The modelled error code a refusal of a URI-bound member keeps.
-const VALIDATION_CODE: &str = "ValidationException";
-
-/// How this service states a refusal of one violated member, or `None` to leave
-/// the framework's wording (and the modelled `ValidationException` code) in place.
-///
-/// A violation of a member the request carries in its body is the request
-/// validator's, so it is answered with [`BAD_REQUEST_CODE`]; a violation of a
-/// URI-bound member is the service's own and keeps the modelled code — with the
-/// service's own wording for a `@pattern` violation ([`pattern_refusal`]). Absence is
-/// not reworded: the recorded refusal is of a value that was PRESENT and outside a
-/// bound the model declares, so that is the class this answers for.
-fn refusal_for(violation: &Violation) -> Option<Refused> {
-    // A nested path names its top-level member first
-    // (`samlConfiguration.idpMetadata`), and that member is the one the body
-    // carries.
-    let member = violation.path.split('.').next().unwrap_or_default();
-    if matches!(violation.kind, ViolationKind::MissingRequiredMember) {
-        return None;
-    }
-    if URI_BOUND_MEMBERS.contains(&member) {
-        // Only a pattern violation is reworded: that is the constraint this service
-        // states in its own form. Every other bound on a URI-bound member keeps the
-        // framework's wording, which is the form this service has not been recorded
-        // stating differently.
-        return match &violation.kind {
-            ViolationKind::Pattern(pattern) => Some(pattern_refusal(&violation.path, pattern)),
-            _ => None,
-        };
-    }
-    Some(Refused {
-        code: BAD_REQUEST_CODE.to_string(),
-        message: INVALID_REQUEST_BODY.to_string(),
-    })
-}
 
 /// The `com-amazonaws-grafana-awsgrafanacontrolplane` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -181,6 +95,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// operation. It reaches this service's store through this handle, exactly as
     /// a handler reaches it through its own `self.engine`.
     engine: Arc<Eng>,
+    /// The same modelled operations the generated table holds, each served behind this
+    /// service's front door so a refusal is worded by WHERE the request carried the value
+    /// it refused (see [`body_door`]). Keyed by the routing key the protocol resolves —
+    /// the key the generated table uses — and built from the SAME shared engine, so a
+    /// wrapped operation reads and writes the one store. Held on the service because
+    /// [`Service::override_operation`] hands back a borrow of `self`.
+    body_door: OperationRoutingTable,
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it: the model's own
     /// `restJson1`, with the framing a tag mutation's no-content answer needs (see
@@ -195,6 +116,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            body_door: body_door::table(&engine),
             engine,
             protocol: NoContentRestJson::new(),
         }
@@ -255,12 +177,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the generated table's own protocol resolves,
+        // and the operation it names is the one served — behind this service's front door,
+        // so a refusal is worded by WHERE the request carried the value it refused (see
+        // [`body_door`]). A key the model does not name resolves to `None` here exactly as
+        // it does in the generated table, so a request to a workspace's own Grafana HTTP
+        // API still reaches `override_routing_error` below. The door declares the wrapped
+        // operation's own auth schemes, so wrapping cannot change which schemes sign it.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.body_door.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -268,18 +193,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // Amazon Managed Grafana does not answer the modelled `ValidationException`
-        // for a value its request validator rejected in the request BODY: that
-        // refusal carries the unmodelled code `BadRequestException`. A client
-        // branches on the code, so both the code and the message are replaced
-        // here. See [`refusal_for`] for which members that covers and why a
-        // URI-bound member keeps the framework's wording.
-        match refusal {
-            Refusal::Invalid(violations) => violations.iter().find_map(refusal_for),
-            // Authentication refusals, and any refusal kind added later, keep the
-            // framework's wording.
-            _ => None,
-        }
+        // Nothing is reworded here. The one refusal this service words itself — the
+        // request validator's answer to a BODY it would not read — depends on WHERE the
+        // request carried the value that failed, which this seam cannot tell: it is handed
+        // the violations alone, with no operation, and one member name is a body member on
+        // one operation of this model and a path label on another. It is worded at the door
+        // each operation is served behind ([`body_door`]), which answers before this seam
+        // is reached; what reaches it is a refusal that door left to the service, which
+        // keeps the modelled `ValidationException` and the framework's clause naming the
+        // member and the requirement it broke.
+        let _ = refusal;
+        None
     }
 
     fn override_routing_error(
