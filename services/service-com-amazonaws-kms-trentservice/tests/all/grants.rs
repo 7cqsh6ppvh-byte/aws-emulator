@@ -20,7 +20,8 @@
 //!    `KeyUsage` and the kind of key material its `KeySpec` gives it.
 //! 6. A grant principal must be given as an ARN, and the grantee/retiring members must
 //!    hold together.
-//! 7. A grant token the service never minted is not valid.
+//! 7. A value that is not a grant token at all is not valid; a grant token this
+//!    endpoint can resolve to no grant it holds carries no permission, and no refusal.
 //! 8. `ListGrants` pages over a key's grants in grant id order, filtered as asked.
 //! 9. `RevokeGrant` and `RetireGrant` delete the grant the request identifies, so its
 //!    permissions — and the grant tokens that named it — are gone afterwards.
@@ -950,9 +951,12 @@ async fn the_grant_principals_must_hold_together() {
     }
 }
 
-/// Rule 7: only a grant token this service minted is valid.
+/// Rule 7: a value that is not a grant token at all is refused as the invalid token it
+/// is, while a grant token this endpoint resolves to no grant it holds carries no
+/// permission and refuses nothing — a grant token ADDS to the permission already in
+/// force, so a request the key policy allows is served whatever the token names.
 #[tokio::test]
-async fn a_grant_token_the_service_never_minted_is_refused() {
+async fn a_value_that_is_not_a_grant_token_is_refused_and_an_unresolvable_one_is_ignored() {
     let router = router();
     let key_id = text("setup", &enabled_key(&router).await, "KeyId");
     let request = json!({
@@ -963,7 +967,10 @@ async fn a_grant_token_the_service_never_minted_is_refused() {
     let (_, minted) = create_grant(&router, "setup", &request).await;
 
     // (case, the GrantTokens the request carries, the error code expected or `None`).
-    // `7465` is the hex of "te": a value that decodes but names no grant.
+    // The rows differ along what the rule generalises over: whether each value has the
+    // form of a grant token, whether it names a grant this endpoint holds, and how many
+    // of each the request carries. `7465` is a well-formed token this endpoint minted no
+    // grant for; `not a grant token` and `a token?` carry characters no base64 value has.
     let rows: Vec<(&str, Vec<String>, Option<&str>)> = vec![
         ("no tokens", vec![], None),
         ("a token this service minted", vec![minted.clone()], None),
@@ -973,18 +980,28 @@ async fn a_grant_token_the_service_never_minted_is_refused() {
             None,
         ),
         (
-            "a token that is not hexadecimal",
-            vec!["not-a-grant-token".to_string()],
+            "a value carrying a character no grant token has",
+            vec!["not a grant token".to_string()],
             Some("InvalidGrantTokenException"),
         ),
         (
-            "a token that decodes to something else",
+            "a value carrying a space and a question mark",
+            vec!["a token?".to_string()],
+            Some("InvalidGrantTokenException"),
+        ),
+        (
+            "a grant token naming no grant this endpoint holds",
             vec!["7465".to_string()],
-            Some("InvalidGrantTokenException"),
+            None,
         ),
         (
-            "one valid token and one that is not",
-            vec![minted, "7465".to_string()],
+            "a minted token beside one naming no grant",
+            vec![minted.clone(), "7465".to_string()],
+            None,
+        ),
+        (
+            "a minted token beside a value that is not a token",
+            vec![minted, "not a grant token".to_string()],
             Some("InvalidGrantTokenException"),
         ),
     ];
@@ -1020,7 +1037,7 @@ async fn a_grant_token_the_service_never_minted_is_refused() {
             "KeyId": disabled,
             "GranteePrincipal": principal("role/Tokens"),
             "Operations": ["Decrypt"],
-            "GrantTokens": ["not-a-grant-token"],
+            "GrantTokens": ["not a grant token"],
         }),
     )
     .await;
@@ -1261,9 +1278,11 @@ async fn revoke_grant_deletes_the_grant_it_names() {
             "case {case}: expected the revoked grant to be gone, got {listed:?}"
         );
 
-        // The grant token minted for it named that grant, and the permission it
-        // carried is gone with it.
-        let (status, actual) = failure(
+        // The grant token minted for it named that grant, and the permission that grant
+        // carried is gone with it — but a grant token is ADDITIVE, so presenting the gone
+        // grant's token takes nothing away from the caller the key policy already allows:
+        // the call is served exactly as the tokenless one is.
+        let sealed = ok(
             &router,
             "Encrypt",
             &json!({
@@ -1273,11 +1292,10 @@ async fn revoke_grant_deletes_the_grant_it_names() {
             }),
         )
         .await;
-        assert_eq!(
-            (status, actual.as_str()),
-            (400, "AccessDeniedException"),
-            "case {case}: expected the revoked grant's token to carry no permission, got \
-             {status} {actual}"
+        assert!(
+            sealed["CiphertextBlob"].is_string(),
+            "case {case}: expected the revoked grant's token to take no permission away, \
+             got {sealed}"
         );
 
         // Revoking it a second time finds nothing to revoke.
@@ -1401,8 +1419,8 @@ async fn retire_grant_deletes_the_grant_it_identifies() {
             "ValidationException",
         ),
         (
-            "a token the service never minted",
-            json!({"GrantToken": "not-a-grant-token"}),
+            "a value that is not a grant token",
+            json!({"GrantToken": "not a grant token"}),
             "InvalidGrantTokenException",
         ),
         (
@@ -1645,8 +1663,9 @@ async fn list_retirable_grants_selects_by_retiring_principal() {
     );
 }
 
-/// Rule 7 and 9 together: a grant token carries exactly the permission its grant
-/// carries, for as long as the grant is held, and nothing once it is gone.
+/// Rule 7 and 9 together: a grant token draws on exactly the grant it names for as long
+/// as that grant is held, and once the grant is gone the token names no grant at all —
+/// so it neither carries permission nor narrows the permission already in force.
 #[tokio::test]
 async fn a_grant_token_carries_only_its_grant_s_permission() {
     let router = router();
@@ -1680,7 +1699,27 @@ async fn a_grant_token_carries_only_its_grant_s_permission() {
             "case {case}: expected the plaintext back, got {opened}"
         );
 
-        // Deleting the grant takes the permission with it.
+        // While the grant is held, the token draws on it and on nothing else: an
+        // operation the grant does not permit is refused even though this caller's key
+        // policy allows it.
+        let (status, actual) = failure(
+            &router,
+            "GenerateDataKey",
+            &json!({
+                "KeyId": key_id,
+                "KeySpec": "AES_256",
+                "GrantTokens": [grant_token],
+            }),
+        )
+        .await;
+        assert_eq!(
+            (status, actual.as_str()),
+            (400, "AccessDeniedException"),
+            "case {case}: expected the held grant to permit only what it lists, got \
+             {status} {actual}"
+        );
+
+        // Deleting the grant takes its permission with it.
         if case == "revoked" {
             ok(
                 &router,
@@ -1691,7 +1730,16 @@ async fn a_grant_token_carries_only_its_grant_s_permission() {
         } else {
             ok(&router, "RetireGrant", &json!({"GrantToken": grant_token})).await;
         }
+        let listed = list_grants(&router, case, &json!({"KeyId": key_id})).await;
+        assert!(
+            listed.is_empty(),
+            "case {case}: expected the grant to be gone, got {listed:?}"
+        );
 
+        // The token now names no grant, so it carries nothing — and narrows nothing
+        // either: every one of these requests is judged by the key policy alone, which
+        // allows this caller, so each is served exactly as a tokenless one is. That
+        // includes the operation the gone grant never permitted.
         for (operation, request) in [
             (
                 "Encrypt",
@@ -1705,13 +1753,20 @@ async fn a_grant_token_carries_only_its_grant_s_permission() {
                 "Decrypt",
                 json!({"CiphertextBlob": blob, "GrantTokens": [grant_token]}),
             ),
+            (
+                "GenerateDataKey",
+                json!({
+                    "KeyId": key_id,
+                    "KeySpec": "AES_256",
+                    "GrantTokens": [grant_token],
+                }),
+            ),
         ] {
-            let (status, actual) = failure(&router, operation, &request).await;
-            assert_eq!(
-                (status, actual.as_str()),
-                (400, "AccessDeniedException"),
-                "case {case}: expected {operation} to deny the gone grant's token, got \
-                 {status} {actual}"
+            let answer = ok(&router, operation, &request).await;
+            assert!(
+                answer.is_object() && !answer.as_object().expect("an object").is_empty(),
+                "case {case}: expected {operation} to be served without the gone grant, \
+                 got {answer}"
             );
         }
     }

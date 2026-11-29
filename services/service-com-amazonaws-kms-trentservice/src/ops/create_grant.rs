@@ -498,7 +498,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Use a grant token when your permission to call this operation comes from a
         // new grant that has not yet achieved eventual consistency"
         // (`smithy_query(query="doc",shape="CreateGrantRequest",member="GrantTokens")`).
-        // A token that is not one this service minted names no grant at all, so the
+        // A value that is not a grant token at all names no grant at all, so the
         // TOKEN "is not valid".
         let named = match state.grants_for_tokens(&region, &tokens) {
             Ok(named) => named,

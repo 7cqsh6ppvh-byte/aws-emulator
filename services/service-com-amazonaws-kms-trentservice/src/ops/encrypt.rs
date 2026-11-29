@@ -20,13 +20,14 @@
 //! allows it.
 //!
 //! One deliberate divergence, which [`crate::state::authorization::authorize`] states
-//! once for every handler that shares it: a request that DOES present a grant token is
-//! treated as drawing its permission from the grants those tokens name, so the grant must
-//! be on this key, permit this operation and have its encryption-context constraints met.
-//! In the real service a grant token is ADDITIVE — a caller the key policy already
-//! permits succeeds even when the token it presents grants nothing relevant — so the
-//! effect here is narrower than AWS: an otherwise-permitted call that carries an
-//! unrelated or stale grant token is refused.
+//! once for every handler that shares it: a request that presents a grant token naming a
+//! grant this endpoint HOLDS is treated as drawing its permission from that grant, so the
+//! grant must be on this key, permit this operation and have its encryption-context
+//! constraints met. In the real service a grant token is ADDITIVE — a caller the key
+//! policy already permits succeeds whatever the token grants — so the effect here is
+//! narrower than AWS for a token that resolves to a grant. A token that resolves to NO
+//! grant (retired, revoked, or minted elsewhere) is additive as AWS has it: it carries no
+//! permission, and the request is judged by everything else in force.
 //!
 //! A request that presents NO grant token draws its permission from the key's own policy,
 //! and the one thing that policy decides without a caller identity is judged:
@@ -326,7 +327,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A grant token is handed out by `CreateGrant` and names the grant it was
-        // minted for. A token that is not one this service minted names no grant at
+        // minted for. A value that is not a grant token at all names no grant at
         // all, so the TOKEN "is not valid".
         //
         // Everything else about permission is the service's one authorization decision

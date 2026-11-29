@@ -183,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A token that is not one this service minted names no grant at all, so the
+        // A value that is not a grant token at all names no grant at all, so the
         // TOKEN "is not valid". Everything else about permission is the service's one
         // authorization decision (`crate::state::authorization`). `DeriveSharedSecret`
         // takes no `EncryptionContext`, so no encryption-context grant constraint applies

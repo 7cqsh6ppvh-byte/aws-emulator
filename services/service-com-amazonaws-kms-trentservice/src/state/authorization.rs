@@ -287,12 +287,14 @@ impl Caller {
 /// the refusal message when they do not.
 ///
 /// `presented` is `Some` of the grants the request's own grant tokens name — the handler
-/// resolves them, because a token this service never minted is a different, modelled
+/// resolves them, because a value that is not a grant token at all is a different, modelled
 /// refusal — and `None` for a request that presents no grant token at all. A request that
-/// DOES present one is treated as drawing its permission from the grants those tokens
-/// name, which is narrower than the real service, where a grant token is additive: that
-/// is this emulator's one documented divergence here, and each handler's module doc
-/// records it.
+/// presents tokens naming grants this endpoint holds is treated as drawing its permission
+/// from those grants, which is narrower than the real service, where a grant token is
+/// additive: that is this emulator's one documented divergence here, and each handler's
+/// module doc records it. A request whose tokens name NO grant this endpoint holds presents
+/// an EMPTY set, and is judged exactly as one that presented no token: such a token carries
+/// no permission and takes none away.
 ///
 /// `context` is the request's encryption context, which a grant's
 /// `EncryptionContextEquals` / `EncryptionContextSubset` constraint is judged against, which
@@ -447,7 +449,15 @@ pub fn authorize_use(
     // tokens name — and, for a request that presents none, those ISSUED to the caller:
     // "the grantee principal" holds the grant's permissions without presenting anything,
     // which is why `RetireGrant` and `RevokeGrant` withdraw its access.
-    if let Some(presented) = presented {
+    //
+    // A request whose tokens name NO grant this endpoint holds presents an EMPTY set, and
+    // is in exactly the position of one that presented no token at all: "use a grant token
+    // when your permission to call this operation comes from a new grant that has not yet
+    // achieved eventual consistency"
+    // (`smithy_query(query="doc",shape="CreateGrantResponse",member="GrantToken")`) makes a
+    // token an ADDITIONAL source of permission, so a token that names nothing takes none of
+    // the permission already in force away.
+    if let Some(presented) = presented.filter(|presented| !presented.is_empty()) {
         return presented
             .iter()
             .any(|grant| grant.permits(&key.key_id, operation, context))

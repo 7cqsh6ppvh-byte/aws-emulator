@@ -704,9 +704,9 @@ async fn a_request_re_encrypt_cannot_serve_is_refused_and_produces_nothing() {
             "InvalidKeyUsageException",
         ),
         (
-            "a grant token this service never minted",
+            "a value that is not a grant token",
             json!({"CiphertextBlob": blob, "DestinationKeyId": other_id,
-                   "GrantTokens": ["not-a-grant-token"],
+                   "GrantTokens": ["not a grant token"],
                    "SourceEncryptionContext": context(&[("k", "v")])}),
             400,
             "InvalidGrantTokenException",

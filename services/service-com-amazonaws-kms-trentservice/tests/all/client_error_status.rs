@@ -230,10 +230,10 @@ async fn every_client_error_answers_http_400_with_its_own_type() {
             412,
         ),
         (
-            "encrypt with a grant token KMS never issued",
+            "encrypt with a value that is not a grant token",
             "Encrypt",
             json!({"KeyId": enabled_id, "Plaintext": b64(b"hello kms"),
-                   "GrantTokens": ["not-a-token"]}),
+                   "GrantTokens": ["not a token"]}),
             "InvalidGrantTokenException",
             400,
         ),

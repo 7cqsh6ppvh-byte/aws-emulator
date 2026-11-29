@@ -322,32 +322,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let by_token = match input.grant_token.as_deref() {
             Some(token) => match state.grant_for_token(&region, token) {
                 Some(grant) => Some(grant.grant_id.clone()),
-                // A token that is not one this service minted names no grant at all,
-                // so the TOKEN "is not valid". One whose grant is gone carries no
-                // permission to retire anything, which — since "permission to retire a
-                // grant is determined primarily by the grant" — is an authorization
-                // failure rather than an absent resource.
+                // A value that is not a grant token at all names no grant at all,
+                // so the TOKEN "is not valid". One that IS a token and names no
+                // grant this endpoint holds carries no permission to retire
+                // anything, which — since "permission to retire a grant is
+                // determined primarily by the grant" — is an authorization failure
+                // rather than an absent resource.
                 None => {
-                    return Err(match crate::state::decode_grant_token(token) {
-                        // The token is well formed and names a grant, but the store
-                        // holds no such grant, so it carries no permission to retire
+                    return Err(if crate::state::names_a_grant_token(token) {
+                        // The value is a grant token, but this endpoint holds no
+                        // grant it names, so it carries no permission to retire
                         // one: an authorization failure rather than a bad token.
-                        Some(_) => crate::scaffolded::Scaffolded::access_denied(
+                        crate::scaffolded::Scaffolded::access_denied(
                             crate::state::retire_grant_access_denied_message(
                                 &caller.arn,
                                 Self::NAME,
                             ),
-                        ),
-                        // Not a token this service minted, so it names no grant at
-                        // all: the TOKEN is what "is not valid".
-                        None => RetireGrantErrorModeled::InvalidGrantTokenException(
+                        )
+                    } else {
+                        // Not a grant token at all, so the TOKEN is what "is not
+                        // valid".
+                        RetireGrantErrorModeled::InvalidGrantTokenException(
                             InvalidGrantTokenException {
                                 message: Some(
                                     "The specified grant token is not valid.".to_string(),
                                 ),
                             },
                         )
-                        .into(),
+                        .into()
                     });
                 }
             },

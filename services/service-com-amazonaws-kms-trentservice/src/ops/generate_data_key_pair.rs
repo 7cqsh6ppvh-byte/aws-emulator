@@ -333,7 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let state = state.lock();
             let key = sealing_key(&state, &region, &input.key_id)?;
 
-            // A token that is not one this service minted names no grant at all, so
+            // A value that is not a grant token at all names no grant at all, so
             // the TOKEN "is not valid". Everything else about permission is the
             // service's one authorization decision (`crate::state::authorization`):
             // the key's own key policy, the calling principal's identity policies, and

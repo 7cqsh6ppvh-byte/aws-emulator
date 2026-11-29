@@ -308,9 +308,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // `BackingKeyIdResponseType` is `@length(0, 64)` where the request member is
         // `@length(64, 64)` (`smithy_query(query="operation",operation="DeleteImportedKeyMaterial")`),
-        // so a call that found no material to delete reports the empty identifier rather
-        // than refusing: the key already has no imported key material, which is the
-        // state this call asks for.
+        // so a call that found no material to delete is still served: the key already
+        // has no imported key material, which is the state this call asks for. The
+        // member "identifies the deleted key material" (its own documentation), so it
+        // is answered only when there WAS material this call deleted — a call that
+        // deleted none identifies none and omits the member rather than naming the
+        // empty identifier, which no key material has.
         let deleted = if names_pending {
             key.forget_pending_key_material()
         } else if names_current {
@@ -322,7 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DeleteImportedKeyMaterialOutput {
             // KMS answers with the key ARN, not the identifier the request used.
             key_id: Some(key.arn.clone()),
-            key_material_id: Some(deleted.unwrap_or_default()),
+            key_material_id: deleted.filter(|identifier| !identifier.is_empty()),
         })
     }
 }

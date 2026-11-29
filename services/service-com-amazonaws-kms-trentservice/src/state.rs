@@ -529,10 +529,12 @@ impl ComAmazonawsKmsTrentserviceState {
     /// An empty `tokens` answers an empty list: a request that presents none is not
     /// asking to be authorized by a grant.
     ///
-    /// [`GrantRefusal::MalformedToken`] when a token is not one this service minted,
-    /// so it names no grant at all. [`GrantRefusal::NotAuthorized`] when every token
-    /// is well formed but none names a grant the store still holds: the permission
-    /// that came from a grant is gone once the grant is.
+    /// [`GrantRefusal::MalformedToken`] when a value is not a grant token at all
+    /// ([`names_a_grant_token`]). [`GrantRefusal::NotAuthorized`] when every value is a
+    /// grant token but none names a grant this endpoint holds — it was retired or
+    /// revoked, or minted somewhere else — which carries no permission and no refusal:
+    /// a grant token ADDS permission, so a request presenting one names everything else
+    /// in force as well.
     pub fn grants_for_tokens(
         &self,
         region: &str,
@@ -543,7 +545,12 @@ impl ComAmazonawsKmsTrentserviceState {
         }
         let mut named = Vec::with_capacity(tokens.len());
         for token in tokens {
-            let grant_id = decode_grant_token(token).ok_or(GrantRefusal::MalformedToken)?;
+            if !names_a_grant_token(token) {
+                return Err(GrantRefusal::MalformedToken);
+            }
+            let Some(grant_id) = decode_grant_token(token) else {
+                continue;
+            };
             if let Some(grant) = self.grant(region, &grant_id) {
                 named.push(grant);
             }

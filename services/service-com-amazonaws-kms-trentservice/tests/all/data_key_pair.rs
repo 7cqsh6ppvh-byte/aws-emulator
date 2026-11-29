@@ -676,9 +676,9 @@ async fn a_request_that_cannot_be_served_is_refused_with_its_own_error() {
             "DryRunOperationException",
         ),
         (
-            "a grant token KMS never issued",
+            "a value that is not a grant token",
             json!({"KeyId": enabled_id, "KeyPairSpec": CIPHERTEXT_SPEC,
-                   "GrantTokens": ["not-a-grant-token"]}),
+                   "GrantTokens": ["not a grant token"]}),
             "InvalidGrantTokenException",
         ),
     ];

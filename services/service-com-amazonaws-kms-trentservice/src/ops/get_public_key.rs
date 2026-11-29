@@ -306,20 +306,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "The KMS key that you use for this operation must be in a compatible key
-        // state" (this operation's own doc): a disabled key answers
-        // `DisabledException`, and any other state a cryptographic operation cannot
-        // run in answers `KMSInvalidStateException`, which names the state the key is
-        // actually in. Judged BEFORE the grant tokens, so a key that cannot be used at
-        // all reports why rather than reporting an authorization failure.
-        if !key.is_usable() {
-            if key.key_state == crate::state::KEY_STATE_DISABLED {
-                return Err(GetPublicKeyErrorModeled::DisabledException(
-                    DisabledException {
-                        message: Some(crate::state::invalid_state_message(key)),
-                    },
-                )
-                .into());
-            }
+        // state" (this operation's own doc), and WHICH states are compatible follows
+        // from what this operation does: it REPORTS the public half, which an
+        // asymmetric KMS key publishes for callers to use outside KMS, and uses the
+        // private half for nothing. A key the account has disabled therefore still
+        // answers it — disabling withholds the key material from the operations that
+        // USE it (`Sign`, `Decrypt`, `DeriveSharedSecret` and the other cryptographic
+        // ones), not the material the key already publishes — exactly as `DescribeKey`
+        // goes on reporting the key's metadata while it is disabled. Every state in
+        // which the key holds no readable key material at all — awaiting deletion,
+        // awaiting imported key material, still being created — answers
+        // `KMSInvalidStateException`, which names the state the key is actually in.
+        // Judged BEFORE the grant tokens, so a key that cannot be read at all reports
+        // why rather than reporting an authorization failure.
+        if !key.is_usable() && key.reported_key_state() != crate::state::KEY_STATE_DISABLED {
             return Err(GetPublicKeyErrorModeled::KMSInvalidStateException(
                 KMSInvalidStateException {
                     message: Some(crate::state::invalid_state_message(key)),
@@ -328,7 +328,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A token that is not one this service minted names no grant at all, so the
+        // A value that is not a grant token at all names no grant at all, so the
         // TOKEN "is not valid". Everything else about permission is the service's one
         // authorization decision (`crate::state::authorization`): the key's own key
         // policy, the calling principal's identity policies, and the grants on this key

@@ -764,7 +764,7 @@ const REFUSAL_CASES: &[RefusalCase] = &[
         expected: "KMSInvalidStateException",
     },
     RefusalCase {
-        case: "a grant token this service did not mint",
+        case: "a value that is not a grant token",
         key: Some(("RSA_2048", "SIGN_VERIFY")),
         signs_first: true,
         before: None,
@@ -772,7 +772,7 @@ const REFUSAL_CASES: &[RefusalCase] = &[
         signing_algorithm: "RSASSA_PSS_SHA_256",
         message_type: Some(RAW),
         message_len: 32,
-        grant_token: Some("not-a-grant-token"),
+        grant_token: Some("not a grant token"),
         dry_run: false,
         expected: "InvalidGrantTokenException",
     },

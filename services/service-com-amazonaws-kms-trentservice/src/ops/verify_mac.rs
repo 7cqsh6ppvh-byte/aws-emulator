@@ -279,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A grant token is handed out by `CreateGrant` and names the grant it was
-        // minted for. A token that is not one this service minted names no grant at
+        // minted for. A value that is not a grant token at all names no grant at
         // all, so the TOKEN "is not valid".
         //
         // Everything else about permission is the service's one authorization decision

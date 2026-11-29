@@ -566,13 +566,15 @@ async fn get_public_key_refuses_every_key_that_has_no_public_half() {
         &json!({"KeySpec": "HMAC_256", "KeyUsage": "GENERATE_VERIFY_MAC"}),
     )
     .await;
-    let disabled = create_key(
+    // A key in another account's namespace: the row below names it through an ARN whose
+    // account segment names no account, which is refused before anything about the key
+    // is read.
+    let foreign = create_key(
         &router,
         &json!({"KeySpec": "ECC_NIST_P256", "KeyUsage": "SIGN_VERIFY"}),
     )
     .await;
-    let disabled_key_id = text("disabled", &disabled, "KeyId");
-    ok(&router, "DisableKey", &json!({"KeyId": disabled_key_id})).await;
+    let foreign_key_id = text("foreign", &foreign, "KeyId");
     let pending_deletion = create_key(
         &router,
         &json!({"KeySpec": "RSA_2048", "KeyUsage": "SIGN_VERIFY"}),
@@ -587,9 +589,11 @@ async fn get_public_key_refuses_every_key_that_has_no_public_half() {
     .await;
 
     // Rows: the identifier the request names and the refusal it must answer. They span
-    // what has no public half — every family of key material, every key state a
-    // cryptographic operation cannot run in — and the two kinds of identifier that name
-    // no key at all.
+    // what has no public half — every family of key material, every key state in which
+    // the key holds no readable key material — and the two kinds of identifier that name
+    // no key at all. A DISABLED asymmetric key is not among them: it holds its key pair
+    // and goes on publishing the public half, which `super::public_key_key_state`
+    // asserts over every key state.
     let rows: Vec<(&str, String, &str)> = vec![
         (
             "a symmetric encryption key",
@@ -600,11 +604,6 @@ async fn get_public_key_refuses_every_key_that_has_no_public_half() {
             "an HMAC key",
             text("hmac", &hmac, "KeyId"),
             "InvalidKeyUsageException",
-        ),
-        (
-            "a disabled asymmetric key",
-            disabled_key_id.clone(),
-            "DisabledException",
         ),
         (
             "an asymmetric key pending deletion",
@@ -628,7 +627,7 @@ async fn get_public_key_refuses_every_key_that_has_no_public_half() {
         ),
         (
             "a key ARN whose account segment names no account",
-            format!("arn:aws:kms:{REGION}:not-an-account:key/{disabled_key_id}"),
+            format!("arn:aws:kms:{REGION}:not-an-account:key/{foreign_key_id}"),
             "AccessDeniedException",
         ),
     ];

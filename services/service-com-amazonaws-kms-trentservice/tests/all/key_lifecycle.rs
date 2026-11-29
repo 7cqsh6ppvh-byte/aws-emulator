@@ -1176,8 +1176,8 @@ async fn keys_are_scoped_to_the_region_that_created_them() {
     }
 }
 
-/// `Encrypt` and `Decrypt` refuse what they cannot honour — a grant token nothing
-/// issued, an algorithm the key spec does not support, a dry run, and a `Recipient`
+/// `Encrypt` and `Decrypt` refuse what they cannot honour — a value that is not a grant
+/// token, an algorithm the key spec does not support, a dry run, and a `Recipient`
 /// whose attestation cannot be verified — and a refused call changes nothing.
 #[tokio::test]
 async fn cryptographic_operations_refuse_what_they_cannot_honour() {
@@ -1195,16 +1195,17 @@ async fn cryptographic_operations_refuse_what_they_cannot_honour() {
 
     let cases: Vec<(&str, &str, Value, u16, &str)> = vec![
         (
-            "encrypt with a grant token",
+            "encrypt with a value that is not a grant token",
             "Encrypt",
-            json!({"KeyId": arn, "Plaintext": b64(&plaintext), "GrantTokens": ["token"]}),
+            json!({"KeyId": arn, "Plaintext": b64(&plaintext),
+                   "GrantTokens": ["not a token"]}),
             400,
             "InvalidGrantTokenException",
         ),
         (
-            "decrypt with a grant token",
+            "decrypt with a value that is not a grant token",
             "Decrypt",
-            json!({"CiphertextBlob": blob, "GrantTokens": ["token"]}),
+            json!({"CiphertextBlob": blob, "GrantTokens": ["not a token"]}),
             400,
             "InvalidGrantTokenException",
         ),
