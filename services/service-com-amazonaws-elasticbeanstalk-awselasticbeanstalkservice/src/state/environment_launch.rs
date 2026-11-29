@@ -119,8 +119,8 @@ impl Environment {
             // The launch RESERVES the name it will publish, which is what
             // `CheckDNSAvailability` reports the prefix as taken for, and what a
             // second launch asking for the same prefix is refused for, from this
-            // call onwards.
-            reserved_cname: cname,
+            // call onwards. The reservation stands until it is released.
+            reserved_cname: Some(cname),
             // The environment is ASSIGNED that name when the provisioning this
             // launch starts has finished — not here: a launch still provisioning
             // answers at no address, so it publishes none and the reads of it

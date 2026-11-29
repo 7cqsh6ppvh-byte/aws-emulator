@@ -2,11 +2,11 @@
 
 //! @op CheckDNSAvailability
 //! Implemented: reports whether the CNAME the requested prefix forms in the request's
-//! region is still free — no live environment in the store HOLDS that prefix
-//! ([`crate::state::environment_holding_cname_prefix`]), and the prefix can form a DNS
-//! label at all — and, for a prefix that is free, the fully qualified CNAME it would
-//! reserve. Reserves nothing: this is a report on the store, not a claim on the name.
-//! This is the ONLY file to touch for this operation.
+//! region is still free to reserve — no live environment in the store RESERVES that
+//! prefix ([`crate::state::environment_reserving_cname_prefix`]), and the prefix can
+//! form a DNS label at all — and, for a prefix that is free, the fully qualified CNAME
+//! it would reserve. Reserves nothing: this is a report on the store, not a claim on the
+//! name. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -144,14 +144,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // Available unless the name cannot exist at all, or a live environment
-        // HOLDS that prefix in this Region — the one that reserved the name it
-        // forms or the one answering at it now
-        // ([`crate::state::environment_holding_cname_prefix`]). Nothing is
-        // written for the answer: checking a prefix neither reserves a free one
-        // nor releases a held one, and the report needs no socket of its own —
-        // it is a report on the store, not an address for the caller to dial.
+        // RESERVES that prefix in this Region
+        // ([`crate::state::environment_reserving_cname_prefix`]) — the
+        // reservation is the only claim on a name, so a prefix whose
+        // reservation has been released answers available even while the name
+        // it forms still reaches the environment a swap handed it to. Nothing
+        // is written for the answer: checking a prefix neither reserves a free
+        // one nor releases a held one, and the report needs no socket of its
+        // own — it is a report on the store, not an address for the caller to
+        // dial.
         let available = crate::state::is_legal_cname_prefix(&input.cname_prefix)
-            && crate::state::environment_holding_cname_prefix(
+            && crate::state::environment_reserving_cname_prefix(
                 &store,
                 &region,
                 &input.cname_prefix,
@@ -162,10 +165,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             available: Some(available),
             // "The fully qualified CNAME to RESERVE when CreateEnvironment is
             // called with the provided prefix" — so the member states the name
-            // this caller would get, which is a name only a prefix it CAN have
-            // has: a prefix that is taken or that no host name label can carry
-            // reserves nothing, and the report carries no name for it rather
-            // than one belonging to whoever holds it.
+            // this caller would get, which is a name only a prefix it CAN
+            // reserve has: a prefix another environment reserves, or that no
+            // host name label can carry, reserves nothing, and the report
+            // carries no name for it rather than one belonging to whoever
+            // reserves it.
             fully_qualified_cname: available
                 .then(|| crate::state::fully_qualified_cname(&region, &input.cname_prefix)),
         })

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SwapEnvironmentCNAMEs
-//! Implemented: exchanges the stored `CNAME` of the two environments the request names
-//! and answers with this operation's empty result. This is the ONLY file to touch for
+//! Implemented: exchanges the stored `CNAME` of the two environments the request names,
+//! releases the CNAME reservation each of them held (the exchange transfers neither), and
+//! answers with this operation's empty result. This is the ONLY file to touch for
 //! this operation.
 //!
 //! ## Shape of an operation
@@ -237,10 +238,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             environment.cname = cname;
             // Only the name each environment ANSWERS at moves. The CNAME
             // reservation an environment took when it was created
-            // (`Environment::reserved_cname`) is not carried across, so each
-            // side now serves a name it never reserved and the name it gave
-            // away is reserved by nobody — which is what `CheckDNSAvailability`
-            // reports on.
+            // (`Environment::reserved_cname`) is RELEASED rather than carried
+            // across: the exchange transfers no reservation, so each side now
+            // serves a name it reserves nothing on and the name it gave away is
+            // reserved by nobody — which is what `CheckDNSAvailability` reports
+            // a prefix as available for.
+            environment.reserved_cname = None;
             environment.date_updated = at;
         }
 

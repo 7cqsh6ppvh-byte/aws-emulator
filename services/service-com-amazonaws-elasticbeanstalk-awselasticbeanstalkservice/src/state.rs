@@ -2313,15 +2313,18 @@ pub struct Environment {
     /// reads of it report no `CNAME` at all rather than an address that is not
     /// serving.
     pub cname: String,
-    /// The CNAME this environment RESERVED: the address its own `CNAMEPrefix`
-    /// formed when it was created.
+    /// The CNAME RESERVATION this environment holds: the address its own
+    /// `CNAMEPrefix` formed when it was created.
     ///
-    /// A live environment HOLDS the name it reserved from the moment of the
-    /// launch, whether or not it has been assigned it yet and whether or not a
-    /// `SwapEnvironmentCNAMEs` has since handed its address to another
-    /// environment — so the name stays taken for as long as this environment
-    /// lives. See [`environment_holding_cname_prefix`].
-    pub reserved_cname: String,
+    /// A live environment holds that reservation from the moment of the launch,
+    /// whether or not it has been assigned the name yet — so the name stays
+    /// taken for as long as the reservation stands. `None` once the reservation
+    /// has been RELEASED, which a `SwapEnvironmentCNAMEs` does to both of the
+    /// environments it exchanges: the swap moves the addresses they ANSWER at
+    /// and transfers neither reservation, so after it neither side reserves
+    /// anything and both names are free to reserve again. See
+    /// [`environment_reserving_cname_prefix`].
+    pub reserved_cname: Option<String>,
     /// The `host:port` the environment plane was served on when this
     /// environment's launch minted its addresses
     /// ([`published_addresses::published_addressing`]) — the address this emulator
@@ -2835,7 +2838,10 @@ impl Environment {
             // it. A later assignment cannot move it, because the environment is
             // only ever assigned the name once ([`Self::cname`]).
             if self.cname.is_empty() {
-                self.cname = self.reserved_cname.clone();
+                // A reservation that has been released leaves nothing to
+                // assign, so the environment goes on answering at no address
+                // rather than at a name it no longer holds.
+                self.cname = self.reserved_cname.clone().unwrap_or_default();
             }
         }
         if self.status == STATUS_TERMINATED {
@@ -4731,18 +4737,20 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 // ---------------------------------------------------------------------------
 // The CNAME reservation rule
 //
-// A CNAME ([`fully_qualified_cname`]) is RESERVED by at most ONE live environment
-// — the one that took it when it was created — and is SERVED by at most one live
+// A CNAME ([`fully_qualified_cname`]) is RESERVED by at most ONE live
+// environment — the one that took it when it was created and has not RELEASED it
+// ([`environment_reserving_cname_prefix`]) — and is SERVED by at most one live
 // environment, which is whichever one carries it now
-// ([`environment_serving_cname`]); the two differ exactly for a name a
-// `SwapEnvironmentCNAMEs` has moved, which is also what separates the
-// environment a NAME reaches from the one its own address reaches
-// ([`environment_at_own_address`]). Either HOLDS the name
-// ([`environment_holding_cname_prefix`]), so a name in either hand is a name
-// nothing else can take. A prefix that cannot be a host name label
-// names no CNAME at all. All of it lives here, together, because
-// `CheckDNSAvailability` reports on the reservations and `CreateEnvironment`
-// enforces both, and the three must not disagree.
+// ([`environment_serving_cname`]); the two come apart exactly for a name a
+// `SwapEnvironmentCNAMEs` has moved, which hands the addresses over and
+// RELEASES both reservations rather than transferring them, and which is also
+// what separates the environment a NAME reaches from the one its own address
+// reaches ([`environment_at_own_address`]). Either one HOLDS the name
+// ([`environment_holding_cname_prefix`]), so a name in either hand is a name no
+// launch can take. A prefix that cannot be a host name label names no CNAME at
+// all. All of it lives here, together, because `CheckDNSAvailability` reports
+// on the reservations alone and `CreateEnvironment` enforces both, and the
+// three must not disagree.
 // ---------------------------------------------------------------------------
 
 /// Whether `prefix` can be the leftmost label of an environment CNAME at all.
@@ -4765,16 +4773,16 @@ pub fn is_legal_cname_prefix(prefix: &str) -> bool {
 }
 
 /// The live environment in `store` that HOLDS the CNAME the prefix
-/// `cname_prefix` forms in `region` — the one that RESERVED that DNS name when it
-/// was created, or the one ANSWERING at it now, which after a
-/// `SwapEnvironmentCNAMEs` are two different environments. Either one makes the
-/// name taken, which is what `CheckDNSAvailability` reports a prefix as
-/// unavailable for and what a launch asking for that prefix is refused for: the
-/// name is in use whoever took it. A terminated environment holds nothing, so a
-/// name it held is free again.
+/// `cname_prefix` forms in `region` — the one RESERVING that DNS name
+/// ([`environment_reserving_cname_prefix`]), or the one ANSWERING at it now,
+/// which after a `SwapEnvironmentCNAMEs` are not the same environment. Either
+/// one makes the name in use, which is what a launch asking for that prefix is
+/// refused for: two environments can neither reserve nor answer at one host
+/// name. A terminated environment holds nothing, so a name it held is free
+/// again.
 ///
 /// The name it holds is the one to name in a refusal: the address it answers at
-/// when it has been assigned one, and otherwise the name its launch reserved.
+/// when it has been assigned one, and otherwise the name it reserves.
 pub fn environment_holding_cname_prefix<'store>(
     store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     region: &str,
@@ -4787,8 +4795,35 @@ pub fn environment_holding_cname_prefix<'store>(
         if addresses(&environment.cname, region, cname_prefix) {
             return Some((environment, environment.cname.as_str()));
         }
-        addresses(&environment.reserved_cname, region, cname_prefix)
-            .then_some((environment, environment.reserved_cname.as_str()))
+        let reserved = environment.reserved_cname.as_deref()?;
+        addresses(reserved, region, cname_prefix).then_some((environment, reserved))
+    })
+}
+
+/// The live environment in `store` whose CNAME RESERVATION is the name the
+/// prefix `cname_prefix` forms in `region` — the one that took that name when it
+/// was created and has not released it, which is the only thing that makes a
+/// prefix unavailable to reserve.
+///
+/// A reservation outlives the address it was taken for: an environment reserves
+/// its name from the moment of its launch, keeps it while the launch is still
+/// provisioning, and loses it when the reservation is RELEASED — by its own
+/// termination, or by a `SwapEnvironmentCNAMEs`, which hands the two addresses
+/// over without transferring either reservation. So the environment ANSWERING at
+/// a name is NOT the question asked here ([`environment_serving_cname_prefix`]
+/// asks that), and a prefix whose reservation a swap released is free to reserve
+/// again even though the name it formed still reaches an environment.
+pub fn environment_reserving_cname_prefix<'store>(
+    store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+    region: &str,
+    cname_prefix: &str,
+) -> Option<(&'store Environment, &'store str)> {
+    store.environments.values().find_map(|environment| {
+        if environment.is_terminated() {
+            return None;
+        }
+        let reserved = environment.reserved_cname.as_deref()?;
+        addresses(reserved, region, cname_prefix).then_some((environment, reserved))
     })
 }
 

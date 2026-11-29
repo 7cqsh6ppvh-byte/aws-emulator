@@ -523,11 +523,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         }
 
         // The CNAME a prefix forms is a DNS name, so it has to be one a host name
-        // can carry, and it can be reserved by at most ONE live environment —
-        // which is exactly what CheckDNSAvailability reports on. A prefix that
-        // fails either half cannot be used for this environment's URL. Only a
-        // prefix the CALLER supplied is checked for legality: the generated one is
-        // derived from values this service already holds.
+        // can carry, and it can be reserved by at most ONE live environment and
+        // answered at by at most one — the reservation half of which is what
+        // CheckDNSAvailability reports on. A prefix that fails either half cannot
+        // be used for this environment's URL. Only a prefix the CALLER supplied is
+        // checked for legality: the generated one is derived from values this
+        // service already holds.
         if let Some(cname_prefix) = input.cname_prefix.as_ref() {
             if !crate::state::is_legal_cname_prefix(cname_prefix) {
                 return Err(CreateEnvironmentError::invalid_parameter_value(format!(
@@ -538,10 +539,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
             let cname_prefix_taken =
                 crate::state::environment_holding_cname_prefix(&store, &region, cname_prefix)
                     .map(|(_, held)| held.to_string());
-            // Two environments cannot hold one name, so a name any live
-            // environment holds cannot be taken — the one it reserved when it
-            // was launched, and the one it answers at now, which a swap may
-            // have handed it.
+            // Two environments can neither reserve nor answer at one name, so a
+            // name any live environment holds cannot be taken — the one it
+            // reserves, and the one it answers at now, which a swap may have
+            // handed it.
             if let Some(cname) = cname_prefix_taken {
                 return Err(CreateEnvironmentError::invalid_parameter_value(format!(
                     "DNS name ({cname}) is not available."
