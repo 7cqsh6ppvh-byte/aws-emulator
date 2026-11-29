@@ -136,6 +136,7 @@ async fn the_published_endpoint_serves_the_clusters_database() {
 
         let mut session = postgres_login(
             case,
+            &emulator,
             &address,
             port,
             row.transport,
@@ -324,6 +325,7 @@ async fn a_temporary_credential_logs_on_to_the_published_endpoint() {
         // against the cluster's own database.
         let mut session = postgres_login(
             case,
+            &emulator,
             &address,
             port,
             Transport::Tls,
@@ -500,6 +502,7 @@ async fn only_the_clusters_own_credentials_are_admitted() {
     for (case, user, password, database, code) in cases {
         let refusal = postgres_login(
             case,
+            &emulator,
             &address,
             port,
             Transport::Plaintext,
@@ -519,6 +522,7 @@ async fn only_the_clusters_own_credentials_are_admitted() {
     // The credential logs on while it is valid...
     postgres_login(
         "a valid credential",
+        &emulator,
         &address,
         port,
         Transport::Plaintext,
@@ -537,6 +541,7 @@ async fn only_the_clusters_own_credentials_are_admitted() {
     ));
     let expired = postgres_login(
         "an expired credential",
+        &emulator,
         &address,
         port,
         Transport::Plaintext,
@@ -554,6 +559,7 @@ async fn only_the_clusters_own_credentials_are_admitted() {
     // The admin credentials are not temporary, so they still log on.
     postgres_login(
         "the admin user past the credential's expiry",
+        &emulator,
         &address,
         port,
         Transport::Plaintext,
@@ -605,6 +611,7 @@ async fn a_cluster_that_is_not_serving_refuses_a_session() {
     let (address, port) = served_endpoint(&emulator, "wire-not-serving");
     let refused = postgres_login(
         "creating",
+        &emulator,
         &address,
         port,
         Transport::Plaintext,
@@ -632,13 +639,17 @@ async fn a_cluster_that_is_not_serving_refuses_a_session() {
         .await;
     assert_eq!(
         endpoint_of("serving", &described),
-        (address.clone(), port),
-        "case serving: expected the cluster to publish the endpoint it is served on"
+        (address.clone(), state::DEFAULT_PORT.try_into().expect("the default port fits")),
+        "case serving: expected the cluster to publish the host it is served on and the port it \
+         was configured with"
     );
+    // The pair it publishes is served by the same handler as the one the core
+    // assigned, which is what the register above resolves.
     postgres_login(
         "serving",
+        &emulator,
         &address,
-        port,
+        state::DEFAULT_PORT.try_into().expect("the default port fits"),
         Transport::Plaintext,
         MASTER_USER,
         MASTER_PASSWORD,
@@ -674,6 +685,7 @@ async fn a_cluster_that_is_not_serving_refuses_a_session() {
     );
     let refused = postgres_login(
         "paused",
+        &emulator,
         &address,
         port,
         Transport::Plaintext,
@@ -696,24 +708,35 @@ async fn a_cluster_that_is_not_serving_refuses_a_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_cluster_serves_its_own_database_and_a_delete_closes_its_endpoint() {
     let emulator = Emulator::new();
-    let first = available_cluster(&emulator, "wire-own-first", &[("ClusterType", "single-node")])
-        .await;
+    // Each on a port of its OWN, so each publishes an address of its own: one
+    // host and one port hold one endpoint, exactly as two servers on one machine
+    // would.
+    let first = available_cluster(
+        &emulator,
+        "wire-own-first",
+        &[("ClusterType", "single-node"), ("Port", "5431")],
+    )
+    .await;
     let second = available_cluster(
         &emulator,
         "wire-own-second",
-        &[("ClusterType", "single-node")],
+        &[("ClusterType", "single-node"), ("Port", "5432")],
     )
     .await;
     let (first_address, first_port) = endpoint_of("first", &first);
     let (second_address, second_port) = endpoint_of("second", &second);
     assert_ne!(
         first_port, second_port,
-        "case two clusters: expected each cluster to be served on its own port, got {first_port} \
+        "case two clusters: expected each cluster to publish its own port, got {first_port} \
          twice"
     );
+    // Where the CORE bound each cluster's listener, which is the socket that
+    // closes when the cluster goes.
+    let (_, first_served_port) = served_endpoint(&emulator, "wire-own-first");
 
     let mut first_session = postgres_login(
         "first",
+        &emulator,
         &first_address,
         first_port,
         Transport::Plaintext,
@@ -730,6 +753,7 @@ async fn each_cluster_serves_its_own_database_and_a_delete_closes_its_endpoint()
 
     let mut second_session = postgres_login(
         "second",
+        &emulator,
         &second_address,
         second_port,
         Transport::Plaintext,
@@ -766,10 +790,14 @@ async fn each_cluster_serves_its_own_database_and_a_delete_closes_its_endpoint()
         deleted.status, deleted.body
     );
     // The port closes with the cluster. Waited for as a CONDITION — the socket
-    // refusing a connection — rather than for a fixed time.
+    // the core bound for it refusing a connection — rather than for a fixed
+    // time.
     let deadline = Instant::now() + WAIT_DEADLINE;
     loop {
-        if TcpStream::connect(("127.0.0.1", first_port)).await.is_err() {
+        if TcpStream::connect(("127.0.0.1", first_served_port))
+            .await
+            .is_err()
+        {
             break;
         }
         assert!(
@@ -781,6 +809,7 @@ async fn each_cluster_serves_its_own_database_and_a_delete_closes_its_endpoint()
     // The cluster that was not deleted keeps serving at its own endpoint.
     postgres_login(
         "the surviving cluster",
+        &emulator,
         &second_address,
         second_port,
         Transport::Plaintext,
@@ -807,6 +836,7 @@ async fn the_session_identifies_the_warehouse_and_answers_the_niladic_functions(
     let (address, port) = endpoint_of("identity", &described);
     let mut session = postgres_login(
         "identity",
+        &emulator,
         &address,
         port,
         Transport::Plaintext,
@@ -885,6 +915,7 @@ async fn a_constraint_the_warehouse_enforces_carries_its_own_condition_code() {
     let (address, port) = endpoint_of("sqlstate", &described);
     let mut session = postgres_login(
         "sqlstate",
+        &emulator,
         &address,
         port,
         Transport::Plaintext,
@@ -1171,11 +1202,58 @@ impl PostgresSession {
     }
 }
 
-/// Open a PostgreSQL session on `address:port`, as libpq does: the optional
-/// `SSLRequest` first, then the startup message, the password, and the
-/// parameters the server reports.
+/// What answers at the address `host`:`port` for a client of this emulator, or
+/// `None` when nothing does.
+///
+/// The register of the shared engine
+/// ([`::service_common::dialable_data_planes`]): what a client running INSIDE
+/// this emulator resolves the address a control plane handed it against. A
+/// cluster's endpoint answers at the pair it PUBLISHES — its configured port —
+/// and at the one the core assigned its listener, so either pair resolves here.
+pub(crate) fn published_plane(
+    emulator: &Emulator,
+    host: &str,
+    port: u16,
+) -> Option<::service_common::dialable_data_planes::Dialed> {
+    ::service_common::dialable_data_planes::DialablePlanes::of(&*emulator.engine)
+        .and_then(|planes| planes.dialable(host, port))
+}
+
+/// A connection to the address a cluster PUBLISHED, opened the way a client
+/// inside this emulator opens one: through the register above, which answers
+/// with the very handler the cluster's listener serves.
+async fn dial_published(case: &str, emulator: &Emulator, host: &str, port: u16) -> Client {
+    assert_eq!(
+        host, LOOPBACK,
+        "case {case}: the published endpoint must be this machine's loopback address, got \
+         {host:?}"
+    );
+    let dialed = published_plane(emulator, host, port).unwrap_or_else(|| {
+        panic!(
+            "case {case}: the published endpoint {host}:{port} must be an address that answers"
+        )
+    });
+    let conn = dialed.plane.dial(None).await.unwrap_or_else(|error| {
+        panic!(
+            "case {case}: the published endpoint {host}:{port} must accept a connection, got \
+             {error}"
+        )
+    });
+    Box::new(conn)
+}
+
+/// Open a PostgreSQL session on the endpoint `address:port` of `emulator`, as
+/// libpq does: the optional `SSLRequest` first, then the startup message, the
+/// password, and the parameters the server reports.
+///
+/// Every parameter is one dimension the cases vary — where the endpoint is, how
+/// the connection is encrypted, and which credential logs on to which database —
+/// so they are passed as they are rather than bundled into a struct no case
+/// would build twice.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn postgres_login(
     case: &str,
+    emulator: &Emulator,
     address: &str,
     port: u16,
     transport: Transport,
@@ -1183,20 +1261,7 @@ pub(crate) async fn postgres_login(
     password: &str,
     database: Option<&str>,
 ) -> Result<PostgresSession, Refusal> {
-    assert_eq!(
-        address, LOOPBACK,
-        "case {case}: the published endpoint must be this machine's loopback address, got \
-         {address:?}"
-    );
-    let stream = TcpStream::connect(("127.0.0.1", port))
-        .await
-        .unwrap_or_else(|error| {
-            panic!(
-                "case {case}: the published endpoint {address}:{port} must accept a connection, \
-                 got {error}"
-            )
-        });
-    let mut conn: Client = Box::new(stream);
+    let mut conn: Client = dial_published(case, emulator, address, port).await;
     if transport == Transport::Tls {
         let mut request = Vec::new();
         request.extend_from_slice(&8i32.to_be_bytes());

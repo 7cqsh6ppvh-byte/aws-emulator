@@ -390,15 +390,15 @@ pub fn orderable_cluster_types(node_type: &str) -> Vec<&'static str> {
 /// (`smithy_query(query="doc", shape="CreateClusterMessage", member="Port")` —
 /// "Default: 5439").
 ///
-/// NOT the port a cluster of this emulator PUBLISHES: `Endpoint$Port` is "the
-/// port that the database engine is listening on", and the engine behind a
-/// cluster here is served on a listener the CORE opens and assigns a port to
-/// ([`attach_cluster_endpoint`]) — so what a cluster publishes is that
-/// listener's own port, and a `Port` a `CreateCluster`, a
-/// `RestoreFromClusterSnapshot` or a `ModifyCluster` names binds no socket. The
-/// documented default is kept here because it is what a caller reading the
-/// model expects of this member, and because this service's published node
-/// configurations quote the ranges around it.
+/// This is the port a cluster PUBLISHES: `Endpoint$Port` is "the port that the
+/// database engine is listening on", and the engine a client reaches is the one
+/// the cluster was configured for — so the `Port` a `CreateCluster`, a
+/// `RestoreFromClusterSnapshot` or a `ModifyCluster` names is what the cluster
+/// reports from then on, and this default is what a request naming none gets.
+/// The core assigns its own port to the listener this emulator serves that
+/// engine on, and the plane answers at the published port as well
+/// ([`attach_cluster_endpoint`]), so what a read reports is a pair a client can
+/// dial.
 pub const DEFAULT_PORT: i32 = 5439;
 
 /// The inclusive range of ports a cluster may be asked to accept incoming

@@ -450,6 +450,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng
             }
         }
 
+        // The port this call would move the cluster's endpoint to, under the same
+        // published range every cluster write holds a `Port` to
+        // (`st::check_cluster_port`).
+        if let Some(port) = input.port {
+            if let Err(message) = st::check_cluster_port(port) {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+            }
+        }
+
         // The admin password this call would set, against every constraint the
         // service publishes for it — the same rule `CreateCluster` checks the
         // password it is given against (`st::check_master_user_password`), so a
@@ -766,13 +775,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng
             stored.available_at = now + st::PROVISIONING_SPAN;
             stored.master_user_password = Some(password);
         }
-        // Neither a new port nor a new name moves the socket the cluster is
-        // SERVED on: the address and port it publishes are its listener's own
-        // ([`st::attach_cluster_endpoint`]), which the core opened when the
-        // cluster was allocated and which answers for as long as the cluster
-        // exists. So a `Port` this call carries configures nothing a client
-        // could dial, and a rename leaves the cluster's sessions and its
-        // endpoint exactly where they are.
+        // A new PORT moves the endpoint the cluster publishes: "the option to
+        // change the port of an Amazon Redshift cluster", and `Endpoint$Port` is
+        // the port a client's connection string names. The socket the core bound
+        // for the cluster stays exactly where it is — the plane answers at the
+        // newly published port as well ([`st::attach_cluster_endpoint`]) — and a
+        // rename likewise leaves the cluster's sessions and its address where
+        // they are, because the namespace a session is served under is the
+        // cluster's identity and not its name.
+        if let Some(port) = input.port {
+            stored.endpoint.port = Some(port);
+            if let Some(plane) = stored.endpoint_plane.as_ref() {
+                plane.publish_on(u16::try_from(port).ok());
+            }
+        }
         if let Some(new_identifier) = input.new_cluster_identifier.clone() {
             // The namespace ARN is the cluster's identity and is left exactly as
             // it was minted — which is also what the cluster's own data plane

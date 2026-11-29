@@ -222,14 +222,15 @@ fn seed_ds2(emulator: &Emulator, cluster_identifier: &str) -> String {
         // Already past, so the record needs no clock-owed transition.
         available_at: std::time::Instant::now(),
         // A seeded cluster serves on the endpoint the service would have given
-        // it, built by the one rule every cluster's endpoint comes from. Its
-        // address and port are the listener's, which only an allocating
-        // operation opens, so this record publishes none: a reserved-node
-        // exchange reads nothing of it.
+        // it, built by the one rule every cluster's endpoint comes from: the
+        // default port and the VPC endpoint of the group it is in. Its address is
+        // the listener's, which only an allocating operation opens, so this
+        // record publishes none: a reserved-node exchange reads nothing of it.
         endpoint: state::cluster_endpoint(
             cluster_identifier,
             Some("vpc-seeded"),
             &format!("{REGION}a"),
+            state::DEFAULT_PORT,
         ),
         // A seeded cluster names no admin user, so its database holds none.
         database_users: Default::default(),

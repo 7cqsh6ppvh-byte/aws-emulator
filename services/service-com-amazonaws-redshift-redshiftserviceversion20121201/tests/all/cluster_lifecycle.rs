@@ -785,16 +785,16 @@ impl Emulator {
             .to_string()
     }
 
-    /// The key IDENTIFIER Key Management Service resolves `key_id` to, read from
-    /// KMS's own `DescribeKey` — the key id of whatever form the value takes (a
-    /// key id, a key ARN, an alias name or an alias ARN all name one key).
+    /// The ARN Key Management Service resolves `key_id` to, read from KMS's own
+    /// `DescribeKey` — the ARN of the key whatever form the value takes (a key
+    /// id, a key ARN, an alias name or an alias ARN all name one key).
     ///
     /// A suite asserting what Redshift reports about a key reads the expected
     /// value from the service that OWNS the key rather than building it here.
     ///
     /// Panics unless [`Emulator::with_kms`] built this emulator, and unless KMS
     /// resolves the value — there is nothing to compare against otherwise.
-    pub(crate) async fn kms_key_id_of(&self, region: &str, key_id: &str) -> String {
+    pub(crate) async fn kms_key_arn_of(&self, region: &str, key_id: &str) -> String {
         let body = serde_json::json!({ "KeyId": key_id }).to_string();
         let request = http::Request::builder()
             .method("POST")
@@ -818,9 +818,9 @@ impl Emulator {
         );
         let parsed: serde_json::Value =
             serde_json::from_str(&body).expect("DescribeKey answers a JSON body");
-        parsed["KeyMetadata"]["KeyId"]
+        parsed["KeyMetadata"]["Arn"]
             .as_str()
-            .expect("DescribeKey reports the key's id")
+            .expect("DescribeKey reports the key's ARN")
             .to_string()
     }
 
@@ -2500,16 +2500,15 @@ async fn a_rename_re_keys_the_cluster_and_keeps_its_namespace() {
         now.text("ClusterNamespaceArn")
     );
     // The cluster is SERVED on the socket its listener was opened on, which a
-    // rename does not move and a `Port` cannot rebind: the endpoint a client
-    // dials stays exactly where it is, so its sessions survive the rename.
+    // rename does not move: the ADDRESS a client dials stays exactly where it
+    // is, so its sessions survive the rename. The `Port` this call named is a
+    // change to the cluster's configuration, so the endpoint reports it from now
+    // on — and the plane answers there too.
     assert_eq!(
         (now.text("Address"), now.text("Port")),
-        (
-            Some(original_address.clone()),
-            Some(original_port.clone())
-        ),
-        "case rename: expected the endpoint the cluster is served on to stay \
-         {original_address}:{original_port}, got {:?}:{:?}",
+        (Some(original_address.clone()), Some("5555".to_string())),
+        "case rename: expected the cluster to stay served at {original_address} and to publish \
+         the port this call configured (it was {original_port}), got {:?}:{:?}",
         now.text("Address"),
         now.text("Port")
     );

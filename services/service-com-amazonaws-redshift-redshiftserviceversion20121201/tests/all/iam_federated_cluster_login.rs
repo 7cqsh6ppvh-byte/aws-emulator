@@ -315,6 +315,7 @@ async fn every_iam_identitys_minted_credential_logs_on_to_the_published_endpoint
             // plane announced.
             let mut session = postgres_login(
                 &case,
+                &emulator,
                 &address,
                 port,
                 cluster.transport,
@@ -428,6 +429,7 @@ async fn credentials_scoped_to_an_unassociated_custom_domain_are_refused() {
     .await;
     let mut session = postgres_login(
         "the unscoped control before the refusals",
+        &emulator,
         &address,
         port,
         Transport::Tls,
@@ -522,6 +524,7 @@ async fn credentials_scoped_to_an_unassociated_custom_domain_are_refused() {
     .await;
     let mut session = postgres_login(
         "the unscoped control after the refusals",
+        &emulator,
         &after_address,
         after_port,
         Transport::Plaintext,

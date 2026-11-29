@@ -143,8 +143,7 @@ impl ServedDatabase for WorkgroupFacts {
                 .and_then(|namespace| namespace.namespace.admin_username.clone())
                 .unwrap_or_default(),
             master_user_password: namespace
-                .and_then(|namespace| namespace.admin_user_password.clone())
-                .unwrap_or_default(),
+                .and_then(|namespace| namespace.admin_user_password.clone()),
             master_database_name: namespace
                 .and_then(|namespace| namespace.namespace.db_name.clone())
                 .unwrap_or_default(),

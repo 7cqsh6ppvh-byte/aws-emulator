@@ -192,19 +192,19 @@ async fn create_key(router: &MultiServiceRouter, description: &str) -> (String, 
     (key_id, arn)
 }
 
-/// The key identifier Key Management Service resolves `named` to, read from its own
-/// `DescribeKey`: the ONE key id behind a key id, a key ARN, an alias name or an alias ARN,
-/// which is what a snapshot copy grant covers when its declaration named NO key and there is
-/// no supplied identifier for it to report.
-async fn resolved_key_id(router: &MultiServiceRouter, case: &str, named: &str) -> String {
+/// The key ARN Key Management Service resolves `named` to, read from its own
+/// `DescribeKey`: the ARN of the ONE key behind a key id, a key ARN, an alias name or an
+/// alias ARN, which is what a snapshot copy grant covers when its declaration named NO key
+/// and there is no supplied identifier for it to report.
+async fn resolved_key_arn(router: &MultiServiceRouter, case: &str, named: &str) -> String {
     let (status, described) = kms(router, "DescribeKey", &json!({ "KeyId": named })).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected DescribeKey to resolve {named:?}, got {status} with {described}"
     );
-    described["KeyMetadata"]["KeyId"]
+    described["KeyMetadata"]["Arn"]
         .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: no KeyId in {described}"))
+        .unwrap_or_else(|| panic!("case {case:?}: no Arn in {described}"))
         .to_string()
 }
 
@@ -303,7 +303,8 @@ enum ExpectedKey {
     KeyId,
     /// The same key, named in the template by its ARN.
     KeyArn,
-    /// No key stated at all, which is the account's default key.
+    /// No key stated at all, which is the account's default key — reported as the ARN KMS
+    /// resolves its alias to, because the declaration supplied no identifier.
     Default,
 }
 
@@ -500,7 +501,7 @@ async fn a_deployed_stack_publishes_the_grant_redshift_holds() {
             let expected_key = match declared.expected_key {
                 ExpectedKey::KeyId => key_id.clone(),
                 ExpectedKey::KeyArn => key_arn.clone(),
-                ExpectedKey::Default => resolved_key_id(&router, case, DEFAULT_KEY).await,
+                ExpectedKey::Default => resolved_key_arn(&router, case, DEFAULT_KEY).await,
             };
             assert_eq!(
                 opt_element(grant, "KmsKeyId").as_deref(),

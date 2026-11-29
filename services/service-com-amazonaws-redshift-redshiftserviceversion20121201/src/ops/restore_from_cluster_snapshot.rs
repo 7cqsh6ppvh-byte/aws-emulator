@@ -417,10 +417,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The restored cluster's own CONNECTION ENDPOINT, opened with the
         // store's lock released and for the same reasons `CreateCluster` opens
-        // one there: the address and port it publishes are that listener's own,
-        // so a client that dials them reaches this emulator. A cluster whose
-        // endpoint could not be opened is removed again, leaving the store as
-        // the call found it.
+        // one there: the address it publishes is that listener's own and the port
+        // is the one this restore configured, so a client that dials them reaches
+        // this emulator. A cluster whose endpoint could not be opened is removed
+        // again, leaving the store as the call found it.
         if let Err(failure) =
             crate::state::attach_cluster_endpoint(&*self.engine, &identifier).await
         {
@@ -547,6 +547,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreFromCluste
             &input.cluster_identifier,
         ) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
+        // The port the restored cluster is asked to accept connections on, under
+        // the same published range every cluster write holds a `Port` to
+        // (`st::check_cluster_port`).
+        if let Some(port) = input.port {
+            if let Err(message) = st::check_cluster_port(port) {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
+            }
         }
 
         // "You must specify this parameter or snapshotArn, but not both."
@@ -955,13 +964,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreFromCluste
             .as_ref()
             .and_then(|group| group.vpc_id.clone());
         // The endpoint the restored cluster will serve on once it is up: its VPC
-        // interface endpoint here, and the address and port the core assigns
-        // when this call opens the cluster's own listener
+        // interface endpoint and the PORT this request configured here — "Default:
+        // The same port as the original cluster", which the snapshot records, and
+        // the documented default where the snapshot records none — and the address
+        // the core assigns when this call opens the cluster's own listener
         // (`crate::state::attach_cluster_endpoint`) — the restored cluster is
         // served on a socket of its own rather than the source's. A cluster
         // still being restored publishes none of it, so the store keeps this one
         // until the provisioning transition publishes it.
-        let endpoint = st::cluster_endpoint(&identifier, vpc_id.as_deref(), &availability_zone);
+        let endpoint = st::cluster_endpoint(
+            &identifier,
+            vpc_id.as_deref(),
+            &availability_zone,
+            input
+                .port
+                .or(snapshot.port)
+                .unwrap_or(st::DEFAULT_PORT),
+        );
 
         let mut cluster = Cluster {
             cluster_identifier: Some(identifier.clone()),

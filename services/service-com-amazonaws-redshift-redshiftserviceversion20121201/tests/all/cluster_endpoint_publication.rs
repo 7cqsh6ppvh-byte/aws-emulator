@@ -13,10 +13,12 @@
 //! socket this emulator serves that cluster's database on, which
 //! [`crate::cluster_engine_endpoint`] opens a session against.
 //!
-//! The address and the port are the LISTENER's own — the core owns the port
-//! range its listeners are bound in, so what a cluster publishes is the port its
-//! database engine really answers on rather than the one a request asked for —
-//! and the endpoint is proved by dialling it, not by recomputing it.
+//! The address is the LISTENER's own — the core owns the interface and the port
+//! range its listeners are bound in — while the PORT is the one the cluster was
+//! configured with: the `Port` the create named, or the documented default when
+//! it named none. The plane answers at the pair the cluster publishes as well as
+//! at the one the core assigned, so the endpoint is proved by dialling what was
+//! published, not by recomputing it.
 //!
 //! Every row drives a real HTTP request through the same `MultiServiceRouter` the
 //! production router builds (the harness is shared with
@@ -162,10 +164,10 @@ async fn a_cluster_publishes_its_endpoint_only_once_it_is_serving() {
             row.case,
             serving.text("ClusterStatus")
         );
-        // The address and port a cluster publishes are the ones this emulator
-        // SERVES its database on: the core binds that listener and assigns its
-        // port, so what the endpoint carries is an address a client of this
-        // emulator can reach rather than a name only AWS resolves.
+        // The address a cluster publishes is the one this emulator SERVES its
+        // database on — the core binds that listener and chooses its interface —
+        // and the port is the one the cluster was CONFIGURED with, which is what
+        // a client puts in its connection string.
         assert_eq!(
             serving.text("Address").as_deref(),
             Some("127.0.0.1"),
@@ -182,19 +184,27 @@ async fn a_cluster_publishes_its_endpoint_only_once_it_is_serving() {
                     row.case, serving.body
                 )
             });
-        assert!(
-            port != 0,
-            "case {}: expected the port the cluster's listener is bound to, got {port}",
+        let configured = row
+            .params
+            .iter()
+            .find(|(member, _)| *member == "Port")
+            .and_then(|(_, value)| value.parse::<u16>().ok())
+            .unwrap_or_else(|| {
+                u16::try_from(state::DEFAULT_PORT).expect("the documented default fits")
+            });
+        assert_eq!(
+            port, configured,
+            "case {}: expected the port the cluster was configured on, got {port}",
             row.case
         );
-        // A client can open a connection there, which is what publishing an
-        // endpoint promises; what the engine answers on it is
+        // A client of this emulator can open a connection there, which is what
+        // publishing an endpoint promises; what the engine answers on it is
         // [`crate::cluster_engine_endpoint`]'s subject.
-        let dialled = ::tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
+        let dialled = crate::cluster_engine_endpoint::published_plane(&emulator, "127.0.0.1", port);
         assert!(
-            dialled.is_ok(),
-            "case {}: expected the published endpoint 127.0.0.1:{port} to accept a connection, \
-             got {dialled:?}",
+            dialled.is_some(),
+            "case {}: expected the published endpoint 127.0.0.1:{port} to be an address that \
+             answers",
             row.case
         );
         // The VPC interface endpoint the cluster is reached through, in the

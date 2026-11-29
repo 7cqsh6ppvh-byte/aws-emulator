@@ -150,11 +150,19 @@ pub fn master_password_secret_arn(cluster_identifier: &str, region: &str) -> Str
 /// The ONE rule for the whole `Endpoint` structure, so the create, the modify
 /// and the restore paths cannot build one differently.
 ///
-/// The ADDRESS and PORT are not derived here and not derivable: they are the
-/// socket this emulator SERVES the cluster's database on, which the core assigns
-/// when the endpoint is opened ([`attach_cluster_endpoint`]) — so this builds
-/// the structure around them and that call fills them in. Until it has, the
-/// cluster publishes no endpoint at all
+/// `port` is the port the cluster is CONFIGURED to accept connections on — the
+/// `Port` the write that allocated it named, or [`DEFAULT_PORT`] when it named
+/// none — which is what `Endpoint$Port` reports, because that is the port a
+/// client puts in its connection string. The core also assigns a port of its own
+/// to the listener this emulator serves the cluster's database on, and the plane
+/// answers at the configured port as well as that one
+/// ([`attach_cluster_endpoint`]), so the pair a read publishes is one a client
+/// can dial.
+///
+/// The ADDRESS is not derived here and not derivable: it is the host of that
+/// listener, which the core picks when the endpoint is opened
+/// ([`attach_cluster_endpoint`]) — so this builds the structure around it and
+/// that call fills it in. Until it has, the cluster publishes no endpoint at all
 /// ([`StoredCluster::publish_endpoint`]), which is what a cluster that is still
 /// being provisioned reports.
 ///
@@ -167,10 +175,11 @@ pub fn cluster_endpoint(
     cluster_identifier: &str,
     vpc_id: Option<&str>,
     availability_zone: &str,
+    port: i32,
 ) -> Endpoint {
     Endpoint {
         address: None,
-        port: None,
+        port: Some(port),
         vpc_endpoints: vpc_id
             .map(|vpc_id| cluster_vpc_endpoints(cluster_identifier, vpc_id, availability_zone)),
     }

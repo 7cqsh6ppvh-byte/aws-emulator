@@ -68,7 +68,7 @@ impl ServedDatabase for StoredDatabaseFacts {
                 name: database.name.clone(),
                 serving: serving_state(database.state),
                 master_username: database.master_username.clone(),
-                master_user_password: database.master_user_password.password.clone(),
+                master_user_password: Some(database.master_user_password.password.clone()),
                 master_database_name: database.master_database_name.clone(),
                 server_version: database.blueprint.engine_version.to_string(),
             })

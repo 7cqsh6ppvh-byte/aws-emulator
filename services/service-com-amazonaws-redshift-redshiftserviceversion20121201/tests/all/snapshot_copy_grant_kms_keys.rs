@@ -11,14 +11,17 @@
 //! `InvalidParameterValue` naming that value, and no grant is created; a value KMS
 //! resolves is accepted and the grant carries that value EXACTLY as the request
 //! supplied it, because the lookup decides whether the create is served and never
-//! what it stores. The suite asserts that over a TABLE of identifier forms rather
+//! what it stores. A request that supplies NO key names the account's default
+//! Redshift key, and there the grant carries the ARN of the key KMS resolves that
+//! alias to, because nothing was supplied to report. The suite asserts that over a
+//! TABLE of identifier forms rather
 //! than one recorded ARN: the refused rows differ in form (key ARN, bare key id,
 //! alias name, alias ARN, another account's ARN, an ARN of another service) and the
 //! accepted rows in the form one existing key is named by (its ARN, its bare id, a
 //! predefined Amazon Web Services alias, that alias's ARN, and no key named at all)
 //! — every accepted row that supplied a value expecting that same value back, and
-//! the row supplying none expecting the key KMS resolves for the account's default
-//! alias.
+//! the row supplying none expecting the ARN of the key KMS resolves for the
+//! account's default alias.
 //!
 //! A third case pins the other half of the rule: an answer KMS never gave is not a
 //! negative. With no KMS mounted to ask, the same identifier is accepted, because
@@ -212,8 +215,8 @@ async fn a_kms_key_id_kms_resolves_is_accepted_and_read_back() {
     // `DEFAULT_SNAPSHOT_COPY_GRANT_KMS_KEY` itself takes. Four of these rows name
     // ONE key in four different forms, and each expects its OWN form back, so a
     // grant that folded any of them into the key's id fails here. A row expecting
-    // `None` supplied nothing, and gets whatever key KMS resolves for the default
-    // alias, read from KMS itself.
+    // `None` supplied nothing, and gets the ARN of whatever key KMS resolves for
+    // the default alias, read from KMS itself.
     let rows: Vec<(&str, Option<String>, Option<String>)> = vec![
         (
             "the full ARN of a key KMS minted",
@@ -250,7 +253,7 @@ async fn a_kms_key_id_kms_resolves_is_accepted_and_read_back() {
             Some(supplied) => supplied,
             None => {
                 emulator
-                    .kms_key_id_of(REGION, state::DEFAULT_SNAPSHOT_COPY_GRANT_KMS_KEY)
+                    .kms_key_arn_of(REGION, state::DEFAULT_SNAPSHOT_COPY_GRANT_KMS_KEY)
                     .await
             }
         };

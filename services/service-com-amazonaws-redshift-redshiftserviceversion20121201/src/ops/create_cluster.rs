@@ -410,11 +410,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The cluster's own CONNECTION ENDPOINT, opened with the store's lock
         // released: binding is asynchronous and the core owns the socket, the
-        // bind interface and the port. From here on the address and port this
-        // cluster publishes are that listener's own, so the endpoint a client
-        // reads once the cluster is available is one this emulator answers at.
-        // A cluster whose endpoint could not be opened is removed again rather
-        // than left announcing an address nothing serves.
+        // bind interface and the port its listener is bound on. The address this
+        // cluster publishes is that listener's own and the port is the one the
+        // request configured, which the plane answers at too, so the endpoint a
+        // client reads once the cluster is available is one this emulator
+        // answers at. A cluster whose endpoint could not be opened is removed
+        // again rather than left announcing an address nothing serves.
         if let Err(failure) =
             crate::state::attach_cluster_endpoint(&*self.engine, &identifier).await
         {
@@ -499,7 +500,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCluster<Eng
         }
 
         // The port the cluster is asked to accept connections on, against the
-        // published range (`st::check_cluster_port`).
+        // published range (`st::check_cluster_port`). The value the request
+        // carries — or the documented default when it carries none — is what the
+        // cluster's endpoint reports from now on.
         if let Some(port) = input.port {
             if let Err(message) = st::check_cluster_port(port) {
                 return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));
@@ -765,14 +768,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCluster<Eng
             .as_ref()
             .and_then(|group| group.vpc_id.clone());
         // The endpoint the cluster will serve on once it is up: its VPC
-        // interface endpoint here, and the address and port the core assigns
+        // interface endpoint and the PORT the request configured — "Default:
+        // 5439" when it named none — here, and the address the core assigns
         // when this call opens the cluster's listener
         // (`crate::state::attach_cluster_endpoint`). A cluster reported
         // `creating` publishes NONE of it — its address and port appear only
         // when it becomes available — so the record below carries no endpoint
         // and the store keeps this one until the provisioning transition
         // publishes it.
-        let endpoint = st::cluster_endpoint(&identifier, vpc_id.as_deref(), &availability_zone);
+        let endpoint = st::cluster_endpoint(
+            &identifier,
+            vpc_id.as_deref(),
+            &availability_zone,
+            input.port.unwrap_or(st::DEFAULT_PORT),
+        );
         let mut cluster = Cluster {
             cluster_identifier: Some(identifier.clone()),
             node_type: Some(input.node_type.clone()),

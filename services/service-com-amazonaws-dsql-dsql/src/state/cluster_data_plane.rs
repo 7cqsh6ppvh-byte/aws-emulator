@@ -123,10 +123,10 @@ impl ServedDatabase for StoredClusterFacts {
             // The administrator role a cluster has from the moment it is
             // created. The password is NOT one this service holds: a session
             // proves itself with an auth token, which is judged by
-            // `verified_login` below, and an empty password admits no login
+            // `verified_login` below, and an absent password admits no login
             // through any other path.
             master_username: connection_auth::ADMIN_USER.to_string(),
-            master_user_password: String::new(),
+            master_user_password: None,
             master_database_name: connection_auth::CLUSTER_DATABASE.to_string(),
             server_version: SERVER_VERSION.to_string(),
         })

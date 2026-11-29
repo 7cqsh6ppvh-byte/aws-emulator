@@ -42,6 +42,7 @@ async fn session_on(emulator: &Emulator, identifier: &str) -> PostgresSession {
     let (address, port) = endpoint_of(identifier, &described);
     postgres_login(
         identifier,
+        emulator,
         &address,
         port,
         Transport::Plaintext,
@@ -401,6 +402,7 @@ async fn a_transaction_control_with_nothing_to_do_is_not_refused() {
     let open = || async {
         postgres_login(
             identifier,
+            &emulator,
             &address,
             port,
             Transport::Plaintext,

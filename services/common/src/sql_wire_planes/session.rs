@@ -858,7 +858,7 @@ mod tests {
             name: "db".to_string(),
             serving: ServingState::Serving,
             master_username: "dbadmin".to_string(),
-            master_user_password: "Pw9#xZq!session".to_string(),
+            master_user_password: Some("Pw9#xZq!session".to_string()),
             master_database_name: "appdb".to_string(),
             server_version: "8.4.11".to_string(),
         };
@@ -1015,7 +1015,7 @@ mod tests {
                 name: "db".to_string(),
                 serving: ServingState::Serving,
                 master_username: "dbadmin".to_string(),
-                master_user_password: "Pw9#xZq!session".to_string(),
+                master_user_password: Some("Pw9#xZq!session".to_string()),
                 master_database_name: "appdb".to_string(),
                 server_version: "8.4.11".to_string(),
             },

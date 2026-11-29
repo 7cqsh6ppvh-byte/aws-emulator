@@ -172,8 +172,14 @@ pub struct DatabaseFacts {
     pub serving: ServingState,
     /// The master user, the one account its engine authenticates.
     pub master_username: String,
-    /// That user's CURRENT password.
-    pub master_user_password: String,
+    /// That user's CURRENT password, and `None` for a resource whose master
+    /// password the owning service does NOT hold (one whose control plane keeps
+    /// it elsewhere, as a managed secret).
+    ///
+    /// An absence, never a stand-in value: a resource reporting `None` here
+    /// authenticates no master login at all ([`admit_issued`]), so a store that
+    /// holds no secret can never be mistaken for one holding a blank password.
+    pub master_user_password: Option<String>,
     /// The database created inside the engine, which is the one a session uses.
     pub master_database_name: String,
     /// The engine version the resource publishes, which the greeting and
@@ -576,11 +582,12 @@ pub fn admit_issued(
     //
     // A resource whose master password this service does not HOLD (one whose
     // control plane keeps it elsewhere) authenticates no master login at all,
-    // rather than admitting the empty password as that user's.
-    let default_database = if !facts.master_user_password.is_empty()
-        && user == facts.master_username
-        && proof.proves(&facts.master_user_password)
-    {
+    // rather than admitting the empty password as that user's — and neither does
+    // one whose held secret is blank, which no login may ever prove.
+    let master_login = facts.master_user_password.as_deref().is_some_and(|password| {
+        !password.is_empty() && user == facts.master_username && proof.proves(password)
+    });
+    let default_database = if master_login {
         facts.master_database_name.clone()
     } else {
         issued
@@ -901,7 +908,7 @@ mod tests {
             name: "db".to_string(),
             serving: ServingState::Serving,
             master_username: "dbadmin".to_string(),
-            master_user_password: "Pw9#xZq!shared".to_string(),
+            master_user_password: Some("Pw9#xZq!shared".to_string()),
             master_database_name: "appdb".to_string(),
             server_version: "8.4.11".to_string(),
         }
@@ -924,7 +931,10 @@ mod tests {
     #[test]
     fn only_the_master_credentials_on_a_held_database_are_admitted() {
         let facts = serving_facts();
-        let password = facts.master_user_password.clone();
+        let password = facts
+            .master_user_password
+            .clone()
+            .expect("the serving database holds its master password");
         let nonce = b"a-nonce-of-twenty-ch";
         let proof = native_password_proof(&password, nonce);
         // (case, the user, the proof, the database asked for, what is admitted)
@@ -1026,7 +1036,10 @@ mod tests {
                 serving,
                 ..serving_facts()
             };
-            let password = facts.master_user_password.clone();
+            let password = facts
+                .master_user_password
+                .clone()
+                .expect("the serving database holds its master password");
             let answer = admit(
                 &facts,
                 &facts.master_username,
@@ -1169,32 +1182,40 @@ mod tests {
     }
 
     /// RULE: a resource whose master password this service does not HOLD
-    /// authenticates no master login, however the login presents itself — the
-    /// empty password is not that user's.
+    /// authenticates no master login, however the login presents itself — neither
+    /// an absent secret nor a blank one is that user's password.
     #[test]
     fn a_resource_whose_master_password_is_not_held_admits_no_master_login() {
-        let facts = DatabaseFacts {
-            master_user_password: String::new(),
-            ..serving_facts()
-        };
-        for (case, password) in [
-            ("the empty password", ""),
-            ("any password at all", "anything"),
+        // The two ways a store can hold no usable secret: the absence itself, and
+        // a held secret that is blank.
+        for (held_case, held) in [
+            ("a password the service does not hold", None),
+            ("a held password that is blank", Some(String::new())),
         ] {
-            let answer = admit(
-                &facts,
-                &facts.master_username,
-                Some(&facts.master_database_name),
-                &PasswordProof::Cleartext(password),
-            );
-            assert_eq!(
-                answer,
-                Err(LoginRefusal::AuthenticationFailed {
-                    user: facts.master_username.clone(),
-                    password_given: !password.is_empty(),
-                }),
-                "case {case:?}: expected the login to be refused, got {answer:?}"
-            );
+            let facts = DatabaseFacts {
+                master_user_password: held,
+                ..serving_facts()
+            };
+            for (case, password) in [
+                ("the empty password", ""),
+                ("any password at all", "anything"),
+            ] {
+                let answer = admit(
+                    &facts,
+                    &facts.master_username,
+                    Some(&facts.master_database_name),
+                    &PasswordProof::Cleartext(password),
+                );
+                assert_eq!(
+                    answer,
+                    Err(LoginRefusal::AuthenticationFailed {
+                        user: facts.master_username.clone(),
+                        password_given: !password.is_empty(),
+                    }),
+                    "case {held_case:?} / {case:?}: expected the login to be refused, got \
+                     {answer:?}"
+                );
+            }
         }
     }
 }

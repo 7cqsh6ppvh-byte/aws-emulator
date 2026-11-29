@@ -9,10 +9,11 @@
 //! them opens a PostgreSQL session there with the credentials the control plane
 //! handed it. So this emulator SERVES that endpoint, on the one shared
 //! statement of a SQL-wire data plane ([`::service_common::sql_wire_planes`]):
-//! the core opens the listener, the address and port a cluster publishes are
-//! that listener's own, and the connections accepted on it are served by the
-//! server half of the PostgreSQL frontend/backend protocol over the cluster's
-//! own in-process SQL engine.
+//! the core opens the listener, the address a cluster publishes is that
+//! listener's own and the port is the one the cluster was CONFIGURED on — which
+//! the plane answers at beside the port the core assigned — and the connections
+//! accepted on it are served by the server half of the PostgreSQL
+//! frontend/backend protocol over the cluster's own in-process SQL engine.
 //!
 //! What this module adds is the Redshift half of it:
 //!
@@ -184,10 +185,10 @@ impl ServedDatabase for ClusterFacts {
             // The admin password as the store holds it NOW, so a password a
             // `ModifyCluster` replaced is the one the next login is verified
             // against. A cluster whose admin password this service does not
-            // hold (`ManageMasterPassword`) reports none, and the wire then
-            // admits no admin login on it — only the temporary credentials
+            // hold (`ManageMasterPassword`) reports that ABSENCE, and the wire
+            // then admits no admin login on it — only the temporary credentials
             // below.
-            master_user_password: stored.master_user_password.clone().unwrap_or_default(),
+            master_user_password: stored.master_user_password.clone(),
             master_database_name: stored.cluster.db_name.clone().unwrap_or_default(),
             server_version: CLUSTER_SERVER_VERSION.to_string(),
         })
@@ -239,8 +240,17 @@ pub fn serving_state(status: &str) -> ServingState {
 ///
 /// The core binds the socket and assigns the port; this hands it the protocol
 /// handler and reports back where it landed. The caller stores the plane — which
-/// is what keeps the port open — and publishes [`ClusterEndpointPlane::endpoint`]
-/// as the cluster's `Endpoint` ([`attach_cluster_endpoint`]).
+/// is what keeps the port open — and publishes the cluster's own configured port
+/// on it ([`attach_cluster_endpoint`]).
+///
+/// `published_port` is the port the CLUSTER reports it listens on — the `Port`
+/// its create or its last modify named, or [`DEFAULT_PORT`] — which the shared
+/// plane records as a second address this one answers at, on the same host: a
+/// client of this emulator that takes the pair `Endpoint` published reaches this
+/// cluster's wire at exactly that pair. Two clusters configured on one port share
+/// that one address, as two servers on one host and port would, and the one
+/// published there last is the one it reaches; each also answers at the address
+/// the core assigned it.
 ///
 /// `Err` when this emulator's engine has no store or no listener surface, when
 /// the core could not bind, or when the SQL engine could not be started: the
@@ -249,6 +259,7 @@ pub fn serving_state(status: &str) -> ServingState {
 pub async fn open_cluster_endpoint_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     cluster_key: &str,
+    published_port: i32,
 ) -> Result<ClusterEndpointPlane, String> {
     let state = service_state(engine)
         .ok_or_else(|| "this emulator's engine does not vend this service's store".to_string())?;
@@ -260,7 +271,14 @@ pub async fn open_cluster_endpoint_plane<Eng: Send + Sync + 'static>(
         key: cluster_key.to_string(),
         sql: Arc::new(cluster_sql::ClusterSql::new()),
     });
-    sql_wire_planes::open_sql_wire_plane(engine, EngineWire::Redshift, served, SIGNING_NAME).await
+    sql_wire_planes::open_sql_wire_plane_published_on(
+        engine,
+        EngineWire::Redshift,
+        served,
+        SIGNING_NAME,
+        u16::try_from(published_port).ok(),
+    )
+    .await
 }
 
 /// Open the data plane of the cluster `cluster_identifier` and publish it as
@@ -269,10 +287,12 @@ pub async fn open_cluster_endpoint_plane<Eng: Send + Sync + 'static>(
 /// Called by every operation that ALLOCATES a cluster (`CreateCluster`,
 /// `RestoreFromClusterSnapshot`), with the store's lock released, because
 /// binding is asynchronous and the core owns the socket, the bind interface and
-/// the port. From here on the cluster's stored endpoint is the listener's own
-/// address and port, which is what a read publishes once the cluster is serving
-/// (`StoredCluster::publish_endpoint`) — so no cluster of this service ever
-/// announces an address nothing answers at.
+/// the port the listener is bound on. From here on the cluster's stored endpoint
+/// is that listener's own ADDRESS and the cluster's own configured PORT, which is
+/// what a read publishes once the cluster is serving
+/// (`StoredCluster::publish_endpoint`); the plane answers at that pair as well as
+/// at the port the core assigned, so no cluster of this service ever announces an
+/// address nothing answers at.
 ///
 /// `Err` carries why no endpoint could be opened; the caller then removes the
 /// cluster it had allocated and answers a modelled failure.
@@ -295,7 +315,16 @@ pub async fn attach_cluster_endpoint<Eng: Send + Sync + 'static>(
             .clone()
             .unwrap_or_else(|| cluster_identifier.to_string())
     };
-    let plane = Arc::new(open_cluster_endpoint_plane(engine, &key).await?);
+    // The port the cluster is configured on, which is the port it publishes and
+    // the one the plane is asked to answer at beside the core's own.
+    let published_port = {
+        let store = state.lock();
+        store
+            .cluster(cluster_identifier)
+            .and_then(|stored| stored.endpoint.port)
+            .unwrap_or(DEFAULT_PORT)
+    };
+    let plane = Arc::new(open_cluster_endpoint_plane(engine, &key, published_port).await?);
     let served = plane.endpoint().clone();
     let mut store = state.lock();
     let Some(position) = store.cluster_position(cluster_identifier) else {
@@ -304,11 +333,10 @@ pub async fn attach_cluster_endpoint<Eng: Send + Sync + 'static>(
         ));
     };
     if let Some(stored) = store.clusters.get_mut(position) {
-        // The plane answers on the port the CORE assigned it, so that is the
-        // port the cluster publishes and the one a client dials; the port a
-        // request asked for names no socket this emulator serves.
+        // The ADDRESS is the listener's own host; the PORT stays the one the
+        // cluster was configured with, which is what a client puts in its
+        // connection string and what the plane now answers at too.
         stored.endpoint.address = Some(served.address.clone());
-        stored.endpoint.port = Some(served.port);
         stored.endpoint_plane = Some(plane);
         // A cluster that is already serving publishes the endpoint it is served
         // on from now on — including one the clock settled while this listener
