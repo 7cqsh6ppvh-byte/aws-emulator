@@ -375,14 +375,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A partial update: only the members the request carries overwrite the
         // stored policy, and every absent member keeps the value the create or an
         // earlier update stored.
+        //
+        // Every member below is optional and `PolicyId` is the only one this
+        // operation requires, so a well-formed request may state NONE of them and
+        // then overwrites nothing at all. `wrote_a_member` records whether this
+        // request wrote any of them, and it is what decides the stamp at the end:
+        // see the note there.
+        let mut wrote_a_member = false;
         if let Some(execution_role_arn) = input.execution_role_arn {
             policy.execution_role_arn = execution_role_arn;
+            wrote_a_member = true;
         }
         if let Some(new_state) = input.state {
             policy.state = new_state;
+            wrote_a_member = true;
         }
         if let Some(description) = input.description {
             policy.description = description;
+            wrote_a_member = true;
         }
         if let Some(policy_details) = input.policy_details {
             // As at create: the replacement configuration is stored with the
@@ -425,27 +435,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::DefaultPolicyConfiguration::taken_from_policy_details(&mut details);
             policy.replace_default_policy_configuration(configuration);
             policy.policy_details = Some(details);
+            wrote_a_member = true;
         }
         if let Some(create_interval) = input.create_interval {
             policy.create_interval = Some(create_interval);
+            wrote_a_member = true;
         }
         if let Some(retain_interval) = input.retain_interval {
             policy.retain_interval = Some(retain_interval);
+            wrote_a_member = true;
         }
         if let Some(copy_tags) = input.copy_tags {
             policy.copy_tags = Some(copy_tags);
+            wrote_a_member = true;
         }
         if let Some(extend_deletion) = input.extend_deletion {
             policy.extend_deletion = Some(extend_deletion);
+            wrote_a_member = true;
         }
         if let Some(cross_region_copy_targets) = input.cross_region_copy_targets {
             policy.cross_region_copy_targets = cross_region_copy_targets;
+            wrote_a_member = true;
         }
         if let Some(exclusions) = input.exclusions {
             policy.exclusions = Some(exclusions);
+            wrote_a_member = true;
         }
         // "The local date and time when the lifecycle policy was last modified."
-        policy.mark_modified(now);
+        //
+        // Stamped for a request that WROTE a member, and only for one: the
+        // instant this member reports is the instant of the last change to the
+        // policy a read projects ([`crate::state::LifecyclePolicyRecord::
+        // mark_modified`]), and a request that stated no member changed none of
+        // it, so there is no change for a new instant to be the instant of and
+        // the policy keeps the one it had.
+        if wrote_a_member {
+            policy.mark_modified(now);
+        }
 
         Ok(UpdateLifecyclePolicyOutput {})
     }

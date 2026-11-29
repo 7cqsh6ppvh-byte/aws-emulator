@@ -828,6 +828,18 @@ impl LifecyclePolicyRecord {
     /// to ANY of it, not of the last change to one chosen member. A refused
     /// request never reaches it: every refusal is decided before the first
     /// write, so a policy nothing changed keeps the instant it had.
+    ///
+    /// And neither does an ACCEPTED request that writes no member of the
+    /// record: a caller states the members it wants written, so a request that
+    /// states none overwrites nothing and leaves every member of the projection
+    /// as it was — there is no change for a new instant to be the instant of,
+    /// and a stamp written anyway would report a policy as modified at an
+    /// instant at which it was not. Only `UpdateLifecyclePolicy` can be such a
+    /// request: `PolicyId` is the one member it requires and every member that
+    /// writes the policy is optional, while the tag writes each require the
+    /// member they write (`TagResource$Tags` and `UntagResource$TagKeys` are
+    /// `@required` and `@length(min: 1)`), so every accepted tag write writes
+    /// the tag set and stamps the record.
     pub fn mark_modified(&mut self, now: SystemTime) {
         self.date_modified = now;
     }

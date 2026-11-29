@@ -10,7 +10,7 @@
 //! record rather than from the request it is serving.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -1563,6 +1563,315 @@ async fn a_default_policy_may_not_state_its_configuration_twice() {
             at(read.policy(), "/PolicyDetails/CreateInterval"),
             json!(3),
             "case {case:?}: the configuration is reported wherever it was stated"
+        );
+    }
+}
+
+/// How long the loops below wait for the clock to reach an instant whose
+/// rendering differs from one recorded earlier. The rendering's precision is
+/// the wire format's to choose, and each loop ends as soon as the two instants
+/// differ, so this bounds only a clock that never moves.
+const STAMP_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long one turn of those loops waits before looking again.
+const STAMP_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// A `PATCH /policies/{id}` carrying NO request body at all — the second way a
+/// well-formed request states no member, beside the empty JSON object.
+async fn update_without_a_body(router: &MultiServiceRouter, id: &str) -> Answer {
+    call(router, "PATCH", &format!("/policies/{id}"), None).await
+}
+
+/// Send `request` to `id` until the policy reports a `DateModified` later than
+/// `baseline`, and answer the policy it reports then.
+///
+/// `request` states a member, so every turn writes the policy: what the loop
+/// waits for is the CLOCK reaching an instant the wire rendering tells apart
+/// from `baseline`, and it ends on that condition rather than after a fixed
+/// wait, so the case never depends on how fast the host runs.
+async fn update_until_date_modified_moves(
+    router: &MultiServiceRouter,
+    case: &str,
+    id: &str,
+    request: Value,
+    baseline: &str,
+) -> Value {
+    let deadline = Instant::now() + STAMP_DEADLINE;
+    loop {
+        let patched = update(router, id, request.clone()).await;
+        assert_eq!(
+            patched.status, 200,
+            "case {case:?}: expected HTTP 200 from UpdateLifecyclePolicy, got {} with {:?}",
+            patched.status, patched.body
+        );
+        let after = get(router, id).await;
+        let modified = timestamp_key(&at(after.policy(), "/DateModified"));
+        if modified.as_str() > baseline {
+            return after.policy().clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: an update that states a member must advance DateModified past \
+             {baseline:?}, still {modified:?}"
+        );
+        tokio::time::sleep(STAMP_POLL_INTERVAL).await;
+    }
+}
+
+/// The create requests the no-member updates below address, one per kind of
+/// policy: the kinds are what the rule has to hold across, since the members an
+/// update may state differ between them.
+fn no_member_update_subjects() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "a custom snapshot policy",
+            json!({
+                "ExecutionRoleArn": ROLE_ARN,
+                "Description": "custom volume snapshots",
+                "State": "ENABLED",
+                "Tags": {"team": "backups"},
+                "PolicyDetails": custom_snapshot_details(),
+            }),
+        ),
+        (
+            "a custom AMI policy",
+            json!({
+                "ExecutionRoleArn": OTHER_ROLE_ARN,
+                "Description": "custom image management",
+                "State": "DISABLED",
+                "PolicyDetails": custom_image_details(),
+            }),
+        ),
+        (
+            "a default VOLUME policy carrying the documented defaults",
+            json!({
+                "ExecutionRoleArn": ROLE_ARN,
+                "Description": "default volume policy",
+                "State": "ENABLED",
+                "DefaultPolicy": "VOLUME",
+            }),
+        ),
+        (
+            "a default INSTANCE policy configured from body parameters",
+            json!({
+                "ExecutionRoleArn": ROLE_ARN,
+                "Description": "default instance policy",
+                "State": "ENABLED",
+                "DefaultPolicy": "INSTANCE",
+                "CreateInterval": 3,
+                "RetainInterval": 14,
+                "CopyTags": true,
+                "ExtendDeletion": true,
+                "CrossRegionCopyTargets": [{"TargetRegion": OTHER_REGION}],
+                "Exclusions": {"ExcludeBootVolumes": true},
+            }),
+        ),
+    ]
+}
+
+/// RULE — `DateModified` is "the local date and time when the lifecycle policy
+/// was last modified", so an accepted write stamps it only where that write
+/// wrote a member of the policy a read reports. `PolicyId` is the one member
+/// `UpdateLifecyclePolicy` requires and every member that writes the policy is
+/// optional, so a well-formed request may state none of them: it overwrites
+/// nothing, and the policy keeps the instant — and every other member — it
+/// already had.
+///
+/// The rows differ along what the rule generalises over: the kind of policy
+/// addressed (custom snapshot, custom AMI, a default policy on its documented
+/// defaults and one configured from body parameters) and the form the request
+/// states no member in (an empty JSON object, and no request body at all).
+#[tokio::test]
+async fn an_update_that_states_no_member_keeps_date_modified() {
+    let router = emulator();
+
+    let mut subjects = Vec::new();
+    for (kind, request) in no_member_update_subjects() {
+        for empty_body in ["an empty JSON object", "no request body at all"] {
+            let created = create(&router, request.clone()).await;
+            assert_eq!(
+                created.status, 200,
+                "case {kind:?}: expected HTTP 200 from CreateLifecyclePolicy, got {} with {:?}",
+                created.status, created.body
+            );
+            let id = created.policy_id();
+            let before = get(&router, &id).await.policy().clone();
+            subjects.push((format!("{kind}, {empty_body}"), empty_body, id, before));
+        }
+    }
+
+    // A witness policy, which is what makes "unchanged" below an observation
+    // rather than two reads inside one tick of the clock: its baseline is read
+    // AFTER every subject's, and the loop returns only once a write of it
+    // reports an instant later than that baseline — later, therefore, than
+    // every subject's. From that point on, an update that stamped a subject
+    // would report an instant later than the one the subject was read at.
+    let witness = create(
+        &router,
+        json!({
+            "ExecutionRoleArn": ROLE_ARN,
+            "Description": "the witness policy",
+            "State": "ENABLED",
+            "DefaultPolicy": "VOLUME",
+        }),
+    )
+    .await;
+    let witness_id = witness.policy_id();
+    let witness_baseline =
+        timestamp_key(&at(get(&router, &witness_id).await.policy(), "/DateModified"));
+    update_until_date_modified_moves(
+        &router,
+        "the witness policy",
+        &witness_id,
+        json!({"Description": "the witness policy wrote"}),
+        &witness_baseline,
+    )
+    .await;
+
+    for (case, empty_body, id, before) in &subjects {
+        let patched = if *empty_body == "no request body at all" {
+            update_without_a_body(&router, id).await
+        } else {
+            update(&router, id, json!({})).await
+        };
+        assert_eq!(
+            patched.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            patched.status, patched.body
+        );
+
+        let after = get(&router, id).await;
+        assert_eq!(
+            at(after.policy(), "/DateModified"),
+            at(before, "/DateModified"),
+            "case {case:?}: nothing was written, so DateModified must still be {:?}, got {:?}",
+            at(before, "/DateModified"),
+            at(after.policy(), "/DateModified")
+        );
+        assert_eq!(
+            after.policy(),
+            before,
+            "case {case:?}: an update that states no member changes nothing, expected {before:?}, \
+             got {:?}",
+            after.policy()
+        );
+    }
+}
+
+/// RULE — the other direction of the same rule: an update that WRITES a member
+/// stamps `DateModified` with the instant of that write, while `DateCreated`
+/// stays where the create put it. The stamp follows the write the request
+/// states, not a comparison of values, so a request restating the value the
+/// policy already carries wrote that member and stamps the record too — the
+/// reading `tag_write_date_modified.rs` pins for the tag writes.
+///
+/// The rows differ along which member the request states — the role, the
+/// activation state, the description, the whole configuration structure and
+/// each `[Default policies only]` body parameter — and along whether the value
+/// stated differs from the stored one or restates it.
+#[tokio::test]
+async fn an_update_that_states_a_member_advances_date_modified() {
+    let router = emulator();
+    let custom = json!({
+        "ExecutionRoleArn": ROLE_ARN,
+        "Description": "nightly ebs",
+        "State": "ENABLED",
+        "PolicyDetails": custom_snapshot_details(),
+    });
+    let default_policy = json!({
+        "ExecutionRoleArn": ROLE_ARN,
+        "Description": "default volume policy",
+        "State": "ENABLED",
+        "DefaultPolicy": "VOLUME",
+    });
+
+    let rows: Vec<(&str, &Value, Value)> = vec![
+        ("State changed", &custom, json!({"State": "DISABLED"})),
+        ("State restated", &custom, json!({"State": "ENABLED"})),
+        (
+            "Description changed",
+            &custom,
+            json!({"Description": "nightly ebs and amis"}),
+        ),
+        (
+            "Description restated",
+            &custom,
+            json!({"Description": "nightly ebs"}),
+        ),
+        (
+            "ExecutionRoleArn changed",
+            &custom,
+            json!({"ExecutionRoleArn": OTHER_ROLE_ARN}),
+        ),
+        (
+            "PolicyDetails replaced",
+            &custom,
+            json!({"PolicyDetails": replacement_snapshot_details()}),
+        ),
+        (
+            "PolicyDetails restated",
+            &custom,
+            json!({"PolicyDetails": custom_snapshot_details()}),
+        ),
+        (
+            "CreateInterval changed on a default policy",
+            &default_policy,
+            json!({"CreateInterval": 3}),
+        ),
+        (
+            // The documented default, which the policy already reports: a
+            // restatement of the cadence it runs on.
+            "RetainInterval restated on a default policy",
+            &default_policy,
+            json!({"RetainInterval": PUBLISHED_RETAIN_INTERVAL_DEFAULT}),
+        ),
+        (
+            "CopyTags changed on a default policy",
+            &default_policy,
+            json!({"CopyTags": true}),
+        ),
+        (
+            "ExtendDeletion changed on a default policy",
+            &default_policy,
+            json!({"ExtendDeletion": true}),
+        ),
+        (
+            "CrossRegionCopyTargets changed on a default policy",
+            &default_policy,
+            json!({"CrossRegionCopyTargets": [{"TargetRegion": OTHER_REGION}]}),
+        ),
+        (
+            "Exclusions changed on a default policy",
+            &default_policy,
+            json!({"Exclusions": {"ExcludeBootVolumes": true}}),
+        ),
+    ];
+
+    for (case, create_request, patch) in rows {
+        let created = create(&router, create_request.clone()).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected HTTP 200 from CreateLifecyclePolicy, got {} with {:?}",
+            created.status, created.body
+        );
+        let id = created.policy_id();
+        let before = get(&router, &id).await.policy().clone();
+        let baseline = timestamp_key(&at(&before, "/DateModified"));
+
+        let after = update_until_date_modified_moves(&router, case, &id, patch, &baseline).await;
+
+        assert_eq!(
+            at(&after, "/DateCreated"),
+            at(&before, "/DateCreated"),
+            "case {case:?}: DateCreated must not move, got {:?}",
+            at(&after, "/DateCreated")
+        );
+        assert!(
+            timestamp_key(&at(&after, "/DateModified"))
+                >= timestamp_key(&at(&after, "/DateCreated")),
+            "case {case:?}: DateModified {:?} must not precede DateCreated {:?}",
+            at(&after, "/DateModified"),
+            at(&after, "/DateCreated")
         );
     }
 }
