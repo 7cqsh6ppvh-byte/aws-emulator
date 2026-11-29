@@ -12,8 +12,8 @@
 //! modelled 204 carrying no member, and `UntagResource` removes exactly the keys it names
 //! and answers 204 too. The ARN is resolved to a memory this account holds in the Region
 //! signed for first, so a memory ARN naming no such memory — including one whose deletion
-//! this service has already accepted — is the 404 this plane is served with, and the tag
-//! set of one resource is never the tag set of another.
+//! this service has already accepted — is the 404 this plane is served with (the error code
+//! `NotFoundException`), and the tag set of one resource is never the tag set of another.
 //!
 //! The tables span what the rule generalises over: the SHAPE and SIZE of the tag set (no
 //! tag at all, several pairs, an empty value, the longest key and value the model admits,
@@ -43,9 +43,11 @@ use super::harness::{authorization, carries_no_member, error_code, router, text,
 const RESOURCE_MISSING: &str = "Resource was not found";
 
 /// The error code this service's tag plane is served with for an ARN it resolves no
-/// resource for: the shape every one of the three operations declares for a resource that
-/// does not exist (`smithy_query(query="operation",operation="ListTagsForResource")`).
-const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+/// resource for. The model declares `ResourceNotFoundException` for all three operations
+/// (`smithy_query(query="operation",operation="ListTagsForResource")`) and no shape of this
+/// name at all; what a client branches on is the code the service answers, which is what the
+/// rows below assert.
+const NOT_FOUND_CODE: &str = "NotFoundException";
 
 /// `TagKey`'s published ceiling, `len 1..128`
 /// (`smithy_query(query="shape",shape="TagKey")`).

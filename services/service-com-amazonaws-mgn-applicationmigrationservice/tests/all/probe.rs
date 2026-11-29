@@ -7,8 +7,7 @@
 //! (`smithy_query(query="operation",operation="InitializeService")`: no input or output
 //! members, `http` code 204), so every call of it on the account this emulator serves answers
 //! the documented empty 204 and leaves everything that account already holds exactly as it
-//! was — the first call included, that account being onboarded for as long as the emulator is
-//! up.
+//! was — the first call, which onboards the account, included.
 //!
 //! The rows differ along what the rule generalises over: how many times the call has been made
 //! (the first, a repeat, a third) and whether the account already holds records when it is
@@ -30,8 +29,8 @@ const ONBOARDED: u16 = 204;
 async fn initialize_service_is_idempotent_and_disturbs_nothing() {
     let mgn = Mgn::new();
 
-    // Before anything is held: the first call is already a repeat of a state the account is
-    // in, so it answers the same 204 as every later one.
+    // Before anything is held: the first call onboards the account, and answers the same
+    // 204 as every later one.
     let (status, _, body) = mgn
         .call_http("POST", "/InitializeService", Some(&json!({})))
         .await;

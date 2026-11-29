@@ -567,8 +567,8 @@ async fn an_unknown_id_is_the_modelled_not_found() {
 /// While the account a request acts on is not initialized, every source action operation
 /// is the modelled `UninitializedAccountException` and stores nothing.
 ///
-/// The account this emulator serves is initialized from the start, so its initialization is
-/// withdrawn to reach that refusal.
+/// A freshly started emulator has initialized no account, which the harness asserts before
+/// that refusal is read.
 #[tokio::test]
 async fn an_uninitialized_account_is_refused() {
     let mgn = Mgn::new();

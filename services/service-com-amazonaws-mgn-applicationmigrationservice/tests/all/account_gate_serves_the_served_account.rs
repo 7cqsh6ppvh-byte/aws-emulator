@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The account this emulator serves, as the account gate sees it — end to end over HTTP on
-//! a FRESHLY started emulator, with no `InitializeService` call anywhere in the test.
+//! The account gate of the account this emulator serves, end to end over HTTP on a FRESHLY
+//! started emulator.
 //!
-//! THE RULE UNDER TEST: the account this emulator serves is onboarded to this service for as
-//! long as the emulator is up — it is the one account the emulator presents, every request it
-//! serves comes from that account, and nothing outside the emulator can onboard it — so every
-//! operation whose model declares `UninitializedAccountException` serves that account from the
-//! first request, and answers that refusal only for an account the emulator does not serve
-//! (the linked-account path an `accountID` member addresses), which nothing has initialized.
-//! `InitializeService` keeps its documented empty 204 and changes nothing a later caller sees.
+//! THE RULE UNDER TEST: this service is opt-in per account — until `InitializeService` has
+//! completed for the account a request acts on, every operation whose model declares
+//! `UninitializedAccountException` answers that refusal (HTTP 400), ahead of every
+//! per-resource check; once it has, the same requests are served. The account this emulator
+//! serves is no exception: a store that has just come up holds no initialized account at all,
+//! so the first gated call of a fresh emulator is the refusal and the same call after
+//! `InitializeService` is the answer. `InitializeService` initializes only the account the
+//! request was signed for, so an account it does not serve stays refused.
 //!
 //! The rows differ along what the rule generalises over: which operation the gate is read by
 //! (a create, a list, an update, a delete, a read, across waves, applications, connectors,
 //! replication configuration templates and source servers), whether the request names the
 //! served account explicitly or names none at all, and whether `InitializeService` has been
 //! called. The second test walks the whole wave/application control plane a client builds a
-//! migration plan with, so what is asserted is that the plan is reachable rather than that
-//! one call answered.
+//! migration plan with, so what is asserted is that the plan is reachable once the account is
+//! initialized rather than that one call answered.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and reads the service's state back
@@ -49,7 +50,7 @@ fn is_application_id(value: &str) -> bool {
         && value[4..].chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// One account-gated call: the case, the operation, the request, the status the served
+/// One account-gated call: the case, the operation, the request, the status an INITIALIZED
 /// account must be answered with, and whether the operation's model carries an `accountID`
 /// member at all (`smithy_query(query="operation",...)`) — only such an operation can be
 /// asked about an account other than the one the emulator serves.
@@ -57,7 +58,7 @@ struct GatedCall {
     case: &'static str,
     operation: &'static str,
     body: Value,
-    served_status: u16,
+    initialized_status: u16,
     addresses_an_account: bool,
 }
 
@@ -80,35 +81,35 @@ fn gated_calls(account: Option<&str>) -> Vec<GatedCall> {
             case: "CreateWave, a fresh name",
             operation: "CreateWave",
             body: scoped(json!({"name": "first-wave"})),
-            served_status: 201,
+            initialized_status: 201,
             addresses_an_account: true,
         },
         GatedCall {
             case: "CreateApplication, a fresh name",
             operation: "CreateApplication",
             body: scoped(json!({"name": "first-application", "description": "demo"})),
-            served_status: 201,
+            initialized_status: 201,
             addresses_an_account: true,
         },
         GatedCall {
             case: "ListWaves, no members",
             operation: "ListWaves",
             body: scoped(json!({})),
-            served_status: 200,
+            initialized_status: 200,
             addresses_an_account: true,
         },
         GatedCall {
             case: "ListApplications, a page size",
             operation: "ListApplications",
             body: scoped(json!({"maxResults": 10})),
-            served_status: 200,
+            initialized_status: 200,
             addresses_an_account: true,
         },
         GatedCall {
             case: "DescribeSourceServers, no filters",
             operation: "DescribeSourceServers",
             body: scoped(json!({})),
-            served_status: 200,
+            initialized_status: 200,
             addresses_an_account: true,
         },
         GatedCall {
@@ -117,25 +118,28 @@ fn gated_calls(account: Option<&str>) -> Vec<GatedCall> {
             case: "ListConnectors, no filters",
             operation: "ListConnectors",
             body: json!({}),
-            served_status: 200,
+            initialized_status: 200,
             addresses_an_account: false,
         },
         GatedCall {
             case: "ListRemoteSourceActions, no filters",
             operation: "ListRemoteSourceActions",
             body: scoped(json!({})),
-            served_status: 200,
+            initialized_status: 200,
             addresses_an_account: true,
         },
         GatedCall {
-            // `CreateConnector` models no `accountID` either.
+            // `CreateConnector` models no `accountID` either. The `ssmInstanceID` is
+            // well formed (the model's pattern `(^i-[0-9a-zA-Z]{17}$)|(^mi-...$)`) but
+            // names no instance: the modelled field constraints are refused at the
+            // boundary, so such a request clears validation and meets the gate.
             case: "CreateConnector, a well-formed ssmInstanceID",
             operation: "CreateConnector",
             body: json!({
                 "name": "migration-connector",
                 "ssmInstanceID": "i-0123456789abcdefg",
             }),
-            served_status: 201,
+            initialized_status: 201,
             addresses_an_account: false,
         },
         GatedCall {
@@ -156,60 +160,78 @@ fn gated_calls(account: Option<&str>) -> Vec<GatedCall> {
                 "createPublicIP": false,
                 "stagingAreaTags": {},
             }),
-            served_status: 201,
+            initialized_status: 201,
             addresses_an_account: false,
         },
         GatedCall {
-            // A well-formed id of a resource nothing holds: the account is served, so the
-            // answer is the per-resource one rather than the gate's.
+            // A well-formed id of a resource nothing holds: the gate is read ahead of the
+            // per-resource lookup, so an initialized account gets the per-resource answer
+            // and an uninitialized one is told about the account instead.
             case: "UpdateApplication, an id nothing holds",
             operation: "UpdateApplication",
             body: scoped(json!({"applicationID": "app-00000000000000000", "name": "renamed"})),
-            served_status: 404,
+            initialized_status: 404,
             addresses_an_account: true,
         },
         GatedCall {
             case: "DeleteApplication, an id nothing holds",
             operation: "DeleteApplication",
             body: scoped(json!({"applicationID": "app-00000000000000000"})),
-            served_status: 404,
+            initialized_status: 404,
             addresses_an_account: true,
         },
     ]
 }
 
-/// A freshly started emulator serves every gated operation for the account it serves —
-/// without `InitializeService` ever being called — and answers the modelled
-/// `UninitializedAccountException` for an account it does not serve.
+/// A freshly started emulator refuses every gated operation of the account it serves with the
+/// modelled `UninitializedAccountException` — and serves each of them once
+/// `InitializeService` has run, whether the request names that account explicitly or names
+/// none at all.
 #[tokio::test]
-async fn a_fresh_emulator_serves_its_own_account_and_refuses_another() {
+async fn a_fresh_emulator_refuses_its_own_account_until_it_is_initialized() {
     // The account the request names explicitly, and the account it leaves to the signature:
-    // both are the account this emulator serves, so both are served.
+    // both are the account this emulator serves, so both are gated on the same record.
     for account in [None, Some(EMULATOR_ACCOUNT)] {
         for call in gated_calls(account) {
+            // A fresh emulator per row: the rule is about the FIRST gated call of a store
+            // nothing has initialized, which only an untouched store can be asked.
             let mgn = Mgn::new();
             let (status, answer) = mgn.call(call.operation, &call.body).await;
             assert_eq!(
+                (status, error_code(&answer)),
+                (UNINITIALIZED_STATUS, UNINITIALIZED),
+                "case {:?} (accountID {account:?}): a gated call before InitializeService must \
+                 be refused, got {status} with {answer:?}",
+                call.case
+            );
+
+            // The same request, after the account is initialized: the gate is open and the
+            // answer is the operation's own.
+            mgn.initialize().await;
+            let (status, answer) = mgn.call(call.operation, &call.body).await;
+            assert_eq!(
                 status,
-                call.served_status,
-                "case {:?} (accountID {account:?}): the account this emulator serves must be \
-                 served {} with no InitializeService call, got {status} with {answer:?}",
+                call.initialized_status,
+                "case {:?} (accountID {account:?}): an initialized account must be answered {}, \
+                 got {status} with {answer:?}",
                 call.case,
-                call.served_status
+                call.initialized_status
             );
             assert_ne!(
                 error_code(&answer),
                 UNINITIALIZED,
-                "case {:?} (accountID {account:?}): the served account must never be told it is \
-                 uninitialized, got {answer:?}",
+                "case {:?} (accountID {account:?}): an initialized account must never be told it \
+                 is uninitialized, got {answer:?}",
                 call.case
             );
         }
     }
 
-    // An account this emulator does not serve is the modelled refusal, for every operation
-    // whose model lets a request name one.
+    // `InitializeService` initializes the account the request was signed for and no other, so
+    // an account this emulator does not serve is still the modelled refusal afterwards — for
+    // every operation whose model lets a request name one.
     let mgn = Mgn::new();
+    mgn.initialize().await;
     for call in gated_calls(Some(OTHER_ACCOUNT)) {
         if !call.addresses_an_account {
             continue;
@@ -225,16 +247,17 @@ async fn a_fresh_emulator_serves_its_own_account_and_refuses_another() {
     }
 }
 
-/// The whole wave/application control plane a client builds a migration plan with runs on a
-/// freshly started emulator: the two creates, their listings, an update and a delete, each
+/// The whole wave/application control plane a client builds a migration plan with runs once
+/// the account is initialized: the two creates, their listings, an update and a delete, each
 /// read back through this service's own operations.
 ///
 /// The plan's remaining steps (`AssociateApplications`, `ArchiveWave`, `UnarchiveWave`,
 /// `DeleteWave`) are still scaffold stubs of this crate, each with its own issue, so they are
 /// left out rather than asserted about here.
 #[tokio::test]
-async fn the_wave_and_application_plan_runs_on_a_fresh_emulator() {
+async fn the_wave_and_application_plan_runs_on_an_initialized_account() {
     let mgn = Mgn::new();
+    mgn.initialize().await;
 
     // (case, the wave's members, the application's members) — the plan is built for rows
     // differing in how much of each record the request supplies.

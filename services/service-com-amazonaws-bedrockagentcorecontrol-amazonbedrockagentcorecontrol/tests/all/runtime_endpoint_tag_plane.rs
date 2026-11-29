@@ -13,8 +13,7 @@
 //! against the tag map the sub-resource's own record holds: a read reports it, a write
 //! merges into it, an untag removes from it, and the parent's map and every sibling's
 //! are left exactly as they were. A path of this form naming no resource this account
-//! holds is the modelled `ResourceNotFoundException` (HTTP 404), the shape all three
-//! operations declare for a resource that does not exist.
+//! holds is the 404 this plane answers, carrying the error code `NotFoundException`.
 //!
 //! The endpoint the SERVICE establishes inside `CreateAgentRuntime` carries the tag set
 //! that create carried, as its own from then on: a later tag write against the runtime's
@@ -59,10 +58,12 @@ const MANAGED_ENDPOINT: &str = "DEFAULT";
 /// for.
 const RESOURCE_MISSING: &str = "Resource was not found";
 
-/// The shape all three tag operations declare for a resource that does not exist
+/// The error code this service's tag plane answers for a resource it resolves nothing for.
+/// The model declares `ResourceNotFoundException` for the three operations
 /// (`smithy_query(query="operation",operation="ListTagsForResource,TagResource,\
-/// UntagResource")` — `ResourceNotFoundException`, httpError 404).
-const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+/// UntagResource")`) and no shape of this name at all; the code a client matches on is the
+/// one this plane is served with, which is what the rows below assert.
+const NOT_FOUND_CODE: &str = "NotFoundException";
 
 /// `TagKey`'s published ceiling, `len 1..128`
 /// (`smithy_query(query="shape",shape="TagKey")`).
@@ -595,11 +596,11 @@ async fn the_managed_endpoint_holds_the_creates_tag_snapshot() {
     }
 }
 
-/// RULE: a nested resource path naming no resource this account holds is the modelled
-/// `ResourceNotFoundException` (HTTP 404), whichever of the three operations asked, and
+/// RULE: a nested resource path naming no resource this account holds is the 404 this plane
+/// answers (the error code `NotFoundException`), whichever of the three operations asked, and
 /// nothing is written for it.
 #[tokio::test]
-async fn a_nested_path_naming_no_held_resource_is_the_modelled_404() {
+async fn a_nested_path_naming_no_held_resource_is_the_served_404() {
     let router = router();
     let kept_tags = tags_of(&[("keep", "me")]);
     let (runtime_id, _) = create_runtime(&router, "absent_nested_runtime", Some(&kept_tags)).await;

@@ -253,35 +253,25 @@ pub const NETWORK_MIGRATION_EXECUTION_QUOTA: usize = 1_000;
 /// account-gated operation reads consults
 /// ([`ComAmazonawsMgnApplicationmigrationserviceState::is_initialized`]).
 ///
-/// Its DEFAULT holds the account this emulator SERVES ([`account_key`] with no `accountID`)
-/// and nothing else. That account is onboarded to this service for as long as the emulator
-/// is up: it is the one account the emulator presents, every request it serves comes from
-/// it, and nothing outside the emulator can onboard it — so it is initialized before any
-/// `InitializeService` call is made and the gated operations serve it, exactly as the
-/// emulated account of the sibling migration service is onboarded
-/// (`service-com-amazonaws-drs-elasticdisasterrecoveryservice/src/state.rs`).
-/// `InitializeService` still ESTABLISHES what an initialized account holds
-/// ([`establish_account_initialization`]) and stays idempotent, and recording an account
-/// already in the set changes nothing.
+/// Its DEFAULT is EMPTY: this service is opt-in, so NO account — the one this emulator
+/// serves included — holds what the service runs under until `InitializeService` has
+/// established it ([`establish_account_initialization`]) and recorded the account here. A
+/// store that has just come up is therefore a store of an account nothing has initialized,
+/// and every operation whose model declares `UninitializedAccountException` answers that
+/// refusal for it until the API says otherwise. `InitializeService` stays idempotent:
+/// recording an account already in the set changes nothing.
 ///
-/// Any OTHER account — the linked-account path an operation's `accountID` member addresses
-/// — is in the set only once something records it, and every account-gated operation
-/// refuses it with the modelled `UninitializedAccountException` until then: initializing
-/// such an account needs that account's own credentials, which this emulator has no way to
-/// present.
+/// An account OTHER than the one this emulator serves — the linked-account path an
+/// operation's `accountID` member addresses — is in the set only once something records it,
+/// and is refused the same way until then: initializing such an account needs that account's
+/// own credentials, which this emulator has no way to present.
 ///
 /// A set of account ids and nothing more, with the four operations this crate makes of it:
 /// [`Self::contains`], [`Self::insert`], [`Self::remove`] and [`Self::len`]. It is not a
-/// [`HashSet`] a caller can empty wholesale, so the account this emulator serves cannot be
-/// un-onboarded by a `clear` the invariant above does not allow for.
-#[derive(Debug)]
+/// [`HashSet`] a caller can empty wholesale: nothing but a recorded initialization puts an
+/// account in it, and nothing but [`Self::remove`] takes one back out.
+#[derive(Debug, Default)]
 pub struct InitializedAccounts(HashSet<String>);
-
-impl Default for InitializedAccounts {
-    fn default() -> Self {
-        Self(HashSet::from([::engine::emulator_account_id().to_string()]))
-    }
-}
 
 impl InitializedAccounts {
     /// Whether this set holds `account_id`.
@@ -320,9 +310,9 @@ impl InitializedAccounts {
 /// Per-service state for com-amazonaws-mgn-applicationmigrationservice. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsMgnApplicationmigrationserviceState {
-    /// The accounts this service is initialized for, the account this emulator serves
-    /// among them from the start: see [`InitializedAccounts`]. Bounded by
-    /// [`ACCOUNT_QUOTA`].
+    /// The accounts this service is initialized for — empty until `InitializeService`
+    /// records one, the account this emulator serves included: see
+    /// [`InitializedAccounts`]. Bounded by [`ACCOUNT_QUOTA`].
     pub initialized_accounts: InitializedAccounts,
     /// Every application, by `applicationID`.
     pub applications: HashMap<String, Application>,
@@ -405,10 +395,9 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     /// Whether the account `account_id` names is initialized for this service — the gate
     /// every operation whose model declares `UninitializedAccountException` reads.
     ///
-    /// The set it reads starts out holding the account this emulator serves, and nothing
-    /// else: see [`InitializedAccounts`] for why that account is initialized before any
-    /// `InitializeService` call is made, and why every other account is refused until
-    /// something records it.
+    /// The set it reads starts out EMPTY: see [`InitializedAccounts`] for why no account —
+    /// the one this emulator serves included — is initialized before `InitializeService`
+    /// records it.
     pub fn is_initialized(&self, account_id: &str) -> bool {
         self.initialized_accounts.contains(account_id)
     }

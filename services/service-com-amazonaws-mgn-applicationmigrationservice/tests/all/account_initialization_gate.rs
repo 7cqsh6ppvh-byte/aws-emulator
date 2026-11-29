@@ -188,8 +188,8 @@ fn gated_calls(account: Option<&str>) -> Vec<(String, &'static str, Value)> {
 /// and in `message`.
 #[tokio::test]
 async fn every_gated_operation_refuses_an_uninitialized_account() {
-    // The account this emulator serves is initialized from the start, so its
-    // initialization is withdrawn to reach the refusal for it.
+    // A freshly started emulator has initialized no account, which the call below asserts,
+    // so the refusal is reachable for the account it serves.
     let mgn = Mgn::new();
     mgn.withdraw_initialization();
     for (case, operation, body) in gated_calls(None) {

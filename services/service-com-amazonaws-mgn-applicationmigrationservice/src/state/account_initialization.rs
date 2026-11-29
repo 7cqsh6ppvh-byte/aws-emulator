@@ -14,10 +14,9 @@
 //! [`super::VALIDATION_OTHER`]) whose sentence names which of them could not be created.
 //!
 //! What that record GATES is a different question, answered in
-//! [`super::InitializedAccounts`]: the account this emulator serves is recorded as
-//! initialized from the moment its store exists, so a refused attempt leaves THAT account's
-//! gated operations serving, while every other account stays refused until something records
-//! it.
+//! [`super::InitializedAccounts`]: no account is recorded as initialized when the store comes
+//! into existence, so a refused attempt leaves the account's gated operations answering the
+//! modelled `UninitializedAccountException` until an attempt concludes without failure.
 //!
 //! Those creations are IAM WRITES MADE FOR THE CALLER, so IAM judges each of them against
 //! the identity the request signed with, exactly as it judges the IAM call a caller makes

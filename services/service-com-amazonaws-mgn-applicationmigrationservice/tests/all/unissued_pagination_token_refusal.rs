@@ -86,6 +86,10 @@ fn paginated_calls() -> Vec<(&'static str, Value)> {
 #[tokio::test]
 async fn an_unissued_next_token_is_refused_with_the_services_fixed_sentence() {
     let mgn = Mgn::new();
+    // The rule under test is about the TOKEN, so the account gate every paginated operation
+    // of this service reads ahead of its own cursor is opened first: an account nothing has
+    // initialized is told about the account instead, whatever the request's token is.
+    mgn.initialize().await;
     for (operation, members) in paginated_calls() {
         for (token_case, token, distinctive) in unissued_tokens() {
             let mut request = members.clone();

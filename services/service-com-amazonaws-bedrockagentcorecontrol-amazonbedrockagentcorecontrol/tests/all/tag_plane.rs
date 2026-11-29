@@ -9,8 +9,9 @@
 //! RESOURCE CARRIES — the map that resource's own record holds — so a write merges into
 //! it, a read reports it and an untag removes from it, and the ARN is resolved to a
 //! resource this account holds in the Region signed for before anything is read or
-//! written. A taggable resource type naming no such resource is the modelled 404, which
-//! a resource whose deletion has already been accepted is too: its tags go with it.
+//! written. A taggable resource type naming no such resource is the 404 this plane
+//! answers (the error code `NotFoundException`), which a resource whose deletion has
+//! already been accepted is too: its tags go with it.
 //! Another resource type OF THIS SERVICE is not served by this plane at all (the
 //! modelled `ValidationException`), and an ARN naming no resource type of this service
 //! addresses nothing of this account (the modelled `AccessDeniedException`).
@@ -49,10 +50,11 @@ const KEY_ID: &str = "AKIDEXAMPLE";
 const RESOURCE_MISSING: &str = "Resource was not found";
 
 /// The error code this service's tag plane is served with for an ARN it resolves no
-/// resource for: the shape every one of the three operations declares for a resource that
-/// does not exist (`smithy_query(query="operation",operation="ListTagsForResource")`), so
-/// a client branching on the modelled exception catches it as that error.
-const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+/// resource for. The model declares `ResourceNotFoundException` for all three operations
+/// (`smithy_query(query="operation",operation="ListTagsForResource")`) and no shape of this
+/// name at all; what a client branches on is the code the service answers, which is what
+/// the rows below assert.
+const NOT_FOUND_CODE: &str = "NotFoundException";
 
 /// How every tag operation words a `resourceArn` whose resource type this plane does not
 /// tag: the member's own refusal, in the shape this service reports one refused member in

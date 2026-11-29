@@ -169,10 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let target = match store.tag_target(&region, &input.resource_arn) {
             crate::state::TagTarget::Resolved(target) => target,
             crate::state::TagTarget::Absent => {
-                return Err(UntagResourceErrorModeled::ResourceNotFoundException(
-                    crate::state::tagged_resource_not_found(),
-                )
-                .into())
+                return Err(crate::state::tagged_resource_not_found())
             }
             crate::state::TagTarget::OutOfScope => {
                 return Err(UntagResourceErrorModeled::ValidationException(
@@ -192,10 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let Some(held) = store.resource_tags_mut(&target) else {
-            return Err(UntagResourceErrorModeled::ResourceNotFoundException(
-                crate::state::tagged_resource_not_found(),
-            )
-            .into());
+            return Err(crate::state::tagged_resource_not_found());
         };
         // A key the resource does not carry is nothing to remove: the operation is
         // idempotent, so a repeat leaves the same tag set rather than failing.

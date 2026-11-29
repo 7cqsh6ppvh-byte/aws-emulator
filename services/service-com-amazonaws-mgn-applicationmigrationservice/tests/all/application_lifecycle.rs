@@ -172,10 +172,9 @@ impl Mgn {
         (status, headers, raw.to_vec())
     }
 
-    /// Take the emulator account's initialization back out of this emulator's store, so the
-    /// account gate's refusal is reachable for the account the requests here act on — the
-    /// ONE seam every suite of this target uses for it
-    /// ([`withdraw_initialization`]).
+    /// Leave the emulator account UNinitialized in this emulator's store, so the account
+    /// gate's refusal is reachable for the account the requests here act on — the ONE seam
+    /// every suite of this target uses for it ([`withdraw_initialization`]).
     pub(crate) fn withdraw_initialization(&self) {
         withdraw_initialization(&self.store());
     }
@@ -259,16 +258,15 @@ pub(crate) fn error_code(body: &Value) -> &str {
     body["__type"].as_str().unwrap_or("<no __type>")
 }
 
-/// Take the emulator account's initialization back out of `store`, so the account gate's
-/// refusal is reachable for the account this emulator serves.
+/// Assert that `store` holds no initialization of the emulator account, taking one back out
+/// if something recorded it, so the account gate's refusal is reachable for the account this
+/// emulator serves.
 ///
-/// The store holds that account as initialized from the moment it exists (it is onboarded
-/// for as long as the emulator is up — see the service's `InitializedAccounts`), so an
-/// account that has not been initialized is a precondition no sequence of calls can reach,
-/// seeded straight into the store the way these suites seed the others. The ONE place that
-/// seam lives, so the three harnesses of this test target (`Mgn` here,
-/// `account_initialization::Emulator`, `request_authorization::Emulator`) withdraw an
-/// initialization alike.
+/// A store that has just come up holds no initialized account at all (see the service's
+/// `InitializedAccounts`), so this is a no-op on a fresh emulator and the suites below need
+/// no seeding to reach the refusal. The ONE place that seam lives, so the three harnesses of
+/// this test target (`Mgn` here, `account_initialization::Emulator`,
+/// `request_authorization::Emulator`) establish that precondition alike.
 pub(crate) fn withdraw_initialization(store: &engine::ServiceState<MgnState>) {
     let mut store = store.lock();
     store.initialized_accounts.remove(EMULATOR_ACCOUNT);
@@ -793,9 +791,8 @@ async fn modelled_input_constraints_are_refused() {
 /// answers the modelled `UninitializedAccountException` (400) — and initializing one
 /// account does not initialize another.
 ///
-/// The account this emulator serves is initialized from the start, so the refusal is
-/// reached for it by withdrawing that initialization first
-/// ([`Mgn::withdraw_initialization`]).
+/// A freshly started emulator has initialized no account, which
+/// [`Mgn::withdraw_initialization`] asserts before the refusal is read.
 #[tokio::test]
 async fn application_operations_refuse_an_uninitialized_account() {
     let mgn = Mgn::new();
@@ -1015,7 +1012,7 @@ async fn create_application_refuses_past_the_store_bound() {
 async fn initialize_service_refuses_past_the_account_bound() {
     let mgn = Mgn::new();
     // The bound refuses GROWTH, and an account already in the set is not growth — so the
-    // caller's own account is taken back out first (it is in the set from the start).
+    // caller's own account must not be in it when the bound is reached.
     mgn.withdraw_initialization();
 
     // Fill the account set with accounts other than the caller's own.

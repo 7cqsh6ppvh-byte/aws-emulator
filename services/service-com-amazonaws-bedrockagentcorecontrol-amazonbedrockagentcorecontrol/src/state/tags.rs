@@ -22,9 +22,9 @@
 //!
 //! * a type whose resources carry tags ([`TAGGABLE_ARN_RESOURCES`]), naming a resource
 //!   this service holds — the tags are written, reported or removed;
-//! * such a type naming no resource this service holds — the modelled
-//!   `ResourceNotFoundException` ([`tagged_resource_not_found`]): address a resource that
-//!   exists;
+//! * such a type naming no resource this service holds — the 404 this plane answers,
+//!   carrying the error code `NotFoundException` ([`tagged_resource_not_found`]):
+//!   address a resource that exists;
 //! * another resource type OF THIS SERVICE ([`AGENTCORE_RESOURCE_TYPES`]) — the
 //!   modelled `ValidationException`: that resource takes no tags through this plane, so
 //!   the request is what has to change;
@@ -112,21 +112,25 @@ pub enum TagTarget {
 }
 
 /// The not-found answer the tag plane serves for a `resourceArn` it resolves no
-/// resource of this account for: the shape every one of the three operations declares
-/// for a resource that does not exist (`ResourceNotFoundException`, HTTP 404 —
-/// `smithy_query(query="operation",operation="ListTagsForResource,TagResource,UntagResource")`),
-/// so a client branching on the modelled exception catches it as that error.
+/// resource of this account for: HTTP 404 with the error code `NotFoundException`.
+///
+/// That code is what this plane ANSWERS. The model declares
+/// `ResourceNotFoundException` for the three operations
+/// (`smithy_query(query="operation",operation="ListTagsForResource,TagResource,UntagResource")`)
+/// and no shape named `NotFoundException` at all, so the answer is served through the
+/// crate's own not-found channel ([`crate::scaffolded::Scaffolded::not_found`]) rather
+/// than renamed to the modelled shape: the code a client branches on is the one the
+/// service answers.
 ///
 /// The sentence has no variable part — the ARN is the caller's own value and the
 /// remedy, address a resource that exists, does not depend on it — so one answer covers
-/// every ARN this plane resolves nothing for, whichever of the three operations asked.
-/// It is NOT the sentence the resource-policy plane of this service answers for an
-/// unresolvable ARN ([`resource_arn_not_found`]): the two planes are served by
+/// every ARN this plane resolves nothing for, whichever of the three operations asked,
+/// and a resource that has been deleted is answered exactly like an id that never
+/// existed. It is NOT the sentence the resource-policy plane of this service answers for
+/// an unresolvable ARN ([`resource_arn_not_found`]): the two planes are served by
 /// different components and word it differently.
-pub fn tagged_resource_not_found() -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        message: Some(TAGGED_RESOURCE_NOT_FOUND.to_string()),
-    }
+pub fn tagged_resource_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::not_found(TAGGED_RESOURCE_NOT_FOUND)
 }
 
 /// How the tag plane words an ARN it resolves no resource for (see

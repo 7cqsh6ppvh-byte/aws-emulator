@@ -4,11 +4,10 @@
 //! beside this one, and the gated flow that follows it.
 //!
 //! RULE under test. Initializing an account establishes what an initialized account holds in
-//! the account's IAM, and the account this emulator serves is onboarded for as long as the
-//! emulator is up — so with IAM mounted beside this service the call answers its modelled
-//! empty 204, the account stays onboarded, and the operations the account gate stands in
-//! front of serve it: a wave can be created and an inventory import can run against the
-//! object store mounted beside both.
+//! the account's IAM — so with IAM mounted beside this service the call answers its modelled
+//! empty 204, the account it was signed for is recorded as initialized, and the operations
+//! the account gate stands in front of serve it from then on: a wave can be created and an
+//! inventory import can run against the object store mounted beside both.
 //!
 //! The sibling suite `account_initialization.rs` is about what the call ESTABLISHES in IAM
 //! and how an attempt IAM refuses is worded; this one is about the gated flow that follows a

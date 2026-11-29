@@ -13,11 +13,11 @@
 //! Idempotent — the resources an earlier call established are reported as established and
 //! the flag is a set membership, so a second call changes nothing and still answers 204.
 //!
-//! The account this emulator SERVES is already recorded as initialized when its store comes
-//! into existence (`crate::state::InitializedAccounts`): it is onboarded to this service for
-//! as long as the emulator is up, so the account-gated operations serve it whether or not
-//! this call has been made, and this call is the idempotent repeat of a state the account is
-//! already in.
+//! NO account is recorded as initialized when the store comes into existence — the account
+//! this emulator serves included (`crate::state::InitializedAccounts`): this service is
+//! opt-in, so until this call has run for an account, every operation whose model declares
+//! `UninitializedAccountException` answers that refusal for it, and this call is what opens
+//! that gate.
 //!
 //! The operation models NO `accountID` member, so it initializes the caller's own
 //! account and nothing else. A request to another operation that names a different

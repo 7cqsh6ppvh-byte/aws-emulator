@@ -876,9 +876,9 @@ async fn authorization_is_decided_ahead_of_the_account_state_and_mints_nothing()
         Refusal::DefaultDeny,
     );
 
-    // 1. The account is NOT initialized — its initialization is withdrawn, the account this
-    //    emulator serves being initialized from the start: the privileged caller is told so,
-    //    while the unauthorized identity is told it is not authorized instead.
+    // 1. The account is NOT initialized — a freshly started emulator has initialized none,
+    //    which the call below asserts: the privileged caller is told so, while the
+    //    unauthorized identity is told it is not authorized instead.
     emulator.withdraw_initialization();
     let privileged = emulator.create_template(ACCOUNT_KEY_ID).await;
     assert_eq!(

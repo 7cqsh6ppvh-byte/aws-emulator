@@ -881,8 +881,8 @@ async fn an_import_reports_what_it_could_not_place() {
 /// account that is not initialized is told so rather than being told about an object, a token
 /// or an id.
 ///
-/// The account this emulator serves is initialized from the start, so its initialization is
-/// withdrawn to reach that refusal.
+/// A freshly started emulator has initialized no account, which the harness asserts before
+/// that refusal is read.
 #[tokio::test]
 async fn the_import_operations_refuse_an_uninitialized_account() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
