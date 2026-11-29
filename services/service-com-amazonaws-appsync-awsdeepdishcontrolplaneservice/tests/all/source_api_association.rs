@@ -16,7 +16,10 @@
 //! 2. creating the association SCHEDULES a merge, so it is reported in the
 //!    non-terminal `MERGE_SCHEDULED` status, with no detail of an attempt that has not
 //!    happened, and reaches `MERGE_SUCCESS` once the clock has made that merge due — with
-//!    no call in between, and with a merge date that does not move on a later read;
+//!    no call in between, and with a merge date that does not move on a later read. That
+//!    merge CARRIES the source API's types, so the pair it is asserted on is given a
+//!    schema first (`install_source_schema`); what a merge that finds no type to carry
+//!    does is the `source_api_merge_without_types` suite's rule;
 //! 3. a source API is linked to a Merged API at most once: a second association of the
 //!    same pair is refused 400 `BadRequestException` with the service's own duplicate
 //!    sentence, whatever the clock still owes on the existing association — so racing
