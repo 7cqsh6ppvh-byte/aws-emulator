@@ -244,6 +244,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // An ELASTIC channel keeps its messages in its sub-channels, so it has no
+        // last-message instant to expire on: a create that pairs that criterion with an
+        // `ElasticChannelConfiguration` is refused on its input rather than minting a
+        // channel carrying a setting the service does not serve.
+        if let Some(refusal) = crate::state::expiration_settings_refusal(
+            input.elastic_channel_configuration.is_some(),
+            input.expiration_settings.as_ref(),
+        ) {
+            return Err(bad_request(refusal.to_string()));
+        }
+
         let idempotency_key = (
             input.app_instance_arn.clone(),
             input.client_request_token.clone(),

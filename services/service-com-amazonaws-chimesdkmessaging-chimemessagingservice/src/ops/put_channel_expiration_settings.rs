@@ -6,7 +6,9 @@
 //! echoes the settings now in force, so the next `DescribeChannel` reports the retention
 //! policy the caller configured. The settings are the channel's whole expiry
 //! sub-resource, so a request that carries none leaves the channel with no expiration
-//! settings at all and echoes none.
+//! settings at all and echoes none. An ELASTIC channel cannot be expired on its last
+//! message, so that pairing is refused before anything is written
+//! ([`crate::state::expiration_settings_refusal`]).
 //!
 //! ## Shape of an operation
 //!
@@ -191,6 +193,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // moderator's to set, exactly as `UpdateChannel`'s members are.
         if !channel.is_moderator(bearer) {
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        }
+
+        // An ELASTIC channel keeps its messages in its sub-channels, so it has no
+        // last-message instant to expire on: that criterion is refused on the resolved
+        // channel, BEFORE the write, so no read of the channel can ever report a setting
+        // the service does not serve.
+        if let Some(refusal) = crate::state::expiration_settings_refusal(
+            channel.is_elastic(),
+            input.expiration_settings.as_ref(),
+        ) {
+            return Err(bad_request(refusal.to_string()));
         }
 
         // A PUT of the expiry sub-resource REPLACES it: the settings the request carries

@@ -1167,6 +1167,50 @@ pub const CHANNEL_FLOW_NOT_ASSOCIATED_MESSAGE: &str =
 pub const NON_ELASTIC_SUB_CHANNEL_MESSAGE: &str =
     "Non elastic channel must not specify SubChannelId.";
 
+/// The `ExpirationCriterion` wire value that expires a channel on the instant of its last
+/// message — the one an ELASTIC channel cannot be given
+/// ([`expiration_settings_refusal`]). One of the two values the modelled
+/// `ExpirationCriterion` enum carries (`EXPIRATION_CRITERION_VALUES`).
+pub const LAST_MESSAGE_TIMESTAMP_CRITERION: &str = "LAST_MESSAGE_TIMESTAMP";
+
+/// The `Message` a request that would give an ELASTIC channel expiration settings keyed on
+/// the channel's LAST MESSAGE is refused with, beside the modelled `BadRequestException`
+/// (HTTP 400, `Code` `BadRequest`).
+///
+/// An elastic channel's messages belong to its sub-channels rather than to the channel
+/// itself, so there is no last-message instant such a channel could be expired on: of the
+/// two values the modelled `ExpirationCriterion` carries, only `CREATED_TIMESTAMP` is
+/// served for an elastic channel, while a channel created without an
+/// `ElasticChannelConfiguration` may be expired on either. The sentence is the one Amazon
+/// Chime SDK Messaging itself answers for that refusal (observed in the AWS wire recordings
+/// this behaviour was implemented against) and it is FIXED text — it spells the criterion
+/// the way the service's prose does and names neither the channel nor the day count — so a
+/// client that matches on it matches every such refusal.
+pub const ELASTIC_LAST_MESSAGE_EXPIRATION_MESSAGE: &str =
+    "Elastic channels do not support expiration settings based on LastMessageTimestamp.";
+
+/// The sentence `settings` are refused with for a channel whose elasticity is `is_elastic`,
+/// and `None` when that channel may hold them.
+///
+/// One function, so every operation that WRITES a channel's expiration settings — the
+/// create that is given them beside the channel's elastic configuration, and the expiry
+/// sub-resource's PUT, which is given them for a channel already stored — decides the pair
+/// in the same place, refuses with the same sentence, and refuses BEFORE anything is
+/// written: an unsupported setting the service never accepts is a setting no later read of
+/// the channel can report.
+#[must_use]
+pub fn expiration_settings_refusal(
+    is_elastic: bool,
+    settings: Option<&ExpirationSettings>,
+) -> Option<&'static str> {
+    let expires_on_last_message = settings
+        .is_some_and(|settings| settings.expiration_criterion == LAST_MESSAGE_TIMESTAMP_CRITERION);
+    if is_elastic && expires_on_last_message {
+        return Some(ELASTIC_LAST_MESSAGE_EXPIRATION_MESSAGE);
+    }
+    None
+}
+
 /// Why a request's `SubChannelId` is not admitted on the channel it addresses —
 /// [`ChannelRecord::sub_channel_admission`]'s verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1758,3 +1758,331 @@ async fn get_channel_message_status_reports_the_stored_status_to_the_sender() {
         );
     }
 }
+
+/// The `Message` a request that would expire an ELASTIC channel on its LAST MESSAGE is
+/// refused with, as AWS words that refusal. The WHOLE sentence is fixed text — it spells the
+/// criterion the way the service's prose does and carries neither the channel nor the day
+/// count the caller supplied — so every such refusal reads identically.
+const ELASTIC_LAST_MESSAGE_EXPIRATION: &str =
+    "Elastic channels do not support expiration settings based on LastMessageTimestamp.";
+
+/// Every value `ExpirationCriterion` accepts on the wire, from
+/// `smithy_query(query="shape", shape="ExpirationCriterion")`.
+const EXPIRATION_CRITERIA: [&str; 2] = ["CREATED_TIMESTAMP", "LAST_MESSAGE_TIMESTAMP"];
+
+/// The day counts the tables below span: `ExpirationDays`' modelled bounds and one value
+/// between them (`smithy_query(query="shape", shape="ExpirationSettings")`: `range 1..5475`),
+/// because the verdict depends on the CRITERION and the channel, never on the day count.
+const EXPIRATION_DAY_COUNTS: [i64; 3] = [1, 90, 5475];
+
+/// The `ElasticChannelConfiguration` values the tables span, each inside the modelled
+/// constraints (`smithy_query(query="shape", shape="ElasticChannelConfiguration")`:
+/// `MaximumSubChannels` min 2, `TargetMembershipsPerSubChannel` min 2,
+/// `MinimumMembershipPercentage` range 1..40).
+fn elastic_configurations() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "every member at its modelled minimum",
+            json!({
+                "MaximumSubChannels": 2,
+                "TargetMembershipsPerSubChannel": 2,
+                "MinimumMembershipPercentage": 1,
+            }),
+        ),
+        (
+            "a larger channel, the percentage at its modelled maximum",
+            json!({
+                "MaximumSubChannels": 64,
+                "TargetMembershipsPerSubChannel": 1024,
+                "MinimumMembershipPercentage": 40,
+            }),
+        ),
+    ]
+}
+
+/// The `ExpirationSettings` body a `PutChannelExpirationSettings` carries.
+fn expiration_settings(days: i64, criterion: &str) -> Value {
+    json!({ "ExpirationSettings": { "ExpirationDays": days, "ExpirationCriterion": criterion } })
+}
+
+/// `PUT /channels/{ChannelArn}/expiration-settings` as [`CREATOR`], the channel's moderator.
+async fn put_expiration(
+    emulator: &Emulator,
+    channel: &str,
+    body: &Value,
+) -> crate::channel_membership::Reply {
+    emulator
+        .call(
+            CREATOR,
+            "PUT",
+            &format!("/channels/{}/expiration-settings", encode(channel)),
+            Some(body),
+        )
+        .await
+}
+
+/// The `Channel.ExpirationSettings` `DescribeChannel` reports for `channel`, read as
+/// [`CREATOR`]: absent and present are different answers.
+async fn reported_expiration(emulator: &Emulator, channel: &str) -> Option<Value> {
+    let reply = emulator
+        .call(
+            CREATOR,
+            "GET",
+            &format!("/channels/{}", encode(channel)),
+            None,
+        )
+        .await;
+    assert_eq!(
+        reply.status, 200,
+        "DescribeChannel must answer 200, got {} {:?}",
+        reply.status, reply.body
+    );
+    reply.body["Channel"].get("ExpirationSettings").cloned()
+}
+
+/// Create a channel under [`APP_INSTANCE`] as [`CREATOR`], with the `ElasticChannelConfiguration`
+/// and `ExpirationSettings` the row asks for, and answer the reply.
+async fn create_channel(
+    emulator: &Emulator,
+    token: &str,
+    channel_id: &str,
+    elastic: Option<&Value>,
+    expiration: Option<&Value>,
+) -> crate::channel_membership::Reply {
+    let mut request = json!({
+        "AppInstanceArn": APP_INSTANCE,
+        "Name": "expiry",
+        "ClientRequestToken": token,
+        "ChannelId": channel_id,
+    });
+    if let Some(elastic) = elastic {
+        request["ElasticChannelConfiguration"] = elastic.clone();
+    }
+    if let Some(expiration) = expiration {
+        request["ExpirationSettings"] = expiration.clone();
+    }
+    emulator.call(CREATOR, "POST", "/channels", Some(&request)).await
+}
+
+/// RULE: a channel created with an `ElasticChannelConfiguration` keeps its messages in its
+/// sub-channels, so it has no last-message instant to expire on: expiration settings whose
+/// `ExpirationCriterion` is `LAST_MESSAGE_TIMESTAMP` are refused for such a channel with HTTP
+/// 400 `BadRequestException`, `Code` `BadRequest` and the one fixed sentence
+/// [`ELASTIC_LAST_MESSAGE_EXPIRATION`], BEFORE anything is written — so no later read of the
+/// channel reports them — while `CREATED_TIMESTAMP` is accepted for either kind of channel and
+/// `LAST_MESSAGE_TIMESTAMP` is accepted for a channel created without that configuration.
+///
+/// The rows span the elastic configuration ([`elastic_configurations`]), the day count
+/// ([`EXPIRATION_DAY_COUNTS`], both modelled bounds and one between them) and the criterion
+/// ([`EXPIRATION_CRITERIA`], the whole modelled catalog), because the verdict depends on the
+/// channel's elasticity and the criterion alone. Each refused call is also made on a channel
+/// that already carries accepted settings, which pins that the refusal leaves them alone.
+#[tokio::test]
+async fn last_message_expiration_is_refused_for_an_elastic_channel() {
+    let emulator = Emulator::new();
+
+    for (index, (configuration_label, configuration)) in
+        elastic_configurations().into_iter().enumerate()
+    {
+        let elastic = create_channel(
+            &emulator,
+            &format!("elastic-expiry-{index}"),
+            &format!("elastic-expiry-{index}"),
+            Some(&configuration),
+            None,
+        )
+        .await;
+        assert_eq!(
+            elastic.status, 201,
+            "case {configuration_label:?}: CreateChannel with an ElasticChannelConfiguration \
+             must answer 201, got {} {:?}",
+            elastic.status, elastic.body
+        );
+        let channel = elastic.body["ChannelArn"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {configuration_label:?}: CreateChannel must return a ChannelArn, got {:?}", elastic.body)
+            })
+            .to_string();
+
+        for days in EXPIRATION_DAY_COUNTS {
+            // The settings the channel is left carrying before each refusal: the criterion an
+            // elastic channel DOES support, so the refusal below has something to leave alone.
+            let accepted = expiration_settings(days, EXPIRATION_CRITERIA[0]);
+            let reply = put_expiration(&emulator, &channel, &accepted).await;
+            assert_eq!(
+                (reply.status, reply.body.get("ExpirationSettings")),
+                (200, accepted.get("ExpirationSettings")),
+                "case {configuration_label:?} / {days} days / CREATED_TIMESTAMP: an elastic \
+                 channel may expire on its creation instant, got {} {:?}",
+                reply.status,
+                reply.body
+            );
+            let in_force = reported_expiration(&emulator, &channel).await;
+            assert_eq!(
+                in_force.as_ref(),
+                accepted.get("ExpirationSettings"),
+                "case {configuration_label:?} / {days} days / CREATED_TIMESTAMP: \
+                 DescribeChannel must report the settings in force, got {in_force:?}"
+            );
+
+            let refused =
+                put_expiration(&emulator, &channel, &expiration_settings(days, EXPIRATION_CRITERIA[1]))
+                    .await;
+            assert_eq!(
+                (
+                    refused.status,
+                    refused.error_code(),
+                    error_shape(&refused),
+                    refused.body["Code"].as_str().unwrap_or("<no Code>"),
+                    refusal_message(&refused),
+                ),
+                (
+                    400,
+                    "BadRequestException",
+                    "BadRequestException",
+                    "BadRequest",
+                    ELASTIC_LAST_MESSAGE_EXPIRATION,
+                ),
+                "case {configuration_label:?} / {days} days / LAST_MESSAGE_TIMESTAMP: expected \
+                 HTTP 400 BadRequestException / BadRequest \
+                 {ELASTIC_LAST_MESSAGE_EXPIRATION:?}, got {} {:?}",
+                refused.status,
+                refused.body
+            );
+            assert!(
+                !refusal_message(&refused).contains(&days.to_string())
+                    && !refusal_message(&refused).contains(channel.as_str()),
+                "case {configuration_label:?} / {days} days / LAST_MESSAGE_TIMESTAMP: the \
+                 sentence is fixed text, so neither the day count nor the channel may appear \
+                 in it, got {:?}",
+                refusal_message(&refused)
+            );
+
+            let after = reported_expiration(&emulator, &channel).await;
+            assert_eq!(
+                after, in_force,
+                "case {configuration_label:?} / {days} days / LAST_MESSAGE_TIMESTAMP: a \
+                 refused put must leave the settings in force alone, got {after:?}"
+            );
+        }
+    }
+
+    // RULE's other side: the refusal is a property of the CHANNEL, so a channel created
+    // without an `ElasticChannelConfiguration` may be expired on its last message.
+    let standard = emulator
+        .channel("standard-expiry", "standard-expiry", "RESTRICTED", "PUBLIC")
+        .await;
+    for days in EXPIRATION_DAY_COUNTS {
+        for criterion in EXPIRATION_CRITERIA {
+            let settings = expiration_settings(days, criterion);
+            let reply = put_expiration(&emulator, &standard, &settings).await;
+            assert_eq!(
+                (reply.status, reply.body.get("ExpirationSettings")),
+                (200, settings.get("ExpirationSettings")),
+                "case a non-elastic channel / {days} days / {criterion}: the settings must be \
+                 accepted and echoed, got {} {:?}",
+                reply.status,
+                reply.body
+            );
+            let reported = reported_expiration(&emulator, &standard).await;
+            assert_eq!(
+                reported.as_ref(),
+                settings.get("ExpirationSettings"),
+                "case a non-elastic channel / {days} days / {criterion}: DescribeChannel must \
+                 report the settings in force, got {reported:?}"
+            );
+        }
+    }
+}
+
+/// RULE, applied where the elastic configuration and the expiration settings FIRST meet:
+/// `CreateChannel` takes both, so a create that pairs an `ElasticChannelConfiguration` with
+/// `ExpirationCriterion` `LAST_MESSAGE_TIMESTAMP` is refused with the same sentence and mints
+/// no channel at all, while each other pairing is created and reported back.
+///
+/// The rows span the configuration supplied and omitted, the whole modelled criterion catalog
+/// and the day count at both modelled bounds.
+#[tokio::test]
+async fn create_channel_refuses_last_message_expiration_with_an_elastic_configuration() {
+    let emulator = Emulator::new();
+    let configuration = elastic_configurations()
+        .into_iter()
+        .next()
+        .expect("at least one elastic configuration")
+        .1;
+
+    for (index, days) in [1_i64, 5475].into_iter().enumerate() {
+        for (criterion_index, criterion) in EXPIRATION_CRITERIA.into_iter().enumerate() {
+            for (elastic_label, elastic) in [
+                ("with an ElasticChannelConfiguration", Some(&configuration)),
+                ("without one", None),
+            ] {
+                let label = format!("{elastic_label} / {days} days / {criterion}");
+                let channel_id = format!("create-{index}-{criterion_index}-{}", elastic.is_some());
+                let settings =
+                    json!({ "ExpirationDays": days, "ExpirationCriterion": criterion });
+                let reply = create_channel(
+                    &emulator,
+                    &channel_id,
+                    &channel_id,
+                    elastic,
+                    Some(&settings),
+                )
+                .await;
+                let arn = format!("{APP_INSTANCE}/channel/{channel_id}");
+
+                let refused = elastic.is_some() && criterion == EXPIRATION_CRITERIA[1];
+                if refused {
+                    assert_eq!(
+                        (
+                            reply.status,
+                            reply.error_code(),
+                            error_shape(&reply),
+                            reply.body["Code"].as_str().unwrap_or("<no Code>"),
+                            refusal_message(&reply),
+                        ),
+                        (
+                            400,
+                            "BadRequestException",
+                            "BadRequestException",
+                            "BadRequest",
+                            ELASTIC_LAST_MESSAGE_EXPIRATION,
+                        ),
+                        "case {label:?}: expected HTTP 400 BadRequestException / BadRequest \
+                         {ELASTIC_LAST_MESSAGE_EXPIRATION:?}, got {} {:?}",
+                        reply.status,
+                        reply.body
+                    );
+                    // The refusal is before the write, so the channel the create would have
+                    // minted does not exist: its ARN resolves for nobody.
+                    let described = emulator
+                        .call(CREATOR, "GET", &format!("/channels/{}", encode(&arn)), None)
+                        .await;
+                    assert_eq!(
+                        (described.status, refusal_message(&described)),
+                        (403, INSUFFICIENT_ACCESS),
+                        "case {label:?}: a refused create must mint no channel, got {} {:?}",
+                        described.status,
+                        described.body
+                    );
+                } else {
+                    assert_eq!(
+                        (reply.status, reply.body["ChannelArn"].as_str()),
+                        (201, Some(arn.as_str())),
+                        "case {label:?}: the create must be accepted, got {} {:?}",
+                        reply.status,
+                        reply.body
+                    );
+                    let reported = reported_expiration(&emulator, &arn).await;
+                    assert_eq!(
+                        reported.as_ref(),
+                        Some(&settings),
+                        "case {label:?}: DescribeChannel must report the settings the create \
+                         stored, got {reported:?}"
+                    );
+                }
+            }
+        }
+    }
+}
