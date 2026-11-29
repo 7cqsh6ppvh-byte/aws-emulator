@@ -33,7 +33,9 @@ use archived_media::state::{
     TimestampOrigin,
 };
 
-use crate::archived_media_read_path::{body_json, register_stream, seeded, Harness};
+use crate::archived_media_read_path::{
+    body_json, register_stream, seeded, Harness, MkvFragment, CODED_HEIGHT, CODED_WIDTH,
+};
 
 /// The region this suite's streams are created in.
 const REGION: &str = "us-east-1";
@@ -1833,4 +1835,422 @@ async fn a_continuation_that_names_another_set_than_its_token_is_refused() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The archive as this service really holds it: Matroska fragments of coded video.
+// ---------------------------------------------------------------------------
+
+/// A stream whose archived fragments are what this service's archive holds — Matroska
+/// documents of coded H.264, the form `GetMediaForFragmentList` serves back as
+/// `video/webm`, the form `GetClip` muxes its video from, and the form the ingest plane
+/// writes into this very store.
+const MATROSKA_STREAM: &str = "get-images-matroska-stream";
+/// A stream whose one Matroska fragment declares a track of a codec this plane does not
+/// read.
+const OTHER_CODEC_STREAM: &str = "get-images-other-codec-stream";
+/// A stream whose one Matroska fragment declares an H.264 track with no codec private
+/// data, so nothing states the parameter sets its pictures are coded against.
+const NO_RECORD_STREAM: &str = "get-images-no-record-stream";
+
+/// A Matroska codec id this read plane does not read: the archived-media documentation
+/// asks for "V_MPEG/ISO/AVC (for h.264)", and VP8 is another codec the container
+/// registry assigns an id to.
+const OTHER_CODEC_ID: &str = "V_VP8";
+
+/// How far apart the frames of the seeded Matroska fragment are shown, in milliseconds.
+/// Wider than the documented 200 ms sampling floor, so a window sampled at that floor
+/// has SEVERAL instants falling on one frame and several frames of one fragment shown.
+const MKV_FRAME_SPACING_MILLIS: i64 = 500;
+
+/// How many frames that fragment carries.
+const MKV_FRAMES: usize = 4;
+
+/// How long it plays, in milliseconds: past its last frame, so every instant of the
+/// window below is covered by it.
+const MKV_FRAGMENT_DURATION_MILLIS: u64 = 2_500;
+
+/// The window sampled over that fragment, in seconds from its own start.
+const MKV_WINDOW_SECS: i64 = 2;
+
+/// The interval that window is sampled at: the documented minimum.
+const MKV_SAMPLING_INTERVAL_MILLIS: i64 = 200;
+
+/// What an image that could not be generated reports: "If an error occurs while the
+/// image is being generated, the MEDIA_ERROR will be listed in the output as the cause of
+/// the missing image." (`ImageError`.)
+const MEDIA_ERROR: &str = "MEDIA_ERROR";
+
+/// [`harness`] with three more streams, each holding ONE Matroska fragment: one of the
+/// fixture's coded H.264 video, one declaring another codec, and one declaring no codec
+/// private data for its H.264 track.
+fn harness_with_matroska_fragments() -> Harness {
+    let mut readable = MkvFragment::of(0, MKV_FRAMES);
+    readable.spacing_ticks =
+        i16::try_from(MKV_FRAME_SPACING_MILLIS).expect("a spacing in a container tick");
+    let mut other_codec = readable.clone();
+    other_codec.codec_id = OTHER_CODEC_ID.to_string();
+    let mut no_record = readable.clone();
+    no_record.codec_private = None;
+
+    let harness = harness();
+    {
+        let state = service_state(&*harness.engine).expect("the service store");
+        let mut state = state.lock();
+        let created_at = from_epoch_millis(T0_SECS * 1000);
+        for (name, fragment) in [
+            (MATROSKA_STREAM, readable),
+            (OTHER_CODEC_STREAM, other_codec),
+            (NO_RECORD_STREAM, no_record),
+        ] {
+            let archived = ArchivedStream::new(name, REGION, created_at, 24);
+            register_stream(&harness.engine, &archived);
+            state.put_stream(archived);
+            assert!(
+                state.append_fragment(
+                    name,
+                    StoredFragment::new(
+                        FRAGMENT_BASE.to_string(),
+                        from_epoch_millis(producer_secs(0) * 1000),
+                        from_epoch_millis(server_secs(0) * 1000),
+                        MKV_FRAGMENT_DURATION_MILLIS,
+                        fragment.bytes(),
+                    ),
+                ),
+                "case seed {name}: the stream must exist"
+            );
+        }
+    }
+    harness
+}
+
+/// One row of the Matroska generation table: a window over the archived container, the
+/// form the image is asked for in, and the image that must come back.
+struct ArchivedPictureCase {
+    /// What this row is about.
+    case: &'static str,
+    /// The `ImageSelectorType` the request names.
+    selector: &'static str,
+    /// The window's start, in epoch seconds, read on that timestamp field.
+    start_secs: i64,
+    /// The `Format` the request names.
+    format: &'static str,
+    /// The `WidthPixels`/`HeightPixels` the request names, if any.
+    requested: Option<(u32, u32)>,
+    /// The size the generated image has.
+    expected: (u32, u32),
+}
+
+/// RULE: an image is generated from the frame the covering fragment's archived media
+/// CARRIES — the coded picture inside the Matroska document the archive stores, decoded
+/// and re-encoded in the requested `Format` at the requested size — so a realistically
+/// archived stream answers with images rather than with absence markers.
+///
+/// The rows span what the rule generalises over: both formats, the frame's own size and
+/// a requested one, and both timestamp fields the fragment can be selected on.
+#[tokio::test]
+async fn an_image_is_the_coded_picture_the_matroska_fragment_carries() {
+    let harness = harness_with_matroska_fragments();
+    let at = producer_secs(0);
+    let at_server = server_secs(0);
+    let rows = [
+        ArchivedPictureCase {
+            case: "JPEG at the coded picture's own size",
+            selector: "PRODUCER_TIMESTAMP",
+            start_secs: at,
+            format: "JPEG",
+            requested: None,
+            expected: (CODED_WIDTH, CODED_HEIGHT),
+        },
+        ArchivedPictureCase {
+            case: "PNG at the coded picture's own size",
+            selector: "PRODUCER_TIMESTAMP",
+            start_secs: at,
+            format: "PNG",
+            requested: None,
+            expected: (CODED_WIDTH, CODED_HEIGHT),
+        },
+        ArchivedPictureCase {
+            case: "JPEG stretched to a requested size",
+            selector: "PRODUCER_TIMESTAMP",
+            start_secs: at,
+            format: "JPEG",
+            requested: Some((CODED_WIDTH * 2, CODED_HEIGHT / 2)),
+            expected: (CODED_WIDTH * 2, CODED_HEIGHT / 2),
+        },
+        ArchivedPictureCase {
+            case: "PNG at a requested size",
+            selector: "PRODUCER_TIMESTAMP",
+            start_secs: at,
+            format: "PNG",
+            requested: Some((CODED_WIDTH / 2, CODED_HEIGHT * 3)),
+            expected: (CODED_WIDTH / 2, CODED_HEIGHT * 3),
+        },
+        ArchivedPictureCase {
+            case: "the same archive read on the server timestamp",
+            selector: "SERVER_TIMESTAMP",
+            start_secs: at_server,
+            format: "JPEG",
+            requested: None,
+            expected: (CODED_WIDTH, CODED_HEIGHT),
+        },
+    ];
+
+    for row in rows {
+        let ArchivedPictureCase {
+            case,
+            selector,
+            start_secs: start,
+            format,
+            requested,
+            expected,
+        } = row;
+        let mut body = request(MATROSKA_STREAM, selector, start, start + 1, format);
+        if let Some((width, height)) = requested {
+            body = with(
+                &body,
+                serde_json::json!({ "WidthPixels": width, "HeightPixels": height }),
+            );
+        }
+        let response = harness.post("/getImages", &body).await;
+        assert_eq!(
+            response.status().as_u16(),
+            200,
+            "case {case:?}: expected HTTP 200, got {} with body {:?}",
+            response.status(),
+            String::from_utf8_lossy(response.body())
+        );
+        let page = images(&response);
+        let first = page.first().cloned().unwrap_or_default();
+        assert_eq!(
+            first["Error"],
+            serde_json::Value::Null,
+            "case {case:?}: expected no per-image error, got {first:?}"
+        );
+        let bytes = image_bytes(&first);
+        let expected_format = if format == "JPEG" {
+            ::image::ImageFormat::Jpeg
+        } else {
+            ::image::ImageFormat::Png
+        };
+        let actual_format = ::image::guess_format(&bytes).ok();
+        assert_eq!(
+            actual_format,
+            Some(expected_format),
+            "case {case:?}: expected a {expected_format:?} image, got {actual_format:?}"
+        );
+        let decoded = ::image::load_from_memory(&bytes)
+            .unwrap_or_else(|error| panic!("case {case:?}: expected a decodable image, got {error}"));
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            expected,
+            "case {case:?}: expected a {}x{} image, got {}x{}",
+            expected.0,
+            expected.1,
+            decoded.width(),
+            decoded.height()
+        );
+    }
+}
+
+/// RULE: the image at a sampled instant is the frame the covering fragment has ON DISPLAY
+/// at that instant — the last frame of its video track shown at or before it — so two
+/// instants inside one frame's showing generate the same image and two instants on
+/// different frames generate different ones.
+///
+/// One window over one archived Matroska fragment, sampled at the documented minimum
+/// interval, so the rows are every instant of it: the frames are shown further apart than
+/// the interval, which puts several instants on each frame.
+#[tokio::test]
+async fn the_image_at_an_instant_is_the_frame_on_display_then() {
+    let harness = harness_with_matroska_fragments();
+    let from = producer_secs(0);
+    let body = with(
+        &request(
+            MATROSKA_STREAM,
+            "PRODUCER_TIMESTAMP",
+            from,
+            from + MKV_WINDOW_SECS,
+            "PNG",
+        ),
+        serde_json::json!({ "SamplingInterval": MKV_SAMPLING_INTERVAL_MILLIS }),
+    );
+    let response = harness.post("/getImages", &body).await;
+    assert_eq!(
+        response.status().as_u16(),
+        200,
+        "case the whole window: expected HTTP 200, got {} with body {:?}",
+        response.status(),
+        String::from_utf8_lossy(response.body())
+    );
+    let page = images(&response);
+    let expected_instants = sampled_millis(from, from + MKV_WINDOW_SECS, MKV_SAMPLING_INTERVAL_MILLIS);
+    assert_eq!(
+        page.len(),
+        expected_instants.len(),
+        "case the whole window: expected one image per sampled instant ({}), got {}",
+        expected_instants.len(),
+        page.len()
+    );
+
+    // Each instant, with the frame of the fragment on display there and the image bytes
+    // that were generated for it.
+    let mut shown: Vec<(i64, usize, Vec<u8>)> = Vec::new();
+    for image in &page {
+        let at_millis = image_millis(image);
+        let offset_millis = at_millis - from * 1000;
+        let frame = usize::try_from(offset_millis / MKV_FRAME_SPACING_MILLIS)
+            .expect("an offset inside the fragment")
+            .min(MKV_FRAMES - 1);
+        let case = format!("the instant {offset_millis} ms into the fragment");
+        assert_eq!(
+            image["Error"],
+            serde_json::Value::Null,
+            "case {case:?}: expected no per-image error, got {image:?}"
+        );
+        let bytes = image_bytes(image);
+        assert!(
+            !bytes.is_empty(),
+            "case {case:?}: expected the generated image's bytes, got none"
+        );
+        shown.push((offset_millis, frame, bytes));
+    }
+
+    for (left_offset, left_frame, left_bytes) in &shown {
+        for (right_offset, right_frame, right_bytes) in &shown {
+            if right_offset <= left_offset {
+                continue;
+            }
+            let case =
+                format!("the instants {left_offset} ms and {right_offset} ms into the fragment");
+            if left_frame == right_frame {
+                assert_eq!(
+                    left_bytes, right_bytes,
+                    "case {case:?}: both fall on frame {left_frame}, so expected one image, got \
+                     {} and {} bytes",
+                    left_bytes.len(),
+                    right_bytes.len()
+                );
+            } else {
+                assert_ne!(
+                    left_bytes, right_bytes,
+                    "case {case:?}: expected the images of frames {left_frame} and {right_frame} \
+                     to differ, got the same {} bytes",
+                    left_bytes.len()
+                );
+            }
+        }
+    }
+}
+
+/// RULE: `MEDIA_ERROR` is reported for an instant whose covering fragment carries no
+/// frame this service can generate an image from — and only then — so the marker still
+/// stands for media that really cannot be read.
+///
+/// The rows span what "carries no frame" generalises over for an archive of containers:
+/// a container declaring a track of another codec, one whose H.264 track states no codec
+/// private data, and bytes that are no container at all.
+#[tokio::test]
+async fn an_instant_whose_fragment_carries_no_readable_frame_reports_the_modelled_error() {
+    let harness = harness_with_matroska_fragments();
+    let at = producer_secs(0);
+    // (case, the stream, whether an image is generated)
+    let rows: [(&str, &str, bool); 4] = [
+        (
+            "a Matroska fragment of coded H.264",
+            MATROSKA_STREAM,
+            true,
+        ),
+        (
+            "a Matroska fragment declaring another codec",
+            OTHER_CODEC_STREAM,
+            false,
+        ),
+        (
+            "a Matroska fragment whose track states no codec private data",
+            NO_RECORD_STREAM,
+            false,
+        ),
+        ("archived bytes that are no container", OPAQUE_STREAM, false),
+    ];
+
+    for (case, stream, generated) in rows {
+        let body = request(stream, "PRODUCER_TIMESTAMP", at, at + 1, "JPEG");
+        let response = harness.post("/getImages", &body).await;
+        assert_eq!(
+            response.status().as_u16(),
+            200,
+            "case {case:?}: expected HTTP 200, got {} with body {:?}",
+            response.status(),
+            String::from_utf8_lossy(response.body())
+        );
+        let page = images(&response);
+        let first = page.first().cloned().unwrap_or_default();
+        let error = first["Error"].as_str().map(str::to_string);
+        let has_content = !image_bytes(&first).is_empty();
+        if generated {
+            assert_eq!(
+                (error.clone(), has_content),
+                (None, true),
+                "case {case:?}: expected a generated image and no error, got {first:?}"
+            );
+        } else {
+            assert_eq!(
+                (error.clone(), has_content),
+                (Some(MEDIA_ERROR.to_string()), false),
+                "case {case:?}: expected {MEDIA_ERROR} and no image content, got {first:?}"
+            );
+        }
+    }
+}
+
+/// RULE: the same archived Matroska fragment the clip is muxed from is the one an image is
+/// generated from — one archive, read by both operations, so a stream `GetClip` serves a
+/// video for cannot be a stream `GetImages` reports as unreadable media for.
+#[tokio::test]
+async fn one_archive_serves_both_the_clip_and_the_images() {
+    let harness = harness_with_matroska_fragments();
+    let at = producer_secs(0);
+
+    let clip = harness
+        .post(
+            "/getClip",
+            &serde_json::json!({
+                "StreamName": MATROSKA_STREAM,
+                "ClipFragmentSelector": {
+                    "FragmentSelectorType": "PRODUCER_TIMESTAMP",
+                    "TimestampRange": { "StartTimestamp": at, "EndTimestamp": at + 1 },
+                },
+            }),
+        )
+        .await;
+    assert_eq!(
+        clip.status().as_u16(),
+        200,
+        "case the clip of the archive: expected HTTP 200, got {} with body {:?}",
+        clip.status(),
+        String::from_utf8_lossy(clip.body())
+    );
+    assert!(
+        !clip.body().is_empty(),
+        "case the clip of the archive: expected a muxed clip, got no bytes"
+    );
+
+    let response = harness
+        .post(
+            "/getImages",
+            &request(MATROSKA_STREAM, "PRODUCER_TIMESTAMP", at, at + 1, "JPEG"),
+        )
+        .await;
+    let page = images(&response);
+    let first = page.first().cloned().unwrap_or_default();
+    assert_eq!(
+        first["Error"],
+        serde_json::Value::Null,
+        "case the images of the same archive: expected no per-image error, got {first:?}"
+    );
+    assert!(
+        !image_bytes(&first).is_empty(),
+        "case the images of the same archive: expected the generated image's bytes, got none"
+    );
 }

@@ -141,9 +141,9 @@ pub(crate) const AVC_CODEC_ID: &str = "V_MPEG4/ISO/AVC";
 const CODED_PICTURES: usize = 16;
 
 /// The width the fixture's pictures are coded at, in pixels.
-const CODED_WIDTH: u32 = 64;
+pub(crate) const CODED_WIDTH: u32 = 64;
 /// Their height, in pixels. Even sides, as the codec's chroma sampling needs.
-const CODED_HEIGHT: u32 = 48;
+pub(crate) const CODED_HEIGHT: u32 = 48;
 
 /// How many coded pictures one seeded fragment carries.
 const FRAMES_PER_FRAGMENT: usize = 2;

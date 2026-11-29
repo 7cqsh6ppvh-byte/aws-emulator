@@ -31,8 +31,9 @@
 //!   the range is left out.
 //! * Otherwise one image is generated per sampled instant: the window's start, then one
 //!   every `SamplingInterval` milliseconds while the window lasts. Each image is either
-//!   the frame the covering fragment's archived bytes carry, re-encoded in the requested
-//!   `Format` at the requested size, or the modelled per-image `ImageError` —
+//!   the frame the covering fragment's archived bytes carry AT that instant — the coded
+//!   picture its Matroska container holds on display there, decoded and re-encoded in the
+//!   requested `Format` at the requested size — or the modelled per-image `ImageError` —
 //!   `NO_MEDIA` when no fragment covers the instant, `MEDIA_ERROR` when the covering
 //!   fragment's bytes carry no frame that can be generated into the requested image.
 //! * The response carries at most the documented 25 images, and a `NextToken` while
@@ -164,9 +165,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::service::archived_container::archived_picture::{picture_at, PictureBudget};
 use crate::state::{
-    date_time_millis, fragment_covers_instant, service_state, FragmentCursor, StoredFragment,
-    StreamLookupError, TimestampOrigin, NO_DATA_RETENTION_MESSAGE, TIMESTAMP_RANGE_ORDER_MESSAGE,
+    date_time_millis, epoch_millis, fragment_covers_instant, service_state, FragmentCursor,
+    StoredFragment, StreamLookupError, TimestampOrigin, NO_DATA_RETENTION_MESSAGE,
+    TIMESTAMP_RANGE_ORDER_MESSAGE,
 };
 use std::io::Cursor;
 
@@ -248,6 +251,14 @@ const MAX_FRAME_ALLOC: u64 = 64 * 1024 * 1024;
 /// the same budget as the frame that was decoded.
 const MAX_FRAME_PIXELS: u64 = MAX_FRAME_ALLOC / 4;
 
+/// The budget one archived picture is decoded under: this operation's own frame
+/// ceilings, stated once here and handed to the decode, so the coded picture a fragment
+/// carries and the frame generated from it are bounded by the same numbers.
+const PICTURE_BUDGET: PictureBudget = PictureBudget {
+    max_side: MAX_FRAME_SIDE,
+    max_pixels: MAX_FRAME_PIXELS,
+};
+
 /// The smallest output side the model admits (`WidthPixels` range 1..3840,
 /// `HeightPixels` range 1..2160 — both floors are 1).
 const MIN_OUTPUT_SIDE: i32 = 1;
@@ -298,7 +309,21 @@ struct SampledInstant {
     at_millis: i64,
     /// The media of the fragment covering that instant, or `None` when the archive
     /// holds no fragment covering it.
-    media: Option<Vec<u8>>,
+    media: Option<CoveringFragment>,
+}
+
+/// The archived media one image is generated from, and WHERE in that fragment's own
+/// playback the sampled instant falls.
+///
+/// Both, because a fragment archives a SPAN of media rather than one frame: which frame
+/// of it an image shows is decided by how far into its playback the instant sits.
+#[derive(Debug, Clone)]
+struct CoveringFragment {
+    /// The fragment's archived media — a Matroska document of its own.
+    media: Vec<u8>,
+    /// How far the sampled instant sits into that fragment's playback, in
+    /// milliseconds from the timestamp the archive stamped it at.
+    offset_millis: i64,
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -576,7 +601,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .take(page_size)
                 .map(|&at_millis| SampledInstant {
                     at_millis,
-                    media: covering_media(stream.fragments, origin, at_millis),
+                    media: covering_fragment(stream.fragments, origin, at_millis),
                 })
                 .collect();
 
@@ -716,16 +741,19 @@ fn sampled_instants(start_millis: i64, end_millis: i64, interval: Option<i64>) -
 /// `None` when the archive holds no such fragment — the `NO_MEDIA` case. The whole
 /// archive is searched, not only the requested window, because a fragment that started
 /// before the window may still be the one covering its first instants.
-fn covering_media(
+fn covering_fragment(
     fragments: &[StoredFragment],
     origin: TimestampOrigin,
     at_millis: i64,
-) -> Option<Vec<u8>> {
+) -> Option<CoveringFragment> {
     fragments
         .iter()
         .rev()
         .find(|fragment| fragment_covers_instant(fragment, origin, at_millis))
-        .map(|fragment| fragment.media.clone())
+        .map(|fragment| CoveringFragment {
+            media: fragment.media.clone(),
+            offset_millis: at_millis.saturating_sub(epoch_millis(origin.of(fragment))),
+        })
 }
 
 /// The images of one page: one per sampled instant, generated from the archived bytes
@@ -742,8 +770,8 @@ fn generated_page(sampled: Vec<SampledInstant>, form: ImageForm) -> Vec<Image> {
             let time_stamp = Some(::aws_smithy_types::DateTime::from_millis(instant.at_millis));
             match instant
                 .media
-                .as_deref()
-                .map(|media| generated_image(media, form))
+                .as_ref()
+                .map(|covering| generated_image(covering, form))
             {
                 None => Image {
                     time_stamp,
@@ -772,19 +800,33 @@ fn generated_page(sampled: Vec<SampledInstant>, form: ImageForm) -> Vec<Image> {
 /// The frame is the archive's OWN bytes, decoded and re-encoded in the requested form:
 /// nothing is synthesised for a fragment whose bytes carry no frame this emulator can
 /// read, and nothing is returned that the modelled `ImageContent` ceiling cannot carry.
-fn generated_image(media: &[u8], form: ImageForm) -> Option<String> {
-    let frame = resized(decode_frame(media)?, form.width, form.height)?;
+fn generated_image(covering: &CoveringFragment, form: ImageForm) -> Option<String> {
+    let frame = resized(decode_frame(covering)?, form.width, form.height)?;
     let encoded = encode_frame(&frame, form.format, form.quality)?;
     let content = ::aws_smithy_types::base64::encode(&encoded);
     (!content.is_empty() && content.len() <= MAX_IMAGE_CONTENT_CHARS).then_some(content)
 }
 
-/// The frame a fragment's archived bytes carry, decoded under this emulator's own
-/// bounds, or `None` when those bytes carry no frame it can read.
+/// The frame a fragment's archived bytes carry at the sampled instant, decoded under
+/// this emulator's own bounds, or `None` when those bytes carry no frame it can read.
+///
+/// A fragment is archived as a Matroska document carrying coded video, which is what
+/// this plane's own reader reads and what the clip and the playback plane serve, so the
+/// frame is the coded picture INSIDE the container — the one on display at the instant
+/// the image was asked for ([`picture_at`]). Bytes that are not such a container but are
+/// themselves a still image are decoded as that image, so what the archive holds is what
+/// is generated either way; bytes that are neither carry no frame.
+fn decode_frame(covering: &CoveringFragment) -> Option<::image::DynamicImage> {
+    picture_at(&covering.media, covering.offset_millis, PICTURE_BUDGET)
+        .or_else(|| still_frame(&covering.media))
+}
+
+/// The frame archived bytes that are themselves a STILL image carry, or `None` when they
+/// are not one.
 ///
 /// The format comes from the bytes' own magic numbers, never from the stream's declared
 /// `MediaType`: what the archive holds is what can be decoded.
-fn decode_frame(media: &[u8]) -> Option<::image::DynamicImage> {
+fn still_frame(media: &[u8]) -> Option<::image::DynamicImage> {
     let format = match ::image::guess_format(media) {
         Ok(format @ (::image::ImageFormat::Png | ::image::ImageFormat::Jpeg)) => format,
         _ => return None,

@@ -6,10 +6,10 @@
 //! Kinesis Video Streams archives every fragment as a Matroska document of its
 //! own (`GetMediaForFragmentList` serves those bytes back as `video/webm`), so
 //! every operation of this plane that has to look INSIDE a fragment — the clip
-//! `GetClip` muxes, and the MP4 and MPEG TS fragments a streaming session's
-//! playback plane serves ([`crate::service::playback_session`]) — reads the same
-//! tree: the track declarations of the fragment's header and the frames of its
-//! Cluster.
+//! `GetClip` muxes, the MP4 and MPEG TS fragments a streaming session's playback
+//! plane serves ([`crate::service::playback_session`]), and the image
+//! `GetImages` generates ([`archived_picture`]) — reads the same tree: the track
+//! declarations of the fragment's header and the frames of its Cluster.
 //!
 //! That read lives HERE, beside neither of them, because two readers of one
 //! container are two chances to disagree about what a producer ingested. The
@@ -23,6 +23,16 @@ use ::std::io::Cursor;
 use ::service_common::h264_mp4::{self, Sample, TimedSample, VideoTrack};
 use ::webm_iterable::matroska_spec::{Master, MatroskaSpec};
 use ::webm_iterable::WebmIterator;
+
+/// The PICTURE one frame of that Cluster carries, decoded into the samples an
+/// image is generated from — what `GetImages` has to read out of a fragment.
+///
+/// A CHILD of this module rather than a sibling of it, because the decode starts
+/// from the tree this module reads: it takes the frames and the parameter sets read
+/// here and hands them to the codec. Its own file is named beside this one, since
+/// this module is a leaf file next to its siblings rather than a directory.
+#[path = "archived_picture.rs"]
+pub(crate) mod archived_picture;
 
 /// The Matroska codec ids that name the H.264 video this plane reads.
 ///
@@ -230,6 +240,17 @@ fn parameter_set_bytes(set: &[u8]) -> Option<Vec<u8>> {
     (set.len() >= SEQUENCE_PARAMETER_SET_HEADER).then(|| set.to_vec())
 }
 
+/// Whether a frame's bytes are already the DELIMITED byte stream a decoder reads
+/// — the Annex B start codes, which is what the NAL adaptation flags adapt — rather
+/// than the length-prefixed units of its track's record.
+///
+/// The ONE test of a block's framing, so the two readers of a frame (the sample a
+/// track carries, [`avcc_sample`], and the stream a decoder is handed,
+/// [`archived_picture`]) cannot disagree about what a producer wrote.
+pub(crate) fn is_delimited(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0, 0, 1]) || bytes.starts_with(&[0, 0, 0, 1])
+}
+
 /// One archived frame in the framing an MP4 track carries its samples in.
 ///
 /// The frames a Kinesis Video Streams producer writes are already the
@@ -239,7 +260,7 @@ fn parameter_set_bytes(set: &[u8]) -> Option<Vec<u8>> {
 /// one whose record states a length field of another width, so that what the
 /// written media declares and what its samples carry agree.
 pub(crate) fn avcc_sample(frame: &ArchivedFrame, length_size: usize) -> Sample {
-    let delimited = frame.bytes.starts_with(&[0, 0, 1]) || frame.bytes.starts_with(&[0, 0, 0, 1]);
+    let delimited = is_delimited(&frame.bytes);
     let mut stream = Vec::new();
     let reframed = if delimited {
         stream.extend_from_slice(&frame.bytes);
