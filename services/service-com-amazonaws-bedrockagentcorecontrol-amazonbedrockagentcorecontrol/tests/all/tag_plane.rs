@@ -15,11 +15,12 @@
 //! modelled `ValidationException`), and an ARN naming no resource type of this service
 //! addresses nothing of this account (the modelled `AccessDeniedException`).
 //!
-//! The tables span what the rule generalises over: the resource FAMILY (all five the
-//! operation documents), the shape of the tag set written (several keys, an empty value,
+//! The tables span what the rule generalises over: the resource FAMILY (the five the
+//! operation documents, plus the memory family the recorded service serves too), the
+//! shape of the tag set written (several keys, an empty value,
 //! the longest key and value the model admits, the whole character class the pattern
 //! allows), the OPERATION asked (all three, so each answer is the plane's and not one
-//! handler's), the resource TYPE addressed (the five that carry tags, sixteen of this
+//! handler's), the resource TYPE addressed (the six that carry tags, the rest of this
 //! service's that do not, and types of no family at all) and the SIZE of the tag set a
 //! resource ends up holding (at the ceiling and one past it).
 
@@ -302,11 +303,31 @@ async fn create_code_interpreter(router: &MultiServiceRouter, name: &str) -> Str
     text(&created, "codeInterpreterArn")
 }
 
+/// `CreateMemory`: `POST /memories/create`, which answers 202 with the memory it minted
+/// (`smithy_query(query="operation",operation="CreateMemory")`).
+async fn create_memory(router: &MultiServiceRouter, name: &str) -> String {
+    let (status, created) = send(
+        router,
+        "POST",
+        "/memories/create",
+        Some(&json!({"name": name, "eventExpiryDuration": 30})),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "setup: the memory a tag case addresses is created, got {status} ({created})"
+    );
+    text(&created["memory"], "arn")
+}
+
 /// Every taggable family, each created in this account, with the tag set its row writes.
 ///
 /// The families are the ones the operation documents — "AgentCore Runtime, Browser,
 /// Browser Profile, Code Interpreter tool, and Gateway"
-/// (`smithy_query(query="doc",shape="TagResource")`) — and the tag sets differ along what
+/// (`smithy_query(query="doc",shape="TagResource")`) — plus the MEMORY family, which the
+/// recorded service serves the same way (a memory ARN is answered with the memory's own
+/// tag set rather than refused), so the documented list is the narrower statement. The
+/// tag sets differ along what
 /// the rule generalises over: the number of pairs, an empty value, the longest key and
 /// value `TagKey` / `TagValue` admit, and the whole character class their pattern allows.
 async fn taggable_rows(router: &MultiServiceRouter) -> Vec<(&'static str, String, BTreeMap<String, String>)> {
@@ -337,6 +358,11 @@ async fn taggable_rows(router: &MultiServiceRouter) -> Vec<(&'static str, String
             "a code interpreter, three plain pairs",
             create_code_interpreter(router, "taggedInterpreter").await,
             tags_of(&[("a", "1"), ("b", "2"), ("c", "3")]),
+        ),
+        (
+            "a memory, one plain pair",
+            create_memory(router, "taggedMemory").await,
+            tags_of(&[("costCenter", "4711")]),
         ),
     ]
 }
@@ -471,6 +497,10 @@ async fn a_taggable_type_naming_no_held_resource_is_not_found() {
             state::code_interpreter_arn(REGION, "absentInterpreter-0123456789"),
         ),
         (
+            "a memory ARN naming no stored memory",
+            state::memory_arn(REGION, "absentMemory-0123456789"),
+        ),
+        (
             "a stored browser's id in another Region than the request",
             state::browser_arn("eu-west-2", &browser_id),
         ),
@@ -537,8 +567,10 @@ async fn a_deleted_resource_is_no_longer_tagged_or_reported() {
     let (status, answer) = tag(&router, &kept, &kept_tags).await;
     assert_eq!(status, 204, "setup: the kept runtime is tagged ({answer})");
 
-    // (case, the ARN addressed, the request that deletes it) — one per taggable family,
-    // whether its removal completes inside the delete call or is a span the clock owes.
+    // (case, the ARN addressed, the request that deletes it) — one per taggable family
+    // whose read reports `READY`, whether its removal completes inside the delete call or
+    // is a span the clock owes. The memory family reports `ACTIVE` instead and is driven
+    // through the same rule in the `memory_tag_plane` suite.
     let runtime = create_runtime(&router, "doomed_runtime").await;
     let gateway = create_gateway(&router, "doomedgateway").await;
     let browser = create_browser(&router, "doomedBrowser").await;
@@ -659,7 +691,6 @@ async fn a_resource_type_this_plane_does_not_tag_is_refused_as_a_validation_erro
             "a payment credential provider ARN",
             state::payment_credential_provider_arn(REGION, vault, "probe-provider"),
         ),
-        ("a memory ARN", state::memory_arn(REGION, "probe-0123456789")),
         ("a registry ARN", state::registry_arn(REGION, "aaaaaaaaaaaa")),
         ("a dataset ARN", state::dataset_arn(REGION, "probe-dataset")),
         (

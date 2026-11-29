@@ -3902,10 +3902,19 @@ pub fn gateway_arn(region: &str, gateway_id: &str) -> String {
     ::engine::emulator_arn(ARN_SERVICE, region, &format!("gateway/{gateway_id}"))
 }
 
+/// The ARN resource type a memory is published under: `MemoryArn` is
+/// `…:memory/{memoryId}` (`smithy_query(query="shape",shape="MemoryArn")`),
+/// whose `arnReference` names `AWS::BedrockAgentCore::Memory`.
+pub const MEMORY_ARN_RESOURCE: &str = "memory";
+
 /// `arn:aws:bedrock-agentcore:{region}:{account}:memory/{memoryId}` —
 /// `MemoryArn`'s pattern.
 pub fn memory_arn(region: &str, memory_id: &str) -> String {
-    ::engine::emulator_arn(ARN_SERVICE, region, &format!("memory/{memory_id}"))
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{MEMORY_ARN_RESOURCE}/{memory_id}"),
+    )
 }
 
 /// `arn:aws:bedrock-agentcore:{region}:{account}:registry/{registryId}` —

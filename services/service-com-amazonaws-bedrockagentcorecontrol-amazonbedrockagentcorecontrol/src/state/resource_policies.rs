@@ -90,7 +90,7 @@ pub const AGENTCORE_RESOURCE_TYPES: &[&str] = &[
     PAYMENT_MANAGER_ARN_RESOURCE,
     ARN_TYPE_CONFIGURATION_BUNDLE,
     RESOURCE_REGISTRY,
-    "memory",
+    MEMORY_ARN_RESOURCE,
     "dataset",
     "harness",
     "evaluator",

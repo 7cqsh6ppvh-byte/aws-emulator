@@ -57,8 +57,12 @@ use crate::ops::types::ServiceQuotaExceededException;
 ///
 /// The operation's own documentation states the families: the feature "is currently
 /// available only for AgentCore Runtime, Browser, Browser Profile, Code Interpreter
-/// tool, and Gateway" (`smithy_query(query="doc",shape="TagResource")`), which is
-/// exactly the set of this service's records that hold a tag map a create persisted.
+/// tool, and Gateway" (`smithy_query(query="doc",shape="TagResource")`). A MEMORY is
+/// served exactly like a gateway, though — recorded behaviour answers a memory ARN
+/// with HTTP 200 and the memory's own tag set, the set `CreateMemory.tags` persisted
+/// plus whatever this plane has written since — so the documented list is the
+/// narrower, stale statement and a memory is taggable here, the same way the browser
+/// and the code interpreter are policy-carrying in [`POLICY_CARRYING_TARGETS`].
 /// Each family is addressed under the ARN type its own `*Arn` pattern publishes, and
 /// the two sandbox families carry two spellings each — the customer-created one and
 /// the one this service provides
@@ -73,6 +77,7 @@ use crate::ops::types::ServiceQuotaExceededException;
 pub const TAGGABLE_ARN_RESOURCES: &[&str] = &[
     POLICY_TARGET_RUNTIME,
     POLICY_TARGET_GATEWAY,
+    MEMORY_ARN_RESOURCE,
     BROWSER_ARN_RESOURCE,
     SYSTEM_BROWSER_ARN_RESOURCE,
     BROWSER_PROFILE_ARN_RESOURCE,
@@ -186,9 +191,9 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
     /// carries, whose leading pair names the family and whose further pairs nest a
     /// sub-resource of it (see the module docs), and the whole ARN must be the one this
     /// service publishes for that resource in the Region the request was signed for
-    /// ([`runtime_arn`] / [`runtime_endpoint_arn`] / [`gateway_arn`] / [`browser_arn`] /
-    /// [`browser_profile_arn`] / [`code_interpreter_arn`]), so a partition, account or
-    /// Region that is not this emulator's names no resource here.
+    /// ([`runtime_arn`] / [`runtime_endpoint_arn`] / [`gateway_arn`] / [`memory_arn`] /
+    /// [`browser_arn`] / [`browser_profile_arn`] / [`code_interpreter_arn`]), so a
+    /// partition, account or Region that is not this emulator's names no resource here.
     pub fn tag_target(&self, region: &str, resource_arn: &str) -> TagTarget {
         let Some((_, resource)) = resource_arn.rsplit_once(':') else {
             return TagTarget::Unrecognized;
@@ -229,6 +234,11 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 .get(resource_id)
                 .filter(|record| !record.is_deleting())
                 .map(|_| gateway_arn(region, resource_id)),
+            MEMORY_ARN_RESOURCE => self
+                .memories
+                .get(resource_id)
+                .filter(|record| !record.is_deleting())
+                .map(|_| memory_arn(region, resource_id)),
             BROWSER_ARN_RESOURCE => self
                 .browsers
                 .get(resource_id)
@@ -269,6 +279,7 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 None => self.agent_runtimes.get(resource_id).map(|r| &r.tags),
             },
             POLICY_TARGET_GATEWAY => self.gateways.get(resource_id).map(|r| &r.tags),
+            MEMORY_ARN_RESOURCE => self.memories.get(resource_id).map(|r| &r.tags),
             BROWSER_ARN_RESOURCE => self.browsers.get(resource_id).map(|r| &r.tags),
             BROWSER_PROFILE_ARN_RESOURCE => self.browser_profiles.get(resource_id).map(|r| &r.tags),
             CODE_INTERPRETER_ARN_RESOURCE => self.code_interpreters.get(resource_id).map(|r| &r.tags),
@@ -292,6 +303,7 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 None => self.agent_runtimes.get_mut(resource_id).map(|r| &mut r.tags),
             },
             POLICY_TARGET_GATEWAY => self.gateways.get_mut(resource_id).map(|r| &mut r.tags),
+            MEMORY_ARN_RESOURCE => self.memories.get_mut(resource_id).map(|r| &mut r.tags),
             BROWSER_ARN_RESOURCE => self.browsers.get_mut(resource_id).map(|r| &mut r.tags),
             BROWSER_PROFILE_ARN_RESOURCE => {
                 self.browser_profiles.get_mut(resource_id).map(|r| &mut r.tags)
@@ -311,6 +323,7 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
     pub fn expire_deleted_taggable_resources(&mut self, now: SystemTime) {
         self.expire_deleted_agent_runtimes(now);
         self.expire_deleted_gateways_and_targets(now);
+        self.expire_deleted_memories(now);
         self.expire_deleted_browser_profiles(now);
     }
 }
