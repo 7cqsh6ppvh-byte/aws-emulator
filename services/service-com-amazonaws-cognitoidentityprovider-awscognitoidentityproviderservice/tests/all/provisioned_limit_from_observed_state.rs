@@ -8,17 +8,19 @@
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so a
 //! rate inside the account's range for the limit is an accepted write — and the
-//! one rate that is not is the rate `GetProvisionedLimit` just reported as
-//! `ProvisionedLimitValue`, "the rate that Amazon Cognito currently enforces for
-//! your account": writing that same rate back adjusts nothing and is refused
-//! `InvalidParameterException` with the limit left exactly where the read found
-//! it, whether an earlier update provisioned that rate or it is the rate the
-//! category includes. The rate NEXT to it is the control: the answer carries the
-//! required `Limit` structure (`LimitDefinition`, `ProvisionedLimitValue` and
+//! one rate that is not is a rate this account has ALREADY PROVISIONED for the
+//! limit, the current provisioned limit: writing that same rate back adjusts
+//! nothing and is refused `InvalidParameterException` with the limit left
+//! exactly where the read found it. A limit the account has provisioned nothing
+//! on holds no such rate, so writing back the rate `GetProvisionedLimit`
+//! reported as its `ProvisionedLimitValue` — the rate the category includes,
+//! "the rate that Amazon Cognito currently enforces for your account" until the
+//! account provisions more — is stored, and the answer carries the required
+//! `Limit` structure (`LimitDefinition`, `ProvisionedLimitValue` and
 //! `FreeLimitValue` are all required members of `LimitType`) with the requested
-//! rate as the provisioned value, and a read afterwards renders the same limit.
-//! The other refusal that remains is a rate past the account's Service Quotas
-//! ceiling, a quota excess; neither refusal stores anything.
+//! rate as the provisioned value. The other refusal that remains is a rate past
+//! the account's Service Quotas ceiling, a quota excess; neither refusal stores
+//! anything.
 //!
 //! The rows vary the limit (every API category this account holds, whose
 //! included rates differ) and the state the rate in force comes from (the
@@ -39,14 +41,17 @@ use super::provisioned_limit_reapply::{
 use super::provisioned_limits::{above_ceiling_message, already_in_force_message};
 
 #[tokio::test]
-async fn the_rate_a_read_reports_is_refused_and_the_rate_beside_it_is_written() {
+async fn the_rate_a_read_reports_is_written_back_until_the_account_holds_it() {
     // The apply configuration tooling, retries and reconciliation loops
     // perform: read the limit, then write back exactly the rate the read
-    // reported. That rate is the one in force, so the write adjusts nothing and
-    // is refused; the rate one step above it moves the limit and is stored. The
-    // rows vary the limit and the state the rate in force comes from, so the
-    // reported rate is the category's included rate in half of them and a rate
-    // the account provisioned in the others.
+    // reported. On a limit the account has provisioned nothing on that rate is
+    // the one the category includes, which no provisioned rate repeats, so the
+    // write is stored and comes back in the required `Limit` structure; where a
+    // provisioning already stored that rate, writing it back adjusts nothing and
+    // is refused with the limit left where it stood. The rows vary the limit and
+    // the state the rate in force comes from, so the reported rate is the
+    // category's included rate in half of them and a rate the account
+    // provisioned in the others.
     for provisioned_first in [false, true] {
         for category in cognito_idp::state::API_CATEGORIES {
             let (router, engine) = router_and_engine();
@@ -83,25 +88,53 @@ async fn the_rate_a_read_reports_is_refused_and_the_rate_beside_it_is_written() 
                 );
             }
 
-            // The write the issue is about: the rate the read reported is the
-            // rate in force, so writing it back adjusts nothing and the limit
-            // stands where the read found it.
-            let (status, payload) = provision(&router, category.name, observed).await;
-            assert_eq!(
-                (
-                    status,
-                    error_code(&payload),
-                    error_message(&payload).to_string()
-                ),
-                (400, "InvalidParameterException", already_in_force_message()),
-                "case {case:?}: writing back the reported rate {observed} adjusts nothing, got \
-                 {status} with {payload}"
-            );
-            let after = read_back(&router, &case, category.name).await;
-            assert_eq!(
-                after, reported,
-                "case {case:?}: a refused update must store nothing, got {after}"
-            );
+            // The write the issue is about: the rate the read reported goes back
+            // in. It is a provisioned rate only where this row provisioned it,
+            // and only then does it adjust nothing.
+            if provisioned_first {
+                let (status, payload) = provision(&router, category.name, observed).await;
+                assert_eq!(
+                    (
+                        status,
+                        error_code(&payload),
+                        error_message(&payload).to_string()
+                    ),
+                    (400, "InvalidParameterException", already_in_force_message()),
+                    "case {case:?}: writing back the rate the account provisioned {observed} \
+                     adjusts nothing, got {status} with {payload}"
+                );
+                let after = read_back(&router, &case, category.name).await;
+                assert_eq!(
+                    after, reported,
+                    "case {case:?}: a refused update must store nothing, got {after}"
+                );
+            } else {
+                assert_stored(
+                    &router,
+                    &format!("{case} (the reported rate written back)"),
+                    category,
+                    observed,
+                )
+                .await;
+                // And now that the account holds it, the same write repeats the
+                // account's own rate and is refused.
+                let (status, payload) = provision(&router, category.name, observed).await;
+                assert_eq!(
+                    (
+                        status,
+                        error_code(&payload),
+                        error_message(&payload).to_string()
+                    ),
+                    (400, "InvalidParameterException", already_in_force_message()),
+                    "case {case:?}: repeating the write of {observed} adjusts nothing, got \
+                     {status} with {payload}"
+                );
+                let after = read_back(&router, &case, category.name).await;
+                assert_eq!(
+                    after, reported,
+                    "case {case:?}: a refused update must store nothing, got {after}"
+                );
+            }
 
             // The control: the rate beside it IS an adjustment, and comes back
             // in the required `Limit` structure and out of the next read.
