@@ -24,19 +24,6 @@ use service_com_amazonaws_billing_awsbilling::state::page_limit;
 use service_com_amazonaws_billing_awsbilling::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// Every `BillingFeature` the model declares (`BILLING_FEATURE_VALUES`), each
-/// activated for the caller so these reads are about paging rather than about
-/// the per-feature access gate (pinned in `tests/all/billing_feature_access.rs`).
-const ALL_FEATURES: &[&str] = &[
-    "BILLING_ALERTS",
-    "CREDIT_LEVEL_SHARING",
-    "CREDIT_PREFERENCE_OPTIONS",
-    "CREDIT_SHARING",
-    "CREDIT_SHARING_HISTORY",
-    "RI_SHARING",
-    "RI_SHARING_HISTORY",
-];
-
 /// A ceiling on the pages one walk below may take, so a walk that fails to make
 /// progress fails the test instead of running forever.
 const MAX_PAGES: usize = 128;
@@ -195,15 +182,10 @@ fn a_size_outside_the_modelled_bounds_is_held_at_the_bound_it_passed() {
 /// so every call in a test observes the same state.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    {
-        let state = engine
-            .state::<service_com_amazonaws_billing_awsbilling::ComAmazonawsBillingAwsbillingState>(
-            );
-        let mut state = state.lock();
-        for feature in ALL_FEATURES {
-            state.grant_feature_access(feature);
-        }
-    }
+    // The caller manages an organization, which is what the preferences of an
+    // organization-wide feature are reachable behind; the gate itself is pinned
+    // in `tests/all/billing_feature_access.rs`.
+    crate::billing_feature_access::manage_an_organization(&engine);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(engine));

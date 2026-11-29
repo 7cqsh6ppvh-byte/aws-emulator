@@ -373,11 +373,9 @@ async fn list_enterprise_support_linked_account_charges_answers_by_the_one_page_
 async fn get_billing_preferences_answers_by_the_one_page_size_rule() {
     let (router, engine) = standalone_emulator_with_engine();
     let feature = "BILLING_ALERTS";
-    {
-        let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
-        let mut state = state.lock();
-        state.grant_feature_access(feature);
-    }
+    // An organization-wide feature: the caller reaches it while it manages an
+    // organization, the standing `tests/all/billing_feature_access.rs` pins.
+    crate::billing_feature_access::manage_an_organization(&engine);
     let keys: Vec<String> = (0..3).map(|index| format!("key/{index:03}")).collect();
     let pairs: Vec<Value> = keys
         .iter()

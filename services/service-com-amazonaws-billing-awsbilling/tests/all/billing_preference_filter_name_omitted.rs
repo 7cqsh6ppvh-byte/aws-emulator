@@ -103,10 +103,10 @@ async fn read(router: &MultiServiceRouter, body: &Value, case: &str) -> Vec<(Str
 /// history holds that key twice.
 ///
 /// `CREDIT_SHARING`, `CREDIT_LEVEL_SHARING`, `CREDIT_PREFERENCE_OPTIONS` and
-/// `CREDIT_SHARING_HISTORY` need no access activation
-/// (`state::ACCESS_ACTIVATION_FEATURES`), so the default state reaches them and
-/// this suite is about the filter rather than the access gate (pinned in
-/// `tests/all/billing_feature_access.rs`).
+/// `CREDIT_SHARING_HISTORY` are an account's own preferences rather than
+/// organization-wide ones (`state::ORGANIZATION_SCOPED_FEATURES`), so the
+/// default state reaches them and this suite is about the filter rather than the
+/// access gate (pinned in `tests/all/billing_feature_access.rs`).
 async fn seeded_emulator() -> MultiServiceRouter {
     let (router, engine) = standalone_emulator_with_engine();
     // A `credit/{creditId}/{option}` key names a credit the family holds, so

@@ -12,8 +12,8 @@
 //!    that made the decision — the public preference operation's name with the
 //!    preference backend's suffix appended — never the public API name alone.
 //!    The rows span both preference operations (the read and the write) and every
-//!    `BillingFeature` the model declares, so the token tracks the operation and
-//!    the feature segment tracks the request.
+//!    `BillingFeature` whose preferences the gate can refuse, so the token tracks
+//!    the operation and the feature segment tracks the request.
 //!
 //! 2. `DisassociateSourceViews` refusing a view that is not `CUSTOM` answers its
 //!    OWN single sentence, which is fixed text for the error class: it
@@ -49,15 +49,20 @@ use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_billing_awsbilling::ops::types::BILLING_VIEW_TYPE_VALUES;
-use service_com_amazonaws_billing_awsbilling::state::{billing_period, month_index};
+use service_com_amazonaws_billing_awsbilling::state::{
+    billing_period, month_index, ORGANIZATION_SCOPED_FEATURES,
+};
 use service_com_amazonaws_billing_awsbilling::ComAmazonawsBillingAwsbillingState;
 use smithy_server_runtime::MultiServiceRouter;
 use std::sync::Arc;
 
 // The per-feature harness — the model-derived feature catalogue, the two request
-// bodies and the access switch — is the one `billing_feature_access.rs` owns, so
-// the feature list exists once for both suites.
-use crate::billing_feature_access::{get_body, set_access, update_body, ALL_FEATURES};
+// bodies and the organization the gated features need — is the one
+// `billing_feature_access.rs` owns, so the feature list exists once for both
+// suites.
+use crate::billing_feature_access::{
+    get_body, manage_an_organization, update_body, ALL_FEATURES,
+};
 use crate::billing_views::{
     call, emulator_with_engine, error_code, set_organization_management_account,
     standalone_emulator_with_engine, ACCOUNT_ID, PRIMARY_ARN,
@@ -148,14 +153,16 @@ fn source_arn(id: &str) -> String {
 
 #[tokio::test]
 async fn the_per_feature_refusal_names_the_backend_operation_token() {
-    // Both preference operations, every feature: the message is built from the
-    // account, the backend token of the operation that refused, and the feature
-    // the request named — and from nothing else.
+    // Both preference operations, every feature whose preferences are an
+    // organization-wide setting: the message is built from the account, the
+    // backend token of the operation that refused, and the feature the request
+    // named — and from nothing else.
     for operation in PREFERENCE_OPERATIONS {
-        for feature in ALL_FEATURES {
-            let (router, engine) = standalone_emulator_with_engine();
-            set_access(&engine, feature, false);
-            let case = format!("{operation} on {feature} without access");
+        for feature in ORGANIZATION_SCOPED_FEATURES {
+            // The default state: an account that manages no organization, which
+            // is the world the gated features are refused in.
+            let (router, _engine) = standalone_emulator_with_engine();
+            let case = format!("{operation} on {feature} while the caller manages no organization");
 
             let (status, body) = call(&router, operation, &preference_body(operation, feature)).await;
             assert_eq!(
@@ -187,8 +194,8 @@ async fn an_accessible_feature_is_not_refused_at_all() {
     // The control for the rule above: the segment only ever appears on a refusal,
     // so a feature the account can reach answers instead of carrying any token.
     let (router, engine) = standalone_emulator_with_engine();
+    manage_an_organization(&engine);
     for feature in ALL_FEATURES {
-        set_access(&engine, feature, true);
         let (status, body) = call(
             &router,
             "GetBillingPreferences",

@@ -74,18 +74,17 @@ const UPDATABLE_FEATURES: &[&str] = &[
 /// every call in a test observes the same state — holding a consolidated billing
 /// family of two accounts and the credit [`CREDIT_ID`].
 ///
-/// Every updatable feature is ACTIVATED on that engine
-/// (`ComAmazonawsBillingAwsbillingState::grant_feature_access`): this suite is about
-/// the account a key names, not about the per-feature access gate, which
+/// The caller MANAGES an organization on that engine, which is what the
+/// preferences of an organization-wide feature
+/// (`state::ORGANIZATION_SCOPED_FEATURES`) are reachable behind: this suite is
+/// about the account a key names, not about the per-feature access gate, which
 /// `tests/all/billing_feature_access.rs` pins.
 fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    crate::billing_feature_access::manage_an_organization(&engine);
     {
         let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
         let mut state = state.lock();
-        for feature in UPDATABLE_FEATURES {
-            state.grant_feature_access(feature);
-        }
         state
             .consolidated_billing_family
             .insert(MEMBER_ACCOUNT_ID.to_string(), MEMBER_NAME.to_string());

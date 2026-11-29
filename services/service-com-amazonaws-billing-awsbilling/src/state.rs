@@ -23,9 +23,12 @@
 //! (and appends to [`ComAmazonawsBillingAwsbillingState::preference_history`] for a
 //! feature the model gives a history feature), and `GetBillingPreferences` reports
 //! exactly what is stored there. Both maps are ordered, so a page boundary is stable.
-//! Which features either operation may touch at all is
-//! [`ComAmazonawsBillingAwsbillingState::feature_access`], the per-feature access
-//! gate both consult before they read or write a preference.
+//! Which features either operation may touch at all is NOT this service's fact:
+//! an [`ORGANIZATION_SCOPED_FEATURES`] feature's preferences are an
+//! organization-wide setting, so [`has_feature_access`] — the gate both
+//! operations consult before they read or write a preference — reads the
+//! organization off AWS Organizations' own store at the instant the decision is
+//! made, exactly as the billing-view gates do.
 //!
 //! Beside them, [`ComAmazonawsBillingAwsbillingState::credits`] holds the account
 //! credits `GetCredits` reports, keyed and ordered by `creditId` — the ledger
@@ -325,24 +328,25 @@ pub fn primary_view_description(owner_account_id: &str) -> String {
     format!("{PRIMARY_VIEW_DESCRIPTION_PREFIX}{owner_account_id}")
 }
 
-/// The `BillingFeature` values whose preferences a caller reaches only once
-/// Billing-console access is activated for the account.
+/// The `BillingFeature` values whose preferences belong to the management
+/// account of an organization, and so are reachable only while the caller is
+/// one.
 ///
 /// The access decision is per FEATURE, not per operation: the recorded service
 /// refuses `BILLING_ALERTS` and `RI_SHARING_HISTORY` reads and
 /// `RI_SHARING`/`RI_SHARING_HISTORY` writes with 403 `AccessDeniedException`
-/// for a caller without that activation, while a credit feature
+/// for an account that manages no organization, while a credit feature
 /// (`CREDIT_SHARING`) answers normally for the same caller. These are the
-/// features behind the activation — the billing-alerts preference and the
+/// organization-wide settings — the billing-alerts preference and the
 /// Reserved-Instance sharing pair, whose history feature travels with the
 /// feature whose changes it records (see [`HISTORY_FEATURE_SUFFIX`]); every
-/// other `BILLING_FEATURE_VALUES` member is reachable without it.
+/// other `BILLING_FEATURE_VALUES` member is an account's own to read and set.
 ///
-/// What an ACCOUNT has activated is state, not a constant: this is only the
-/// default, which
-/// [`ComAmazonawsBillingAwsbillingState::feature_access`] is seeded from and
-/// [`ComAmazonawsBillingAwsbillingState::grant_feature_access`] moves.
-pub const ACCESS_ACTIVATION_FEATURES: &[&str] =
+/// Which account manages an organization is not a constant and not this
+/// service's fact: [`has_feature_access`] reads it off AWS Organizations' store
+/// on every decision, so creating an organization there is what opens these
+/// features.
+pub const ORGANIZATION_SCOPED_FEATURES: &[&str] =
     &["BILLING_ALERTS", "RI_SHARING", "RI_SHARING_HISTORY"];
 
 /// The `BillingFeature` values whose preferences are *sharing* preferences.
@@ -847,16 +851,6 @@ pub struct ComAmazonawsBillingAwsbillingState {
     /// this service, so an account with no record here is reported with the
     /// whole billing period billable (see the `linked_accounts` module).
     pub enterprise_support_linked_accounts: BTreeMap<String, EnterpriseSupportLinkedAccount>,
-    /// The `BillingFeature` values whose preferences this account's caller may
-    /// reach — read through `GetBillingPreferences` and write through
-    /// `UpdateBillingPreferences`.
-    ///
-    /// Seeded with every feature except [`ACCESS_ACTIVATION_FEATURES`], the
-    /// ones behind a Billing-console access activation this account does not
-    /// have. Both preference operations consult it BEFORE they touch
-    /// `billing_preferences`, so a gated feature is refused whether or not a
-    /// preference is stored under it, and a gated write stores nothing.
-    pub feature_access: BTreeSet<String>,
     /// Every private pricing contract an account of this emulator is an
     /// eligible payer account of, keyed and ordered by the contract's ARN, so
     /// `ListContracts` answers in a deterministic order and its page
@@ -955,13 +949,6 @@ impl Default for ComAmazonawsBillingAwsbillingState {
             // AWS documents no contract every account holds by default, the
             // way it documents the PRIMARY billing view.
             private_pricing_contracts: BTreeMap::new(),
-            // Every feature except the ones behind the Billing-console access
-            // activation this account does not have.
-            feature_access: BILLING_FEATURE_VALUES
-                .iter()
-                .filter(|feature| !ACCESS_ACTIVATION_FEATURES.contains(*feature))
-                .map(|feature| (*feature).to_string())
-                .collect(),
             // Fresh randomness per store: a token this store minted resumes a
             // walk, and one another store (another process, a restarted one)
             // minted does not.
@@ -1314,26 +1301,6 @@ impl ComAmazonawsBillingAwsbillingState {
         Some((account_id.to_string(), name.to_string()))
     }
 
-    /// Whether this account's caller may reach the preferences of `feature`.
-    ///
-    /// The one access decision both preference operations make, so a read and a
-    /// write of the same feature can never disagree about it.
-    pub fn has_feature_access(&self, feature: &str) -> bool {
-        self.feature_access.contains(feature)
-    }
-
-    /// Activate `feature` for this account, so its preferences become
-    /// reachable. Idempotent.
-    pub fn grant_feature_access(&mut self, feature: &str) {
-        self.feature_access.insert(feature.to_string());
-    }
-
-    /// Withdraw `feature`'s activation, so its preferences are refused again.
-    /// Idempotent.
-    pub fn revoke_feature_access(&mut self, feature: &str) {
-        self.feature_access.remove(feature);
-    }
-
     /// The stored view `arn` names when it is one this account may edit or
     /// delete: an existing `CUSTOM` view.
     ///
@@ -1651,6 +1618,29 @@ pub fn is_organization_management_account<Eng: Send + Sync + 'static>(
     account_id: &str,
 ) -> bool {
     organization_management_account_id(engine).as_deref() == Some(account_id)
+}
+
+/// Whether `account_id` may reach the preferences of `feature`.
+///
+/// The one access decision both preference operations make, so a read and a
+/// write of the same feature can never disagree about it.
+///
+/// Every feature outside [`ORGANIZATION_SCOPED_FEATURES`] is an account's own
+/// to read and set, so it is reachable whatever the caller's standing. The
+/// preferences of one INSIDE that set are an organization-wide setting, which
+/// belongs to the organization's management account — and which account that is
+/// belongs to AWS Organizations, so the standing is read off THAT service's
+/// store at the instant the decision is made
+/// ([`is_organization_management_account`]) rather than held here. Creating an
+/// organization through Organizations is therefore the whole of what opens these
+/// features, and an account that manages none is refused.
+pub fn has_feature_access<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    account_id: &str,
+    feature: &str,
+) -> bool {
+    !ORGANIZATION_SCOPED_FEATURES.contains(&feature)
+        || is_organization_management_account(engine, account_id)
 }
 
 /// The suffix the billing-preference surface's BACKEND operation token carries

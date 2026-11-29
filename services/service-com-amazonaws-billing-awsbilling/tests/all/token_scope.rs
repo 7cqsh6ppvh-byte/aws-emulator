@@ -596,14 +596,11 @@ async fn refusing_a_token_changes_nothing_a_later_caller_sees() {
 /// point of its OWN walk that a caller assembled is the authenticator over it.
 #[tokio::test]
 async fn the_preference_read_refuses_a_cut_point_of_its_own_walk_a_caller_assembled() {
-    let (router, engine) = emulator_with_engine();
-    // The per-feature access gate the default state leaves closed for this
-    // feature is opened the way the preference suite opens it: this test is
-    // about the token, not the gate (which `billing_feature_access.rs` pins).
-    engine
-        .state::<ComAmazonawsBillingAwsbillingState>()
-        .lock()
-        .grant_feature_access("RI_SHARING");
+    // `emulator_with_engine` records the organization the caller manages, which
+    // is what this organization-wide feature's preferences are reachable behind:
+    // this test is about the token, not the gate (which
+    // `billing_feature_access.rs` pins).
+    let (router, _engine) = emulator_with_engine();
     let (status, updated) = call(
         &router,
         "UpdateBillingPreferences",

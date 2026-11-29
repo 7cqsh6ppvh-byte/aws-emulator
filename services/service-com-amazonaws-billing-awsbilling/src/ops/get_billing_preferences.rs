@@ -6,8 +6,9 @@
 //! for a history feature, the recorded changes to the feature behind it. The
 //! optional `PREFERENCE_KEY` filter narrows the keys and `maxResults`/`nextToken`
 //! page through them; a feature nothing has set reports an empty list, and a
-//! feature the account has no access to (`state::feature_access`) is refused 403
-//! `AccessDeniedException` rather than reported as empty.
+//! feature the caller has no access to (`state::has_feature_access`, the
+//! organization-wide features' gate) is refused 403 `AccessDeniedException`
+//! rather than reported as empty.
 //!
 //! ## Shape of an operation
 //!
@@ -411,25 +412,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         validate_filters(&input)?;
 
+        // The access decision is per FEATURE, and it is made BEFORE the rest of
+        // the request is considered and before anything is read: a feature this
+        // caller has no access to is refused with the modeled
+        // `AccessDeniedException` (403) whether or not a preference is stored
+        // under it, so a client can tell "no access to this feature" from "this
+        // feature has no preferences". The standing it judges by is AWS
+        // Organizations' own record, read at this instant, so the decision is
+        // made without touching this service's store.
+        if !crate::state::has_feature_access(
+            &*self.engine,
+            crate::state::caller_account_id(),
+            feature,
+        ) {
+            return Err(GetBillingPreferencesErrorModeled::AccessDeniedException(
+                crate::state::feature_access_denied(Self::NAME, feature),
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetBillingPreferencesErrorModeled::InternalServerException(InternalServerException {
                 message: "the billing preference store is unavailable".to_string(),
             })
         })?;
         let state = state.lock();
-
-        // The access decision is per FEATURE, and it is made BEFORE the rest of
-        // the request is considered and before anything is read: a feature this
-        // account has no access to is refused with the modeled
-        // `AccessDeniedException` (403) whether or not a preference is stored
-        // under it, so a client can tell "no access to this feature" from "this
-        // feature has no preferences".
-        if !state.has_feature_access(feature) {
-            return Err(GetBillingPreferencesErrorModeled::AccessDeniedException(
-                crate::state::feature_access_denied(Self::NAME, feature),
-            )
-            .into());
-        }
 
         // The entries the request selects, and the scope of that selection
         // every token of this walk is bound to.
