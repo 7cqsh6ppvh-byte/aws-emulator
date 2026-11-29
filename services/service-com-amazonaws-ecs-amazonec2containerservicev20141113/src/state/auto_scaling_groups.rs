@@ -184,3 +184,39 @@ pub fn auto_scaling_group_binding<Eng: Send + Sync + 'static>(
     bound.auto_scaling_group_arn = arn;
     Ok(Some(bound))
 }
+
+/// The capacity provider a container instance BELONGS TO: the one whose
+/// `autoScalingGroupProvider` binds onto the Auto Scaling group that launched the machine the
+/// registration is of, and `None` for a machine no provider's group launched.
+///
+/// `ContainerInstance$capacityProviderName` is "The capacity provider that's associated with
+/// the container instance", and the association an instance has is the group it came up in: a
+/// provider is the named binding onto one Auto Scaling group, so an instance that group
+/// launched is capacity of that provider — which is why this is resolved from the group the
+/// machine belongs to ([`ContainerInstanceRecord::auto_scaling_group_name`]) rather than from
+/// anything a registration carried or from the providers its cluster is associated with.
+///
+/// Resolved by group NAME ([`auto_scaling_group_key`]), because naming one group by ARN and by
+/// its bare name names the same group. A provider whose delete has taken its binding away is
+/// no association, so only a provider this store still holds ACTIVE is reported — and at most
+/// one such provider binds any one group, since a create naming a group another live provider
+/// already binds is refused ([`AUTO_SCALING_GROUP_IN_USE_MESSAGE`]), so the answer does not
+/// depend on which order the providers are walked in.
+pub fn capacity_provider_of_group(
+    store: &ComAmazonawsEcsAmazonec2containerservicev20141113State,
+    group_name: &str,
+) -> Option<String> {
+    store
+        .capacity_providers
+        .values()
+        .filter(|provider| provider.status != CAPACITY_PROVIDER_INACTIVE)
+        .find(|provider| {
+            provider
+                .auto_scaling_group_provider
+                .as_ref()
+                .is_some_and(|binding| {
+                    auto_scaling_group_key(&binding.auto_scaling_group_arn) == group_name
+                })
+        })
+        .map(|provider| provider.name.clone())
+}

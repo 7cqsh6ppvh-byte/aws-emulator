@@ -43,6 +43,7 @@
 
 use super::*;
 
+use ::service_com_amazonaws_autoscaling_autoscaling_2011_01_01::state as auto_scaling;
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 
 /// The agent variable an instance's user data names its cluster with: `ECS_CLUSTER`, the
@@ -106,6 +107,10 @@ struct AgentRegistration {
     ec2_instance_id: String,
     /// The cluster the instance's user data configured the agent with.
     cluster_name: String,
+    /// The Auto Scaling group the machine belongs to, as Amazon EC2 holds it on the instance:
+    /// the group tags every instance it launches with its own name
+    /// ([`auto_scaling_group_of`]). `None` for a machine no group launched.
+    auto_scaling_group_name: Option<String>,
     /// The private IPv4 address of the machine, as Amazon EC2 holds it — the address a task
     /// of this instance that shares its network is reached at
     /// ([`ContainerInstanceRecord::private_ipv4_address`]).
@@ -182,6 +187,7 @@ fn read_launched_capacity(
                 registrations.push(AgentRegistration {
                     ec2_instance_id: instance.instance_id.clone(),
                     cluster_name,
+                    auto_scaling_group_name: auto_scaling_group_of(instance),
                     private_ipv4_address: (!instance.private_ip.is_empty())
                         .then(|| instance.private_ip.clone()),
                     // A zone's name is its Region's with a letter appended, and the service
@@ -276,6 +282,23 @@ fn joined_cluster(
         .as_deref()
         .and_then(assigned_cluster_in)
         .or_else(|| launched_cluster(instance.user_data.as_deref()))
+}
+
+/// The Auto Scaling group the machine belongs to, read off the instance's own Amazon EC2
+/// record: Amazon EC2 Auto Scaling tags every instance it launches with the group's name
+/// ([`auto_scaling::ec2_instances::GROUP_NAME_TAG`]), so the tag on the instance is that
+/// service's own statement of which group brought the machine up.
+///
+/// `None` for a machine carrying no such tag, which is every instance a caller launched
+/// itself — one that belongs to no group, and so to no capacity provider.
+fn auto_scaling_group_of(
+    instance: &::service_com_amazonaws_ec2_amazonec2::state::InstanceRecord,
+) -> Option<String> {
+    instance
+        .tags
+        .get(auto_scaling::ec2_instances::GROUP_NAME_TAG)
+        .filter(|name| !name.is_empty())
+        .cloned()
 }
 
 /// The cluster the user data a launch carried configures the agent with, or `None` when it
@@ -553,6 +576,11 @@ fn register_one(
     if let Some(arn) = existing {
         if let Some(instance) = store.container_instances.get_mut(&arn) {
             if instance.status != CONTAINER_INSTANCE_INACTIVE {
+                // Which group the MACHINE belongs to is Amazon EC2 Auto Scaling's own record
+                // of it, read afresh here beside the rest of what the agent reports: the
+                // capacity provider the registration reports is resolved from it, and a group
+                // the machine is no longer in is no association.
+                instance.auto_scaling_group_name = registration.auto_scaling_group_name.clone();
                 instance.private_ipv4_address = registration.private_ipv4_address.clone();
                 instance.agent_connection_lost_due_at = None;
                 if !instance.agent_connected {
@@ -576,6 +604,9 @@ fn register_one(
         instance_id,
         cluster_name: registration.cluster_name.clone(),
         ec2_instance_id: registration.ec2_instance_id.clone(),
+        // The group that brought the machine up, which is what the capacity provider this
+        // instance belongs to is resolved from.
+        auto_scaling_group_name: registration.auto_scaling_group_name.clone(),
         // The address of the machine the agent runs on, as Amazon EC2 holds it: what a
         // task of this instance that shares its network is reached at.
         private_ipv4_address: registration.private_ipv4_address.clone(),

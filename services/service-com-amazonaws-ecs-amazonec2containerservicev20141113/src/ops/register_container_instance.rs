@@ -544,6 +544,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             instance_id,
             cluster_name,
             ec2_instance_id,
+            // Which Auto Scaling group the machine belongs to is not something a
+            // registration states — the agent reports the instance, not the group that
+            // launched it — so it is read off the machine's own Amazon EC2 record by the
+            // pass that materialises this account's launched capacity
+            // ([`crate::state::ec2_capacity`]), which every read of a container instance
+            // runs first.
+            auto_scaling_group_name: None,
             // "The instance identity document for the EC2 instance to register" names the
             // address the machine is reached at, which is where a task of it that shares
             // its network is reached ([`documented_private_ip`]).

@@ -533,6 +533,7 @@ mod tests {
             instance_id: "11111111".to_string(),
             cluster_name: "capacity".to_string(),
             ec2_instance_id: "i-0123456789abcdef0".to_string(),
+            auto_scaling_group_name: None,
             private_ipv4_address: None,
             status: CONTAINER_INSTANCE_ACTIVE.to_string(),
             status_reason: None,

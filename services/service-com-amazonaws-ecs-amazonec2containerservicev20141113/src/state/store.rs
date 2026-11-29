@@ -2201,8 +2201,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// `None` when this store holds none.
     ///
     /// The ONE projection of a container instance: the stored record plus the counters
-    /// read off the tasks placed on it ([`Self::container_instance_tally`]), so every
-    /// operation that reports an instance reports the same derived numbers.
+    /// read off the tasks placed on it ([`Self::container_instance_tally`]) and the
+    /// capacity provider the machine's own Auto Scaling group belongs to
+    /// ([`auto_scaling_groups::capacity_provider_of_group`]), so every operation that
+    /// reports an instance reports the same derived values.
     pub fn container_instance_view(
         &self,
         arn: &str,
@@ -2213,6 +2215,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             fields,
             self.container_instance_tally(arn),
             self.remaining_instance_resources(instance),
+            instance
+                .auto_scaling_group_name
+                .as_deref()
+                .and_then(|group| auto_scaling_groups::capacity_provider_of_group(self, group)),
         ))
     }
 
