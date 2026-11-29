@@ -548,7 +548,9 @@ async fn a_suspended_group_skips_the_occurrence_and_resuming_does_not_backfill_i
     assert_eq!(
         recorded,
         vec![(
-            "Skipped scheduled action nightly".to_string(),
+            "Skipping scheduled action nightly since scheduled actions are suspended for the \
+             group."
+                .to_string(),
             "Cancelled".to_string()
         )],
         "case {case:?}: expected exactly one skipped occurrence and no execution, got \

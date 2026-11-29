@@ -792,13 +792,21 @@ fn scheduled_action_description(action_name: &str) -> String {
     format!("Executing scheduled action {action_name}")
 }
 
-/// What the activity a SKIPPED occurrence records says the group set out to do: that it
-/// skipped the scheduled action, which one, and the process that is turned off — so the one
-/// line a client reads in the history says both what did not happen and why. The action's
-/// name is its only variable part.
+/// What the activity a SKIPPED occurrence records says the group set out to do: that it is
+/// skipping the scheduled action, which one, and the reason it is skipping it — so the one
+/// line a client reads in the history says both what did not happen and why.
+///
+/// The recorded sentence of a group whose `ScheduledActions` process is suspended, in the
+/// present tense the step is stated in and with the reason clause it carries; the action's
+/// name is its only variable part, so tooling matching either the whole sentence or its
+/// reason clause classifies the activity as the deliberate skip it is rather than as a lost
+/// occurrence.
 #[must_use]
 fn skipped_scheduled_action_description(action_name: &str) -> String {
-    format!("Skipped scheduled action {action_name}")
+    format!(
+        "Skipping scheduled action {action_name} since scheduled actions are suspended for \
+         the group."
+    )
 }
 
 /// The subject of the cause a skipped occurrence records: that the schedule came due and the
