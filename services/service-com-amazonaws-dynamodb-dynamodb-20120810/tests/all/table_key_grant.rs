@@ -40,22 +40,22 @@ use crate::emulator::{
 /// so the key the `EncryptionContextSubset` constraint scopes the grant by, as this service
 /// writes it
 /// (`service_com_amazonaws_dynamodb_dynamodb_20120810::state::encryption_grant::TABLE_CONTEXT_KEY`).
-const TABLE_CONTEXT: &str =
+pub const TABLE_CONTEXT: &str =
     service_com_amazonaws_dynamodb_dynamodb_20120810::state::encryption_grant::TABLE_CONTEXT_KEY;
 
 /// The encryption-context key that names the ACCOUNT the table belongs to, the other half of
 /// that constraint.
-const SUBSCRIBER_CONTEXT: &str = service_com_amazonaws_dynamodb_dynamodb_20120810::state::encryption_grant::SUBSCRIBER_CONTEXT_KEY;
+pub const SUBSCRIBER_CONTEXT: &str = service_com_amazonaws_dynamodb_dynamodb_20120810::state::encryption_grant::SUBSCRIBER_CONTEXT_KEY;
 
 /// The principal the grant is for, which is this service's own service principal.
-const SERVICE_PRINCIPAL: &str =
+pub const SERVICE_PRINCIPAL: &str =
     service_com_amazonaws_dynamodb_dynamodb_20120810::state::encryption_grant::SERVICE_PRINCIPAL;
 
 /// The two operations an encrypted table cannot do without, whatever else a grant carries:
 /// envelope encryption of its items asks the key for a data key (`GenerateDataKey`) and asks
 /// the key to decrypt that data key back (`Decrypt`). Asserted as a FLOOR, so a grant that
 /// permits more than this still satisfies the rule.
-const REQUIRED_OPERATIONS: [&str; 2] = ["Decrypt", "GenerateDataKey"];
+pub const REQUIRED_OPERATIONS: [&str; 2] = ["Decrypt", "GenerateDataKey"];
 
 /// The alias a row points at a created key through KMS's own `CreateAlias`.
 const KEY_ALIAS: &str = "alias/table-grant-key";
@@ -64,10 +64,10 @@ const KEY_ALIAS: &str = "alias/table-grant-key";
 /// under when the specification enables encryption without naming a key of its own
 /// (`SSESpecification$KMSMasterKeyId`: "you should only provide this parameter if the key is
 /// different from the default DynamoDB KMS key `alias/aws/dynamodb`").
-const AWS_MANAGED_ALIAS: &str = "alias/aws/dynamodb";
+pub const AWS_MANAGED_ALIAS: &str = "alias/aws/dynamodb";
 
 /// A fresh symmetric KMS key in [`REGION`], as its key id and its key ARN.
-async fn kms_key(router: &MultiServiceRouter) -> (String, String) {
+pub async fn kms_key(router: &MultiServiceRouter) -> (String, String) {
     let key = ok_kms(router, "CreateKey", json!({})).await;
     let key_id = key["KeyMetadata"]["KeyId"]
         .as_str()
@@ -87,7 +87,7 @@ async fn kms_key(router: &MultiServiceRouter) -> (String, String) {
 /// The ARN of the Amazon Web Services managed key of this service, read through KMS's own
 /// `DescribeKey` — which also asserts that the key behind the predefined alias is one KMS
 /// manages rather than one a caller created.
-async fn managed_key_arn(router: &MultiServiceRouter, case: &str) -> String {
+pub async fn managed_key_arn(router: &MultiServiceRouter, case: &str) -> String {
     let described = ok_kms(router, "DescribeKey", json!({"KeyId": AWS_MANAGED_ALIAS})).await;
     assert_eq!(
         described["KeyMetadata"]["KeyManager"],
@@ -102,7 +102,7 @@ async fn managed_key_arn(router: &MultiServiceRouter, case: &str) -> String {
 }
 
 /// An `SSESpecification` that encrypts a table with the KMS key `key`.
-fn encrypted_with(key: &str) -> Value {
+pub fn encrypted_with(key: &str) -> Value {
     json!({"SSESpecification": {"Enabled": true, "SSEType": "KMS", "KMSMasterKeyId": key}})
 }
 
@@ -134,7 +134,7 @@ async fn created_table(router: &MultiServiceRouter, name: &str, extra: Value) ->
 
 /// Every grant KMS holds for `key`, read through its own `ListGrants` and paged to the end
 /// the way a client reads them.
-async fn grants_on(router: &MultiServiceRouter, key: &str, case: &str) -> Vec<Value> {
+pub async fn grants_on(router: &MultiServiceRouter, key: &str, case: &str) -> Vec<Value> {
     let mut listed: Vec<Value> = Vec::new();
     let mut marker: Option<String> = None;
     loop {
@@ -166,7 +166,7 @@ async fn grants_on(router: &MultiServiceRouter, key: &str, case: &str) -> Vec<Va
 
 /// The encryption context the data keys of the table `table` carry, which is what a grant
 /// taken for that table is constrained by: the table's name and the account it belongs to.
-fn table_context(table: &str) -> Value {
+pub fn table_context(table: &str) -> Value {
     json!({
         TABLE_CONTEXT: table,
         SUBSCRIBER_CONTEXT: ::engine::emulator_account_id(),
@@ -176,7 +176,7 @@ fn table_context(table: &str) -> Value {
 /// The grants among `listed` that are constrained to the table `table` — the only observable
 /// binding of that table's items to the key, which is what a client auditing which tables
 /// depend on its key filters by.
-fn for_table(listed: &[Value], table: &str) -> Vec<Value> {
+pub fn for_table(listed: &[Value], table: &str) -> Vec<Value> {
     listed
         .iter()
         .filter(|grant| grant["Constraints"]["EncryptionContextSubset"] == table_context(table))
@@ -187,7 +187,7 @@ fn for_table(listed: &[Value], table: &str) -> Vec<Value> {
 /// Assert that `grant` is the grant an encrypted table holds: whose it is, who may retire it,
 /// which account issued it, which key it is on, what it permits and which data it permits it
 /// for.
-fn assert_table_grant(grant: &Value, key_arn: &str, table: &str, case: &str) {
+pub fn assert_table_grant(grant: &Value, key_arn: &str, table: &str, case: &str) {
     assert_eq!(
         grant["GranteePrincipal"],
         json!(SERVICE_PRINCIPAL),
@@ -253,7 +253,7 @@ fn assert_table_grant(grant: &Value, key_arn: &str, table: &str, case: &str) {
 
 /// The `GrantId` of one reported grant — KMS's own identifier for it, which is what a revoke
 /// names. One extraction with one wording, so two readers of it cannot disagree.
-fn grant_id_of(grant: &Value, case: &str) -> String {
+pub fn grant_id_of(grant: &Value, case: &str) -> String {
     grant["GrantId"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case}: expected the grant's GrantId, got {grant}"))
@@ -304,7 +304,7 @@ enum Expected {
 
 /// Assert that the table `table` holds its one grant on `expected` and none on any other key
 /// of `keys`.
-async fn assert_grant_placement(
+pub async fn assert_grant_placement(
     router: &MultiServiceRouter,
     case: &str,
     table: &str,
