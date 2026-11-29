@@ -222,12 +222,27 @@ enum Shape {
     InstallFails,
 }
 
+/// How long a shape's build STATES its work takes, where a phase of it runs at all before
+/// the phase the shape is about.
+///
+/// A build's commands are performed in process and spend none of the host's clock, so the
+/// window a build REPORTS — and therefore the `Duration` its project's series records — is
+/// the time its own commands state they take. [`Shape::InstallFails`] is the exception and
+/// states none: the first phase it declares is the one that fails, so there is no earlier
+/// phase to state anything, and a build of it took no time.
+const STATED_SECONDS: u32 = 30;
+
 impl Shape {
     /// The buildspec a build of this shape runs.
     fn buildspec(self) -> String {
+        let stating = format!("sleep {STATED_SECONDS}");
         match self {
-            Self::Succeeds => buildspec(&[("build", "echo building")]),
-            Self::BuildExitsNonZero => buildspec(&[("build", "exit 1")]),
+            Self::Succeeds => {
+                buildspec(&[("pre_build", &stating), ("build", "echo building")])
+            }
+            Self::BuildExitsNonZero => {
+                buildspec(&[("pre_build", &stating), ("build", "exit 1")])
+            }
             Self::InstallFails => buildspec(&[("install", "false"), ("build", "echo never")]),
         }
     }

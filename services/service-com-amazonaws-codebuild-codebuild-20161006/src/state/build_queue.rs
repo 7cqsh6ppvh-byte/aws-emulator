@@ -52,8 +52,21 @@
 //! happened to look: a build nothing rations was owed its machine, and therefore its run and
 //! the wait before the run may be read, at that instant whether or not anybody called — so a
 //! client that looks once, late, sees the record the clock already owed rather than a build
-//! that starts over when it is read. The span itself is never zero, so a client that looks
-//! straight after starting a build still sees the build running.
+//! that starts over when it is read. A build started on its own is owed its machine at the
+//! instant it was started, so that wait is the ONLY one a client has for its outcome: the
+//! time the build's own commands state they take, and nothing this emulator chose on top of
+//! it. A build whose commands state time is therefore still running when a client looks
+//! straight after starting it, and a build that states none — one that runs nothing at all —
+//! is over when the client's first read performs it, rather than making that client wait out
+//! a span for an outcome this process has already computed.
+//!
+//! One consequence of that is deliberate: what a build can still be asked for depends on
+//! what its own commands state, not on how soon the request arrives. A `StopBuild` reaches a
+//! build whose commands state time, and interrupts the phase it is in; a build whose commands
+//! state none is already over once anything has read it, and a stop then keeps the outcome
+//! that build reached, exactly as a stop of any finished build does. On AWS such a build
+//! would still be provisioning, because there a container has to be started; here nothing is
+//! started and there is nothing to interrupt.
 //!
 //! The two views can therefore be read apart: a build whose commands stated minutes reports
 //! itself finished, with the `endTime` those commands stated, while the machine it ran on is
@@ -94,9 +107,10 @@ pub const BUILD_CLOCK_SCALE: i64 = SANDBOX_IDLE_CLOCK_SCALE;
 ///
 /// THIS EMULATOR'S OWN CEILING, not an AWS limit, for the reason [`BUILD_CLOCK_SCALE`]
 /// gives: past it the record the run already produced is what every reader sees. It is
-/// deliberately not zero — a caller that polls a started build observes the phase it is in —
-/// and it is inside the band this project fixes for a span a caller may have to wait on, so
-/// no caller waits long for an outcome that is already known.
+/// deliberately not zero — a caller that polls a build whose own commands state time
+/// observes the phase that build is in — and it is inside the band this project fixes for a
+/// span a caller may have to wait on, so no caller waits long for an outcome that is already
+/// known.
 pub const MAX_BUILD_EXECUTION_MILLIS: i64 = 5_000;
 
 /// The shortest wait in the queue a build can be given, from the model: a

@@ -396,7 +396,13 @@ async fn a_resources_tag_set_is_stated_as_held_and_empty_when_it_holds_none() {
 
 /// RULE 2: a started build and a started batch build report the configuration they RUN
 /// WITH — the project's value where it configured one, and the value AWS documents as
-/// the default where it did not — and a later read reports the same record.
+/// the default where it did not — and a later read of the same run reports that same
+/// configuration.
+///
+/// What a later read does NOT report is a frozen copy of the start's answer: a build is
+/// owed its run at the instant it was started, so the read that finds it due performs it
+/// and reports where the build then stands. The configuration is the part of the record
+/// this rule is about, and it is compared member by member on both answers.
 ///
 /// The rows span the classes the rule generalises over: a project that configures none
 /// of these members, one that configures each of them, and the published values of the
@@ -528,16 +534,27 @@ async fn a_started_run_reports_the_configuration_it_runs_with() {
                 );
             }
 
-            // The run is PERSISTED with those values: the read reports the same record.
+            // The run is PERSISTED with those values: a read of it reports the same
+            // configuration, for the same run.
             let id = record["id"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{case} / {start} must report an id, got {record}"))
                 .to_string();
             let fetched = read(&router, reader, json!({request_member: [id]})).await;
-            assert_eq!(
-                fetched[read_member][0], record,
-                "{case} / {reader} must report the stored record verbatim, got {fetched}"
-            );
+            let reported = fetched[read_member][0].clone();
+            for (path, expected) in &effective {
+                assert_eq!(
+                    &at(&reported, path),
+                    expected,
+                    "{case} / {reader}: {path} must report {expected}, got {reported}"
+                );
+            }
+            for member in ["id", "arn", "projectName", "startTime"] {
+                assert_eq!(
+                    reported[member], record[member],
+                    "{case} / {reader}: {member} must be the started run's own, got {reported}"
+                );
+            }
         }
     }
 }

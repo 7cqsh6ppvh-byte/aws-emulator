@@ -30,9 +30,30 @@ pub(crate) const REGION: &str = "us-west-2";
 /// calling identity, which is this.
 const ACCESS_KEY_ID: &str = "AKIDCODEBUILDTEST";
 
-/// Long enough for a build's clock-owed transition out of `IN_PROGRESS` to have fallen
-/// due (the service settles it 750 ms after StartBuild).
+/// Long enough for a build whose commands state up to a minute of work to have reached
+/// its outcome.
+///
+/// A build takes the time its own commands STATE they take, on the compressed clock this
+/// service runs a build's spans on (one stated minute per second), and that is the only
+/// thing between a started build and its outcome: a build whose commands state nothing has
+/// reached it by the time the first read of it performs it.
 pub(crate) const PAST_THE_SETTLE_SPAN: Duration = Duration::from_millis(1_100);
+
+/// A buildspec whose `build` phase runs one command stating it takes `seconds` seconds.
+///
+/// How a suite gets a build that is still RUNNING when it looks at it: a build's commands
+/// are performed in process and spend none of the host's clock, so the time a build takes
+/// is the time they state they take, and that is what holds a build in `IN_PROGRESS` —
+/// there is no span of the service's own to race against.
+pub(crate) fn buildspec_taking(seconds: u32) -> String {
+    format!("version: 0.2\nphases:\n  build:\n    commands:\n      - sleep {seconds}\n")
+}
+
+/// A project `source` whose one build command states that it takes `seconds` seconds
+/// ([`buildspec_taking`]).
+pub(crate) fn source_taking(seconds: u32) -> Value {
+    json!({"type": "NO_SOURCE", "buildspec": buildspec_taking(seconds)})
+}
 
 /// One router carrying only this service, over one shared engine — the same assembly
 /// `core/router` builds, minus the other services.
@@ -158,25 +179,18 @@ pub(crate) async fn start_build(router: &MultiServiceRouter, body: Value) -> Val
 /// instead of hanging it.
 pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 
-/// How long [`settled_build`] waits before looking again.
+/// How long [`read_until_complete`] waits before looking again.
 const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(25);
 
-/// Start a build of `project`, with `extra`'s members merged into the `StartBuild`
-/// request, look again until the transition the clock owes it has fallen due, and hand back
-/// the settled record `BatchGetBuilds` reports.
+/// Look again at the build `id` until it reports itself complete, and hand back that
+/// record.
 ///
-/// Shared by every suite whose subject is what a BUILD answered, so each of them drives
-/// one build the same way.
-pub(crate) async fn settled_build(
-    router: &MultiServiceRouter,
-    project: &str,
-    extra: Value,
-) -> Value {
-    let build = start_build(router, merged(json!({"projectName": project}), extra)).await;
-    let id = build["id"].as_str().expect("a build id").to_string();
+/// The wait ends on the CONDITION; [`SETTLE_DEADLINE`] is only there so a build that never
+/// settles fails the test instead of hanging it.
+pub(crate) async fn read_until_complete(router: &MultiServiceRouter, id: &str) -> Value {
     let deadline = tokio::time::Instant::now() + SETTLE_DEADLINE;
     loop {
-        let (status, read) = call(router, "BatchGetBuilds", json!({"ids": [id.clone()]})).await;
+        let (status, read) = call(router, "BatchGetBuilds", json!({"ids": [id]})).await;
         assert_eq!(
             status, 200,
             "BatchGetBuilds {id}: expected 200, got {status} with {read}"
@@ -191,6 +205,22 @@ pub(crate) async fn settled_build(
         );
         tokio::time::sleep(LOOK_AGAIN_AFTER).await;
     }
+}
+
+/// Start a build of `project`, with `extra`'s members merged into the `StartBuild`
+/// request, look again until the transition the clock owes it has fallen due, and hand back
+/// the settled record `BatchGetBuilds` reports.
+///
+/// Shared by every suite whose subject is what a BUILD answered, so each of them drives
+/// one build the same way.
+pub(crate) async fn settled_build(
+    router: &MultiServiceRouter,
+    project: &str,
+    extra: Value,
+) -> Value {
+    let build = start_build(router, merged(json!({"projectName": project}), extra)).await;
+    let id = build["id"].as_str().expect("a build id").to_string();
+    read_until_complete(router, &id).await
 }
 
 /// The `(phaseType, phaseStatus)` pairs a build reports, in the order it reached them.
@@ -339,7 +369,15 @@ async fn the_project_to_build_path_is_served_from_stored_state() {
     let router = emulator();
 
     // CreateProject stores the project and returns the stored record.
-    let project = create_project(&router, "demo-proj", json!({"description": "a demo"})).await;
+    // Its one build command states a time, because a build of this project is STOPPED
+    // below: a build is in flight for as long as its own commands say they take, which is
+    // what a stop interrupts.
+    let project = create_project(
+        &router,
+        "demo-proj",
+        json!({"description": "a demo", "source": source_taking(300)}),
+    )
+    .await;
     assert_eq!(
         project["name"], "demo-proj",
         "CreateProject: expected name demo-proj, got {project}"
@@ -1281,27 +1319,30 @@ async fn list_projects_orders_by_each_sort_by_criterion() {
 
 /// RULE: the transition out of `IN_PROGRESS` is owed by the CLOCK, so it is
 /// materialised from the stored instants when the build is read — once, and identically
-/// on every later read. What the build ENDS in is what running its buildspec answered
-/// (the suite that owns that rule is `buildspec_execution`); this project declares no
-/// command, so the build runs nothing that could fail.
+/// on every later read. What a client waits for is the time the build's own commands
+/// state they take, on the compressed clock a build's spans run on, so this project's
+/// one command states a time and the build is still running when it is read straight
+/// after being started. What the build ENDS in is what running its buildspec answered
+/// (the suite that owns that rule is `buildspec_execution`); a `sleep` is a command
+/// nothing can fail.
 #[tokio::test]
 async fn a_build_settles_once_from_stored_state_and_never_changes_again() {
     let router = emulator();
-    create_project(&router, "settle-proj", json!({})).await;
+    create_project(&router, "settle-proj", json!({"source": source_taking(30)})).await;
     let build = start_build(&router, json!({"projectName": "settle-proj"})).await;
     let id = build["id"].as_str().expect("an id").to_string();
 
-    // Before the span elapses the caller still sees the transient state.
+    // While the time its command states is still running, the caller sees the transient
+    // state.
     let (_, early) = call(&router, "BatchGetBuilds", json!({"ids": [id.clone()]})).await;
     assert_eq!(
         early["builds"][0]["buildStatus"], "IN_PROGRESS",
-        "a build read straight after StartBuild is still IN_PROGRESS, got {early}"
+        "a build whose command's stated time is still running is IN_PROGRESS, got {early}"
     );
 
-    tokio::time::sleep(PAST_THE_SETTLE_SPAN).await;
-
-    let (_, settled) = call(&router, "BatchGetBuilds", json!({"ids": [id.clone()]})).await;
-    let record = settled["builds"][0].clone();
+    // Then look again until the time that command stated has run out — the CONDITION the
+    // record is waited on, never a fixed wait.
+    let record = read_until_complete(&router, &id).await;
     assert_eq!(
         record["buildStatus"], "SUCCEEDED",
         "a build whose every command succeeded ends SUCCEEDED, got {record}"

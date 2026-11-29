@@ -41,7 +41,11 @@ use super::build_log_delivery::{
 use super::project_build_lifecycle::REGION;
 
 /// Amazon ECR's `X-Amz-Target` prefix, from that service's own OPERATIONS.md.
-const ECR_TARGET: &str = "AmazonEC2ContainerRegistry_V20150921";
+///
+/// `pub(crate)` here and below: the suite that reads a build's outcome at its FIRST read
+/// (`super::build_outcome_at_the_first_read`) drives the same four services, so it shares
+/// this harness rather than growing a second copy of it.
+pub(crate) const ECR_TARGET: &str = "AmazonEC2ContainerRegistry_V20150921";
 
 /// The actions AWS documents a role needs to PUSH an image to a repository (Amazon ECR User
 /// Guide, the pushing permissions it lists for a repository), beside the login the push
@@ -71,7 +75,7 @@ const OTHER_REPOSITORY: &str = "other-images";
 
 /// One emulator carrying IAM, Amazon ECR, CloudWatch Logs and CodeBuild over ONE shared
 /// engine.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -97,7 +101,12 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// One Amazon ECR operation that has to succeed.
-async fn ecr_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) async fn ecr_ok(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let (status, answer) = json_call(router, "ecr", ECR_TARGET, operation, body).await;
     assert_eq!(
         status, 200,
@@ -115,7 +124,7 @@ fn registry_host() -> String {
 /// The ARN of the repository `name` of this account's registry — the resource a statement about
 /// a call against it names ("Resource types defined by Amazon Elastic Container Registry",
 /// `repository`).
-fn repository_arn(name: &str) -> String {
+pub(crate) fn repository_arn(name: &str) -> String {
     format!(
         "arn:aws:ecr:{REGION}:{}:repository/{name}",
         engine::EMULATOR_ACCOUNT_ID
@@ -128,7 +137,7 @@ fn account_root() -> String {
 }
 
 /// The tags the repository `name` holds images under, as Amazon ECR's own listing reports them.
-async fn image_tags(router: &MultiServiceRouter, case: &str, name: &str) -> Vec<String> {
+pub(crate) async fn image_tags(router: &MultiServiceRouter, case: &str, name: &str) -> Vec<String> {
     let listed = ecr_ok(router, case, "ListImages", &json!({"repositoryName": name})).await;
     let mut tags: Vec<String> = listed["imageIds"]
         .as_array()
@@ -211,7 +220,7 @@ fn push_commands(reference: &str) -> Vec<String> {
 
 /// The environment a container build runs in: the daemon its `docker` commands are served by
 /// runs only in privileged mode.
-fn privileged_environment() -> Value {
+pub(crate) fn privileged_environment() -> Value {
     json!({"environment": {
         "type": "LINUX_CONTAINER",
         "image": "aws/codebuild/amazonlinux2-x86_64-standard:5.0",

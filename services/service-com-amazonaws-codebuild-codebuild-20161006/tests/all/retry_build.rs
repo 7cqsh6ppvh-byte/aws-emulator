@@ -27,9 +27,27 @@ const REGION: &str = "us-west-2";
 /// calling identity, which is this.
 const ACCESS_KEY_ID: &str = "AKIDRETRYBUILDTEST";
 
-/// Long enough for a build's clock-owed transition out of `IN_PROGRESS` to have fallen
-/// due (the service settles it 750 ms after the call that started it).
-const PAST_THE_SETTLE_SPAN: Duration = Duration::from_millis(1_100);
+/// How long a wait for a build to reach its outcome may take before this suite calls it
+/// stalled. Generous on purpose: the wait ends on the CONDITION, and the deadline is only
+/// there so a build that never settles fails the test instead of hanging it.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long such a wait leaves before it looks again.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(25);
+
+/// A buildspec whose one command STATES that it takes five minutes, for the rows whose
+/// retried build has to still be RUNNING — or be STOPPED — when the retry arrives.
+///
+/// A build's commands are performed in process and spend none of the host's clock, so the
+/// time a build takes is the time they state they take, and that is what holds a build in
+/// `IN_PROGRESS`.
+const RUNNING_BUILDSPEC: &str =
+    "version: 0.2\nphases:\n  build:\n    commands:\n      - sleep 300\n";
+
+/// The project `source` a row whose build has to still be running is created with.
+fn running_source() -> Value {
+    json!({"type": "NO_SOURCE", "buildspec": RUNNING_BUILDSPEC})
+}
 
 /// The members a retry carries over unchanged from the build it restarts: every
 /// `Build` member that describes HOW the build runs rather than how it is going.
@@ -61,6 +79,50 @@ const CARRIED_MEMBERS: [&str; 16] = [
     "fileSystemLocations",
     "debugSession",
 ];
+
+/// The members of a build's record that say where the build STANDS rather than how it
+/// runs: a read of a build whose run the clock has meanwhile performed reports these
+/// differently, and only these.
+const PROGRESS_MEMBERS: [&str; 5] = [
+    "currentPhase",
+    "buildStatus",
+    "buildComplete",
+    "endTime",
+    "phases",
+];
+
+/// Assert that `read_back` reports every member `started` reported, unchanged — except the
+/// progress members above, and the environment's own `customEntrypoint`, which is what the
+/// build environment a RUN was given reports about itself rather than a setting the build
+/// was started with.
+fn assert_same_run(case: &str, started: &Value, read_back: &Value) {
+    let members = started
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case:?}: a started run reports a record, got {started}"));
+    for (member, value) in members {
+        if PROGRESS_MEMBERS.contains(&member.as_str()) {
+            continue;
+        }
+        if member == "environment" {
+            let configured = value.as_object().unwrap_or_else(|| {
+                panic!("case {case:?}: a run reports its environment, got {started}")
+            });
+            for (name, setting) in configured {
+                assert_eq!(
+                    &read_back[member][name], setting,
+                    "case {case:?}: the read must report environment.{name} as the run was \
+                     started with it, got {read_back}"
+                );
+            }
+            continue;
+        }
+        assert_eq!(
+            &read_back[member], value,
+            "case {case:?}: the read must report {member} as the run was started with it, \
+             got {read_back}"
+        );
+    }
+}
 
 /// One router carrying only this service, over one shared engine — the same assembly
 /// `core/router` builds, minus the other services.
@@ -148,6 +210,26 @@ async fn retry_build(router: &MultiServiceRouter, body: Value) -> Value {
     response["build"].clone()
 }
 
+/// The persisted record of `id` once it reports itself complete, looked at again until it
+/// does.
+///
+/// The wait ends on the CONDITION; [`SETTLE_DEADLINE`] is only there so a build that never
+/// settles fails the test instead of hanging it.
+async fn completed_build(router: &MultiServiceRouter, id: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let build = stored_build(router, id).await;
+        if build["buildComplete"] == json!(true) {
+            return build;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "build {id:?}: expected it to reach its outcome, last read {build}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
 /// The persisted record of `id`, read back through `BatchGetBuilds`.
 async fn stored_build(router: &MultiServiceRouter, id: &str) -> Value {
     let (status, fetched) = call(router, "BatchGetBuilds", json!({"ids": [id]})).await;
@@ -178,7 +260,7 @@ fn expected_arn(resource: &str) -> String {
 /// How the build being retried stood when the retry arrived.
 #[derive(Clone, Copy, Debug)]
 enum Before {
-    /// Still running: the retry arrives inside the settle span.
+    /// Still running: the time its own commands state has not run out.
     InProgress,
     /// Stopped by the caller.
     Stopped,
@@ -220,7 +302,7 @@ async fn a_retry_starts_a_new_linked_build_from_the_retried_builds_settings() {
         Case {
             name: "project defaults, retried while running",
             project: "retry-defaults",
-            project_extra: || json!({}),
+            project_extra: || json!({"source": running_source()}),
             start_extra: || json!({}),
             before: Before::InProgress,
             auto_retry_limit: json!(null),
@@ -231,7 +313,7 @@ async fn a_retry_starts_a_new_linked_build_from_the_retried_builds_settings() {
             project_extra: || json!({"description": "overridden at start"}),
             start_extra: || {
                 json!({
-                    "buildspecOverride": "version: 0.2\nphases: {}",
+                    "buildspecOverride": RUNNING_BUILDSPEC,
                     "timeoutInMinutesOverride": 25,
                     "queuedTimeoutInMinutesOverride": 15,
                     "computeTypeOverride": "BUILD_GENERAL1_MEDIUM",
@@ -250,7 +332,7 @@ async fn a_retry_starts_a_new_linked_build_from_the_retried_builds_settings() {
         Case {
             name: "project auto-retry limit, retried after being stopped",
             project: "retry-stopped",
-            project_extra: || json!({"autoRetryLimit": 2}),
+            project_extra: || json!({"autoRetryLimit": 2, "source": running_source()}),
             start_extra: || json!({}),
             before: Before::Stopped,
             auto_retry_limit: json!(2),
@@ -268,6 +350,7 @@ async fn a_retry_starts_a_new_linked_build_from_the_retried_builds_settings() {
             project: "retry-structures",
             project_extra: || {
                 json!({
+                    "source": running_source(),
                     "cache": {"type": "LOCAL", "modes": ["LOCAL_SOURCE_CACHE"]},
                     "logsConfig": {
                         "cloudWatchLogs": {
@@ -329,9 +412,10 @@ async fn a_retry_starts_a_new_linked_build_from_the_retried_builds_settings() {
                 "STOPPED"
             }
             Before::Settled => {
-                tokio::time::sleep(PAST_THE_SETTLE_SPAN).await;
-                // The project's buildspec declares no command, so the build the clock
-                // finished ran nothing that could fail.
+                // Looked at again until the build reports itself complete — the CONDITION,
+                // never a fixed wait. The project's buildspec declares no command, so the
+                // build the clock finished ran nothing that could fail.
+                completed_build(&router, &original_id).await;
                 "SUCCEEDED"
             }
         };
@@ -482,13 +566,13 @@ async fn a_retry_starts_a_new_linked_build_from_the_retried_builds_settings() {
             case.name
         );
 
-        // ROUND TRIP: the retry is persisted, and reads report it verbatim.
+        // ROUND TRIP: the retry is persisted — a read of it reports the same build,
+        // carrying everything it was minted with. What a read reports differently is only
+        // where the build STANDS: a retry is owed its run at the instant it was started,
+        // so the read that finds it due performs it and reports the progress that run
+        // made.
         let read_back = stored_build(&router, &retry_id).await;
-        assert_eq!(
-            read_back, retry,
-            "case {:?}: BatchGetBuilds must report the persisted retry, got {read_back}",
-            case.name
-        );
+        assert_same_run(case.name, &retry, &read_back);
 
         // The retried build keeps its own outcome and gains only the forward link.
         let retried = stored_build(&router, &original_id).await;

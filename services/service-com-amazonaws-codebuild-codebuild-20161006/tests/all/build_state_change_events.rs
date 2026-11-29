@@ -31,7 +31,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::project_build_lifecycle::{create_project_body, REGION, SETTLE_DEADLINE};
+use crate::project_build_lifecycle::{create_project_body, source_taking, REGION, SETTLE_DEADLINE};
 
 /// The `source` and the `detail-type` CodeBuild publishes a build's state changes under.
 const EVENT_SOURCE: &str = "aws.codebuild";
@@ -210,9 +210,17 @@ async fn given_rule(emulator: &Emulator, name: &str, pattern: &Value) -> String 
 /// Create a project called `name` whose build runs no source and produces no artifacts — the
 /// smallest project a build can be started from, built by the harness every suite of this
 /// crate creates projects with.
+///
+/// Its one command STATES that it takes a minute, so a build of it is still running when the
+/// next call is made: a build is in flight for as long as its own commands say they take, so
+/// the events a row reads are the ones that row's own call published rather than ones a
+/// later call materialised.
 async fn given_project(emulator: &Emulator, name: &str) {
     emulator
-        .codebuild("CreateProject", &create_project_body(name, json!({})))
+        .codebuild(
+            "CreateProject",
+            &create_project_body(name, json!({"source": source_taking(60)})),
+        )
         .await;
 }
 

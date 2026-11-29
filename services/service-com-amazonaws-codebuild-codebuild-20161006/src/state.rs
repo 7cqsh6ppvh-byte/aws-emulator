@@ -152,14 +152,26 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// any build that has not been marked as completed. The default is 60 minutes."
 pub const DEFAULT_BUILD_TIMEOUT_MINUTES: i32 = 60;
 
-/// How long after `StartBuild` or `StartBuildBatch` the clock owes the started
-/// build's — or batch build's — transition out of `IN_PROGRESS`.
+/// How far apart the clock holds the LEVELS of a batch build: the span one level
+/// of its builds is held behind the level it depends on
+/// ([`batch_group_settle_due_millis`]), and the span the batch itself takes after
+/// its last level has finished.
 ///
-/// AWS does not document a build duration — it depends on the buildspec — so
-/// this span is CHOSEN, inside the 250-750 ms band this project fixes for an
-/// emulated transition. It is deliberately not zero: a caller that reads the
-/// build straight after starting it still observes `IN_PROGRESS`, and can still
-/// stop it. The due instant is stored, never slept on.
+/// A batch build is a COMPOSITE — `buildspec`'s `batch/build-graph` lets a build
+/// name the builds it `depends-on`, and such a build may not run before the ones it
+/// depends on have finished — so its levels are ordered on the clock, one span per
+/// level. The span is CHOSEN (AWS documents no build duration: it depends on the
+/// buildspec), inside the 250-750 ms band this project fixes for an emulated
+/// transition, and it is deliberately not zero, so a caller that reads a batch
+/// build straight after starting it still observes `IN_PROGRESS`. The due instant
+/// is stored, never slept on.
+///
+/// A build started on its OWN depends on nothing, so nothing holds it: it is owed
+/// its run at the instant it was started ([`crate::ops`]'s `StartBuild` and
+/// `RetryBuild`), and the only time a client then waits for its outcome is the time
+/// the build's own commands state they take, on the compressed clock a build's
+/// spans run on ([`build_queue::BUILD_CLOCK_SCALE`]) — never a span this emulator
+/// chose on top of it.
 pub const BUILD_SETTLE_MILLIS: i64 = 750;
 
 /// How long after `StartSandbox` the clock owes a sandbox's move out of `QUEUED`

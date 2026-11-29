@@ -151,11 +151,12 @@ async fn set_up(router: &MultiServiceRouter, case: &Case) -> (Vec<String>, Vec<u
         if *left == Left::Settled {
             continue;
         }
-        // A build that must still be RUNNING when the delete arrives is started with a
-        // buildspec that states it takes a minute, so the row's state is the build's own
-        // and not a race against the span every build spends in the queue.
+        // A build that must still be RUNNING when the delete — or the stop — arrives is
+        // started with a buildspec that states it takes a minute, so the row's state is
+        // the build's own: a build is in flight for exactly as long as its own commands
+        // say they take.
         let mut request = json!({"projectName": case.project});
-        if let (Value::Object(target), Left::InProgress) = (&mut request, *left) {
+        if let (Value::Object(target), Left::InProgress | Left::Stopped) = (&mut request, *left) {
             target.insert(
                 "buildspecOverride".to_string(),
                 json!(RUNNING_BUILDSPEC),

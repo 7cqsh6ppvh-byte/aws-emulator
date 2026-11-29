@@ -612,7 +612,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::StoredBuild {
                     build: build.clone(),
                     start_millis: now,
-                    settle_due_millis: now + crate::state::BUILD_SETTLE_MILLIS,
+                    // This build's run is owed at the instant it was started: nothing
+                    // rations it but the capacity its own environment names
+                    // (`crate::state::due_builds`), so the first call that reads it
+                    // performs it. No span of this emulator's own stands between the
+                    // start and the outcome — a client polls a build at a cadence of
+                    // tens of seconds, so a span it has to wait out costs that client a
+                    // whole poll interval per build, for an outcome this process has
+                    // already computed. What a client DOES wait for is the time the
+                    // build's own commands state they take
+                    // (`crate::state::build_queue`).
+                    settle_due_millis: now,
                     // The destinations this build UPLOADS to, kept as the artifacts they
                     // were resolved from: the modelled, upper-case type is what says
                     // whether there is a destination at all, and the `BuildArtifacts` the
