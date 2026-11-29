@@ -65,13 +65,18 @@ const MAX_PUBLIC_KEY_BYTES: usize = 8192;
 /// `GenerateDataKeyPairWithoutPlaintext`, and excludes `CiphertextForRecipient`, which
 /// "is included in the response only when the Recipient parameter in the request
 /// includes a valid attestation document".
-const RESPONSE_MEMBERS: [&str; 6] = [
+///
+/// `KeyOrigin` is the one member beside them: this model snapshot does not declare it
+/// for this operation while AWS answers it — see `data_key_pair_key_origin.rs`, which
+/// is where the member itself is under test.
+const RESPONSE_MEMBERS: [&str; 7] = [
     "PrivateKeyCiphertextBlob",
     "PrivateKeyPlaintext",
     "PublicKey",
     "KeyId",
     "KeyPairSpec",
     "KeyMaterialId",
+    "KeyOrigin",
 ];
 
 /// The kind of key pair a `DataKeyPairSpec` names — what a row needs in order to derive

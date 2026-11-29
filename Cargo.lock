@@ -17469,6 +17469,7 @@ dependencies = [
  "p521",
  "pkcs8 0.11.0",
  "ring",
+ "sec1 0.8.1",
  "serde_json",
  "service-com-amazonaws-cloudhsmv2-baldrapiservice",
  "service-com-amazonaws-ec2-amazonec2",

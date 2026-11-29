@@ -57,6 +57,7 @@ mod asymmetric;
 mod aws_managed;
 mod call_request_id;
 mod cryptography;
+mod ec_private_key;
 mod ed25519ph;
 mod grants;
 mod import;
@@ -71,6 +72,7 @@ pub use asymmetric::*;
 pub use aws_managed::*;
 pub use call_request_id::*;
 pub use cryptography::*;
+pub use ec_private_key::*;
 pub use grants::*;
 pub use import::*;
 pub use key_agreement::*;
@@ -3995,7 +3997,12 @@ pub fn generate_key_pair(key_spec: &str) -> Option<GeneratedKeyPair> {
             let pair = ::aws_lc_rs::signature::EcdsaKeyPair::generate(signing_algorithm).ok()?;
             Some(GeneratedKeyPair {
                 public_key_spki: pair.public_key().as_der().ok()?.as_ref().to_vec(),
-                private_key_pkcs8: pair.to_pkcs8v1().ok()?.as_ref().to_vec(),
+                // The PKCS#8 this library writes omits the OPTIONAL named-curve
+                // parameters of the SEC1 key inside it, which KMS carries
+                // ([`with_named_curve_parameters`]).
+                private_key_pkcs8: with_named_curve_parameters(
+                    pair.to_pkcs8v1().ok()?.as_ref(),
+                )?,
             })
         }
         KeyPairKind::Ed25519 => {
@@ -4015,7 +4022,12 @@ pub fn generate_key_pair(key_spec: &str) -> Option<GeneratedKeyPair> {
             let secret = ::sm2::SecretKey::from_slice(&scalar).ok()?;
             Some(GeneratedKeyPair {
                 public_key_spki: secret.public_key().to_public_key_der().ok()?.as_ref().to_vec(),
-                private_key_pkcs8: secret.to_pkcs8_der().ok()?.as_bytes().to_vec(),
+                // An SM2 pair is an elliptic-curve pair, so its private half carries
+                // the curve the same way every other one does
+                // ([`with_named_curve_parameters`]).
+                private_key_pkcs8: with_named_curve_parameters(
+                    secret.to_pkcs8_der().ok()?.as_bytes(),
+                )?,
             })
         }),
     }

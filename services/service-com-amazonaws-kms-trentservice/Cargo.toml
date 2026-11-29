@@ -88,6 +88,11 @@ spki = { version = "0.8", features = ["alloc"] }
 # `aws-lc-rs` exports no DER for: the structure comes from the maintained PKCS#8 crate
 # beside the SPKI one above (both are in the lock file through `sm2`'s PKCS#8 support).
 pkcs8 = { version = "0.11", features = ["alloc"] }
+# The SEC1 `ECPrivateKey` of RFC 5915 that sits inside the PKCS#8 private half of an
+# elliptic-curve key pair: its OPTIONAL named-curve parameters, which KMS carries and the
+# generating library omits, are set through this maintained crate rather than by editing
+# DER bytes (it is in the lock file through the curve crates above).
+sec1 = { version = "0.8", features = ["alloc", "der"] }
 # Version-4 UUIDs: the form a KMS key id takes.
 uuid = { version = "1", features = ["v4"] }
 # `iam_authorization`: the shared evaluation of IAM policy documents against

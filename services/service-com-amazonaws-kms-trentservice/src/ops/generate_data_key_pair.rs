@@ -189,6 +189,13 @@
 //!   the HTTP API or the Amazon Web Services CLI, the value is Base64-encoded. Otherwise, it
 //!   is not Base64-encoded.
 //!
+//! Beside those, the response carries `KeyOrigin` (OriginType), which this model snapshot
+//! does not declare for `GenerateDataKeyPair` while AWS answers it: "the source of the key
+//! material for the specified KMS key"
+//! (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")`, the
+//! one shape this snapshot declares the member on), here the Origin of the KMS key that
+//! sealed the private key — the same value `DescribeKey` reports as `KeyMetadata.Origin`.
+//!
 //! ## Errors
 //!
 //! * `DependencyTimeoutException` (HTTP 503) — The system timed out while trying to fulfill
@@ -234,6 +241,57 @@ use super::types::*;
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
 // `GenerateDataKeyPairError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-kms-trentservice.json");
+
+/// The `KeyOrigin` response member: "The source of the key material for the specified
+/// KMS key. When this value is `AWS_KMS`, KMS created the key material. When this
+/// value is `EXTERNAL`, the key material was imported or the KMS key doesn't have any
+/// key material."
+/// (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")` —
+/// the one shape this snapshot declares the member on).
+///
+/// It is declared here because the snapshot does not declare it on
+/// `GenerateDataKeyPairResponse` while AWS answers this operation with it. The member
+/// schema carries the wire name, which is what the JSON codec emits the key from; the
+/// index follows the seven modelled members of `GenerateDataKeyPairResponse`.
+static KEY_ORIGIN_MEMBER: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+    ::aws_smithy_schema::ShapeId::from_static(
+        "com.amazonaws.kms#GenerateDataKeyPairResponse$KeyOrigin",
+        "com.amazonaws.kms",
+        "KeyOrigin",
+    ),
+    ::aws_smithy_schema::ShapeType::String,
+    "KeyOrigin",
+    7,
+);
+
+/// What `GenerateDataKeyPair` answers: every modelled member of
+/// `GenerateDataKeyPairResponse`, plus `KeyOrigin`.
+///
+/// The modelled half IS the generated shape, serialized by its own generated
+/// implementation against the generated schema, so no modelled member is re-described
+/// here; this type only adds the one member the snapshot lacks.
+pub struct GenerateDataKeyPairResponse {
+    modelled: GenerateDataKeyPairOutput,
+    /// The `OriginType` of the KMS key that sealed the private key — the same value
+    /// `DescribeKey` reports as `KeyMetadata.Origin`.
+    key_origin: Option<String>,
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for GenerateDataKeyPairResponse {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        ::aws_smithy_schema::serde::SerializableStruct::serialize_members(
+            &self.modelled,
+            serializer,
+        )?;
+        if let Some(key_origin) = &self.key_origin {
+            serializer.write_string(&KEY_ORIGIN_MEMBER, key_origin)?;
+        }
+        Ok(())
+    }
+}
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -293,7 +351,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for GenerateDataKeyPair<Eng>
 {
     type Input = GenerateDataKeyPairInput;
-    type Output = GenerateDataKeyPairOutput;
+    type Output = GenerateDataKeyPairResponse;
     type Error = GenerateDataKeyPairError;
 
     const NAME: &'static str = "GenerateDataKeyPair";
@@ -461,26 +519,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let key_arn = key.arn.clone();
         let key_material_id = key.reported_key_material_id();
         let key_id = key.key_id.clone();
+        // Where the sealing key's material comes from — the same field `DescribeKey`
+        // reports as `KeyMetadata.Origin`, read from the one key record so the two
+        // answers can never disagree. A client branches on it to decide how the
+        // wrapping material is held (`AWS_KMS`, `EXTERNAL`, a CloudHSM or external key
+        // store), so a null here is not the same answer as a value.
+        let key_origin = key.origin.clone();
 
         // The key was just used in a successful cryptographic operation, which is what
         // `GetKeyLastUsage` reports once the tracking has produced the record.
         state.record_last_usage(&region, &key_id, Self::NAME);
 
-        Ok(GenerateDataKeyPairOutput {
-            private_key_ciphertext_blob: Some(private_key_ciphertext_blob),
-            // "The plaintext copy of the private key", which is the private half of the
-            // public key below.
-            private_key_plaintext: Some(pair.private_key_pkcs8),
-            public_key: Some(pair.public_key_spki),
-            key_id: Some(key_arn),
-            // "The type of data key pair that was generated", which is the type the
-            // request asked for.
-            key_pair_spec: Some(input.key_pair_spec.clone()),
-            key_material_id,
-            // "This field is included in the response only when the Recipient parameter
-            // in the request includes a valid attestation document", and a request with
-            // a `Recipient` is refused above.
-            ciphertext_for_recipient: None,
+        Ok(GenerateDataKeyPairResponse {
+            modelled: GenerateDataKeyPairOutput {
+                private_key_ciphertext_blob: Some(private_key_ciphertext_blob),
+                // "The plaintext copy of the private key", which is the private half of
+                // the public key below.
+                private_key_plaintext: Some(pair.private_key_pkcs8),
+                public_key: Some(pair.public_key_spki),
+                key_id: Some(key_arn),
+                // "The type of data key pair that was generated", which is the type the
+                // request asked for.
+                key_pair_spec: Some(input.key_pair_spec.clone()),
+                key_material_id,
+                // "This field is included in the response only when the Recipient
+                // parameter in the request includes a valid attestation document", and a
+                // request with a `Recipient` is refused above.
+                ciphertext_for_recipient: None,
+            },
+            key_origin: Some(key_origin),
         })
     }
 }

@@ -765,7 +765,8 @@ async fn withdrawing_a_grant_withdraws_the_access_it_carried() {
 /// The rows are the ways a `RetireGrant` can name no held grant BY `KeyId` and `GrantId`: a
 /// well-formed grant id nothing holds, a grant id of ANOTHER key, and a grant already
 /// retired. A `GrantToken` that resolves to no held grant identifies no grant at all and is
-/// refused as the invalid token it is, which is `grant_token_resolution`'s rule.
+/// refused as the invalid token it is, which is `grant_token_resolution`'s rule and
+/// `retire_grant_token_refusal`'s.
 #[tokio::test]
 async fn retiring_a_grant_nothing_holds_discloses_nothing_about_it() {
     let emulator = Emulator::new();
