@@ -220,10 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         match token.classify(&store) {
             crate::state::CreateRetry::Mismatch(message) => {
-                return Err(CreateOutboundExternalLinkErrorModeled::ValidationException(
-                    ValidationException { message },
-                )
-                .into());
+                return Err(crate::state::token_mismatch_answer(message));
             }
             crate::state::CreateRetry::Replay(link_id) => {
                 if let Some(link) = store.find_outbound_external_link(&input.gateway_id, &link_id) {

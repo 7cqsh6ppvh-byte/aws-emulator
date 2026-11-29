@@ -24,8 +24,9 @@
 //!   request;
 //! * `clientToken` is an `@idempotencyToken`, so a token already presented to
 //!   `AssociateCertificate` and carrying DIFFERENT parameters is refused with the
-//!   service's `ValidationException` (400) and stores nothing, while the same token
-//!   restating the same parameters is answered as the first call was.
+//!   `IdempotentParameterMismatch` code its documentation names (400) and stores
+//!   nothing, while the same token restating the same parameters is answered as the
+//!   first call was.
 //!
 //! The tables span what the rules generalise over: every member of the modelled
 //! `GatewayType` enum plus a create that names none, and certificate ARNs spanning
@@ -794,9 +795,8 @@ async fn one_client_token_carrying_a_different_certificate_is_refused() {
         );
 
         // The same token carrying a DIFFERENT certificate is refused, rather than
-        // associating a second certificate under a token already spent. The service
-        // models no `IdempotentParameterMismatch`, so the refusal is its
-        // `ValidationException` (400).
+        // associating a second certificate under a token already spent. The refusal
+        // carries the code `clientToken`'s own documentation names for that retry.
         let refused = fabric.associate(&gateway_id, second_arn, TOKEN).await;
         assert_eq!(
             refused.status, 400,
@@ -804,8 +804,8 @@ async fn one_client_token_carrying_a_different_certificate_is_refused() {
             refused.status, refused.body
         );
         assert_eq!(
-            refused.code, "ValidationException",
-            "case {case:?}: expected ValidationException, got {:?}",
+            refused.code, "IdempotentParameterMismatch",
+            "case {case:?}: expected IdempotentParameterMismatch, got {:?}",
             refused.code
         );
         let expected_message = format!(

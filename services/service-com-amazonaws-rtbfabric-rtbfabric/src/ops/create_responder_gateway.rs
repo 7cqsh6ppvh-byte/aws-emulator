@@ -281,10 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         match token.classify(&store) {
             crate::state::CreateRetry::Mismatch(message) => {
-                return Err(CreateResponderGatewayErrorModeled::ValidationException(
-                    ValidationException { message },
-                )
-                .into());
+                return Err(crate::state::token_mismatch_answer(message));
             }
             crate::state::CreateRetry::Replay(gateway_id) => {
                 if let Some(gateway) = store.responder_gateways.get(&gateway_id) {

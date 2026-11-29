@@ -1038,12 +1038,12 @@ async fn the_same_token_with_different_parameters_is_refused_and_changes_nothing
             .await;
         assert_eq!(
             status, 400,
-            "case {case:?}: expected the modelled validation refusal, got {status} {refused:?}"
+            "case {case:?}: expected the token-mismatch refusal, got {status} {refused:?}"
         );
         assert_eq!(
             text(&refused, "__type"),
-            "ValidationException",
-            "case {case:?}: expected the modelled error code, got {refused:?}"
+            "IdempotentParameterMismatch",
+            "case {case:?}: expected the documented token-mismatch code, got {refused:?}"
         );
         assert_eq!(
             text(&refused, "message"),

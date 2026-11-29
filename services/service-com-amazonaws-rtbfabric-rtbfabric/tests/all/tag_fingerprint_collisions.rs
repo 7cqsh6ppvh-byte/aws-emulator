@@ -380,8 +380,8 @@ async fn assert_mismatch_refused(surface: Surface, case: &str, first: Value, sec
         .await;
     assert_eq!(
         (retry.status, retry.code.as_str()),
-        (400, "ValidationException"),
-        "case {case:?}: expected a 400 ValidationException, got {} {:?} {:?}",
+        (400, "IdempotentParameterMismatch"),
+        "case {case:?}: expected a 400 IdempotentParameterMismatch, got {} {:?} {:?}",
         retry.status,
         retry.code,
         retry.body

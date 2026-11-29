@@ -177,8 +177,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `clientToken` is an `@idempotencyToken`: a retry of a change the rule
         // has taken is answered with the update that change started rather than
         // applied again, and the same token stating DIFFERENT parameters is
-        // refused on this operation's `ValidationException` (400), which is where
-        // every `@idempotencyToken` mismatch of this service travels.
+        // refused with the code the `clientToken` documentation names, where every
+        // `@idempotencyToken` mismatch of this service travels
+        // (`crate::state::token_mismatch_refusal`).
         let fingerprint = crate::state::parameter_fingerprint(&format!(
             "priority={:?};conditions={:?}",
             input.priority, input.conditions
@@ -189,15 +190,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|token| crate::state::update_token_key(Self::NAME, &input.rule_id, token));
         match store.classify_update(key.as_ref(), &fingerprint) {
             crate::state::UpdateRetry::Mismatch => {
-                return Err(UpdateLinkRoutingRuleErrorModeled::ValidationException(
-                    ValidationException {
-                        message: crate::state::token_mismatch_message(
-                            Self::NAME,
-                            input.client_token.as_deref().unwrap_or_default(),
-                        ),
-                    },
-                )
-                .into());
+                return Err(crate::state::token_mismatch_refusal(
+                    Self::NAME,
+                    input.client_token.as_deref().unwrap_or_default(),
+                ));
             }
             crate::state::UpdateRetry::Replay(update_id) => {
                 let Some(rule) =

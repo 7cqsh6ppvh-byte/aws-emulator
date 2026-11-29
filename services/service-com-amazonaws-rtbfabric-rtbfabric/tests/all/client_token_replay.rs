@@ -8,7 +8,8 @@
 //! request: a `clientToken` is scoped to the operation it was presented to, a token
 //! presented again with the same parameters answers with the resource the first call
 //! minted instead of minting a second one, the same token presented with DIFFERENT
-//! parameters is refused with the modelled `ValidationException` (400) and stores
+//! parameters is refused with the `IdempotentParameterMismatch` code `clientToken`'s
+//! own documentation names (400) and stores
 //! nothing, a fresh token carrying those other parameters is a request of its own,
 //! and a create that would retain one more record than the store's bound allows is
 //! refused with the modelled `ServiceQuotaExceededException` (402) while a replay of
@@ -425,8 +426,8 @@ async fn a_repeated_client_token_replays_its_create_and_a_changed_one_is_refused
             refused.status, refused.body
         );
         assert_eq!(
-            refused.code, "ValidationException",
-            "case {case:?}: expected the modelled ValidationException, got {:?}",
+            refused.code, "IdempotentParameterMismatch",
+            "case {case:?}: expected the documented IdempotentParameterMismatch, got {:?}",
             refused.code
         );
         assert_eq!(

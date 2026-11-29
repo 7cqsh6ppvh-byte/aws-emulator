@@ -154,9 +154,9 @@ pub enum UpdateRetry {
 /// and the same token addressed to another link, rule or gateway is another
 /// request: it is applied there rather than answered from a change accepted
 /// somewhere else. Hashing all three keeps the retained key a fixed 32 bytes
-/// however long a `clientToken` the caller chose. The wording a mismatch is
-/// refused with is this service's one
-/// ([`token_mismatch_message`](super::token_mismatch_message)), shared with the
+/// however long a `clientToken` the caller chose. The refusal a mismatch is
+/// answered with is this service's one
+/// ([`token_mismatch_refusal`](super::token_mismatch_refusal)), shared with the
 /// creates.
 pub fn update_token_key(operation: &str, resource_id: &str, client_token: &str) -> [u8; 32] {
     super::idempotent_creates::digest(&[
@@ -168,8 +168,10 @@ pub fn update_token_key(operation: &str, resource_id: &str, client_token: &str) 
 
 // What a call presenting the same `clientToken` with other parameters is refused
 // with is stated once for this whole service, beside the replay decision the
-// creates take (`super::token_mismatch_message`): an update's retry is refused in
-// exactly those words.
+// creates take (`super::token_mismatch_refusal`): an update's retry is refused
+// with exactly that code, status and wording, except on the one surface whose own
+// `clientToken` documentation names another error (`PutLinkFlows`), which takes
+// only the wording (`super::token_mismatch_message`).
 
 impl ComAmazonawsRtbfabricRtbfabricState {
     /// A fresh `updateId`, matching the modelled `^update-[a-z0-9]{1,57}$`.

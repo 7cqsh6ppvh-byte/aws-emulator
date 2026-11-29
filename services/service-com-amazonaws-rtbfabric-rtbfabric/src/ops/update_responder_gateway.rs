@@ -227,11 +227,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused rather than silently answering for parameters the caller did
         // not send. That holds for every token a call has been accepted under,
         // however many changes the gateway has taken since, so a retry never
-        // applies its change over a later one. The model declares no
-        // `IdempotentParameterMismatch`, so the refusal is this operation's
-        // `ValidationException` (400). Every member the call carries is in the
-        // fingerprint, the ones this operation does not apply included: a retry
-        // that restates them differently is a different request.
+        // applies its change over a later one. That refusal carries the code the
+        // `clientToken` documentation names, built by this service's one statement
+        // of it (`crate::state::token_mismatch_refusal`). Every member the call
+        // carries is in the fingerprint, the ones this operation does not apply
+        // included: a retry that restates them differently is a different request.
         let fingerprint = crate::state::parameter_fingerprint(&format!(
             "gatewayId={:?}|domainName={:?}|port={:?}|protocol={:?}|listenerConfig={:?}\
              |trustStore={:?}|managedEndpoint={:?}|clientRoutingPolicy={:?}|description={:?}",
@@ -254,15 +254,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an earlier call must not apply its change over a later one.
         match store.classify_update(Some(&key), &fingerprint) {
             crate::state::UpdateRetry::Mismatch => {
-                return Err(UpdateResponderGatewayErrorModeled::ValidationException(
-                    ValidationException {
-                        message: crate::state::token_mismatch_message(
-                            Self::NAME,
-                            &input.client_token,
-                        ),
-                    },
-                )
-                .into());
+                return Err(crate::state::token_mismatch_refusal(
+                    Self::NAME,
+                    &input.client_token,
+                ));
             }
             crate::state::UpdateRetry::Replay(update_id) => {
                 // The same change under the same token: report the record that

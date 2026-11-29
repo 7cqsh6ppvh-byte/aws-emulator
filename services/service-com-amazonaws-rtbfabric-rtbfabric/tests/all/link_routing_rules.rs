@@ -546,8 +546,8 @@ async fn a_repeat_of_one_client_token_answers_the_rule_it_minted() {
         mismatched.status, mismatched.body
     );
     assert_eq!(
-        mismatched.code, "ValidationException",
-        "case {case:?}: expected ValidationException, got {:?}",
+        mismatched.code, "IdempotentParameterMismatch",
+        "case {case:?}: expected IdempotentParameterMismatch, got {:?}",
         mismatched.code
     );
 }

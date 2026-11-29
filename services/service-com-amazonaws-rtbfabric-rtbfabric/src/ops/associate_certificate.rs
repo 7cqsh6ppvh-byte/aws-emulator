@@ -209,14 +209,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `clientToken` is an `@idempotencyToken`: the same token carrying
         // DIFFERENT parameters is refused rather than serving parameters the caller
-        // did not send under a token they had already spent. The model declares no
-        // `IdempotentParameterMismatch`, so the refusal is this operation's
-        // `ValidationException` (400), exactly as the creates and updates of this
-        // service refuse it. This operation mints no id, so — like those updates —
-        // the record of the call lives ON the gateway it addressed, and is let go of
-        // with it: the gateway the call named is what the record is looked up
-        // through, and `acmCertificateArn` is the one parameter two calls reaching
-        // the same record can differ in.
+        // did not send under a token they had already spent. That refusal carries the
+        // code the `clientToken` documentation names, built by this service's one
+        // statement of it (`crate::state::token_mismatch_refusal`), exactly as the
+        // creates and updates of this service refuse it. This operation mints no id,
+        // so — like those updates — the record of the call lives ON the gateway it
+        // addressed, and is let go of with it: the gateway the call named is what the
+        // record is looked up through, and `acmCertificateArn` is the one parameter
+        // two calls reaching the same record can differ in.
         let fingerprint = crate::state::parameter_fingerprint(&format!(
             "acmCertificateArn={:?}",
             input.acm_certificate_arn
@@ -224,12 +224,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let token = crate::state::idempotency_key(Self::NAME, &input.client_token);
         if gateway.accepted_updates.classify(&token, &fingerprint) == crate::state::Retry::Mismatch
         {
-            return Err(AssociateCertificateErrorModeled::ValidationException(
-                ValidationException {
-                    message: crate::state::token_mismatch_message(Self::NAME, &input.client_token),
-                },
-            )
-            .into());
+            return Err(crate::state::token_mismatch_refusal(
+                Self::NAME,
+                &input.client_token,
+            ));
         }
 
         // The (gateway, certificate) pair IS the association's identity, so a retry

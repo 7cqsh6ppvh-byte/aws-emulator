@@ -1440,8 +1440,8 @@ async fn a_retried_client_token_is_recognised_after_later_changes_were_accepted(
         );
         assert_eq!(
             text(&refused, "__type"),
-            "ValidationException",
-            "case {case:?}: expected the modelled error code, got {refused:?}"
+            "IdempotentParameterMismatch",
+            "case {case:?}: expected the documented token-mismatch code, got {refused:?}"
         );
         let expected = format!(
             "clientToken {token} was already used for a UpdateResponderGateway request with different parameters"

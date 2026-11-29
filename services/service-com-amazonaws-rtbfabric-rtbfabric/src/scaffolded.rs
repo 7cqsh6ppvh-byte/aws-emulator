@@ -180,12 +180,19 @@ impl SerializableStruct for ValidationException {
 /// A failure whose wire error CODE this service's model does not declare for the
 /// operation answering it, carried explicitly because no modeled shape names it.
 ///
-/// Reach for it only where a recording shows AWS answering a code that is not in the
-/// operation's modeled error set: the `/tags/{resourceArn}` surface answers
+/// Reach for it where the code AWS answers a particular failure with is established
+/// but absent from the operation's modeled error set — a recording showing that code,
+/// or the member documentation naming it for exactly that failure. Three surfaces of
+/// this service need it: the `/tags/{resourceArn}` surface answers
 /// `crate::state::TAGGING_UNRESOLVED_CODE` for an ARN naming no resource, where the
-/// rest of this service answers the modeled `ResourceNotFoundException`. Everything
-/// the model does declare goes through the [`Scaffolded::Modeled`] channel, where the
-/// code and the status stay model-derived.
+/// rest of this service answers the modeled `ResourceNotFoundException`; a paginated
+/// read answers `crate::state::EXPIRED_TOKEN_CODE` for a `nextToken` past the span its
+/// own documentation gives it; and an `@idempotencyToken` reused with other parameters
+/// is answered `crate::state::IDEMPOTENT_PARAMETER_MISMATCH_CODE`, the code that
+/// member's own documentation names for that retry. Everything the model does declare
+/// goes through the [`Scaffolded::Modeled`] channel, where the code and the status stay
+/// model-derived — including a failure whose documentation names a code the model DOES
+/// declare.
 #[derive(Debug, Clone)]
 pub struct Unmodeled {
     /// The wire error code (`__type` / `x-amzn-errortype`).
@@ -276,7 +283,7 @@ impl<E> Scaffolded<E> {
     }
 
     /// Answer with an error code the operation's model does not declare. See
-    /// [`Unmodeled`] for the one surface of this service that needs it.
+    /// [`Unmodeled`] for the surfaces of this service that need it.
     pub fn unmodeled(code: &'static str, status: u16, message: impl Into<String>) -> Self {
         Self::Unmodeled(Unmodeled::new(code, status, message))
     }

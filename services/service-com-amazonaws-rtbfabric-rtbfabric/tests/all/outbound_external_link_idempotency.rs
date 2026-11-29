@@ -521,8 +521,8 @@ async fn a_replayed_client_token_stating_a_different_parameter_is_refused() {
 
         assert_eq!(
             (retry.status, retry.code.as_str()),
-            (400, "ValidationException"),
-            "case {case:?}: expected a 400 ValidationException, got {} {:?} {:?}",
+            (400, "IdempotentParameterMismatch"),
+            "case {case:?}: expected a 400 IdempotentParameterMismatch, got {} {:?} {:?}",
             retry.status,
             retry.code,
             retry.body

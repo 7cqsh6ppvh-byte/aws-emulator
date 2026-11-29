@@ -237,10 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         match token.classify(&store) {
             crate::state::CreateRetry::Mismatch(message) => {
-                return Err(CreateLinkRoutingRuleErrorModeled::ValidationException(
-                    ValidationException { message },
-                )
-                .into());
+                return Err(crate::state::token_mismatch_answer(message));
             }
             crate::state::CreateRetry::Replay(rule_id) => {
                 if let Some(rule) = store.routing_rules.get(&(link_id.clone(), rule_id)) {

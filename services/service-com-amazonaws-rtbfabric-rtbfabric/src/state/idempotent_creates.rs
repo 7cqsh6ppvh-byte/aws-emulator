@@ -5,8 +5,14 @@
 //! `clientToken` is an `@idempotencyToken` on every create of this service: the
 //! same token replays the first call's answer, and the same token carrying
 //! DIFFERENT parameters is refused rather than silently answering for parameters
-//! the caller did not send. The model declares no `IdempotentParameterMismatch`,
-//! so that refusal is each operation's own `ValidationException` (400).
+//! the caller did not send. The code that refusal travels under is the one the
+//! `clientToken` member's own documentation names
+//! ([`IDEMPOTENT_PARAMETER_MISMATCH_CODE`]), which no operation's model declares
+//! as a shape, so it is answered through the crate's unmodelled channel
+//! ([`token_mismatch_refusal`]). One surface of this service documents a different
+//! code for that retry — `PutLinkFlows`'s own `clientToken` says the call fails
+//! with `ValidationException` — so that one answers its modelled error and takes
+//! only the wording from here ([`token_mismatch_message`]).
 //!
 //! A create that MINTS an id is answered from the record
 //! [`ComAmazonawsRtbfabricRtbfabricState::idempotency`](super::ComAmazonawsRtbfabricRtbfabricState::idempotency)
@@ -20,8 +26,8 @@
 //!
 //! A call that mints NO id keeps the record of the change on the resource that took
 //! it ([`AcceptedUpdates`](super::AcceptedUpdates)) and answers a replay from that
-//! resource; the refusal it words is this same one, so it is read from
-//! [`token_mismatch_message`] here too.
+//! resource; the refusal it answers with is this same one, so it is built by
+//! [`token_mismatch_refusal`] here too.
 
 use super::*;
 
@@ -121,8 +127,47 @@ pub fn client_token_quota_refusal(store: &ComAmazonawsRtbfabricRtbfabricState) -
     })
 }
 
-/// The refusal a `clientToken` presented to `operation` with parameters other than
-/// the ones it was first presented with is answered with.
+/// The wire error code a `clientToken` presented with parameters other than the ones
+/// it was first presented with is refused under.
+///
+/// Not one of the error shapes any operation of this service declares: the
+/// `clientToken` member's own documentation states that a retry of the same token
+/// with different parameters fails with an `IdempotentParameterMismatch` error, so
+/// that is the code a client matching on the code sees for that trigger, rather than
+/// the modelled client-input error a wrong request value is refused with. The two ask
+/// the caller to fix different things — reuse of a spent token, or a value the request
+/// got wrong — so they do not share a code. A surface whose own `clientToken`
+/// documentation names a DIFFERENT error for that retry answers the error IT names
+/// instead; `PutLinkFlows` is the one such surface this model carries.
+pub const IDEMPOTENT_PARAMETER_MISMATCH_CODE: &str = "IdempotentParameterMismatch";
+
+/// The HTTP status that refusal carries: the caller's own retry is what is wrong, so
+/// it is a client error, and 400 is the status every client-input refusal of this
+/// service answers with.
+pub const IDEMPOTENT_PARAMETER_MISMATCH_STATUS: u16 = 400;
+
+/// The refusal a `clientToken` presented to `operation` with parameters other than the
+/// ones it was first presented with is answered with — the ONE construction of it, so
+/// every `@idempotencyToken` surface of this service refuses alike, whether the record
+/// of the first call lives in the store's own map or on the resource that took it.
+pub fn token_mismatch_refusal<E>(
+    operation: &str,
+    client_token: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    token_mismatch_answer(token_mismatch_message(operation, client_token))
+}
+
+/// [`token_mismatch_refusal`] for a caller that already holds the wording, which is
+/// how a create reads its own decision back ([`CreateRetry::Mismatch`]).
+pub fn token_mismatch_answer<E>(message: impl Into<String>) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::unmodeled(
+        IDEMPOTENT_PARAMETER_MISMATCH_CODE,
+        IDEMPOTENT_PARAMETER_MISMATCH_STATUS,
+        message,
+    )
+}
+
+/// The message that refusal states.
 ///
 /// One wording for every surface of this service that takes an
 /// `@idempotencyToken`, whether the record of the call lives in the store's own

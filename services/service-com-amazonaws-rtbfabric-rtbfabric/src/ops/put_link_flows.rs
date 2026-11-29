@@ -201,8 +201,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the precondition is checked, since the retried call's OWN change is what
         // made the token it carries stale. The same token stating a DIFFERENT
         // configuration is refused rather than answering for flows the caller did
-        // not send; the model declares no `IdempotentParameterMismatch`, so that
-        // refusal travels on this operation's `ValidationException` (400).
+        // not send. THIS surface is the one of this service whose own `clientToken`
+        // documentation names the error that retry fails with as
+        // `ValidationException` rather than `IdempotentParameterMismatch`, so the
+        // refusal is this operation's modelled `ValidationException` (400) and not
+        // the unmodelled code the siblings answer
+        // (`crate::state::token_mismatch_refusal`); only the wording is shared with
+        // them (`crate::state::token_mismatch_message`).
         let fingerprint = crate::state::parameter_fingerprint(&format!("flows={:?}", input.flows));
         let key = input
             .client_token

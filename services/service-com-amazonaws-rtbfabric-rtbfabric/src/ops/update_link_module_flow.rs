@@ -196,9 +196,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // taken is answered with the update that change started rather than
         // applied to it again, and the same token carrying DIFFERENT modules is
         // refused rather than silently answering for a flow the caller did not
-        // send. The model declares no `IdempotentParameterMismatch`, so that
-        // refusal is this operation's `ValidationException` (400), exactly as the
-        // sibling updates and creates of this service refuse it.
+        // send. That refusal carries the code the `clientToken` documentation
+        // names, built by this service's one statement of it
+        // (`crate::state::token_mismatch_refusal`), exactly as the sibling updates
+        // and creates of this service refuse it.
         let fingerprint =
             crate::state::parameter_fingerprint(&format!("modules={:?}", input.modules));
         let key = crate::state::update_token_key(Self::NAME, &input.link_id, &input.client_token);
@@ -207,15 +208,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ledger beside that id: a retry has to report the update it started.
         match store.classify_update(Some(&key), &fingerprint) {
             crate::state::UpdateRetry::Mismatch => {
-                return Err(UpdateLinkModuleFlowErrorModeled::ValidationException(
-                    ValidationException {
-                        message: crate::state::token_mismatch_message(
-                            Self::NAME,
-                            &input.client_token,
-                        ),
-                    },
-                )
-                .into());
+                return Err(crate::state::token_mismatch_refusal(
+                    Self::NAME,
+                    &input.client_token,
+                ));
             }
             crate::state::UpdateRetry::Replay(update_id) => {
                 // The same flow under the same token: report the record that

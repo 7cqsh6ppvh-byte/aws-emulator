@@ -189,10 +189,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same token carrying DIFFERENT parameters is refused rather than silently
         // answering for parameters the caller did not send. Every token the gateway
         // still retains is recognised, not only the one it took last, so a retry never
-        // applies its change over a later one. The model declares no
-        // `IdempotentParameterMismatch`, so that refusal is this operation's
-        // `ValidationException` (400), exactly as the sibling updates and creates of
-        // this service refuse it.
+        // applies its change over a later one. That refusal carries the code the
+        // `clientToken` documentation names, built by this service's one statement of
+        // it (`crate::state::token_mismatch_refusal`), exactly as the sibling updates
+        // and creates of this service refuse it.
         let fingerprint =
             crate::state::parameter_fingerprint(&format!("description={:?}", input.description));
         let key = crate::state::idempotency_key(Self::NAME, &input.client_token);
@@ -212,15 +212,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // itself, so a retry is answered from the resource it addressed.
         match gateway.accepted_updates.classify(&key, &fingerprint) {
             crate::state::Retry::Mismatch => {
-                return Err(UpdateRequesterGatewayErrorModeled::ValidationException(
-                    ValidationException {
-                        message: crate::state::token_mismatch_message(
-                            Self::NAME,
-                            &input.client_token,
-                        ),
-                    },
-                )
-                .into());
+                return Err(crate::state::token_mismatch_refusal(
+                    Self::NAME,
+                    &input.client_token,
+                ));
             }
             crate::state::Retry::Replay => {
                 // The same change under the same token: report the record that

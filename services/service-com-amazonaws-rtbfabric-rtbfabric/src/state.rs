@@ -62,7 +62,9 @@ pub use external_links::{
 pub use flows::Flows;
 pub use idempotent_creates::{
     canonical_tags, client_token_quota_refusal, idempotency_key, parameter_fingerprint,
-    token_mismatch_message, ClientToken, CreateRetry, IdempotentCreate,
+    token_mismatch_answer, token_mismatch_message, token_mismatch_refusal, ClientToken,
+    CreateRetry, IdempotentCreate, IDEMPOTENT_PARAMETER_MISMATCH_CODE,
+    IDEMPOTENT_PARAMETER_MISMATCH_STATUS,
 };
 pub use link_flows::{FlowsAccepted, FlowsRefused};
 pub use lock_tokens::lock_token;

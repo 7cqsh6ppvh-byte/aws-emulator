@@ -633,8 +633,8 @@ async fn a_retried_client_token_is_answered_from_the_record_and_a_restated_flow_
         "expected a mismatched retry to be refused, got {status} {refused:?}"
     );
     assert_eq!(
-        code, "ValidationException",
-        "expected ValidationException, got {code:?}"
+        code, "IdempotentParameterMismatch",
+        "expected IdempotentParameterMismatch, got {code:?}"
     );
     assert_eq!(
         text(&refused, "message"),

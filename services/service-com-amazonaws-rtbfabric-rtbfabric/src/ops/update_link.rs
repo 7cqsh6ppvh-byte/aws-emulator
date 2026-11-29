@@ -179,9 +179,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `clientToken` is an `@idempotencyToken`: a retry of a change the link
         // has taken is answered with the update that change started rather than
         // applied again, and the same token stating a DIFFERENT configuration is
-        // refused rather than answering for one the caller did not send. The model
-        // declares no `IdempotentParameterMismatch`, so that refusal travels on
-        // this operation's `ValidationException` (400).
+        // refused rather than answering for one the caller did not send. That
+        // refusal carries the code the `clientToken` documentation names, built by
+        // this service's one statement of it
+        // (`crate::state::token_mismatch_refusal`).
         let fingerprint = crate::state::parameter_fingerprint(&format!(
             "logSettings={:?};timeoutInMillis={:?}",
             input.log_settings, input.timeout_in_millis
@@ -192,13 +193,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|token| crate::state::update_token_key(Self::NAME, &input.link_id, token));
         match store.classify_update(key.as_ref(), &fingerprint) {
             crate::state::UpdateRetry::Mismatch => {
-                return Err(UpdateLinkErrorModeled::ValidationException(ValidationException {
-                    message: crate::state::token_mismatch_message(
-                        Self::NAME,
-                        input.client_token.as_deref().unwrap_or_default(),
-                    ),
-                })
-                .into());
+                return Err(crate::state::token_mismatch_refusal(
+                    Self::NAME,
+                    input.client_token.as_deref().unwrap_or_default(),
+                ));
             }
             crate::state::UpdateRetry::Replay(update_id) => {
                 let Some(link) = store.find_link(&input.gateway_id, &input.link_id) else {

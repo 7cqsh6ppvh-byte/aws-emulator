@@ -857,8 +857,8 @@ async fn a_repeated_client_token_returns_the_first_gateway_and_a_changed_one_is_
         }
 
         // Same token, different parameters: the documented contract is a failure,
-        // and the only client-input error these operations model is
-        // ValidationException (400).
+        // refused with the `IdempotentParameterMismatch` code `clientToken`'s own
+        // documentation names, at HTTP 400.
         let mut changed = row.requester_body("token-a");
         changed["vpcId"] = json!("vpc-ffffffffffffffff0");
         let (status, refused) = fabric
@@ -867,6 +867,11 @@ async fn a_repeated_client_token_returns_the_first_gateway_and_a_changed_one_is_
         assert_eq!(
             status, 400,
             "case {case:?}: expected a reused clientToken with changed parameters to be refused with 400, got {status} {refused:?}"
+        );
+        assert_eq!(
+            text(&refused, "__type"),
+            "IdempotentParameterMismatch",
+            "case {case:?}: expected the documented token-mismatch code, got {refused:?}"
         );
     }
 }
