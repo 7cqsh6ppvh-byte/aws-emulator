@@ -311,16 +311,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .check_session_state(&input.session_state)
             .map_err(seed_refused)?;
 
-        // Refuse an attribute map this operation may not store before a session
-        // is created for it: these are the two maps it stores, both bounded, and
-        // `requestAttributes` may not name the reserved namespace either.
+        // Refuse an attribute map this operation may not take before a session
+        // is created for it: the session attributes it stores are bounded, and
+        // the request attributes this call carries are bounded too and may not
+        // name the reserved namespace.
         check_attribute_bytes(
             "sessionState.sessionAttributes",
             None,
             input.session_state.session_attributes.as_ref(),
         )
         .map_err(refused)?;
-        check_request_attributes("requestAttributes", None, input.request_attributes.as_ref())
+        check_request_attributes("requestAttributes", input.request_attributes.as_ref())
             .map_err(refused)?;
 
         // "A list of messages that were last sent to the user ... ordered based
@@ -351,9 +352,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Create or replace: the four labels address one session, and this
         // operation "creates a new session or modifies an existing session". The
-        // values reported below are read back off the stored session, so the
-        // response is what a later GetSession observes and not the request echoed.
-        let (stored_state, stored_messages, stored_attributes, stored_session_id) = {
+        // session's own values reported below are read back off the stored
+        // session, so what the response carries for them is what a later
+        // GetSession observes and not the request echoed.
+        let (stored_state, stored_messages, stored_session_id) = {
             let mut store = state.lock();
             // `session_mut` is the bounded insertion path: it expires idle
             // sessions and refuses to grow the store past its cap.
@@ -363,12 +365,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reports is the state the bot has rather than the request echoed.
             session.replace_session_state(input.session_state, now, &locale);
             session.messages = messages;
-            session.request_attributes = input.request_attributes.unwrap_or_default();
             session.updated_at = now;
             (
                 session.visible_session_state(now),
                 session.messages.clone(),
-                session.request_attributes.clone(),
                 session.session_id.clone(),
             )
         };
@@ -377,17 +377,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `requestAttributes` shapes, so each is written from that member of the
         // generated input schema, under the one encoding
         // `crate::state::headers` owns. `messages` and `requestAttributes` are
-        // optional `NonEmptyString` headers, so with nothing stored for one
-        // there is nothing to report and the header is absent rather than an
-        // encoded empty collection.
+        // optional `NonEmptyString` headers, so with nothing to report for one
+        // the header is absent rather than an encoded empty collection.
         let input_schema = Self::INPUT_SCHEMA;
         let session_state = encode_struct_member(input_schema, "sessionState", &stored_state)
             .map_err(internal)?;
         let messages =
             encode_list_member(input_schema, "messages", &stored_messages).map_err(internal)?;
-        let request_attributes =
-            encode_map_member(input_schema, "requestAttributes", &stored_attributes)
-                .map_err(internal)?;
+        let request_attributes = match &input.request_attributes {
+            // "These are the same as the requestAttribute parameter in the call
+            // to the PutSession operation": the map THIS call carried, which
+            // nothing of the session outlives, encoded back under the one
+            // encoding this service's structured headers travel in.
+            Some(attributes) => encode_map_member(input_schema, "requestAttributes", attributes)
+                .map_err(internal)?,
+            None => None,
+        };
 
         Ok(PutSessionOutput {
             content_type: Some(content_type),

@@ -197,7 +197,7 @@ async fn a_session_is_created_read_advanced_and_deleted() {
         assert_eq!(
             put.lex_header("x-amz-lex-request-attributes"),
             Some(json!({"channel": "test"})),
-            "case {:?}: the request-attributes header must carry the stored attributes",
+            "case {:?}: the request-attributes header must carry the attributes this call sent",
             case.name
         );
 
@@ -284,8 +284,9 @@ async fn a_session_is_created_read_advanced_and_deleted() {
         );
         assert_eq!(
             turn.get("requestAttributes").cloned(),
-            Some(json!({"channel": "test", "turn": "1"})),
-            "case {:?}: request attributes merge into the session, got {turn:?}",
+            Some(json!({"turn": "1"})),
+            "case {:?}: a turn reports the attributes ITS OWN request sent, not the ones an \
+             earlier call of the session sent, got {turn:?}",
             case.name
         );
         assert_eq!(
@@ -1241,6 +1242,6 @@ async fn the_lex_headers_are_gzipped_and_base64_encoded() {
     assert_eq!(
         put.lex_header("x-amz-lex-request-attributes"),
         Some(json!({"channel": "web"})),
-        "the decoded request-attributes header is the stored attributes' JSON"
+        "the decoded request-attributes header is the JSON of the attributes this call sent"
     );
 }

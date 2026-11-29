@@ -5,8 +5,8 @@
 //! Advances the conversation one turn: resolves the bot, alias and locale the
 //! four `@httpLabel` values address against the Lex V2 models control plane,
 //! loads (or implicitly starts) the session they name, folds in the dialog state
-//! and request attributes the caller supplied, persists the result, and reports
-//! it back with the interpretation of the turn.
+//! the caller supplied, persists the result, and reports it back with the
+//! interpretation of the turn and the request attributes this call carried.
 //!
 //! ## Shape of an operation
 //!
@@ -286,10 +286,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // One turn of the conversation, which is the whole of what this
         // operation does: `text` is the input it processes, and the dialog state
-        // and request attributes it carried are folded into the stored session.
-        // The sibling `RecognizeUtterance` takes the same turn from a request
-        // payload, so the turn itself lives in `crate::state` and neither
-        // operation holds a second copy of it.
+        // it carried is folded into the stored session. The sibling
+        // `RecognizeUtterance` takes the same turn from a request payload, so
+        // the turn itself lives in `crate::state` and neither operation holds a
+        // second copy of it.
         let turn = crate::state::take_turn(
             &state,
             key,
@@ -297,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.text,
             &model,
             input.session_state,
-            input.request_attributes,
+            input.request_attributes.as_ref(),
         )
         .map_err(turn_refused)?;
 
@@ -305,12 +305,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             messages: Some(turn.messages),
             session_state: Some(turn.session_state),
             interpretations: Some(turn.interpretations),
-            // "The attributes sent in the request" (`requestAttributes`), as the
-            // session has accumulated them: the map is reported on every turn,
-            // empty for a conversation nothing has sent an attribute on, so a
-            // client threading attributes across turns can read it without
-            // first testing whether the member is there.
-            request_attributes: Some(turn.request_attributes),
+            // "The attributes sent in the request" (`requestAttributes`): the
+            // map THIS request carried, reported back exactly as it arrived —
+            // the member is "request-specific information passed between the
+            // client application and Amazon Lex V2", so a request that carried
+            // none is answered with none rather than with what an earlier turn
+            // of the conversation sent.
+            request_attributes: input.request_attributes,
             session_id: Some(turn.session_id),
             // A bot member is recognized only for a bot in a network of bots,
             // which this runtime holds no definition of.

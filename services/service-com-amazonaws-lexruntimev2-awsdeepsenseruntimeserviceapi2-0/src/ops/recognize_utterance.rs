@@ -541,7 +541,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &transcript,
             &model,
             session_state,
-            request_attributes,
+            request_attributes.as_ref(),
         )
         .map_err(turn_refused)?;
 
@@ -564,9 +564,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let interpretations =
             encode_list_member(turn_schema, "interpretations", &turn.interpretations)
                 .map_err(internal)?;
-        let request_attributes =
-            encode_map_member(turn_schema, "requestAttributes", &turn.request_attributes)
-                .map_err(internal)?;
+        let request_attributes = match &request_attributes {
+            // "The attributes sent in the request": the map THIS request
+            // carried, encoded back under the same gzip-then-base64 encoding it
+            // arrived in. A request that carried no attributes reports none, as
+            // every optional header of this operation reports nothing for an
+            // empty collection.
+            Some(attributes) => encode_map_member(turn_schema, "requestAttributes", attributes)
+                .map_err(internal)?,
+            None => None,
+        };
 
         Ok(RecognizeUtteranceOutput {
             // The input was text, so that is the mode this turn ran in.

@@ -583,7 +583,8 @@ async fn a_conversation_is_held_against_the_session_the_labels_address() {
     assert_eq!(
         turn.pointer("/requestAttributes/channel").and_then(Value::as_str),
         Some("web"),
-        "case {case:?}: a turn reports the attributes the conversation accumulated, got {turn}"
+        "case {case:?}: a turn reports the attributes the configuration event of its own \
+         stream sent, got {turn}"
     );
 
     // The session the conversation created and advanced, read back through the

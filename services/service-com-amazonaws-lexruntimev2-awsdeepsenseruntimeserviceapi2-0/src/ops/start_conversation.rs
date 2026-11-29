@@ -113,7 +113,7 @@ use super::types::*;
 use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, BotLocaleModel};
 use crate::state::{
-    check_attribute_bytes, check_request_attributes, declares_one_of, merge_attributes,
+    check_attribute_bytes, check_request_attributes, declares_one_of,
     resolve_response_content_type, AttributesRefused, ResponseContentTypeRefused, SessionKey,
     SessionStoreFull, Turn, TurnRefused, AUDIO_CHUNK_PREFIX, MAX_UTTERANCE_CHARS,
 };
@@ -131,6 +131,7 @@ use service_common::event_stream::{
 use smithy_server_runtime::{
     BoxFuture, OperationContext, OperationError, ServerHttpProtocol, Service,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -393,6 +394,7 @@ impl<Eng: Send + Sync + 'static> StartConversation<Eng> {
             ),
             model,
             mode: Mode::of(settings.conversation_mode.as_deref()),
+            request_attributes: None,
             dtmf_entry: String::new(),
             frames,
         };
@@ -414,6 +416,9 @@ struct Conversation<'c> {
     model: BotLocaleModel,
     /// Which input events this conversation admits.
     mode: Mode,
+    /// The `requestAttributes` the conversation's configuration event carried, which
+    /// is what the turns of this stream report as the attributes sent in the request.
+    request_attributes: Option<HashMap<String, String>>,
     /// The characters of the DTMF entry being keyed in, which is what a turn
     /// interprets once the entry ends.
     dtmf_entry: String,
@@ -545,11 +550,13 @@ impl Conversation<'_> {
     /// Apply the configuration event to the session the request addresses, and send
     /// the welcome messages the conversation opens with.
     ///
-    /// Everything the event configures is STORED, because that is what a following
-    /// `GetSession` reports and what the first turn is interpreted against: the
-    /// dialog state it seeds is merged exactly as a `sessionState` sent beside an
-    /// utterance is, its request attributes accumulate over the conversation, and its
-    /// welcome messages become "the messages last sent to the user".
+    /// What the event configures ABOUT THE SESSION is stored, because that is what a
+    /// following `GetSession` reports and what the first turn is interpreted against:
+    /// the dialog state it seeds is merged exactly as a `sessionState` sent beside an
+    /// utterance is, and its welcome messages become "the messages last sent to the
+    /// user". Its request attributes are not session state: they are the
+    /// "request-specific information" of THIS stream, held on the conversation and
+    /// reported by the turns it carries.
     fn configure(
         &mut self,
         configuration: ConfigurationEvent,
@@ -604,15 +611,20 @@ impl Conversation<'_> {
         }
 
         let now = SystemTime::now();
+        // The attribute map this stream carries is checked BEFORE the store is
+        // touched: it is the caller's own, bounded and barred from the namespace
+        // Amazon Lex V2 reserves for itself, and nothing of the session is read
+        // to decide either, so no request holds the store's guard for it.
+        check_request_attributes("requestAttributes", configuration.request_attributes.as_ref())
+            .map_err(refused_attributes)?;
+
         // The whole of the write runs under one hold of the store's guard, so the
         // conversation's own store is locked for a map lookup and a merge and no
         // longer.
         let throttled = {
             let mut store = self.state.lock();
-            // Both attribute maps are bounded, and `requestAttributes` may not name
-            // the namespace Amazon Lex V2 reserves for itself. They accumulate over
-            // the conversation, so each is checked against the merge with what the
-            // session already holds.
+            // The session attributes accumulate over the conversation, so they are
+            // checked against the merge with what the session already holds.
             check_attribute_bytes(
                 "sessionState.sessionAttributes",
                 store
@@ -623,14 +635,6 @@ impl Conversation<'_> {
                     .and_then(|supplied| supplied.session_attributes.as_ref()),
             )
             .map_err(refused_attributes)?;
-            check_request_attributes(
-                "requestAttributes",
-                store
-                    .session(&self.key, now)
-                    .map(|session| &session.request_attributes),
-                configuration.request_attributes.as_ref(),
-            )
-            .map_err(refused_attributes)?;
 
             // `session_mut` is the ONE bounded insertion path: it expires idle
             // sessions and refuses to grow the store past its cap.
@@ -639,9 +643,6 @@ impl Conversation<'_> {
                 Ok(session) => {
                     if let Some(supplied) = supplied {
                         session.merge_session_state(supplied, now);
-                    }
-                    if let Some(attributes) = configuration.request_attributes {
-                        merge_attributes(&mut session.request_attributes, attributes);
                     }
                     if !welcome.is_empty() {
                         // "A list of messages to send to the user", which is
@@ -657,6 +658,14 @@ impl Conversation<'_> {
         if let Some(full) = throttled {
             return self.throttled(full);
         }
+
+        // "Request-specific information passed between the client application and
+        // Amazon Lex V2": the request is the whole stream, configured once by this
+        // initial event, so the attributes it carried are the ones every turn of
+        // this conversation reports as "the attributes sent in the request" — and
+        // nothing of them is written onto the session, where a later conversation
+        // on the same id would read them back.
+        self.request_attributes = configuration.request_attributes;
 
         if welcome.is_empty() {
             return Ok(None);
@@ -713,10 +722,11 @@ impl Conversation<'_> {
         input: &str,
         input_mode: &str,
     ) -> Result<Option<Ended>, StartConversationErrorModeled> {
-        // The dialog state and request attributes of this conversation were applied
-        // to the session by its configuration event, so a turn supplies neither: it
-        // is interpreted against the session as it stands, which is what holding a
-        // conversation over one stream means.
+        // The dialog state of this conversation was applied to the session by its
+        // configuration event, so a turn supplies none: it is interpreted against
+        // the session as it stands, which is what holding a conversation over one
+        // stream means. Its request attributes were checked when that event arrived
+        // and belong to the stream, so a turn carries no map of its own either.
         let turn = match crate::state::take_turn(
             self.state,
             self.key.clone(),
@@ -763,11 +773,10 @@ impl Conversation<'_> {
             input_mode: Some(input_mode.to_string()),
             interpretations: Some(turn.interpretations.clone()),
             session_state: Some(turn.session_state.clone()),
-            // The attributes as the conversation has accumulated them: the map is
-            // reported on every turn, empty for a conversation nothing has sent an
-            // attribute on, so a client can read it without first testing whether the
-            // member is there.
-            request_attributes: Some(turn.request_attributes.clone()),
+            // "The attributes sent in the request": the map the configuration event
+            // of THIS stream carried, reported on every turn it carries, and none
+            // for a conversation configured without any.
+            request_attributes: self.request_attributes.clone(),
             session_id: Some(turn.session_id.clone()),
             // The id of an event is one AWS mints per event of a stream, and nothing
             // of this conversation is addressed by one: no event of the request stream

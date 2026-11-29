@@ -8,20 +8,23 @@
 //! encoded by Amazon Lex V2" (`smithy_query(query="operation",
 //! operation="RecognizeUtterance")`, and the same per-member docs on
 //! `PutSession`). Being optional `NonEmptyString`s, there is no header form of an
-//! EMPTY collection: the header is reported exactly when the collection the
-//! session holds is not empty, and then carries that collection's own JSON —
-//! written with the model's own list, element, key and value schemas — under that
+//! EMPTY collection: the header is reported exactly when the collection it
+//! reports is not empty, and then carries that collection's own JSON — written
+//! with the model's own list, element, key and value schemas — under that
 //! encoding.
 //!
+//! Which collection that is comes from the member: `messages` and
+//! `interpretations` are the session's, while `requestAttributes` is "the
+//! attributes sent in the request", so it is the one the CALL itself carried.
+//!
 //! `PutSession` and `RecognizeUtterance` are the two operations that answer with
-//! these headers, so both are driven here: for the same stored session they
-//! report the same collection the same way, and an empty one as an absent header
-//! in both.
+//! these headers, so both are driven here: each reports a collection the same
+//! way, and an empty one as an absent header in both.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 
-use crate::harness::{Emulator, TEST_ALIAS};
+use crate::harness::{gzip_base64, Emulator, TEST_ALIAS};
 
 /// A `botId` satisfying the modelled `BotIdentifier` (len 10..10, pattern
 /// `^[0-9a-zA-Z]+$`), for the fixture locale addressed by fixed labels.
@@ -82,15 +85,15 @@ struct StoredCase {
     session_id: &'static str,
     /// The `messages` the request stores, as the member's own JSON list.
     messages: Value,
-    /// The `requestAttributes` the request stores, or `None` to send the member
+    /// The `requestAttributes` the request carries, or `None` to send the member
     /// not at all.
     request_attributes: Option<Value>,
 }
 
 impl StoredCase {
-    /// The attribute map the session ends up holding: an absent member stores
-    /// nothing.
-    fn stored_attributes(&self) -> Value {
+    /// The attribute map the response reports back: the one this call carried,
+    /// and nothing for a call that carried the member not at all.
+    fn reported_attributes(&self) -> Value {
         self.request_attributes.clone().unwrap_or_else(|| json!({}))
     }
 }
@@ -140,9 +143,10 @@ fn stored_cases() -> Vec<StoredCase> {
     ]
 }
 
-/// RULE: `PutSession` reports each collection header exactly when the session it
-/// stored holds that collection, and then carries the collection's own JSON — and
-/// what it reported is what the session persisted.
+/// RULE: `PutSession` reports each collection header exactly when the collection
+/// it reports is not empty, and then carries the collection's own JSON — the
+/// messages it stored (which the session persisted) and the request attributes
+/// this call carried.
 #[tokio::test]
 async fn put_session_reports_a_collection_header_exactly_when_the_collection_is_not_empty() {
     let emulator = Emulator::new();
@@ -172,7 +176,7 @@ async fn put_session_reports_a_collection_header_exactly_when_the_collection_is_
             case.name,
             &put,
             "x-amz-lex-request-attributes",
-            &case.stored_attributes(),
+            &case.reported_attributes(),
         );
 
         // The headers report the stored session, so what the session persisted
@@ -211,15 +215,20 @@ enum Fixture {
     SilentLocale,
 }
 
-/// One row of the turn table: the bot, what a preceding `PutSession` stored for
-/// the attributes, what is then said, and whether the bot has a message for it.
+/// One row of the turn table: the bot, what a preceding `PutSession` carried,
+/// what the turn itself carries, what is then said, and whether the bot has a
+/// message for it.
 #[derive(Debug, Clone)]
 struct TurnCase {
     name: &'static str,
     fixture: Fixture,
     session_id: &'static str,
-    /// The `requestAttributes` seeded into the session, or `None` for a session
-    /// that holds none.
+    /// The `requestAttributes` a preceding `PutSession` carried, or `None` for a
+    /// session seeded without any — which the turn below reports NOTHING of
+    /// either way, since the member belongs to the call that sent it.
+    seeded_attributes: Option<Value>,
+    /// The `requestAttributes` the TURN carries on its own header, or `None` to
+    /// send that header not at all.
     request_attributes: Option<Value>,
     /// The utterance, carried as the `inputStream` payload.
     utterance: &'static str,
@@ -228,38 +237,43 @@ struct TurnCase {
 }
 
 /// The turn table: the rows differ along whether the bot authors a message for
-/// the turn, whether the session holds request attributes, and the character
-/// classes those attributes carry.
+/// the turn, whether the TURN carries request attributes, whether an earlier call
+/// of the same session carried different ones, and the character classes those
+/// attributes carry.
 fn turn_cases() -> Vec<TurnCase> {
     vec![
         TurnCase {
-            name: "a turn the bot prompts for, in a session holding attributes",
+            name: "a turn carrying attributes of its own, after a call that carried others",
             fixture: Fixture::AuthoredBot,
             session_id: "prompted-with-attributes",
+            seeded_attributes: Some(json!({"seeded": "1"})),
             request_attributes: Some(json!({"channel": "web"})),
             utterance: "I want to order a pizza",
             expect_messages: true,
         },
         TurnCase {
-            name: "a turn the bot prompts for, in a session holding no attributes",
+            name: "a turn carrying none, after a call that carried some",
             fixture: Fixture::AuthoredBot,
             session_id: "prompted-no-attributes",
+            seeded_attributes: Some(json!({"seeded": "1"})),
             request_attributes: None,
             utterance: "I want to order a pizza",
             expect_messages: true,
         },
         TurnCase {
-            name: "a turn the bot has nothing to say to, in a session holding attributes",
+            name: "a turn carrying non-ASCII keys and values, in a session seeded without any",
             fixture: Fixture::SilentLocale,
             session_id: "silent-with-attributes",
+            seeded_attributes: None,
             request_attributes: Some(json!({"canal": "téléphone", "étape": "2"})),
             utterance: "hello",
             expect_messages: false,
         },
         TurnCase {
-            name: "a turn the bot has nothing to say to, in a session holding no attributes",
+            name: "a turn carrying none, in a session seeded without any",
             fixture: Fixture::SilentLocale,
             session_id: "silent-no-attributes",
+            seeded_attributes: None,
             request_attributes: None,
             utterance: "x",
             expect_messages: false,
@@ -268,9 +282,9 @@ fn turn_cases() -> Vec<TurnCase> {
 }
 
 /// RULE: `RecognizeUtterance` reports each collection header by the SAME rule —
-/// absent for an empty collection, else the collection's own JSON — and reports
-/// the attributes the sibling `PutSession` stored exactly as that operation
-/// reported them.
+/// absent for an empty collection, else the collection's own JSON — and the
+/// collection it reports for `requestAttributes` is the map ITS OWN request
+/// carried, not the one an earlier call of the same session carried.
 #[tokio::test]
 async fn a_turn_reports_its_collection_headers_by_the_same_rule_as_put_session() {
     for case in turn_cases() {
@@ -287,13 +301,13 @@ async fn a_turn_reports_its_collection_headers_by_the_same_rule_as_put_session()
             }
         };
 
-        // The session the turn is taken in, seeded with the attributes this row
-        // stores — so the two operations are reporting ONE stored collection.
+        // The session the turn is taken in, seeded by a call carrying attributes
+        // of its own — which the turn below must not be answered with.
         let mut seed = json!({
             "sessionState": {"dialogAction": {"type": "Delegate"}},
             "messages": [],
         });
-        if let Some(attributes) = &case.request_attributes {
+        if let Some(attributes) = &case.seeded_attributes {
             seed["requestAttributes"] = attributes.clone();
         }
         let put = emulator.send("POST", &path, Some(seed)).await;
@@ -305,14 +319,30 @@ async fn a_turn_reports_its_collection_headers_by_the_same_rule_as_put_session()
             put.status,
             String::from_utf8_lossy(&put.body)
         );
+        assert_collection_header(
+            case.name,
+            &put,
+            "x-amz-lex-request-attributes",
+            &case.seeded_attributes.clone().unwrap_or_else(|| json!({})),
+        );
 
+        // The turn's own attributes travel on the request header under the
+        // documented gzip-then-base64 encoding.
+        let encoded = case
+            .request_attributes
+            .as_ref()
+            .map(|attributes| gzip_base64(&attributes.to_string()));
+        let headers: Vec<(&str, &str)> = encoded
+            .as_deref()
+            .map(|value| vec![("x-amz-lex-request-attributes", value)])
+            .unwrap_or_default();
         let turn = emulator
             .send_raw(
                 "POST",
                 &format!("{path}/utterance"),
                 Bytes::from(case.utterance),
                 TEXT_REQUEST_CONTENT_TYPE,
-                &[],
+                &headers,
             )
             .await;
         assert_eq!(
@@ -324,21 +354,15 @@ async fn a_turn_reports_its_collection_headers_by_the_same_rule_as_put_session()
             String::from_utf8_lossy(&turn.body)
         );
 
-        // The turn carried no attributes of its own, so what it reports is the
-        // map the session already held — reported by the same rule, and so
-        // decoding to exactly what `PutSession` answered with for it.
-        let stored_attributes = case.request_attributes.clone().unwrap_or_else(|| json!({}));
+        // "The attributes sent in the request": the map THIS turn carried,
+        // reported by the same absent-when-empty rule — so a turn that carried
+        // none reports none, whatever an earlier call of the session carried.
+        let own_attributes = case.request_attributes.clone().unwrap_or_else(|| json!({}));
         assert_collection_header(
             case.name,
             &turn,
             "x-amz-lex-request-attributes",
-            &stored_attributes,
-        );
-        assert_eq!(
-            turn.lex_header("x-amz-lex-request-attributes"),
-            put.lex_header("x-amz-lex-request-attributes"),
-            "case {:?}: the two operations must report one stored attribute map the same way",
-            case.name
+            &own_attributes,
         );
 
         // The messages of the turn are the bot's own for the step the dialog

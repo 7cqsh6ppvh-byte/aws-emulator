@@ -17,8 +17,11 @@
 //! 2. A reported session state carries `activeContexts`, whose modelled
 //!    `ActiveContextsList` is `len 0..20`: the empty list for a conversation
 //!    that has set no context.
-//! 3. A turn carries `requestAttributes`, "the attributes sent in the request":
-//!    the empty map for a conversation that accumulated none.
+//! 3. A turn reports `requestAttributes`, "the attributes sent in the request":
+//!    the map ITS OWN request carried — the one collection here that is read off
+//!    the request rather than off what the conversation holds, since the member
+//!    is "request-specific information passed between the client application and
+//!    Amazon Lex V2" (`RecognizeTextRequest$requestAttributes`).
 //! 4. The alternatives of a RECOGNITION's response carry the locale's fallback
 //!    intent, which Amazon Lex V2 INSERTS among them rather than scores
 //!    (`Interpretation$nluConfidence`: "determines the threshold where Amazon
@@ -388,28 +391,40 @@ async fn every_session_state_reports_its_active_contexts() {
     }
 }
 
-/// Rule 3: a turn reports the request attributes the conversation accumulated,
-/// the empty map included, over a table of what the turns carried.
+/// Rule 3: every turn of a conversation reports the request attributes ITS OWN
+/// request sent and nothing else, over a table of what the turns of one session
+/// carried.
 #[tokio::test]
-async fn a_turn_reports_the_request_attributes_it_accumulated() {
-    // (case, the attributes each turn of the conversation sends in order, the
-    //  map every turn must then report)
-    let rows: [(&str, &[Value], Value); 4] = [
-        ("a turn that sends none", &[], json!({})),
+async fn a_turn_reports_the_request_attributes_its_own_request_sent() {
+    // (case, the attributes each turn of the conversation sends in order — `Null`
+    //  for a turn that sends the member not at all — and what that same turn
+    //  must then report, by position)
+    let rows: [(&str, &[Value], &[Value]); 6] = [
+        ("a turn that sends none", &[Value::Null], &[Value::Null]),
+        (
+            "a turn that sends an empty map",
+            &[json!({})],
+            &[json!({})],
+        ),
         (
             "a turn that sends one",
             &[json!({"channel": "web"})],
-            json!({"channel": "web"}),
+            &[json!({"channel": "web"})],
         ),
         (
             "a turn that sends several",
             &[json!({"channel": "web", "locale": "en", "tier": "gold"})],
-            json!({"channel": "web", "locale": "en", "tier": "gold"}),
+            &[json!({"channel": "web", "locale": "en", "tier": "gold"})],
         ),
         (
-            "a second turn that adds to the first",
+            "a second turn that sends other keys than the first",
             &[json!({"channel": "web"}), json!({"turn": "2"})],
-            json!({"channel": "web", "turn": "2"}),
+            &[json!({"channel": "web"}), json!({"turn": "2"})],
+        ),
+        (
+            "a second turn that sends none after a first that sent some",
+            &[json!({"canal": "t\u{e9}l\u{e9}phone"}), Value::Null],
+            &[json!({"canal": "t\u{e9}l\u{e9}phone"}), Value::Null],
         ),
     ];
 
@@ -417,18 +432,11 @@ async fn a_turn_reports_the_request_attributes_it_accumulated() {
 
     for (index, (case, turns, expected)) in rows.iter().enumerate() {
         let path = bot.session_path(&format!("attributes-{index}"));
-        // A conversation that sends nothing still takes its turn.
-        let sent: Vec<Value> = if turns.is_empty() {
-            vec![Value::Null]
-        } else {
-            turns.to_vec()
-        };
 
-        let mut last = Value::Null;
-        for attributes in sent {
+        for (position, (attributes, want)) in turns.iter().zip(expected.iter()).enumerate() {
             let mut body = json!({"text": NAMES_THE_INTENT});
             if !attributes.is_null() {
-                body["requestAttributes"] = attributes;
+                body["requestAttributes"] = attributes.clone();
             }
             let reply = emulator
                 .send("POST", &format!("{path}/text"), Some(body))
@@ -436,19 +444,19 @@ async fn a_turn_reports_the_request_attributes_it_accumulated() {
             assert_eq!(
                 reply.status,
                 200,
-                "case {case:?}: RecognizeText must succeed, got {} {:?}",
+                "case {case:?} turn {position}: RecognizeText must succeed, got {} {:?}",
                 reply.status,
                 String::from_utf8_lossy(&reply.body)
             );
-            last = reply.json();
+            let answered = reply.json();
+            let actual = answered.get("requestAttributes").cloned();
+            let expected_member = (!want.is_null()).then(|| want.clone());
+            assert_eq!(
+                actual, expected_member,
+                "case {case:?} turn {position}: the turn must report the attributes THIS \
+                 request sent, expected {expected_member:?}, got {actual:?} in {answered}"
+            );
         }
-
-        assert_eq!(
-            last.get("requestAttributes"),
-            Some(expected),
-            "case {case:?}: the turn must report the attributes the session accumulated, \
-             got {last}"
-        );
     }
 }
 

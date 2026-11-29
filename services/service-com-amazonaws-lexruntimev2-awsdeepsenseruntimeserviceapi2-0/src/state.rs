@@ -288,12 +288,13 @@ pub const IDLE_SESSION_TTL: Duration = Duration::from_secs(300);
 /// is refused with the modelled `ThrottlingException` instead of allocating.
 pub const MAX_SESSIONS: usize = 10_000;
 
-/// The most bytes of attribute keys and values one session's map may hold.
+/// The most bytes of attribute keys and values one attribute map may hold.
 ///
 /// Amazon Lex counts the session and request attributes of a conversation
-/// against a 12 KB total, and the attributes here accumulate over the turns of a
-/// session, so the same cap is what keeps one session's map bounded. It bounds
-/// the entry count too: every entry costs at least one byte of key.
+/// against a 12 KB total, so the same cap is what keeps the session attributes a
+/// conversation accumulates, and the request attributes one call carries,
+/// bounded. It bounds the entry count too: every entry costs at least one byte
+/// of key.
 pub const MAX_ATTRIBUTE_BYTES: usize = 12 * 1024;
 
 /// The session store is at [`MAX_SESSIONS`] and the request would add another.
@@ -390,13 +391,17 @@ pub fn check_attribute_bytes(
     Ok(())
 }
 
-/// Check a `requestAttributes` map: it is bounded like any other attribute map,
-/// and in addition it may not name a key in the reserved namespace, because
-/// "the namespace x-amz-lex: is reserved for special attributes" and a caller is
-/// told not to create any.
+/// Check the `requestAttributes` map ONE call carried: it is bounded like any
+/// other attribute map, and in addition it may not name a key in the reserved
+/// namespace, because "the namespace x-amz-lex: is reserved for special
+/// attributes" and a caller is told not to create any.
+///
+/// The map is checked on its own, with no stored map folded in: the member is
+/// "request-specific information passed between the client application and
+/// Amazon Lex V2", so it belongs to the one call that sent it and nothing of it
+/// outlives that call.
 pub fn check_request_attributes(
     member: &'static str,
-    stored: Option<&HashMap<String, String>>,
     supplied: Option<&HashMap<String, String>>,
 ) -> Result<(), AttributesRefused> {
     if let Some(supplied) = supplied {
@@ -412,7 +417,7 @@ pub fn check_request_attributes(
             });
         }
     }
-    check_attribute_bytes(member, stored, supplied)
+    check_attribute_bytes(member, None, supplied)
 }
 
 impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
@@ -517,23 +522,24 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
     /// utterance is not matched inside the critical section every session of the
     /// service shares.
     ///
-    /// `supplied_state` and `supplied_attributes` are the dialog state and
-    /// request attributes the request carried.
+    /// `supplied_state` is the dialog state the request carried. The request
+    /// attributes it carried are NOT stored: they are
+    /// "request-specific information", reported by the operation that read them
+    /// and gone when that call is answered.
     pub fn open_turn(
         &mut self,
         key: SessionKey,
         now: SystemTime,
         supplied_state: Option<SessionState>,
-        supplied_attributes: Option<HashMap<String, String>>,
     ) -> Result<SessionState, TurnRefused> {
         // Refuse an attribute map this turn may not store BEFORE the session is
         // looked up for writing, so a refused turn leaves the conversation
         // exactly as it was — and a refused FIRST turn leaves no session behind
-        // at all, so a following GetSession is still the modelled 404. These
-        // maps accumulate over the turns of a session, which is why the bound is
-        // checked against the merge with what is already stored (nothing, for a
-        // session that does not exist yet) rather than against the request
-        // alone.
+        // at all, so a following GetSession is still the modelled 404. The
+        // session attributes accumulate over the turns of a session, which is
+        // why the bound is checked against the merge with what is already stored
+        // (nothing, for a session that does not exist yet) rather than against
+        // the request alone.
         {
             let stored = self.session(&key, now);
             check_attribute_bytes(
@@ -542,12 +548,6 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
                 supplied_state
                     .as_ref()
                     .and_then(|supplied| supplied.session_attributes.as_ref()),
-            )
-            .map_err(TurnRefused::Attributes)?;
-            check_request_attributes(
-                "requestAttributes",
-                stored.map(|session| &session.request_attributes),
-                supplied_attributes.as_ref(),
             )
             .map_err(TurnRefused::Attributes)?;
         }
@@ -568,9 +568,6 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
 
         if let Some(supplied) = supplied_state {
             session.merge_session_state(supplied, now);
-        }
-        if let Some(supplied) = supplied_attributes {
-            merge_attributes(&mut session.request_attributes, supplied);
         }
 
         // What the utterance is interpreted against: the conversation as it
@@ -622,7 +619,6 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
                 session.interpretations.clone(),
                 plan.inserted_fallback,
             ),
-            request_attributes: session.request_attributes.clone(),
         })
     }
 }
@@ -649,6 +645,12 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
 /// it has to be one that bot could be in, so it is checked against `model`
 /// before anything is read or written.
 ///
+/// `supplied_attributes` is the `requestAttributes` map the caller carried with
+/// this ONE utterance. It is CHECKED here and stored nowhere: the member is
+/// "request-specific information passed between the client application and
+/// Amazon Lex V2", so the operation that read it is the one that reports it
+/// back, and the next turn of the conversation carries its own or none.
+///
 /// The store is locked TWICE, once to open the turn and once to record it, so
 /// the interpretation — the only caller-driven work of a turn — runs outside the
 /// critical section every session of this service shares, and no request can
@@ -660,7 +662,7 @@ pub fn take_turn(
     text: &str,
     model: &bot_model::BotLocaleModel,
     supplied_state: Option<SessionState>,
-    supplied_attributes: Option<HashMap<String, String>>,
+    supplied_attributes: Option<&HashMap<String, String>>,
 ) -> Result<Turn, TurnRefused> {
     // A dialog state a CALLER supplied is checked against the bot locale the
     // call is served against, whichever door delivered it: the reason such a
@@ -677,9 +679,14 @@ pub fn take_turn(
             .map_err(TurnRefused::Seed)?;
     }
 
-    let opened = store
-        .lock()
-        .open_turn(key.clone(), now, supplied_state, supplied_attributes)?;
+    // The attribute map this one utterance carried: bounded, and barred from the
+    // namespace Amazon Lex V2 reserves. Checked on the turn both recognition
+    // encodings share and BEFORE the store is touched, so a request that
+    // misstates it changes nothing.
+    check_request_attributes("requestAttributes", supplied_attributes)
+        .map_err(TurnRefused::Attributes)?;
+
+    let opened = store.lock().open_turn(key.clone(), now, supplied_state)?;
     let plan = nlu::interpret(model, text, &opened);
     store.lock().record_turn(key, now, plan)
 }
@@ -740,8 +747,6 @@ pub struct Session {
     pub messages: Vec<Message>,
     /// The interpretations of the last recognized input.
     pub interpretations: Vec<Interpretation>,
-    /// Request attributes accumulated over the session.
-    pub request_attributes: HashMap<String, String>,
     /// The `originatingRequestId` every state this session reports is stamped
     /// with: minted when the session came into existence and stable for its
     /// whole life, which is what lets a client tell the turns of one
@@ -767,7 +772,6 @@ impl Session {
             active_contexts: Vec::new(),
             messages: Vec::new(),
             interpretations: Vec::new(),
-            request_attributes: HashMap::new(),
             originating_request_id,
             created_at: now,
             updated_at: now,
@@ -951,8 +955,6 @@ pub struct Turn {
     pub messages: Vec<Message>,
     /// The interpretations of this turn's input.
     pub interpretations: Vec<Interpretation>,
-    /// The request attributes accumulated over the session.
-    pub request_attributes: HashMap<String, String>,
 }
 
 /// Why a turn was refused BEFORE it changed anything, so a refused turn leaves
@@ -1270,13 +1272,13 @@ mod tests {
 
         assert!(
             matches!(
-                check_request_attributes("requestAttributes", None, Some(&reserved)),
+                check_request_attributes("requestAttributes", Some(&reserved)),
                 Err(AttributesRefused::ReservedKey { .. })
             ),
             "a key in the reserved namespace must be refused",
         );
         assert!(
-            check_request_attributes("requestAttributes", None, Some(&ordinary)).is_ok(),
+            check_request_attributes("requestAttributes", Some(&ordinary)).is_ok(),
             "an ordinary key must be accepted",
         );
         assert!(
