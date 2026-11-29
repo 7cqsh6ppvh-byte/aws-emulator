@@ -71,8 +71,9 @@ fn function_arn(name: &str) -> String {
 ///
 /// The sibling suites' SNS callers each assert HTTP 200, so none of them can carry a REFUSAL:
 /// this one answers the status and the body, which is what a suite reading a refusal's code and
-/// sentence needs.
-async fn sns(
+/// sentence needs. `pub(crate)` for that reason: every suite here that reads one of SNS's own
+/// refusals drives THIS caller rather than a copy of it.
+pub(crate) async fn sns(
     router: &MultiServiceRouter,
     action: &str,
     params: &[(&str, &str)],
