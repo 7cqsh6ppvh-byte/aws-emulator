@@ -1720,6 +1720,11 @@ fn the_options_overlay_restates_the_snapshot_but_for_the_member_it_adds() {
 /// An execution's phase, timestamps and per-phase durations all come from the schedule
 /// stored when it started, so they only ever move forward and are the same for every
 /// observer.
+///
+/// Every wait here is for a CONDITION — a phase the clock has made due, a second run
+/// reaching its end — bounded by a deadline far beyond every span this service
+/// schedules, and no claim is made about a window the clock moved through, so how fast
+/// the host answers only ever changes how many looks it takes.
 #[tokio::test]
 async fn task_execution_phases_advance_only_with_the_clock() {
     let case = "phases";
@@ -1759,25 +1764,52 @@ async fn task_execution_phases_advance_only_with_the_clock() {
     let deadline = std::time::Instant::now() + POLL_DEADLINE;
     let mut step = 0;
     while !reached_success {
+        // Three reads in a row, so what two reads of the same instant report is
+        // judged against the CLOCK and not against how fast the host answered: a read
+        // is a function of the schedule stored when the execution launched, so when
+        // the outer two reads report the same phase the clock crossed no boundary
+        // during the window between them, and the read taken inside that window has
+        // to report the very same body. A window the clock did cross can only carry
+        // the phase forward, never back.
         let first = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
-        let second = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
-        let status = string(&first, "Status", case);
-        assert_eq!(
-            status,
-            string(&second, "Status", case),
-            "case {case:?}: two reads at step {step} disagreed, got {first} then {second}"
-        );
-        assert_eq!(
-            first["StartTime"], second["StartTime"],
-            "case {case:?}: StartTime changed between two reads at step {step}"
-        );
-        let now = rank(&status);
+        let middle = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
+        let last = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
+        let first_status = string(&first, "Status", case);
+        let middle_status = string(&middle, "Status", case);
+        let last_status = string(&last, "Status", case);
+        let (first_rank, middle_rank, last_rank) =
+            (rank(&first_status), rank(&middle_status), rank(&last_status));
         assert!(
-            now >= highest,
-            "case {case:?}: phase went backwards at step {step}: {status:?} after rank {highest}"
+            first_rank <= middle_rank && middle_rank <= last_rank,
+            "case {case:?}: the phase went backwards within step {step}: {first_status:?} \
+             then {middle_status:?} then {last_status:?}"
         );
-        highest = now;
-        reached_success = status == "SUCCESS";
+        if first_rank == last_rank {
+            assert_eq!(
+                first, middle,
+                "case {case:?}: two reads with no phase boundary between them disagreed at \
+                 step {step}, got {first} then {middle}"
+            );
+            assert_eq!(
+                first, last,
+                "case {case:?}: two reads with no phase boundary between them disagreed at \
+                 step {step}, got {first} then {last}"
+            );
+        }
+        for (which, read) in [("second", &middle), ("third", &last)] {
+            assert_eq!(
+                first["StartTime"], read["StartTime"],
+                "case {case:?}: StartTime changed by the {which} read at step {step}, got \
+                 {first} then {read}"
+            );
+        }
+        assert!(
+            first_rank >= highest,
+            "case {case:?}: phase went backwards at step {step}: {first_status:?} after rank \
+             {highest}"
+        );
+        highest = last_rank;
+        reached_success = last_status == "SUCCESS";
         if reached_success {
             break;
         }
@@ -1795,14 +1827,48 @@ async fn task_execution_phases_advance_only_with_the_clock() {
     );
 
     // Once ended, the execution is stable: every later look reports the same body,
-    // however far the clock has moved past the end.
+    // however far the clock has moved past the end. The clock is carried past that end
+    // by work whose CONDITION this waits for — a whole second run, start to SUCCESS, on
+    // a task of its own — rather than by sleeping for a fixed time, so a slow host only
+    // ever means more looks at a body that may not change.
     let ended = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
-    for look in 0..4 {
-        tokio::time::sleep(POLL_INTERVAL).await;
+    let other_task = create_task(&router, "phase-task-clock").await;
+    let other_execution = string(
+        &ok(
+            &router,
+            "StartTaskExecution",
+            serde_json::json!({ "TaskArn": other_task }),
+            case,
+        )
+        .await,
+        "TaskExecutionArn",
+        case,
+    );
+    let other_describe = serde_json::json!({ "TaskExecutionArn": other_execution });
+    // How many times the finished execution is looked at before the second run's
+    // progress is allowed to end the loop, so the body is compared repeatedly however
+    // quickly the host carried that run to its end.
+    const MINIMUM_LOOKS: usize = 4;
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
+    let mut look = 0;
+    loop {
         let again = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
         assert_eq!(
             ended, again,
-            "case {case:?}: look {look} at a finished execution must report the same body"
+            "case {case:?}: look {look} at a finished execution must report the same body, \
+             got {again}"
         );
+        let other = ok(&router, "DescribeTaskExecution", other_describe.clone(), case).await;
+        let other_status = string(&other, "Status", case);
+        if look + 1 >= MINIMUM_LOOKS && other_status == "SUCCESS" {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the second execution never reached SUCCESS; it last reported \
+             {other_status:?}"
+        );
+        look += 1;
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
