@@ -82,6 +82,19 @@ pub(crate) fn bot_alias_not_valid(bot_id: &str, bot_alias_id: &str) -> String {
 pub(crate) const LOCALE_NOT_VALID: &str = "The provided BotId/BotLocale combination is not valid. \
      Please update the BotId/BotLocale combination and retry your request.";
 
+/// How this runtime words a `responseContentType` that is none of the values the
+/// member accepts: the member, the values it takes, then the one that arrived.
+///
+/// Held here because every operation that takes a `responseContentType` answers
+/// the same way for the same value, so the suites that drive them assert this
+/// ONE sentence and a wording that drifted between them would assert nothing.
+pub(crate) fn response_content_type_not_accepted(value: &str) -> String {
+    format!(
+        "responseContentType must be one of the values Amazon Lex V2 accepts \
+         (audio/mpeg, audio/ogg, audio/pcm, audio/* or text/plain;charset=utf-8), got {value}"
+    )
+}
+
 /// Every `sessionId` form a suite drives a session address with, and what makes
 /// each different from the others.
 ///

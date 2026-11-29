@@ -108,12 +108,13 @@ use super::types::*;
 use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, LocaleUnavailable};
 use crate::state::headers::{encode_list_member, encode_map_member, encode_struct_member};
-// `asks_for_speech` and `TEXT_CONTENT_TYPE` are `crate::state`'s, because the
-// two operations that take a `responseContentType` must answer the same way for
+// `response_format` and `TEXT_CONTENT_TYPE` are `crate::state`'s, because the
+// operations that take a `responseContentType` must answer the same way for
 // the same value.
 use crate::state::{
-    asks_for_speech, check_attribute_bytes, check_request_attributes, AttributesRefused,
-    SessionKey, SessionStoreFull, TEXT_CONTENT_TYPE,
+    check_attribute_bytes, check_request_attributes, response_format,
+    unaccepted_response_content_type, AttributesRefused, ResponseFormat, SessionKey,
+    SessionStoreFull, TEXT_CONTENT_TYPE,
 };
 use std::time::SystemTime;
 
@@ -137,6 +138,15 @@ fn internal(message: impl Into<String>) -> PutSessionError {
 fn refused(error: AttributesRefused) -> PutSessionError {
     PutSessionErrorModeled::ValidationException(ValidationException {
         message: error.message(),
+    })
+    .into()
+}
+
+/// A request the caller has to fix, worded so the member and the rule it broke
+/// are both in the message.
+fn invalid(message: impl Into<String>) -> PutSessionError {
+    PutSessionErrorModeled::ValidationException(ValidationException {
+        message: message.into(),
     })
     .into()
 }
@@ -261,23 +271,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
 
         // The content type the response is reported with: "the same as the type
-        // specified in the responseContentType field in the request".
+        // specified in the responseContentType field in the request" — so it
+        // has to be one of the values that member accepts, and a value outside
+        // them asks for an answer the operation does not serve.
         let content_type = input
             .response_content_type
             .unwrap_or_else(|| TEXT_CONTENT_TYPE.to_string());
-        if asks_for_speech(&content_type) {
-            // Speech is synthesized by Amazon Polly, a dependency this emulator
-            // does not have, and an empty or invented audio stream would be a
-            // worse answer than the modelled dependency failure.
-            return Err(PutSessionErrorModeled::DependencyFailedException(
-                DependencyFailedException {
-                    message: format!(
-                        "responseContentType {content_type} requests synthesized speech, \
-                         which this emulator cannot produce; ask for {TEXT_CONTENT_TYPE}"
-                    ),
-                },
-            )
-            .into());
+        match response_format(&content_type) {
+            Some(ResponseFormat::Text) => {}
+            Some(ResponseFormat::Speech) => {
+                // Speech is synthesized by Amazon Polly, a dependency this
+                // emulator does not have, and an empty or invented audio stream
+                // would be a worse answer than the modelled dependency failure.
+                return Err(PutSessionErrorModeled::DependencyFailedException(
+                    DependencyFailedException {
+                        message: format!(
+                            "responseContentType {content_type} requests synthesized speech, \
+                             which this emulator cannot produce; ask for {TEXT_CONTENT_TYPE}"
+                        ),
+                    },
+                )
+                .into());
+            }
+            None => {
+                return Err(invalid(unaccepted_response_content_type(&content_type)));
+            }
         }
 
         let state = crate::state::service_state(&*self.engine)

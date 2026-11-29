@@ -172,18 +172,20 @@ use crate::state::headers::{
     encode_text, member_schema, HeaderRejected,
 };
 use crate::state::{
-    asks_for_speech, AttributesRefused, SessionKey, SessionStoreFull, TurnRefused, AUDIO_PREFIX,
-    MAX_UTTERANCE_CHARS, TEXT_CONTENT_TYPE,
+    response_format, unaccepted_response_content_type, AttributesRefused, ResponseFormat,
+    SessionKey, SessionStoreFull, TurnRefused, AUDIO_PREFIX, MAX_UTTERANCE_CHARS,
+    TEXT_CONTENT_TYPE, TEXT_MEDIA_TYPE,
 };
 use std::time::SystemTime;
 
 /// The prefix a `requestContentType` carries when the input stream is text
 /// rather than audio: the model's "Text format — `text/plain; charset=utf-8`"
 /// (`RecognizeUtteranceRequest$requestContentType`, which lists every accepted
-/// prefix). The audio prefixes and the response content type are
+/// prefix) — the same media type the response side names, so the crate spells it
+/// once. The audio prefixes and the response content type are
 /// [`crate::state`]'s, shared with the sibling operation that takes the same
 /// member.
-const TEXT_REQUEST_PREFIX: &str = "text/plain";
+const TEXT_REQUEST_PREFIX: &str = TEXT_MEDIA_TYPE;
 
 /// `Text`, the `inputMode` of a turn whose input was text — the member
 /// "indicates whether the input mode to the operation was text, speech, or from
@@ -419,15 +421,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The message that Amazon Lex V2 returns in the response can be either
         // text or speech based on the responseContentType value", and the
-        // response reports it back as `contentType`.
+        // response reports it back as `contentType` — so the value has to be
+        // one of the ones the member accepts, exactly as `requestContentType`
+        // above has to be one of the prefixes it lists: a value outside them
+        // asks for an answer the operation does not serve, which is the
+        // caller's to fix.
         let content_type = input
             .response_content_type
             .unwrap_or_else(|| TEXT_CONTENT_TYPE.to_string());
-        if asks_for_speech(&content_type) {
-            return Err(speech_unavailable(format!(
-                "responseContentType {content_type} requests synthesized speech, which this \
-                 emulator cannot produce; ask for {TEXT_CONTENT_TYPE}"
-            )));
+        match response_format(&content_type) {
+            Some(ResponseFormat::Text) => {}
+            Some(ResponseFormat::Speech) => {
+                return Err(speech_unavailable(format!(
+                    "responseContentType {content_type} requests synthesized speech, which this \
+                     emulator cannot produce; ask for {TEXT_CONTENT_TYPE}"
+                )));
+            }
+            None => {
+                return Err(invalid(unaccepted_response_content_type(&content_type)));
+            }
         }
 
         // The utterance itself: `inputStream` holds "user input in … text format

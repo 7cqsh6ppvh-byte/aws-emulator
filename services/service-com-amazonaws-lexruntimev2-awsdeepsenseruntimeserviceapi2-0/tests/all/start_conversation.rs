@@ -26,7 +26,10 @@ use service_com_amazonaws_lexruntimev2_awsdeepsenseruntimeserviceapi2_0::state::
     bot_alias_not_valid_message, BOT_LOCALE_NOT_VALID_MESSAGE,
 };
 
-use crate::harness::{Bot, Emulator, Reply, CLOSING_MESSAGE, INTENT, SLOT, SLOT_PROMPT};
+use crate::harness::{
+    response_content_type_not_accepted, Bot, Emulator, Reply, CLOSING_MESSAGE, INTENT, SLOT,
+    SLOT_PROMPT,
+};
 
 /// The media type an event-stream body carries, in both directions.
 const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";
@@ -789,7 +792,24 @@ async fn an_event_the_model_refuses_travels_on_the_stream_it_arrived_on() {
     /// One row: the case, the body, and the sentence owed where this service words the
     /// refusal itself.
     type Row<'r> = (&'r str, Bytes, Option<&'r str>);
+    // The configuration's `responseContentType` takes only the values its member
+    // lists as accepted, so one outside them is refused like any other value the
+    // model does not take.
+    let unaccepted_media_type = response_content_type_not_accepted("application/json");
+    let unaccepted_charset = response_content_type_not_accepted("text/plain; charset=utf-16");
     let rows: Vec<Row> = vec![
+        (
+            "a configuration event asking for a content type the member does not accept",
+            stream(&[configuration(json!({"responseContentType": "application/json"}))]),
+            Some(unaccepted_media_type.as_str()),
+        ),
+        (
+            "a configuration event asking for the listed media type with an unlisted charset",
+            stream(&[configuration(
+                json!({"responseContentType": "text/plain; charset=utf-16"}),
+            )]),
+            Some(unaccepted_charset.as_str()),
+        ),
         (
             "a stream that opens with an input event",
             stream(&[text_input(ORDERS_A_PIZZA)]),

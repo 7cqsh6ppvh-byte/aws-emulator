@@ -62,18 +62,73 @@ pub const AUDIO_PREFIX: &str = "audio/";
 /// utterances that each of them costs — is bounded by the same number for both.
 pub const MAX_UTTERANCE_CHARS: usize = 1024;
 
-/// Does this `responseContentType` ask for synthesized speech?
+/// The media type of the one `responseContentType` value that is not speech:
+/// [`TEXT_CONTENT_TYPE`] without its parameter, so the spelling with a space
+/// before the parameter and the spelling without one are the same value.
+pub const TEXT_MEDIA_TYPE: &str = "text/plain";
+
+/// The only parameter the text `responseContentType` carries — the member lists
+/// `text/plain; charset=utf-8` and no other text value, so no other charset and
+/// no other parameter is one of the accepted values.
+const TEXT_CHARSET_PARAMETER: &str = "charset=utf-8";
+
+/// The answer a `responseContentType` asks for, for a value that is one of the
+/// ones the member accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseFormat {
+    /// Text: "if the value is `text/plain;charset=utf-8`, Amazon Lex V2 returns
+    /// text in the response".
+    Text,
+    /// Synthesized speech, in the audio format the value names.
+    Speech,
+}
+
+/// Which answer this `responseContentType` asks for, or `None` for a value that
+/// is none of the ones the member accepts.
 ///
-/// "If the value begins with `audio/`, Amazon Lex V2 returns speech in the
-/// response" — which it synthesizes with Amazon Polly. Held here rather than in
-/// either operation, because the two operations that take a
-/// `responseContentType` must answer the same way for the same value; the
-/// comparison is case-insensitive, as a media type is compared.
-pub fn asks_for_speech(response_content_type: &str) -> bool {
-    response_content_type
-        .trim_start()
-        .to_ascii_lowercase()
-        .starts_with(AUDIO_PREFIX)
+/// "The following are the accepted values: audio/mpeg, audio/ogg, audio/pcm (16
+/// KHz), audio/* (defaults to mpeg), text/plain; charset=utf-8"
+/// (`RecognizeUtteranceRequest$responseContentType`) — so an audio media type
+/// asks for speech, whichever format it names ("if the value begins with
+/// `audio/`, Amazon Lex V2 returns speech in the response"), the text media type
+/// asks for text, and everything else is a value the operation does not take.
+///
+/// Held here rather than in any one operation, because the operations that take
+/// a `responseContentType` must answer the same way for the same value; the
+/// comparison is case-insensitive and ignores the whitespace around the
+/// parameter, as a media type is compared.
+pub fn response_format(response_content_type: &str) -> Option<ResponseFormat> {
+    let normalized = response_content_type.trim().to_ascii_lowercase();
+    let (media_type, parameters) = match normalized.split_once(';') {
+        Some((media_type, parameters)) => (media_type.trim(), Some(parameters)),
+        None => (normalized.as_str(), None),
+    };
+    // Every speech value is an audio media type with a format for its subtype,
+    // including the `audio/*` that "defaults to mpeg".
+    if let Some(format) = media_type.strip_prefix(AUDIO_PREFIX) {
+        return (!format.is_empty()).then_some(ResponseFormat::Speech);
+    }
+    if media_type != TEXT_MEDIA_TYPE {
+        return None;
+    }
+    match parameters {
+        None => Some(ResponseFormat::Text),
+        Some(parameters) => parameters
+            .split(';')
+            .all(|parameter| parameter.trim() == TEXT_CHARSET_PARAMETER)
+            .then_some(ResponseFormat::Text),
+    }
+}
+
+/// How a `responseContentType` that is none of the accepted values is refused,
+/// worded so the member, the values it takes and the one that arrived are all in
+/// the message — the same wording whichever operation took the value.
+pub fn unaccepted_response_content_type(response_content_type: &str) -> String {
+    format!(
+        "responseContentType must be one of the values Amazon Lex V2 accepts \
+         ({AUDIO_PREFIX}mpeg, {AUDIO_PREFIX}ogg, {AUDIO_PREFIX}pcm, {AUDIO_PREFIX}* or \
+         {TEXT_CONTENT_TYPE}), got {response_content_type}"
+    )
 }
 
 /// Per-service state for com-amazonaws-lexruntimev2-awsdeepsenseruntimeserviceapi2-0. A handler reaches it through [`service_state`].

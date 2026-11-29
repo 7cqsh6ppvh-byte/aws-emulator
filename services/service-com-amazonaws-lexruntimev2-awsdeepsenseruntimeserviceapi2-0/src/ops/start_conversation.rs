@@ -113,9 +113,9 @@ use super::types::*;
 use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, BotLocaleModel};
 use crate::state::{
-    asks_for_speech, check_attribute_bytes, check_request_attributes, merge_attributes,
-    AttributesRefused, SessionKey, SessionStoreFull, Turn, TurnRefused, MAX_UTTERANCE_CHARS,
-    TEXT_CONTENT_TYPE,
+    check_attribute_bytes, check_request_attributes, merge_attributes, response_format,
+    unaccepted_response_content_type, AttributesRefused, ResponseFormat, SessionKey,
+    SessionStoreFull, Turn, TurnRefused, MAX_UTTERANCE_CHARS, TEXT_CONTENT_TYPE,
 };
 use crate::ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State as SessionStore;
 use aws_smithy_runtime_api::http::{Request, Response};
@@ -540,17 +540,28 @@ impl Conversation<'_> {
         &mut self,
         configuration: ConfigurationEvent,
     ) -> Result<Option<Ended>, StartConversationErrorModeled> {
-        // "If the value begins with audio/, Amazon Lex V2 returns speech in the
-        // response", which it synthesizes with Amazon Polly — a dependency this
-        // emulator does not have, and an empty or invented audio stream would be a
-        // worse answer than the modelled dependency failure. The same refusal the
-        // siblings give an audio `responseContentType`.
-        if asks_for_speech(&configuration.response_content_type) {
-            return self.dependency_failed(format!(
-                "responseContentType {} requests synthesized speech, which this emulator \
-                 cannot produce; ask for {TEXT_CONTENT_TYPE}",
-                configuration.response_content_type
-            ));
+        // "The following are the accepted values" the member lists, so a value
+        // outside them asks for an answer this conversation does not serve and
+        // is the caller's to fix. Of the ones it accepts, "if the value begins
+        // with audio/, Amazon Lex V2 returns speech in the response", which it
+        // synthesizes with Amazon Polly — a dependency this emulator does not
+        // have, and an empty or invented audio stream would be a worse answer
+        // than the modelled dependency failure. The same two refusals the
+        // siblings give the same values.
+        match response_format(&configuration.response_content_type) {
+            Some(ResponseFormat::Text) => {}
+            Some(ResponseFormat::Speech) => {
+                return self.dependency_failed(format!(
+                    "responseContentType {} requests synthesized speech, which this emulator \
+                     cannot produce; ask for {TEXT_CONTENT_TYPE}",
+                    configuration.response_content_type
+                ));
+            }
+            None => {
+                return Err(invalid(unaccepted_response_content_type(
+                    &configuration.response_content_type,
+                )));
+            }
         }
 
         let welcome = configuration.welcome_messages.unwrap_or_default();
