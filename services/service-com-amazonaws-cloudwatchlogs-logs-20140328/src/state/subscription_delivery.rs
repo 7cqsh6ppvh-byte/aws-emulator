@@ -76,6 +76,11 @@
 //! destination is validated by its own resource policy instead and is never invoked by the
 //! configuration call ([`CONTROL_MESSAGE_DESTINATIONS`]).
 //!
+//! That test delivery is made under the configured role like every other, so it is the role's
+//! to make: a configuration whose role states permissions that do not allow the destination's
+//! own write action is one whose test message could never be delivered, and the put is REFUSED
+//! rather than stored ([`undeliverable_under_role_message`]).
+//!
 //! A log group's filters are its own AND the one an account-level subscription filter policy
 //! configures for it ([`account_level_filter`]): "account-level and log-group-level
 //! subscription filters are additive" (`PutAccountPolicy`), and which log groups such a policy
@@ -448,12 +453,7 @@ pub async fn undeliverable_target_message(
 ) -> Option<&'static str> {
     let destination_type = destination_type(target_arn)?;
     let payload = control_message(destination_type, super::now_ms())?;
-    let fallback_region =
-        ::service_common::arn::region_label(region).unwrap_or(super::DEFAULT_REGION);
-    let target_region = super::arn_region(target_arn)
-        .and_then(::service_common::arn::region_label)
-        .unwrap_or(fallback_region)
-        .to_string();
+    let target_region = destination_region(region, target_arn);
     if destination_type == KINESIS_DESTINATION_TYPE {
         let stream_name = ::service_common::arn::resource_id_of_type(target_arn, KINESIS_STREAM.1)?;
         let client = callback_client!(aws_sdk_kinesis, ctx.callback(), "kinesis", target_region);
@@ -528,6 +528,159 @@ pub fn physical_destination_arn(
     physical_destination(store, destination_arn)
 }
 
+/// The Region the destination `destination_arn` is addressed in: the one its own ARN carries,
+/// and otherwise the Region the calling request was signed for. Both are held to the grammar a
+/// Region is written in ([`service_common::arn::region_label`]) before either reaches an
+/// endpoint, so no value a request carried can name a host.
+fn destination_region(fallback_region: &str, destination_arn: &str) -> String {
+    let fallback =
+        ::service_common::arn::region_label(fallback_region).unwrap_or(super::DEFAULT_REGION);
+    super::arn_region(destination_arn)
+        .and_then(::service_common::arn::region_label)
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+/// AWS's refusal for a configuration whose TEST DELIVERY could not be made under the role the
+/// configuration names ([`not_active_sentence`]), and `None` when nothing grounds one.
+///
+/// The test message is written to the destination UNDER that role, like every later delivery
+/// ([`withheld_by_delivery_role`]), so the write is the role's to make: it is authorized the way
+/// the destination's own service authorizes a write of this account's — by the permissions in
+/// force on the role AND by the policy the destination resource itself carries, an allow from
+/// either granting it and a deny from either refusing it
+/// ([`service_common::iam_authorization`]). A configuration nothing allows the write to is one
+/// whose test message could never be delivered, so the put is refused and nothing of the filter
+/// is stored, rather than leaving a configuration whose every delivery is dropped. The sentence
+/// is the service's own for a test message it could not put on the named stream, the one it
+/// answers for an unassumable delivery role too ([`super::delivery_role`]).
+///
+/// The refusal rests on what the two holders of those documents ANSWERED. IAM is asked about the
+/// role's own permissions over the in-process hop
+/// ([`service_common::iam_role::role_action_decision_through`]) and the destination's service
+/// about the policy on the resource ([`destination_policy_decision`]); where IAM did not answer
+/// at all — an emulator with no IAM beside this service, a value naming no role of this account,
+/// any failure of the hop — nothing about the role is known and nothing is refused. Nothing is
+/// refused either for a destination no test message is written to at all
+/// ([`CONTROL_MESSAGE_DESTINATIONS`]): a Lambda function is invoked rather than written to under
+/// a role, and is validated against its own resource policy instead
+/// ([`super::lambda_destination`]).
+pub async fn undeliverable_under_role_message(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    destination_arn: &str,
+    role_arn: &str,
+) -> Option<String> {
+    let destination_type = destination_type(destination_arn)?;
+    // Only a destination a test message is WRITTEN to is validated by one.
+    CONTROL_MESSAGE_DESTINATIONS
+        .iter()
+        .find(|(kind, _)| *kind == destination_type)?;
+    let vendor = ::service_common::arn::parse(destination_arn)?.vendor.to_string();
+    let action = DELIVERY_ACTIONS
+        .iter()
+        .find(|(named, _)| *named == vendor)
+        .map(|(_, action)| *action)?;
+    let region = destination_region(region, destination_arn);
+    let identity = ::service_common::iam_role::role_action_decision_through(
+        ctx.callback(),
+        &region,
+        role_arn,
+        action,
+        destination_arn,
+        &[],
+    )
+    .await?;
+    let refused = match identity {
+        // The role's own permissions allow the write, so the test message is delivered.
+        ::service_common::iam_authorization::Decision::Allowed => false,
+        // A statement that says no refuses the write whatever any other document says.
+        ::service_common::iam_authorization::Decision::Denied => true,
+        // The role's permissions state nothing about the write, so what the DESTINATION's own
+        // policy states decides it: within one account an allow from either side grants.
+        ::service_common::iam_authorization::Decision::NotStated => {
+            match destination_policy_decision(ctx, &region, destination_arn, action, role_arn).await
+            {
+                Some(::service_common::iam_authorization::Decision::Allowed) | None => false,
+                Some(_) => true,
+            }
+        }
+    };
+    if !refused {
+        return None;
+    }
+    Some(not_active_sentence(destination_type))
+}
+
+/// What the policy the destination resource ITSELF carries says about `action` on it, made under
+/// `role_arn` — `None` when the service that owns the destination did not answer at all, which
+/// leaves the write unjudged from this side.
+///
+/// A Kinesis data stream carries one (`kinesis:PutResourcePolicy`, "attaches a resource-based
+/// policy to [a] data stream", read back by `GetResourcePolicy`), so it is read from the service
+/// that holds it, over the in-process callback like every other hop here, and decided by the
+/// shared evaluation of a resource-based document
+/// ([`service_common::iam_authorization::resource_decision`]). A destination whose service
+/// publishes no resource policy at all states nothing about the write, which is what a stream
+/// carrying the empty document states too.
+///
+/// The principals the document is decided for are the spellings such a grant names the writer by:
+/// the ROLE the write is made under, and this service's own principal in both spellings
+/// ([`SERVICE_PRINCIPAL`], [`super::regional_service_principal`]), CloudWatch Logs being what
+/// delivers to the destination.
+async fn destination_policy_decision(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    destination_arn: &str,
+    action: &str,
+    role_arn: &str,
+) -> Option<::service_common::iam_authorization::Decision> {
+    let destination_type = destination_type(destination_arn)?;
+    if destination_type != KINESIS_DESTINATION_TYPE {
+        return Some(::service_common::iam_authorization::Decision::NotStated);
+    }
+    let client = callback_client!(aws_sdk_kinesis, ctx.callback(), "kinesis", region.to_string());
+    let answer = client
+        .get_resource_policy()
+        .resource_arn(destination_arn)
+        .send()
+        .await;
+    let policy = match answer {
+        Ok(answer) => answer.policy().to_string(),
+        Err(error) => {
+            // The stream's own service reporting NO such resource is the missing destination the
+            // put already refuses ([`missing_destination_resource_message`]); every other failed
+            // read says nothing about the policy, so the write stays unjudged from this side.
+            let reported_absent = error.as_service_error().is_some_and(
+                ::aws_sdk_kinesis::operation::get_resource_policy::GetResourcePolicyError::is_resource_not_found_exception,
+            );
+            if !reported_absent {
+                ::tracing::debug!(
+                    destination_arn = ?destination_arn,
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "this destination's own service reported no resource policy for it, so the \
+                     test delivery is not judged against one"
+                );
+                return None;
+            }
+            return Some(::service_common::iam_authorization::Decision::NotStated);
+        }
+    };
+    let principals = [
+        role_arn.to_string(),
+        SERVICE_PRINCIPAL.to_string(),
+        super::regional_service_principal(region),
+    ];
+    let request = ::service_common::iam_authorization::Request::new(
+        action,
+        destination_arn,
+        &principals,
+    );
+    Some(::service_common::iam_authorization::resource_decision(
+        &policy, &request,
+    ))
+}
+
 /// AWS's refusal for a subscription destination whose RESOURCE the service that owns it reports
 /// it does not hold: the sentence this service states for a destination its test message could
 /// not be delivered to at all ([`TEST_MESSAGE_UNDELIVERABLE`]) — the one it answers for the
@@ -556,12 +709,7 @@ pub async fn missing_destination_resource_message(
     destination_arn: &str,
 ) -> Option<&'static str> {
     let destination_type = destination_type(destination_arn)?;
-    let fallback_region =
-        ::service_common::arn::region_label(region).unwrap_or(super::DEFAULT_REGION);
-    let target_region = super::arn_region(destination_arn)
-        .and_then(::service_common::arn::region_label)
-        .unwrap_or(fallback_region)
-        .to_string();
+    let target_region = destination_region(region, destination_arn);
     if destination_type == KINESIS_DESTINATION_TYPE {
         let stream_name =
             ::service_common::arn::resource_id_of_type(destination_arn, KINESIS_STREAM.1)?;
@@ -597,6 +745,21 @@ pub async fn missing_destination_resource_message(
     } else {
         None
     }
+}
+
+/// AWS's refusal for a configuration whose TEST MESSAGE could not be delivered to the STREAM it
+/// names: fixed text for that class whose one variable part is the KIND of stream the
+/// configuration names ([`destination_type`]), and nothing of the request's own values.
+///
+/// One wording for the class, so the refusal a put answers is the same however the test delivery
+/// came to be undeliverable — a role this service cannot assume ([`super::delivery_role`]) and a
+/// role the write is not allowed under ([`undeliverable_under_role_message`]) are both the
+/// service failing to put its test record on that stream.
+pub fn not_active_sentence(label: &str) -> String {
+    format!(
+        "Could not deliver test message to specified {label} stream. Check if the given {label} \
+         stream is in ACTIVE state."
+    )
 }
 
 /// [`TEST_MESSAGE_UNDELIVERABLE`] when the destination's own service reported the resource
@@ -830,10 +993,14 @@ fn physical_destination(
 /// that is the role that destination states for "delivering log events to the target" and the
 /// filter carries none for it — and otherwise the role the filter itself was configured with.
 ///
+/// One reading of that question for this module and for the put that VALIDATES a configuration
+/// under that role ([`undeliverable_under_role_message`]), so the role a put is judged against is
+/// the one every later delivery through the stored filter is made under.
+///
 /// `None` where nothing names a role, so nothing here is authorized against one: a filter put
 /// without a `roleArn` (a Lambda destination), a logical destination this account does not
 /// hold, or one stored with an empty role.
-fn delivery_role(
+pub fn delivery_role(
     store: &ComAmazonawsCloudwatchlogsLogs20140328State,
     destination_arn: &str,
     filter_role_arn: Option<&str>,

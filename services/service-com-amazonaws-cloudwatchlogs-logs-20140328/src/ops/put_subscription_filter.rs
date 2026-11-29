@@ -24,7 +24,10 @@
 //! ([`crate::state::subscription_delivery::health_check`]), which is what tells a client at
 //! wiring time that the destination it named is reachable. That record is written UNDER the
 //! `roleArn` the filter is configured with, like every later delivery, so a role whose
-//! permissions do not let CloudWatch Logs write to the destination puts nothing on it.
+//! permissions do not let CloudWatch Logs write to the destination puts nothing on it — and a
+//! configuration whose role states such permissions is refused with
+//! `InvalidParameterException` before anything is stored
+//! ([`crate::state::subscription_delivery::undeliverable_under_role_message`]).
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -283,13 +286,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is gone before the call is made. What the answer decides is applied inside the
         // configuration step, in the place the service answers it: after everything about the
         // request itself, and before anything is stored.
-        let physical_destination = crate::state::service_state(&*self.engine).and_then(|state| {
-            let store = state.lock();
-            crate::state::subscription_delivery::physical_destination_arn(
-                &store,
-                &input.destination_arn,
-            )
-        });
+        let (physical_destination, delivery_role) = crate::state::service_state(&*self.engine)
+            .map(|state| {
+                let store = state.lock();
+                (
+                    crate::state::subscription_delivery::physical_destination_arn(
+                        &store,
+                        &input.destination_arn,
+                    ),
+                    // The role a delivery through the stored filter would be made under, which
+                    // for a logical destination is the role that destination carries rather than
+                    // the filter's own.
+                    crate::state::subscription_delivery::delivery_role(
+                        &store,
+                        &input.destination_arn,
+                        input.role_arn.as_deref(),
+                    ),
+                )
+            })
+            .unwrap_or((None, None));
         let missing_destination = match physical_destination.as_deref() {
             Some(destination_arn) => {
                 crate::state::subscription_delivery::missing_destination_resource_message(
@@ -301,6 +316,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => None,
         };
+        // That test message is WRITTEN UNDER the role the configuration names, like every later
+        // delivery through the filter, so the write is the role's to make: it happens only where
+        // the permissions in force on that role or the policy the destination itself carries
+        // allow the destination service's own write on that resource, and a configuration nothing
+        // allows it to is refused rather than stored
+        // ([`crate::state::subscription_delivery::undeliverable_under_role_message`]). Both
+        // documents live in other services, so this too is asked before the store's guard is
+        // taken, and what the answer decides is applied inside the configuration step — after
+        // everything about the request itself, and before anything is stored.
+        let undeliverable_under_role =
+            match (physical_destination.as_deref(), delivery_role.as_deref()) {
+                (Some(destination_arn), Some(role_arn)) => {
+                    crate::state::subscription_delivery::undeliverable_under_role_message(
+                        ctx,
+                        &region,
+                        destination_arn,
+                        role_arn,
+                    )
+                    .await
+                }
+                _ => None,
+            };
         // Configuring the filter holds the store's guard, so it is done in a SYNCHRONOUS
         // step ([`PutSubscriptionFilter::configure`]) and the guard is gone by the time the
         // health check it resolved is handed over below: a lock guard must not be held
@@ -310,7 +347,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             unassumable_role,
             unpermitted_destination,
-            missing_destination,
+            missing_destination
+                .map(ToString::to_string)
+                .or(undeliverable_under_role),
         )?;
         // The put VALIDATES the destination: CloudWatch Logs writes one health-check record
         // to it, before any log event of this filter exists
@@ -341,7 +380,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
         region: &str,
         unassumable_role: Option<String>,
         unpermitted_destination: Option<String>,
-        missing_destination: Option<&'static str>,
+        undeliverable_destination: Option<String>,
     ) -> Result<Option<crate::state::subscription_delivery::Delivery>, PutSubscriptionFilterError>
     {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -534,11 +573,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
         }
 
         // The same validation for a STREAM destination: the service that owns the stream the
-        // filter would deliver to reports it holds no such stream, so the configuration could
-        // never deliver a record and the filter is not stored
-        // ([`crate::state::subscription_delivery::missing_destination_resource_message`]).
-        if let Some(message) = missing_destination {
-            return Err(invalid(message.to_string()));
+        // filter would deliver to reports it holds no such stream, or the role the test delivery
+        // would be made under may not write to it, so the configuration could never deliver a
+        // record and the filter is not stored
+        // ([`crate::state::subscription_delivery::missing_destination_resource_message`],
+        // [`crate::state::subscription_delivery::undeliverable_under_role_message`]).
+        if let Some(message) = undeliverable_destination {
+            return Err(invalid(message));
         }
 
         // An update keeps the filter's creation time: it is still the same filter, so

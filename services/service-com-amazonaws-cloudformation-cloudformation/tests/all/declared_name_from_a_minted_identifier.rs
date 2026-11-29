@@ -322,6 +322,22 @@ fn template_of(row: &Row) -> String {
                             "Action": "sts:AssumeRole",
                         }],
                     },
+                    // The subscription filter's put VALIDATES the delivery it configures by
+                    // writing a test message to the destination under this role, so the role
+                    // carries the write that message makes ("grants CloudWatch Logs permissions
+                    // to call the Amazon Kinesis PutRecord operation on the destination stream",
+                    // `PutSubscriptionFilter$roleArn`).
+                    "Policies": [{
+                        "PolicyName": "deliver",
+                        "PolicyDocument": {
+                            "Version": "2012-10-17",
+                            "Statement": [{
+                                "Effect": "Allow",
+                                "Action": ["kinesis:PutRecord", "kinesis:PutRecords"],
+                                "Resource": {"Fn::GetAtt": [DESTINATION, "Arn"]},
+                            }],
+                        },
+                    }],
                 },
             }),
         );

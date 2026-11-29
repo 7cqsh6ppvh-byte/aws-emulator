@@ -9,11 +9,16 @@
 //! stream"), so a record reaches that destination only where the permissions in force on the
 //! role allow the destination service's own write action — `kinesis:PutRecord` for a data
 //! stream — on that destination resource. A role those permissions allow nothing writes
-//! nothing: neither the health-check record the put makes nor the envelope the next batch
-//! owes. Where IAM gives no answer at all — this account holds no role under that name, a
-//! delivery role being routinely provisioned out of band — nothing is withheld. Either way
-//! the batch is ingested and stays readable, because delivery is best effort and the put is
-//! accepted.
+//! nothing: the envelope the next batch owes never reaches the destination. Where IAM gives no
+//! answer at all — this account holds no role under that name, a delivery role being routinely
+//! provisioned out of band — nothing is withheld. Either way the batch is ingested and stays
+//! readable, because delivery is best effort and `PutLogEvents` already answered it.
+//!
+//! The permissions in force are read PER DELIVERY, so each row CONFIGURES its filter while the
+//! role may make the write the put's own test message is (the put refuses a configuration that
+//! write is not allowed for, which is
+//! `logs_subscription_filter_test_delivery_authorization.rs`), and then puts its own documents
+//! in force before the batch is ingested.
 //!
 //! This suite needs THREE services on one engine — CloudWatch Logs reaches IAM and Kinesis
 //! through the in-process callback, so a single-service router has neither to ask — which is
@@ -33,7 +38,7 @@ use std::sync::Arc;
 
 use aws_emulator_router::{build_router, InMemoryEngine};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    shard_id, ACTIVATION_DELAY, SHARD_ITERATOR_TYPE_TRIM_HORIZON,
+    shard_id, SHARD_ITERATOR_TYPE_TRIM_HORIZON, STREAM_ACTIVE,
 };
 
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
@@ -42,10 +47,11 @@ const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
 /// The Region every request below is signed for, and the one the destination ARNs name.
 const REGION: &str = "us-west-2";
 
-/// Long enough to cover the Kinesis emulator's `CREATING` -> `ACTIVE` span, so the puts below
-/// land on streams that can take a record.
-const PAST_ACTIVATION: std::time::Duration =
-    ACTIVATION_DELAY.saturating_add(std::time::Duration::from_millis(600));
+/// How long a wait for a stream to report itself usable is given, and how often it looks again.
+/// The deadline is generous on purpose: what the rows need is the CONDITION that the stream can
+/// take a record, never how fast the host reaches it.
+const ACTIVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// The trust policy every role here carries: CloudWatch Logs may assume it. Being assumable is
 /// not what this suite grades — what the role is ALLOWED to do once assumed is.
@@ -61,6 +67,11 @@ const PUT_RECORDS: &str = "kinesis:PutRecords";
 
 /// The line every row writes, which an empty filter pattern selects.
 const LINE: &str = "ERROR disk full";
+
+/// The inline policy a row's role carries while the filter is CONFIGURED: the put validates the
+/// delivery it configures by writing a test message under that role, so every held row grants
+/// that write for the put and takes the grant away again before the batch is ingested.
+const CONFIGURING_POLICY: &str = "configuring";
 
 /// The filter every row configures, and the log stream it writes to.
 const FILTER: &str = "to-kinesis";
@@ -191,6 +202,40 @@ fn kinesis(
         "case {case:?}: kinesis {operation} must succeed, got {status} {parsed}"
     );
     parsed
+}
+
+/// Wait until the stream `stream` reports itself ACTIVE, which is the state it can take a record
+/// in. The CONDITION is what is waited for rather than a span of the clock: a create arms a
+/// transition the emulator's clock owes, and this looks again until the stream reports it has been
+/// made or [`ACTIVE_DEADLINE`] has passed.
+fn await_active(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    case: &str,
+    stream: &str,
+) {
+    let deadline = std::time::Instant::now() + ACTIVE_DEADLINE;
+    loop {
+        let summary = kinesis(
+            router,
+            runtime,
+            case,
+            "DescribeStreamSummary",
+            &serde_json::json!({"StreamName": stream}),
+        );
+        let status = summary["StreamDescriptionSummary"]["StreamStatus"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if status == STREAM_ACTIVE {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the stream {stream:?} to reach {STREAM_ACTIVE}, got {status:?}"
+        );
+        std::thread::sleep(LOOK_AGAIN);
+    }
 }
 
 /// The PARTITION KEY of every record the one-shard stream `stream` holds, from its oldest
@@ -403,6 +448,14 @@ fn a_subscription_filter_delivers_only_what_its_role_is_allowed_to_write() {
 
             // Every row's role, destination stream and log group, before anything is put: the
             // streams are created together so one wait covers the span their creates armed.
+            //
+            // A held role is created with the CONFIGURING grant in force — the write the put's
+            // own test message makes — because the put validates the delivery it configures
+            // against the same rule this suite grades for ingested events, and a configuration
+            // the write is not allowed for is refused rather than stored (its own suite,
+            // `logs_subscription_filter_test_delivery_authorization.rs`). The row's OWN documents
+            // are put in force after the filter is configured, so what they decide is what
+            // reaches the destination once log events flow.
             for row in &rows {
                 if row.held {
                     iam(
@@ -415,41 +468,19 @@ fn a_subscription_filter_delivers_only_what_its_role_is_allowed_to_write() {
                             ("AssumeRolePolicyDocument", TRUST_POLICY),
                         ],
                     );
-                    if let Some(inline) = &row.inline {
-                        iam(
-                            &router,
-                            &runtime,
-                            row.case,
-                            "PutRolePolicy",
-                            &[
-                                ("RoleName", row.name),
-                                ("PolicyName", "delivery"),
-                                ("PolicyDocument", inline.as_str()),
-                            ],
-                        );
-                    }
-                    if let Some(attached) = &row.attached {
-                        iam(
-                            &router,
-                            &runtime,
-                            row.case,
-                            "CreatePolicy",
-                            &[
-                                ("PolicyName", row.name),
-                                ("PolicyDocument", attached.as_str()),
-                            ],
-                        );
-                        iam(
-                            &router,
-                            &runtime,
-                            row.case,
-                            "AttachRolePolicy",
-                            &[
-                                ("RoleName", row.name),
-                                ("PolicyArn", policy_arn(row.name).as_str()),
-                            ],
-                        );
-                    }
+                    let configuring =
+                        document(&[("Allow", PUT_RECORD, stream_arn(&format!("stream-{}", row.name)))]);
+                    iam(
+                        &router,
+                        &runtime,
+                        row.case,
+                        "PutRolePolicy",
+                        &[
+                            ("RoleName", row.name),
+                            ("PolicyName", CONFIGURING_POLICY),
+                            ("PolicyDocument", configuring.as_str()),
+                        ],
+                    );
                 }
                 kinesis(
                     &router,
@@ -480,14 +511,25 @@ fn a_subscription_filter_delivers_only_what_its_role_is_allowed_to_write() {
                     }),
                 );
             }
-            std::thread::sleep(PAST_ACTIVATION);
+            // Every row's stream has to be able to take a record before anything is put, so each
+            // is waited for by its CONDITION rather than by a span of the clock
+            // ([`await_active`]); the creates were all made above, so one pass over the rows
+            // covers the transitions they armed.
+            for row in &rows {
+                await_active(
+                    &router,
+                    &runtime,
+                    row.case,
+                    &format!("stream-{}", row.name),
+                );
+            }
 
             for row in &rows {
                 let case = row.case;
                 let stream = format!("stream-{}", row.name);
                 let group = format!("/aws/emulator/{}", row.name);
-                // The put is accepted whatever the role allows: what the role decides is what
-                // reaches the destination, not whether the filter is configured.
+                // The put is served for every row: the configuring grant is in force, so the
+                // test message the put writes is one the role may make.
                 logs(
                     &router,
                     &runtime,
@@ -501,6 +543,53 @@ fn a_subscription_filter_delivers_only_what_its_role_is_allowed_to_write() {
                         "roleArn": role_arn(row.name),
                     }),
                 );
+                // The row's OWN documents take the configuring grant's place now that the
+                // filter is configured, so the permissions in force when the batch is ingested
+                // are exactly the ones the row states.
+                if row.held {
+                    iam(
+                        &router,
+                        &runtime,
+                        case,
+                        "DeleteRolePolicy",
+                        &[("RoleName", row.name), ("PolicyName", CONFIGURING_POLICY)],
+                    );
+                    if let Some(inline) = &row.inline {
+                        iam(
+                            &router,
+                            &runtime,
+                            case,
+                            "PutRolePolicy",
+                            &[
+                                ("RoleName", row.name),
+                                ("PolicyName", "delivery"),
+                                ("PolicyDocument", inline.as_str()),
+                            ],
+                        );
+                    }
+                    if let Some(attached) = &row.attached {
+                        iam(
+                            &router,
+                            &runtime,
+                            case,
+                            "CreatePolicy",
+                            &[
+                                ("PolicyName", row.name),
+                                ("PolicyDocument", attached.as_str()),
+                            ],
+                        );
+                        iam(
+                            &router,
+                            &runtime,
+                            case,
+                            "AttachRolePolicy",
+                            &[
+                                ("RoleName", row.name),
+                                ("PolicyArn", policy_arn(row.name).as_str()),
+                            ],
+                        );
+                    }
+                }
                 // One in-window event: the ingestion window is 14 days back, so an hour ago is
                 // comfortably inside it.
                 let timestamp = i64::try_from(
@@ -524,13 +613,14 @@ fn a_subscription_filter_delivers_only_what_its_role_is_allowed_to_write() {
                 );
 
                 let keys = delivered_keys(&router, &runtime, case, &stream);
-                let expected: Vec<String> = if row.delivers {
-                    // The health check the put wrote, keyed on the log group, then the
-                    // envelope of the batch, keyed on the log stream.
-                    vec![group.clone(), LOG_STREAM.to_string()]
-                } else {
-                    Vec::new()
-                };
+                // The health check the put wrote, keyed on the log group, is on the stream for
+                // every row — the put was authorized to write it — and the envelope of the
+                // batch, keyed on the log stream, only for a row whose own documents allow the
+                // write once log events flow.
+                let mut expected: Vec<String> = vec![group.clone()];
+                if row.delivers {
+                    expected.push(LOG_STREAM.to_string());
+                }
                 assert_eq!(
                     keys, expected,
                     "case {case:?}: expected the destination to hold {expected:?}, got {keys:?}"

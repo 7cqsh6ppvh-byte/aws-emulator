@@ -51,12 +51,7 @@ pub async fn unassumable_role_message(
     let offered: Vec<&str> = principals.iter().map(String::as_str).collect();
     ::service_common::iam_role::held_role_is_unassumable_by_every(ctx, region, role_arn, &offered)
         .await
-        .then(|| {
-            format!(
-                "Could not deliver test message to specified {label} stream. Check if the given \
-                 {label} stream is in ACTIVE state."
-            )
-        })
+        .then(|| super::subscription_delivery::not_active_sentence(label))
 }
 
 /// The product name of the stream `destination_arn` names, or `None` for a destination

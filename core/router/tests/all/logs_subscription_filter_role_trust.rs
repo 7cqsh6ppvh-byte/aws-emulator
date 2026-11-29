@@ -15,9 +15,11 @@
 //!
 //! This suite needs CloudWatch Logs, IAM and Kinesis on one engine — CloudWatch Logs reaches
 //! IAM and the destination through the in-process callback, so a single-service router has
-//! neither to ask — which is why it lives here rather than in the CloudWatch Logs crate. What a
-//! role IAM DOES admit is then ALLOWED to write is the neighbouring
-//! `logs_subscription_delivery_role.rs`.
+//! neither to ask — which is why it lives here rather than in the CloudWatch Logs crate. Every
+//! role IAM holds here is granted the write that test message makes, so the trust document is the
+//! only thing deciding a row; what a role IAM DOES admit is then ALLOWED to write is the
+//! neighbouring `logs_subscription_filter_test_delivery_authorization.rs`, and what it is allowed
+//! to write once log events flow is `logs_subscription_delivery_role.rs`.
 //!
 //! Every row drives BOTH operations that name a role CloudWatch Logs delivers under, because the
 //! rule is one: the filter's own `roleArn` and the `roleArn` a `PutDestination` logical
@@ -251,6 +253,18 @@ fn trust(effect: &str, action: &str, principals: &str) -> String {
     )
 }
 
+/// The permissions policy every row's role carries: the destination service's own record write on
+/// the destination this row configures. The put VALIDATES the delivery it configures by writing a
+/// test message to that destination UNDER this role, so a role allowed nothing would be refused
+/// for the permissions rather than for the trust — and the trust is what this suite grades.
+fn delivery_policy(kind: Kind, destination: &str) -> String {
+    let action = kind.put_action();
+    format!(
+        "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
+         \"Action\":\"{action}\",\"Resource\":\"{destination}\"}}]}}"
+    )
+}
+
 /// The IAM role ARN of this account that `name` names. An IAM ARN carries no Region.
 fn role_arn(name: &str) -> String {
     format!("arn:aws:iam::{}:role/{name}", engine::emulator_account_id())
@@ -282,6 +296,17 @@ impl Kind {
         match self {
             Self::Kinesis => "Kinesis",
             Self::Firehose => "Firehose",
+        }
+    }
+
+    /// The action the destination service authorizes one written record under, which is what the
+    /// delivery role has to carry for this kind. Source: `PutDestination$roleArn` — "grants
+    /// CloudWatch Logs permissions to call the Amazon Kinesis PutRecord operation on the
+    /// destination stream" — and its Firehose sibling.
+    fn put_action(self) -> &'static str {
+        match self {
+            Self::Kinesis => "kinesis:PutRecord",
+            Self::Firehose => "firehose:PutRecord",
         }
     }
 }
@@ -409,6 +434,20 @@ async fn a_subscription_filter_is_configured_only_under_a_role_this_service_can_
                 &[
                     ("RoleName", row.name),
                     ("AssumeRolePolicyDocument", document.as_str()),
+                ],
+            )
+            .await;
+            // The role is granted the write the put's test message makes, so the only thing
+            // deciding a row is the trust document above ([`delivery_policy`]).
+            let permissions = delivery_policy(row.kind, &row.kind.destination(row.name));
+            iam(
+                &router,
+                row.case,
+                "PutRolePolicy",
+                &[
+                    ("RoleName", row.name),
+                    ("PolicyName", "delivery"),
+                    ("PolicyDocument", permissions.as_str()),
                 ],
             )
             .await;

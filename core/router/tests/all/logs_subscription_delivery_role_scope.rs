@@ -15,10 +15,16 @@
 //! CloudWatch Logs permissions to call the Amazon Kinesis PutRecord operation on the destination
 //! stream") on the PHYSICAL resource the record is written to. A grant that names anything else
 //! authorizes nothing — another streaming service's write action, or the logical destination
-//! rather than the target it resolves to — and neither the health-check record the put makes nor
-//! the envelope the next batch owes is written. The ingestion stands either way: `PutLogEvents`
+//! rather than the target it resolves to — and the envelope the next batch owes is not written.
+//! The ingestion stands either way: `PutLogEvents`
 //! already accepted the batch, so the line stays readable in the log group whatever the delivery
 //! did.
+//!
+//! The permissions in force are read PER DELIVERY, so each row CONFIGURES its filter while the
+//! governing role may make the write the put's own test message is (the put refuses a
+//! configuration that write is not allowed for, which is
+//! `logs_subscription_filter_test_delivery_authorization.rs`), and then puts its own documents in
+//! force before the batch is ingested.
 //!
 //! The two halves this suite pins are the ones its neighbours do not: WHICH of two configured
 //! roles governs the write, and which action-and-resource pair the governing role has to carry.
@@ -65,6 +71,11 @@ const LINE: &str = "ERROR disk full";
 /// ("A Kinesis Data Firehose delivery stream").
 const KINESIS_PUT_RECORD: &str = "kinesis:PutRecord";
 const FIREHOSE_PUT_RECORD: &str = "firehose:PutRecord";
+
+/// The inline policy the governing role carries while the filter is CONFIGURED: the put validates
+/// the delivery it configures by writing a test message under that role, so every row grants that
+/// write for the put and takes the grant away again before the batch is ingested.
+const CONFIGURING_POLICY: &str = "configuring";
 
 /// The trust policy every role here carries: CloudWatch Logs may assume it. Being assumable is
 /// not what this suite grades — which role the write is made under, and what it allows, is.
@@ -464,19 +475,24 @@ async fn a_subscription_delivery_is_authorized_against_the_role_its_configuratio
             ],
         )
         .await;
-        if let Some(governing) = &row.governing {
-            iam(
-                &router,
-                case,
-                "PutRolePolicy",
-                &[
-                    ("RoleName", row.governing_role()),
-                    ("PolicyName", "delivery"),
-                    ("PolicyDocument", governing.as_str()),
-                ],
-            )
-            .await;
-        }
+        // The governing role is created with the CONFIGURING grant in force — the write the
+        // put's own test message makes — and the row's own document takes its place once the
+        // filter is configured, below.
+        let configuring = allowing(
+            KINESIS_PUT_RECORD,
+            &stream_arn(&format!("stream-{}", row.name)),
+        );
+        iam(
+            &router,
+            case,
+            "PutRolePolicy",
+            &[
+                ("RoleName", row.governing_role()),
+                ("PolicyName", CONFIGURING_POLICY),
+                ("PolicyDocument", configuring.as_str()),
+            ],
+        )
+        .await;
         if let Some(ungoverning) = &row.ungoverning {
             iam(
                 &router,
@@ -587,8 +603,8 @@ async fn a_subscription_delivery_is_authorized_against_the_role_its_configuratio
             }
         };
 
-        // The put is accepted whatever the role is allowed to write: what the role decides is
-        // what reaches the destination, not whether the filter is configured.
+        // The put is served for every row: the configuring grant is in force on the governing
+        // role, so the test message the put writes is one that role may make.
         let mut put = json!({
             "logGroupName": group,
             "filterName": FILTER,
@@ -599,6 +615,33 @@ async fn a_subscription_delivery_is_authorized_against_the_role_its_configuratio
             put["roleArn"] = json!(filter_role);
         }
         logs(&router, case, "PutSubscriptionFilter", &put).await;
+
+        // The row's OWN document takes the configuring grant's place now that the filter is
+        // configured, so the permissions in force when the batch is ingested are exactly the ones
+        // the row states for the governing role.
+        iam(
+            &router,
+            case,
+            "DeleteRolePolicy",
+            &[
+                ("RoleName", row.governing_role()),
+                ("PolicyName", CONFIGURING_POLICY),
+            ],
+        )
+        .await;
+        if let Some(governing) = &row.governing {
+            iam(
+                &router,
+                case,
+                "PutRolePolicy",
+                &[
+                    ("RoleName", row.governing_role()),
+                    ("PolicyName", "delivery"),
+                    ("PolicyDocument", governing.as_str()),
+                ],
+            )
+            .await;
+        }
 
         // One in-window event: the ingestion window reaches 14 days back, so an hour ago is
         // comfortably inside it.
@@ -626,15 +669,17 @@ async fn a_subscription_delivery_is_authorized_against_the_role_its_configuratio
         // What the stream holds, in order: the test message `PutDestination` delivered while it
         // VALIDATED the destination — keyed on the destination it was configuring, and written
         // for every row that creates one, because validating a target is not a delivery of log
-        // data and so is not the delivery role's to allow — then, for a row whose role governs
-        // the write, the health check the put wrote (keyed on the log group it validated the
-        // filter for) and the envelope of the batch (keyed on the log stream it came from).
+        // data and so is not the delivery role's to allow — then the health check the put wrote
+        // (keyed on the log group it validated the filter for), which every row holds because the
+        // put was authorized to write it, and finally — for a row whose governing role allows the
+        // write once log events flow — the envelope of the batch (keyed on the log stream it came
+        // from).
         let mut expected: Vec<String> = Vec::new();
         if matches!(row.governs, Governs::TheLogicalDestinationsRole) {
             expected.push(row.name.to_string());
         }
+        expected.push(group.clone());
         if row.delivers {
-            expected.push(group.clone());
             expected.push(LOG_STREAM.to_string());
         }
         assert_eq!(
