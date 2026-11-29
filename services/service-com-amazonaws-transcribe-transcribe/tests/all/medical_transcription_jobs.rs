@@ -57,8 +57,8 @@ const ECHOED_MEMBERS: &[&str] = &[
 /// The class of job a `StartMedicalTranscriptionJob` request can describe, one row per
 /// axis the service's rules generalise over: the media URI scheme and format, each
 /// published bound of `MediaSampleRateHertz` (`@range(min: 16000, max: 48000)`), each
-/// form `OutputKey` can take (absent, a file name, a prefix, a prefix with a trailing
-/// separator), both values of `Type` (`CONVERSATION | DICTATION`), whether PHI content
+/// form `OutputKey` can take (absent, a file name carrying the transcript's extension,
+/// one carrying none, a folder with a trailing separator), both values of `Type` (`CONVERSATION | DICTATION`), whether PHI content
 /// identification is asked for, which optional settings are set, whether the output is
 /// KMS-encrypted, and how many tags are attached.
 fn start_requests() -> Vec<(&'static str, Value)> {
@@ -102,8 +102,8 @@ fn start_requests() -> Vec<(&'static str, Value)> {
             }),
         ),
         (
-            "a conversation with an OutputKey naming a prefix, channel identification \
-             and one tag",
+            "a conversation with an OutputKey naming the output object with no \
+             extension, channel identification and one tag",
             json!({
                 "MedicalTranscriptionJobName": "medical_channels-3",
                 "LanguageCode": "en-US",
@@ -117,7 +117,7 @@ fn start_requests() -> Vec<(&'static str, Value)> {
             }),
         ),
         (
-            "a dictation with an OutputKey naming a prefix with a trailing separator, \
+            "a dictation with an OutputKey naming a folder with a trailing separator, \
              alternative transcriptions, no media format",
             json!({
                 "MedicalTranscriptionJobName": "m",
@@ -141,15 +141,16 @@ fn job_name(request: &Value) -> String {
         .to_string()
 }
 
-/// Where a completed job's transcript is reported, per the documented `OutputKey`
-/// rule: "The default name for your transcription output is the same as the name you
-/// specified for your medical transcription job", an `OutputKey` naming a file is used
-/// as given, and an `OutputKey` naming a prefix holds a file named for the job (model
-/// doc for `StartMedicalTranscriptionJobRequest$OutputKey`). `OutputBucketName` is
-/// required for this family, so the transcript is always in the caller's bucket — and
-/// it is announced, like every location this service hands a caller to fetch, on the
-/// endpoint this emulator is reached on
-/// (`crate::transcription_jobs::callers_address`).
+/// Where a completed job's transcript is reported, per the `OutputKey` rule: "The
+/// default name for your transcription output is the same as the name you specified for
+/// your medical transcription job" (model doc for
+/// `StartMedicalTranscriptionJobRequest$OutputKey`), and the key's trailing separator
+/// decides between its two readings — a key ending in `/` is a folder holding a file
+/// named for the job, and any other key names the output object itself and is used
+/// verbatim (`crate::state::output_object_key`). `OutputBucketName` is required for this
+/// family, so the transcript is always in the caller's bucket — and it is announced,
+/// like every location this service hands a caller to fetch, on the endpoint this
+/// emulator is reached on (`crate::transcription_jobs::callers_address`).
 fn expected_transcript_uri(request: &Value) -> String {
     let bucket = request["OutputBucketName"]
         .as_str()
@@ -157,11 +158,10 @@ fn expected_transcript_uri(request: &Value) -> String {
     let name = job_name(request);
     match request.get("OutputKey").and_then(Value::as_str) {
         None => callers_address(bucket, &format!("{name}.json")),
-        Some(key) if key.ends_with(".json") => callers_address(bucket, key),
-        Some(key) => callers_address(
-            bucket,
-            &format!("{prefix}/{name}.json", prefix = key.trim_end_matches('/')),
-        ),
+        Some(folder) if folder.ends_with('/') => {
+            callers_address(bucket, &format!("{folder}{name}.json"))
+        }
+        Some(key) => callers_address(bucket, key),
     }
 }
 

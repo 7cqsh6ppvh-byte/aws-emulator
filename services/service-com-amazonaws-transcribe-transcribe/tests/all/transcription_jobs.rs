@@ -842,12 +842,15 @@ async fn the_output_location_follows_the_documented_output_key_rule() {
     let transcribe = Transcribe::new();
     let account = engine::emulator_account_id();
 
-    // Rows 2-5 are the four examples in the model doc for
-    // `StartTranscriptionJobRequest$OutputKey`; row 1 is its stated default ("the
-    // same as the name you specified for your transcription job") and row 6 is the
+    // Rows 2-5 are the four `OutputKey` values the model doc for
+    // `StartTranscriptionJobRequest$OutputKey` names, resolved by the rule the service
+    // applies to them (`crate::state::output_object_key`: the key's trailing separator
+    // decides whether it names a folder or the output object itself); row 1 is the
+    // doc's stated default ("the same as the name you specified for your transcription
+    // job"), row 6 a folder spelled with its trailing separator, and row 7 the
     // service-managed bucket of `Transcript$TranscriptFileUri`. Each row's `uri` is the
-    // OBJECT the reported location names (`/BUCKET/KEY`), which is what the documented
-    // rule decides; WHERE that object is announced — the endpoint this emulator is
+    // OBJECT the reported location names (`/BUCKET/KEY`), which is what the rule
+    // decides; WHERE that object is announced — the endpoint this emulator is
     // reached on, in either bucket — is `crate::reported_location_endpoints`' subject.
     let cases = vec![
         OutputCase {
@@ -868,7 +871,7 @@ async fn the_output_location_follows_the_documented_output_key_rule() {
             name: "my-first-transcription",
             bucket: Some("doc-example-bucket"),
             key: Some("my-transcript"),
-            uri: "/doc-example-bucket/my-transcript/my-first-transcription.json".to_string(),
+            uri: "/doc-example-bucket/my-transcript".to_string(),
             location: "CUSTOMER_BUCKET",
         },
         OutputCase {
@@ -882,7 +885,14 @@ async fn the_output_location_follows_the_documented_output_key_rule() {
             name: "job-d",
             bucket: Some("doc-example-bucket"),
             key: Some("test-files/my-transcript"),
-            uri: "/doc-example-bucket/test-files/my-transcript/job-d.json".to_string(),
+            uri: "/doc-example-bucket/test-files/my-transcript".to_string(),
+            location: "CUSTOMER_BUCKET",
+        },
+        OutputCase {
+            name: "job-e",
+            bucket: Some("doc-example-bucket"),
+            key: Some("test-files/"),
+            uri: "/doc-example-bucket/test-files/job-e.json".to_string(),
             location: "CUSTOMER_BUCKET",
         },
         OutputCase {

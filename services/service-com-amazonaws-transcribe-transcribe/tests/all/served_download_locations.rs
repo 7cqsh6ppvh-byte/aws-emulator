@@ -756,7 +756,7 @@ async fn a_location_in_the_callers_own_bucket_is_reported_unsigned_on_this_endpo
             }),
             "GetCallAnalyticsJob",
             "CallAnalyticsJob",
-            format!("{CALLER_BUCKET}/calls/callers-call.json"),
+            format!("{CALLER_BUCKET}/calls/analytics/callers-call.json"),
         ),
         (
             "a transcription job whose bucket imitates the path-style Amazon S3 host and \

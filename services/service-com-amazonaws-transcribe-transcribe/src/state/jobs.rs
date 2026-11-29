@@ -171,7 +171,7 @@ impl TranscriptionJobRecord {
             self.media_sample_rate_hertz =
                 determined_media_sample_rate(self.media_sample_rate_hertz, self.media_sample_rate);
             self.settings = Some(effective_settings(self.settings.take()));
-            let transcript_uri = self.output_uri("json");
+            let transcript_uri = self.output_uri(TRANSCRIPT_OUTPUT_EXTENSION);
             // Which transcripts the request asked the service to produce decides
             // which of the two locations the job reports ([`transcript_outputs`]).
             // `Media$RedactedMediaFileUri` cannot ask this family for a redacted
@@ -439,7 +439,7 @@ impl MedicalTranscriptionJobRecord {
                 self.output_key.as_deref(),
                 &self.name,
                 DEFAULT_REGION,
-                "json",
+                TRANSCRIPT_OUTPUT_EXTENSION,
             )),
         });
     }
@@ -1587,6 +1587,13 @@ impl CallAnalyticsJobRecord {
 /// Reported AND served: the document a finished job owes this location is stored at it
 /// ([`store_job_outputs`]).
 ///
+/// A location naming a FOLDER (either of the first two documented forms — a bucket
+/// alone, or a folder in one) is not where the document lands directly: this job family
+/// writes its own [`CALL_ANALYTICS_OUTPUT_FOLDER`] segment under the folder the caller
+/// named and puts the job's file in that, which is where a client following the family's
+/// layout — or listing that prefix to collect per-job results — looks for it. Only the
+/// third form, a location naming the file itself, is used as given.
+///
 /// [`output_object_key`] is NOT reused: that rule names an object KEY relative to a
 /// separate `OutputBucketName`, while this member is a whole URI whose bucket is part
 /// of the value, so the two share the documented wording but not an input.
@@ -1602,35 +1609,66 @@ pub fn call_analytics_output_uri(
         // The third documented form: a location naming a file is used as given.
         Some(_) => location.to_string(),
         None => format!(
-            "{folder}/{job_name}.{CALL_ANALYTICS_OUTPUT_EXTENSION}",
+            "{folder}/{CALL_ANALYTICS_OUTPUT_FOLDER}/{job_name}.{CALL_ANALYTICS_OUTPUT_EXTENSION}",
             folder = location.trim_end_matches('/')
         ),
     }
 }
 
 /// The file extension of a Call Analytics job's transcript, as the `OutputLocation`
-/// doc's own example file name (`my-call-analytics-job.json`) spells it.
-pub const CALL_ANALYTICS_OUTPUT_EXTENSION: &str = "json";
+/// doc's own example file name (`my-call-analytics-job.json`) spells it — the same
+/// document every family's transcript is ([`TRANSCRIPT_OUTPUT_EXTENSION`]).
+pub const CALL_ANALYTICS_OUTPUT_EXTENSION: &str = TRANSCRIPT_OUTPUT_EXTENSION;
 
-/// The documented `OutputKey` rule, as a free function so `StartTranscriptionJob`
-/// and the completion path agree on one implementation.
+/// The path segment this job family adds under a caller's output FOLDER, which its
+/// output document is written under and reported at
+/// ([`call_analytics_output_uri`]): the Call Analytics family keeps its results in a
+/// folder of its own, so a caller's folder can hold the output of more than one family
+/// and a consumer keyed on this prefix finds exactly this family's documents.
+pub const CALL_ANALYTICS_OUTPUT_FOLDER: &str = "analytics";
+
+/// The `OutputKey` rule, as a free function so `StartTranscriptionJob`,
+/// `StartMedicalTranscriptionJob` and the completion path agree on one implementation.
 ///
-/// From the model doc for `StartTranscriptionJobRequest$OutputKey`: "The default
-/// name for your transcription output is the same as the name you specified for your
-/// transcription job", `OutputKey` `my-transcript.json` yields
-/// `my-transcript.json`, and `OutputKey` `my-transcript` with job
-/// `my-first-transcription` yields `my-transcript/my-first-transcription.json`.
+/// `OutputKey` is used "to specify the output location of your transcript and,
+/// optionally, a unique name for your output file" and "The default name for your
+/// transcription output is the same as the name you specified for your transcription
+/// job" (model doc for `StartTranscriptionJobRequest$OutputKey`, and the same words on
+/// `StartMedicalTranscriptionJobRequest$OutputKey`) — two readings of one value, and
+/// what the service decides between them by is the key's TRAILING SEPARATOR:
+///
+/// * a key ending in `/` names a FOLDER (the doc's `test-files/` form), so the file in
+///   it takes the job's own name;
+/// * any other key names the OUTPUT FILE and is used verbatim (the doc's
+///   `my-transcript.json` form) — nothing is appended to it, so the one object a caller
+///   asking for a named output gets is at the key it chose;
+/// * a request naming no key at all gets the documented default, the job's name.
+///
+/// `extension` is the output file this key is being resolved for: the transcript carries
+/// [`TRANSCRIPT_OUTPUT_EXTENSION`], and every other file a job produces (a subtitle file,
+/// one per requested format) sits beside the transcript under the same name with its own
+/// extension instead.
 pub fn output_object_key(output_key: Option<&str>, job_name: &str, extension: &str) -> String {
-    match output_key {
-        None => format!("{job_name}.{extension}"),
-        // A key naming a file is used as given — with this output's own
-        // extension, so the subtitle files sit beside the transcript.
-        Some(key) => match key.strip_suffix(".json") {
-            Some(stem) => format!("{stem}.{extension}"),
-            None => format!("{folder}/{job_name}.{extension}", folder = key.trim_end_matches('/')),
-        },
+    let Some(key) = output_key else {
+        return format!("{job_name}.{extension}");
+    };
+    if key.ends_with('/') {
+        return format!("{key}{job_name}.{extension}");
     }
+    if extension == TRANSCRIPT_OUTPUT_EXTENSION {
+        return key.to_string();
+    }
+    let stem = key
+        .strip_suffix(&format!(".{TRANSCRIPT_OUTPUT_EXTENSION}"))
+        .unwrap_or(key);
+    format!("{stem}.{extension}")
 }
+
+/// The file extension of a job's transcript document, which is JSON
+/// ([`transcript_document`]) — the extension the `OutputKey` doc's own example file name
+/// (`my-transcript.json`) spells, and the one [`output_object_key`] resolves the
+/// transcript's own key for.
+pub const TRANSCRIPT_OUTPUT_EXTENSION: &str = "json";
 
 /// The URI of one output file of a job, in the caller's bucket when the request
 /// named one and in a service-managed bucket otherwise (model doc for

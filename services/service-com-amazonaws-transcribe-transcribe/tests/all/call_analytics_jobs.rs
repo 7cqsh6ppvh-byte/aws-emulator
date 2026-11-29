@@ -465,7 +465,10 @@ async fn the_transcript_location_follows_the_documented_output_location_rule() {
     // (`s3://BUCKET`, `s3://BUCKET/my-output-folder/`,
     // `s3://BUCKET/my-output-folder/my-call-analytics-job.json`), a folder spelled
     // without its trailing slash, and the service-managed location a request that
-    // names none gets. Each row is the OBJECT the reported location names
+    // names none gets. A location naming a FOLDER holds the job's file under this
+    // family's own folder segment (`crate::state::CALL_ANALYTICS_OUTPUT_FOLDER`), and
+    // only a location naming the file itself is used as given. Each row is the OBJECT
+    // the reported location names
     // (`object_path`), which is what the documented rule decides; both kinds of location
     // are announced on the endpoint this emulator is reached on, so the object is the
     // path the address carries (`crate::served_download_locations` pins what each address
@@ -479,22 +482,22 @@ async fn the_transcript_location_follows_the_documented_output_location_rule() {
         (
             "a bucket alone",
             Some("s3://example-output"),
-            "/example-output/output-bucket.json".to_string(),
+            "/example-output/analytics/output-bucket.json".to_string(),
         ),
         (
             "a folder with its trailing slash",
-            Some("s3://example-output/analytics/"),
-            "/example-output/analytics/output-folder.json".to_string(),
+            Some("s3://example-output/calls/"),
+            "/example-output/calls/analytics/output-folder.json".to_string(),
         ),
         (
             "a folder without a trailing slash",
-            Some("s3://example-output/analytics"),
-            "/example-output/analytics/output-bare-folder.json".to_string(),
+            Some("s3://example-output/calls"),
+            "/example-output/calls/analytics/output-bare-folder.json".to_string(),
         ),
         (
             "a location naming the output file itself",
-            Some("s3://example-output/analytics/chosen-name.json"),
-            "/example-output/analytics/chosen-name.json".to_string(),
+            Some("s3://example-output/calls/chosen-name.json"),
+            "/example-output/calls/chosen-name.json".to_string(),
         ),
     ];
     let names = [

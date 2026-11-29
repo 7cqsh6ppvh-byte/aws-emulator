@@ -194,7 +194,9 @@ fn cases() -> Vec<Case> {
                 locations: 1,
             },
             observer: Observer::Listing,
-            paths: |name| vec![format!("/{OUTPUT_BUCKET}/calls-listed/{name}.json")],
+            // A folder form puts the job's file under this family's own folder segment
+            // (`crate::state::CALL_ANALYTICS_OUTPUT_FOLDER`).
+            paths: |name| vec![format!("/{OUTPUT_BUCKET}/calls-listed/analytics/{name}.json")],
         },
         Case {
             row: Row {
