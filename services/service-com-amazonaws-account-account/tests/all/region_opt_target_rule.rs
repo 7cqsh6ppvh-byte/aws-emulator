@@ -21,11 +21,21 @@
 //! is not a Region code (a plausible code no Region carries, a code of another
 //! partition, a Region code in the wrong case, a bare word, and the longest
 //! string the modelled length admits) and the operation (both opt calls).
+//!
+//! WHERE the rule sits is pinned here too: this refusal is one an opt handler
+//! makes of its OWN about `RegionName`, so it is decided only AFTER the
+//! account-target rule, which is one decision taken whole. A request whose
+//! account-id member names the caller's own account is therefore refused for
+//! that account whichever `RegionName` travels with it — the member cannot
+//! change which rule answers — while a request whose account target RESOLVES,
+//! the standalone call and a member account alike, is answered by the
+//! `RegionName` class it carries.
 
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_account_account::state::default_account_id;
 use service_com_amazonaws_account_account::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -346,5 +356,200 @@ async fn an_opt_in_region_is_an_opt_target_for_both_opt_calls() {
             ENABLING,
             "case {region:?}: the status straight after EnableRegion must be {ENABLING}"
         );
+    }
+}
+
+/// The modelled error code and HTTP status of this service's account-target
+/// refusal, from `smithy_query(query="service_info")`: `AccessDeniedException`
+/// is a common error of every operation of this service, at HTTP 403.
+const DENIED: (u16, &str) = (403, "AccessDeniedException");
+
+/// A member account of the caller's organization: a value inside `AccountId`'s
+/// modelled `^\d{12}$` (`smithy_query(query="shape", shape="AccountId")`) that
+/// is not the caller's own account, so the account-target rule RESOLVES it
+/// rather than refusing it — and a Region-opt call on it is answered by the
+/// `RegionName` it carries.
+const MEMBER_ACCOUNT: &str = "246813579024";
+
+/// Every `RegionName` class this suite drives, as the value and whether the
+/// opt-target rule admits it: two Regions that are opt targets, two the
+/// partition turns on for every account, and each form that is no Region code
+/// of this partition at all. What each class EARNS once the account target has
+/// resolved is the subject of the tables above; what the two tests below pin is
+/// that which class travels with a request cannot change WHICH rule answers it.
+fn region_name_classes() -> Vec<(String, bool)> {
+    let mut classes: Vec<(String, bool)> = OPT_IN
+        .iter()
+        .take(2)
+        .map(|region| (region.to_string(), true))
+        .collect();
+    classes.extend(
+        DEFAULT_ENABLED
+            .iter()
+            .take(2)
+            .map(|region| (region.to_string(), false)),
+    );
+    classes.extend(
+        not_region_codes()
+            .into_iter()
+            .map(|value| (value, false)),
+    );
+    classes
+}
+
+/// The members a refusal's `fieldList` names, in the order it lists them.
+fn refused_members(answer: &Answer) -> Vec<&str> {
+    answer.body["fieldList"]
+        .as_array()
+        .map(|fields| {
+            fields
+                .iter()
+                .map(|field| field["name"].as_str().unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn naming_the_callers_own_account_outranks_every_region_name_class() {
+    let router = emulator();
+    let own = default_account_id();
+
+    // What a later caller reads before any of the refused calls below: a call
+    // refused for its account target writes nothing, whatever it carried.
+    let before = call(&router, "/listRegions", json!({})).await;
+
+    // The refusal the own-account member earns with an opt TARGET in the same
+    // request — the one request shape below that the handler would otherwise
+    // carry out. Every other class must answer exactly this.
+    let baseline = call(
+        &router,
+        "/enableRegion",
+        json!({"AccountId": own, "RegionName": OPT_IN[0]}),
+    )
+    .await;
+    assert_eq!(
+        (baseline.status, baseline.error_code()),
+        DENIED,
+        "case {:?}: naming the caller's own account must be refused {DENIED:?}, got {} with {:?}",
+        OPT_IN[0],
+        baseline.status,
+        baseline.body
+    );
+
+    for (region, _) in region_name_classes() {
+        for (operation, uri) in OPT_OPERATIONS {
+            let answer = call(
+                &router,
+                uri,
+                json!({"AccountId": own, "RegionName": region}),
+            )
+            .await;
+            assert_eq!(
+                (answer.status, answer.error_code(), answer.member("message")),
+                (
+                    baseline.status,
+                    baseline.error_code(),
+                    baseline.member("message")
+                ),
+                "case {region:?}/{operation}: the account-target refusal is decided before the \
+                 handler's own RegionName rule, so it must be the same refusal whichever \
+                 RegionName travels with it, got {} with {:?}",
+                answer.status,
+                answer.body
+            );
+        }
+    }
+
+    let after = call(&router, "/listRegions", json!({})).await;
+    assert_eq!(
+        (after.status, &after.body),
+        (before.status, &before.body),
+        "case \"after the refusals\": no refused opt call may have moved a Region's status, \
+         got {} with {:?}",
+        after.status,
+        after.body
+    );
+}
+
+#[tokio::test]
+async fn a_resolved_account_target_is_answered_by_the_region_name_class() {
+    assert_ne!(
+        MEMBER_ACCOUNT,
+        default_account_id(),
+        "case \"the member account\": the row's account id must not be the caller's own, which \
+         the account-target rule refuses instead of resolving"
+    );
+
+    for (region, is_opt_target) in region_name_classes() {
+        for (operation, uri) in OPT_OPERATIONS {
+            // A fresh emulator per case: an opt call the rule lets through
+            // writes a status that would answer a later call in the same store.
+            let router = emulator();
+            let answers = [
+                (
+                    "the standalone call",
+                    call(&router, uri, json!({"RegionName": region})).await,
+                ),
+                (
+                    "a member account",
+                    call(
+                        &router,
+                        uri,
+                        json!({"AccountId": MEMBER_ACCOUNT, "RegionName": region}),
+                    )
+                    .await,
+                ),
+            ];
+            let expected = if is_opt_target { 200 } else { 400 };
+
+            for (target, answer) in &answers {
+                assert_eq!(
+                    answer.status, expected,
+                    "case {region:?}/{operation}/{target}: an account target that resolves is \
+                     answered by the RegionName class, so this must answer {expected}, got {} \
+                     with {:?}",
+                    answer.status, answer.body
+                );
+                if is_opt_target {
+                    continue;
+                }
+                assert_eq!(
+                    answer.error_code(),
+                    "ValidationException",
+                    "case {region:?}/{operation}/{target}: expected ValidationException, got {:?}",
+                    answer.body
+                );
+                assert_eq!(
+                    answer.member("reason"),
+                    FIELD_VALIDATION_FAILED,
+                    "case {region:?}/{operation}/{target}: expected reason \
+                     {FIELD_VALIDATION_FAILED}, got {:?}",
+                    answer.body
+                );
+                assert_eq!(
+                    refused_members(answer),
+                    vec!["RegionName"],
+                    "case {region:?}/{operation}/{target}: fieldList must name RegionName, \
+                     got {:?}",
+                    answer.body
+                );
+            }
+
+            // The rule is the same one for either resolved target: the caller's
+            // own account, reached by omitting the member, and a member account
+            // the member names.
+            let (standalone, member) = (&answers[0].1, &answers[1].1);
+            assert_eq!(
+                (standalone.status, &standalone.body),
+                (member.status, &member.body),
+                "case {region:?}/{operation}: the standalone call answered {} with {:?} where a \
+                 member account answered {} with {:?}",
+                standalone.status,
+                standalone.body,
+                member.status,
+                member.body
+            );
+        }
     }
 }
