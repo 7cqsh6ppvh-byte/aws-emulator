@@ -7,8 +7,10 @@
 //! Lambda function-invoking action with the client request passed through as-is", and
 //! `Integration$uri` gives the form that action is named in: "for integrations of the
 //! `aws` type … `arn:aws:apigateway:{region}:{subdomain.service|service}:path|action/\
-//! {service_api}`", which for the function-invoking action is the Lambda data-plane path
-//! `path/{version}/functions/{function-arn}/invocations`. So the `uri` names ONE function,
+//! {service_api}`", which for the function-invoking action is a Lambda data-plane path over
+//! ONE function: `path/{version}/functions/{function-arn}/invocations` for the answer
+//! buffered and `path/{version}/functions/{function-arn}/response-streaming-invocations` for
+//! the one delivered as a stream ([`INVOCATION_SUFFIXES`]). So the `uri` names ONE function,
 //! and the call is made against it THROUGH THIS EMULATOR, over the in-process transport
 //! `OperationContext::callback` hands a handler: no connection is opened, and what the
 //! method request is answered with is what the function's own run produced.
@@ -146,8 +148,17 @@ pub(super) const LAMBDA_SUBDOMAIN: &str = "lambda";
 /// The segment of that path that the function's own name or ARN follows.
 const FUNCTIONS_SEGMENT: &str = "/functions/";
 
-/// The last segment of that path: Lambda's own synchronous-invocation resource.
-const INVOCATIONS_SUFFIX: &str = "/invocations";
+/// The last segments of that path: the two RESOURCES Lambda publishes the
+/// function-invoking action at, longest first so one is not read as a tail of the other.
+///
+/// `Invoke` is bound to `POST /2015-03-31/functions/{FunctionName}/invocations` and
+/// `InvokeWithResponseStream` to
+/// `POST /2021-11-15/functions/{FunctionName}/response-streaming-invocations` (source for
+/// both: `smithy_query(query="operation", operation="Invoke,InvokeWithResponseStream")` of
+/// the Lambda model). The two resources carry the SAME `FunctionName` label and invoke the
+/// same function — one asks for the answer buffered and the other for it delivered as a
+/// stream — so a `uri` naming either of them names the function this integration invokes.
+const INVOCATION_SUFFIXES: [&str; 2] = ["/response-streaming-invocations", "/invocations"];
 
 /// The service principal API Gateway invokes a function as, as a resource policy names one:
 /// "for Amazon Web Services services, the principal is a domain-style identifier that the
@@ -446,15 +457,19 @@ pub(super) fn invoked_function(uri: &str) -> Option<(&str, &str)> {
 }
 
 /// The function the RESOURCE field of such a `uri` names, which is Lambda's own REST path for
-/// a synchronous invocation: `path/{version}/functions/{function}/invocations`. `None` for a
-/// resource that is not that path, which names no function to invoke.
+/// an invocation of it: `path/{version}/functions/{function}/{invocation-resource}`, where the
+/// resource is either of the two the function-invoking action is published at
+/// ([`INVOCATION_SUFFIXES`]). `None` for a resource that is not that path, which names no
+/// function to invoke.
 ///
 /// `pub(super)` because the NON-PROXY integration to the same action names its function in the
 /// same path, read after that resource's `{placeholder}`s have been resolved against the
 /// request ([`super::aws_integration`]) — so the two types read ONE path form.
 pub(super) fn invoked_function_path(resource: &str) -> Option<&str> {
     let path = resource.strip_prefix(PATH_FORM_PREFIX)?;
-    let invoked = path.strip_suffix(INVOCATIONS_SUFFIX)?;
+    let invoked = INVOCATION_SUFFIXES
+        .iter()
+        .find_map(|suffix| path.strip_suffix(suffix))?;
     let (_api_version, function) = invoked.split_once(FUNCTIONS_SEGMENT)?;
     (!function.is_empty()).then_some(function)
 }
@@ -1706,9 +1721,33 @@ mod tests {
                 names: Some(("eu-west-1".to_string(), "writer".to_string())),
             },
             UriRow {
+                case: "the response-streaming invocation resource, naming the function by ARN",
+                uri: format!(
+                    "arn:aws:apigateway:us-east-1:lambda:path/2021-11-15/functions/\
+                     {function}/response-streaming-invocations"
+                ),
+                names: Some(("us-east-1".to_string(), function.to_string())),
+            },
+            UriRow {
+                case: "that resource with an alias qualifier, at another Region's endpoint",
+                uri: format!(
+                    "arn:aws:apigateway:eu-west-1:lambda:path/2021-11-15/functions/\
+                     {qualified}/response-streaming-invocations"
+                ),
+                names: Some(("eu-west-1".to_string(), qualified.clone())),
+            },
+            UriRow {
                 case: "no invocations segment",
                 uri: format!(
                     "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/{function}"
+                ),
+                names: None,
+            },
+            UriRow {
+                case: "a resource whose last segment is neither invocation resource",
+                uri: format!(
+                    "arn:aws:apigateway:us-east-1:lambda:path/2021-11-15/functions/\
+                     {function}/streaming-invocations"
                 ),
                 names: None,
             },

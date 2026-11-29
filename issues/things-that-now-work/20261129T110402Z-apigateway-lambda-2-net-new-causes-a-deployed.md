@@ -54,3 +54,44 @@ In all 7 the emulator accepted the create/deploy control-plane calls (they are n
 3. Cause 2: point the integration at a function on dotnet, provided.al2023 (Go), java and ruby runtimes in turn and GET the deployed stage path — expect HTTP 200 and the proxy response the handler shaped (status, headers, body, base64 handling).
 4. Observe that in every case the request never returns any status before the run budget ends.
 5. Re-replay exactly the 7 check ids listed in trace_ids to confirm a fix.
+
+## Resolution
+
+Cause 1 of 2 — FIXED, and the three response-streaming checks now replay green.
+
+The stage DID answer every one of these requests; what it answered was the API's
+`API_CONFIGURATION_ERROR` gateway response (`500`), and the harness' poll helper treats any
+status but the expected one as "not answered yet", which is what consumed the run budget. The
+reason behind that refusal was that the integration's `uri` named Lambda's RESPONSE-STREAMING
+invocation resource —
+`arn:aws:apigateway:{region}:lambda:path/2021-11-15/functions/{function-arn}/response-streaming-invocations`
+— and the data plane read only the buffered one (`…/invocations`), so it resolved no function to
+invoke. Lambda publishes the function-invoking action at BOTH resources over the same
+`FunctionName` (`Invoke` at `POST /2015-03-31/functions/{FunctionName}/invocations`,
+`InvokeWithResponseStream` at
+`POST /2021-11-15/functions/{FunctionName}/response-streaming-invocations`), so a `uri` naming
+either of them names the function the method invokes. `invoked_function_path` in
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke/lambda_proxy.rs`
+now accepts either resource, for every integration that reads that path form (`AWS_PROXY`, the
+non-proxy `AWS` type and an authorizer's `authorizerUri` alike). The relay that turns a streamed
+answer into the method response was already in place, so with the function resolved the recorded
+`200` with the announcement's headers and body, the 11 MiB body past the REST payload quota and
+the `502` `{"message": "Internal server error"}` for an announcement that describes no response
+all follow.
+
+Cause 2 of 2 (.NET, Go, Java and Ruby behind `AWS_PROXY`) — NOT fixed, and still a PLATFORM
+BLOCKER, for the reason the earlier filing of these same four traces recorded. Each needs the
+emulator to RUN a handler of a managed runtime it embeds no engine for: `engine_for` in
+`services/service-com-amazonaws-lambda-awsgirapiservice/src/state/execution.rs` resolves an
+engine for the `python…` and `nodejs…` runtime families and for no other, so such an invocation
+is `Unrunnable::NoEngine`, Lambda answers the modelled `InvalidRuntimeException`, and the stage
+answers its own `500` with no function answer to pass through. Serving them means hosting a .NET
+CLR, a JVM, a compiled-Go image and a Ruby interpreter inside this process; this platform
+provides no containers and no external processes to host one, and no maintained in-process Rust
+crate runs any of the four. That capability is a core Lambda one, tracked by
+`issues/things-that-do-not-work/20261113T060617Z-lambda-invoke-refuses-every-managed-runtime-family-other-than.md`,
+which owns the `lambda|Invoke|InvalidRuntimeException` key; the four traces
+(`dotnet-rest-api-proxy-request-fields-and-response-shaping`,
+`go-handler-apigw-proxy-request-fields-and-response-shape-round-trip`,
+`java-apigw-proxy-request-fields-and-response-shaping-round-trip`,
+`ruby-apigw-rest-proxy-request-fields-and-response-shaping`) stay failing until it is served.
