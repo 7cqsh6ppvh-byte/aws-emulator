@@ -16,7 +16,9 @@
 //!   message this service states for the malformed-ARN class
 //!   ([`crate::state::invalid_arn`]), refused before anything is looked up;
 //! * well formed but outside the caller's account — `AccessDeniedException` (403),
-//!   whatever is stored under it ([`crate::state::authorize_resource_arn`]);
+//!   whatever is stored under it ([`crate::state::authorize_resource_arn`]); those first
+//!   two are the ordered screen every operation keyed by this member applies, stated once
+//!   in [`crate::state::screen_resource_arn`];
 //! * well formed, in the caller's account, naming no resource this store records
 //!   ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::records_resource`], the
 //!   one existence decision every ARN-addressed operation of this service shares) —
@@ -186,20 +188,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the ARN itself.
         let _ = ctx;
 
-        // `ResourceArn` is a plain `String` with `length(max: 1000)` and NO modelled
-        // pattern, so the boundary validator passes a value that is not an ARN at all:
-        // this service's own ARN rule refuses it here, with the one message it states
-        // for the malformed-ARN class (`crate::state::invalid_arn`, 400). It is decided
-        // BEFORE the account boundary and before any lookup, so a client can tell "the
-        // ARN is not an ARN" (400) from "not permitted" (403) and "does not exist" (404).
-        if !crate::state::is_well_formed_arn(&input.resource_arn) {
-            return Err(ListResourcePoliciesErrorModeled::ValidationException(
-                crate::state::invalid_arn(),
-            )
-            .into());
-        }
-        crate::state::authorize_resource_arn(Self::NAME, &input.resource_arn)
-            .map_err(ListResourcePoliciesErrorModeled::AccessDeniedException)?;
+        // Both classes a `ResourceArn` can be refused for, in the ONE order this service
+        // decides them (`crate::state::screen_resource_arn`): the ARN grammar first (400,
+        // the one message this service states for the malformed-ARN class), then the
+        // account boundary (403), both before any lookup — so a client can tell "the ARN
+        // is not an ARN" (400) from "not permitted" (403) and "does not exist" (404).
+        crate::state::screen_resource_arn(Self::NAME, &input.resource_arn).map_err(|refusal| {
+            match refusal {
+                crate::state::ResourceArnRefusal::Invalid(exception) => {
+                    ListResourcePoliciesErrorModeled::ValidationException(exception)
+                }
+                crate::state::ResourceArnRefusal::Denied(exception) => {
+                    ListResourcePoliciesErrorModeled::AccessDeniedException(exception)
+                }
+            }
+        })?;
 
         // The token is this service's own: it names THIS listing and the attachment
         // position the next page starts after. Its grammar is read here, with the

@@ -207,8 +207,8 @@
 //!   own account, whatever is stored under it. The decision is read off the ARN's own
 //!   account field, so it is made before anything about the resource that ARN names —
 //!   including whether its resource id is one this service could have minted — is read:
-//!   [`screen_identity_source_arn`] is that order for the member that ADDRESSES an
-//!   identity source.
+//!   [`screen_resource_arn`] is that order for the `ResourceArn` member, and
+//!   [`screen_identity_source_arn`] for the member that ADDRESSES an identity source.
 //! * [`ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`] — an operation
 //!   addressed by a SESSION ARN is refused with `AccessDeniedException` (403) when that
 //!   ARN resolves to no session the caller can see, because this service does not
@@ -233,7 +233,8 @@
 //!   `ResourceArn` the request sent.
 //! * [`invalid_arn`] / [`INVALID_ARN_MESSAGE`] — the one message a member that should
 //!   carry an Amazon Resource Name and does not is refused with, raised by a handler for
-//!   a member the model gives no ARN `@pattern` and by `crate::service`'s refusal seam
+//!   a member the model gives no ARN `@pattern` (through [`screen_resource_arn`] for
+//!   `ResourceArn`) and by `crate::service`'s refusal seam
 //!   ([`is_malformed_arn_violation`]) for the members it does.
 //! * [`invalid_identity_source_arn`] / [`INVALID_IDENTITY_SOURCE_ARN_MESSAGE`] — the one
 //!   message the two operations ADDRESSED BY an identity source's ARN refuse a value that
@@ -4213,6 +4214,48 @@ pub fn authorize_resource_arn(action: &str, arn: &str) -> Result<(), AccessDenie
         return Ok(());
     }
     Err(cross_account_access_denied(action, arn))
+}
+
+/// Why an operation that identifies its resource by a `ResourceArn` cannot act on the
+/// value it was given, as [`screen_resource_arn`] decides it. Each variant carries the
+/// modelled error of its class, so a handler maps it onto its own error channel and words
+/// nothing itself.
+#[derive(Debug)]
+pub enum ResourceArnRefusal {
+    /// The value is not an Amazon Resource Name at all: `ValidationException` (400),
+    /// [`invalid_arn`].
+    Invalid(ValidationException),
+    /// The value is an ARN naming a resource in an account that is not the caller's:
+    /// `AccessDeniedException` (403), [`cross_account_access_denied`].
+    Denied(AccessDeniedException),
+}
+
+/// Whether an operation that identifies its resource by `ResourceArn` may act on `arn`,
+/// decided in the ONE order every such operation applies. `action` is the operation's name
+/// (`Self::NAME` in a handler), which an authorization refusal names as the IAM action
+/// `mpa:<action>`.
+///
+/// 1. The ARN GRAMMAR ([`is_well_formed_arn`]) — a value that is not an Amazon Resource
+///    Name identifies no resource at all, so no owner can be read out of it. This is the
+///    class the framework's constraint boundary refuses for a member that carries an ARN
+///    `@pattern`; `ResourceArn` carries none (`String`, `@length(max: 1000)`), so it is
+///    refused here, with the one sentence this service states for the malformed-ARN class
+///    ([`invalid_arn`], 400).
+/// 2. The ACCOUNT BOUNDARY ([`authorize_resource_arn`]) — an ARN whose account field is
+///    not the caller's is an AUTHORIZATION decision, read off the ARN itself before
+///    anything about the resource it names is: `AccessDeniedException` (403).
+///
+/// So both decisions precede every lookup, and in this order: a value that is not an ARN
+/// is told so, and a caller asking about another account's resource is told it may not,
+/// never that the resource does or does not exist. [`screen_identity_source_arn`] is the
+/// same ordered screen for the member that ADDRESSES an identity source, which adds this
+/// service's own id namespace to it.
+pub fn screen_resource_arn(action: &str, arn: &str) -> Result<(), ResourceArnRefusal> {
+    if !is_well_formed_arn(arn) {
+        return Err(ResourceArnRefusal::Invalid(invalid_arn()));
+    }
+    authorize_resource_arn(action, arn).map_err(ResourceArnRefusal::Denied)?;
+    Ok(())
 }
 
 /// The `AccessDeniedException` payload for a resource ARN outside the caller's

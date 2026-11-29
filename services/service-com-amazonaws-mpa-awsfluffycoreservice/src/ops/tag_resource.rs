@@ -17,6 +17,10 @@
 //!   is, so a resource that does not exist is never reported as over its tag limit.
 //! * An ARN outside the caller's own account earns `AccessDeniedException` (403),
 //!   decided before the resource is resolved — see [`crate::state::authorize_resource_arn`].
+//!   That refusal and the malformed-ARN one above are the ordered screen every operation
+//!   keyed by this member applies, stated once in
+//!   [`crate::state::screen_resource_arn`] and only mapped onto this operation's error
+//!   channel here.
 //! * `Tags` naming a key in the namespace AWS reserves for its own tags
 //!   ([`crate::state::RESERVED_TAG_KEY_PREFIX`]) earns the modelled
 //!   `ValidationException` (400) and writes nothing: such a key is AWS's, not the
@@ -173,21 +177,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // `ResourceArn` is a plain `String` with `length(max: 1000)` and NO modelled
-        // pattern, so the boundary validator passes a value that is not an ARN at all:
-        // this service's own ARN rule refuses it here, with the one message it states
-        // for the malformed-ARN class (`crate::state::invalid_arn`, 400).
-        if !crate::state::is_well_formed_arn(&input.resource_arn) {
-            return Err(
-                TagResourceErrorModeled::ValidationException(crate::state::invalid_arn()).into(),
-            );
-        }
-        // The account boundary is evaluated BEFORE the resource is resolved: an ARN
-        // outside the caller's account is refused with the modelled
-        // `AccessDeniedException` (403) whatever is stored under it, so a client can
-        // tell "not permitted" from "does not exist".
-        crate::state::authorize_resource_arn(Self::NAME, &input.resource_arn)
-            .map_err(TagResourceErrorModeled::AccessDeniedException)?;
+        // Both classes a `ResourceArn` can be refused for, in the ONE order this service
+        // decides them (`crate::state::screen_resource_arn`): the ARN grammar first (400,
+        // the one message this service states for the malformed-ARN class), then the
+        // account boundary (403), both before any lookup. `ResourceArn` is a plain
+        // `String` with `length(max: 1000)` and NO modelled pattern, so the boundary
+        // validator passes a value that is not an ARN at all and the malformed-ARN class
+        // is this handler's rather than the framework boundary's; the account the ARN
+        // names is read off the ARN itself, so a resource in another account is an
+        // authorization answer whatever is stored under it.
+        crate::state::screen_resource_arn(Self::NAME, &input.resource_arn).map_err(|refusal| {
+            match refusal {
+                crate::state::ResourceArnRefusal::Invalid(exception) => {
+                    TagResourceErrorModeled::ValidationException(exception)
+                }
+                crate::state::ResourceArnRefusal::Denied(exception) => {
+                    TagResourceErrorModeled::AccessDeniedException(exception)
+                }
+            }
+        })?;
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TagResourceError::Modeled(TagResourceErrorModeled::InternalServerException(
                 InternalServerException {

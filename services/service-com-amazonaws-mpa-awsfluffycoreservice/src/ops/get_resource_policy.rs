@@ -18,6 +18,8 @@
 //!   ([`crate::state::invalid_arn`]): `ValidationException` (400);
 //! * an ARN outside the caller's own account is denied BEFORE the resource is resolved
 //!   ([`crate::state::authorize_resource_arn`]): `AccessDeniedException` (403);
+//!   those first two are the ordered screen every operation keyed by this member applies,
+//!   stated once in [`crate::state::screen_resource_arn`];
 //! * a `ResourceArn` this store records no resource under
 //!   ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::records_resource`], the
 //!   one existence decision every ARN-addressed operation of this service shares, so a
@@ -183,24 +185,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // `ResourceArn` is a plain `String` with `length(max: 1000)` and NO modelled
-        // pattern, so the boundary validator passes a value that is not an ARN at all —
-        // and so the service's own ARN rule is applied here, with the one message this
-        // service refuses a malformed ARN with (`crate::state::invalid_arn`), the same
-        // refusal `crate::service`'s seam states for the ARN members whose grammar the
-        // model DOES declare.
-        if !crate::state::is_well_formed_arn(&input.resource_arn) {
-            return Err(GetResourcePolicyErrorModeled::ValidationException(
-                crate::state::invalid_arn(),
-            )
-            .into());
-        }
-
-        // The account boundary is evaluated BEFORE the resource is resolved, as on
-        // every other operation of this service that identifies its resource by ARN: an
-        // ARN outside the caller's account is refused whatever is stored under it.
-        crate::state::authorize_resource_arn(Self::NAME, &input.resource_arn)
-            .map_err(GetResourcePolicyErrorModeled::AccessDeniedException)?;
+        // Both classes a `ResourceArn` can be refused for, in the ONE order this service
+        // decides them (`crate::state::screen_resource_arn`): the ARN grammar first (400,
+        // the one message this service refuses a malformed ARN with, the same refusal
+        // `crate::service`'s seam states for the ARN members whose grammar the model DOES
+        // declare), then the account boundary (403), both before the resource is
+        // resolved. `ResourceArn` carries no modelled pattern, so the malformed-ARN class
+        // is this handler's rather than the framework boundary's.
+        crate::state::screen_resource_arn(Self::NAME, &input.resource_arn).map_err(|refusal| {
+            match refusal {
+                crate::state::ResourceArnRefusal::Invalid(exception) => {
+                    GetResourcePolicyErrorModeled::ValidationException(exception)
+                }
+                crate::state::ResourceArnRefusal::Denied(exception) => {
+                    GetResourcePolicyErrorModeled::AccessDeniedException(exception)
+                }
+            }
+        })?;
 
         // The one answer for every request that resolves to no recorded attachment: a
         // resource this store does not record, and a recorded resource carrying no

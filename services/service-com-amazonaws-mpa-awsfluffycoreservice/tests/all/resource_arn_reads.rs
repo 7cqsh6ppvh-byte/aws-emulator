@@ -20,6 +20,11 @@
 //! allows, and every member of an entry is checked against the attachment the store
 //! resolved, so nothing in the answer is this test's own.
 //!
+//! One table drives the WHOLE ordered screen — the malformed-ARN class, then the account
+//! boundary — through every operation keyed by that member, the two tagging writes
+//! included, since both decisions are stated once in `state` and only mapped onto each
+//! operation's error channel.
+//!
 //! Every request goes over the wire through the `MultiServiceRouter` the harness in
 //! `approval_team_lifecycle.rs` mounts, so the route, the URI bindings, the JSON
 //! envelope and the HTTP status are all exercised.
@@ -34,6 +39,7 @@ use service_com_amazonaws_mpa_awsfluffycoreservice::state;
 use crate::approval_team_lifecycle::{
     encode_label, error_code, recorded_policy_document, text, Harness, REGION,
 };
+use crate::authorization_gate::expected_denial;
 use crate::resource_policies::{create_body, get_resource_policy};
 
 /// `MaxResults` is modelled `range(min: 1, max: 20)` with `default: 20`.
@@ -458,7 +464,206 @@ async fn resource_policies_are_paged_out_of_the_resource_record() {
     }
 }
 
-/// One listed entry, against the attachment the store resolved for that position.
+/// `POST /tags/{ResourceArn}` — `UntagResource`. The key named is one no row's resource
+/// carries, because removal is idempotent: what this call exercises is the screen in
+/// front of it, not what it removes.
+async fn untag_resource(harness: &Harness, resource_arn: &str) -> (u16, Value) {
+    harness
+        .call(
+            "POST",
+            &format!("/tags/{}", encode_label(resource_arn)),
+            Some(json!({ "TagKeys": ["no-such-key"] })),
+        )
+        .await
+}
+
+/// The answer every operation this service keys on `ResourceArn` gives for `arn`, as
+/// `(operation, (status, body))`. The operation name is also the `mpa:` action an
+/// account-boundary refusal names, so the row proves each handler screens the member
+/// under its OWN action.
+async fn answers_keyed_by_resource_arn(
+    harness: &Harness,
+    arn: &str,
+    policy_name: &str,
+) -> Vec<(&'static str, (u16, Value))> {
+    vec![
+        ("ListTagsForResource", list_tags(harness, arn).await),
+        ("TagResource", tag_resource(harness, arn).await),
+        ("UntagResource", untag_resource(harness, arn).await),
+        (
+            "ListResourcePolicies",
+            list_resource_policies(harness, arn, "").await,
+        ),
+        (
+            "GetResourcePolicy",
+            get_resource_policy(harness, arn, policy_name, "AWS_MANAGED").await,
+        ),
+    ]
+}
+
+/// An account that is not the caller's, as the account field of an ARN.
+const FOREIGN_ACCOUNT: &str = "999999999999";
+
+/// `ResourceArn` values that are not ARNs at all, the forms of
+/// [`malformed_resource_arns`] plus two whose ACCOUNT field is another account's: the
+/// malformed-ARN class is decided BEFORE the account boundary, so those two are the 400
+/// and not the 403.
+fn malformed_resource_arns_with_foreign_accounts() -> Vec<(&'static str, String)> {
+    let mut rows = malformed_resource_arns();
+    rows.push((
+        "an empty partition, in another account",
+        format!("arn::mpa:{REGION}:{FOREIGN_ACCOUNT}:approval-team/elsewhere"),
+    ));
+    rows.push((
+        "the prefix in the wrong case, in another account",
+        format!("ARN:aws:mpa:{REGION}:{FOREIGN_ACCOUNT}:approval-team/elsewhere"),
+    ));
+    rows
+}
+
+/// Well-formed ARNs whose account field is not the caller's. Rows span the resource KIND
+/// named, the region, the partition, how far the account is from the caller's, and an
+/// account-less AWS-owned policy ARN — the fields a well-formed ARN varies along.
+fn foreign_account_resource_arns() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "an approval team in another account",
+            format!("arn:aws:mpa:{REGION}:{FOREIGN_ACCOUNT}:approval-team/elsewhere"),
+        ),
+        (
+            "an identity source in another account",
+            format!("arn:aws:mpa:{REGION}:{FOREIGN_ACCOUNT}:identity-source/ssoins-0001"),
+        ),
+        (
+            "another account, another region",
+            "arn:aws:mpa:eu-central-1:210987654321:approval-team/elsewhere".to_string(),
+        ),
+        (
+            "another account, another partition",
+            "arn:aws-us-gov:mpa:us-gov-west-1:100000000000:approval-team/elsewhere".to_string(),
+        ),
+        (
+            "another account, one digit from the caller's",
+            format!("arn:aws:mpa:{REGION}:000000000001:approval-team/elsewhere"),
+        ),
+        (
+            "an account-less, AWS-owned policy ARN",
+            format!(
+                "{}/$DEFAULT",
+                state::policy_arn(SEEDED_POLICY.0, SEEDED_POLICY.1)
+            ),
+        ),
+    ]
+}
+
+/// The tags `ListTagsForResource` reports for `arn` — the read the tag writes are
+/// checked against, so nothing below reads the store behind the wire.
+async fn reported_tags(harness: &Harness, arn: &str) -> BTreeMap<String, String> {
+    let (status, body) = list_tags(harness, arn).await;
+    assert_eq!(
+        status, 200,
+        "ListTagsForResource({arn:?}) answered {status} with {body:?}"
+    );
+    body.get("Tags")
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| panic!("ListTagsForResource({arn:?}) reported no Tags map: {body:?}"))
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_string()))
+        .collect()
+}
+
+/// Every operation this service keys on `ResourceArn` — both tagging writes, the tagging
+/// read and both resource-policy reads — screens that member through the ONE ordered
+/// decision `state` states for it: the malformed-ARN class (400,
+/// `state::INVALID_ARN_MESSAGE`) first, then the account boundary (403, naming that
+/// operation's own `mpa:` action), both before anything is looked up.
+///
+/// The order is what the rows whose value is malformed AND in another account pin: they
+/// earn the 400, never the 403. The refused writes are then shown to have written
+/// nothing, and the last block is the contrast — the caller's own stored resource passes
+/// the screen on every one of those operations.
+#[tokio::test]
+async fn every_operation_keyed_by_resource_arn_applies_the_one_ordered_screen() {
+    let harness = Harness::new();
+    let attachments = record_attachments(&harness, 1);
+    let stored = create_team(&harness, "one-screen-team", &attachments).await;
+    let attached = policy_name(1);
+    let tags_before = reported_tags(&harness, &stored).await;
+
+    // Class one: a value that is not an ARN at all, whatever its account field says.
+    for (case, arn) in malformed_resource_arns_with_foreign_accounts() {
+        for (operation, (status, body)) in
+            answers_keyed_by_resource_arn(&harness, &arn, &attached).await
+        {
+            assert_eq!(
+                status, 400,
+                "case {case:?} ({arn:?}) / {operation}: expected 400, got {status} with \
+                 {body:?}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?} ({arn:?}) / {operation}: wrong error code in {body:?}"
+            );
+            assert_eq!(
+                text(&body, "Message"),
+                state::INVALID_ARN_MESSAGE,
+                "case {case:?} / {operation}: wrong refusal wording in {body:?}"
+            );
+        }
+    }
+
+    // Class two: a well-formed ARN in another account, whatever is stored under it.
+    for (case, arn) in foreign_account_resource_arns() {
+        // The row is only a row of this class while the account it names is not the
+        // caller's, so the table checks its own premise.
+        assert_ne!(
+            state::arn_account_id(&arn),
+            Some(state::caller_account_id()),
+            "case {case:?} ({arn:?}): the row must name an account that is not the caller's"
+        );
+        for (operation, (status, body)) in
+            answers_keyed_by_resource_arn(&harness, &arn, &attached).await
+        {
+            assert_eq!(
+                status, 403,
+                "case {case:?} ({arn:?}) / {operation}: expected 403, got {status} with \
+                 {body:?}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "AccessDeniedException",
+                "case {case:?} ({arn:?}) / {operation}: wrong error code in {body:?}"
+            );
+            assert_eq!(
+                text(&body, "Message"),
+                expected_denial(operation, &arn),
+                "case {case:?} ({arn:?}) / {operation}: wrong refusal wording in {body:?}"
+            );
+        }
+    }
+
+    // The screen refuses before anything is written, so neither refused tag write
+    // reached the caller's own resource.
+    assert_eq!(
+        reported_tags(&harness, &stored).await,
+        tags_before,
+        "a refused tag write changed the tags of {stored}"
+    );
+
+    // Neither class: the caller's own stored resource is past the screen on every one of
+    // those operations, so what the screen refuses is the ARN and not the operations.
+    for (operation, (status, body)) in
+        answers_keyed_by_resource_arn(&harness, &stored, &attached).await
+    {
+        assert_eq!(
+            status, 200,
+            "{operation} must answer the caller's own stored resource, got {status} with \
+             {body:?}"
+        );
+    }
+}
+
 fn assert_entry(case: &str, listed: &Value, stored: &state::ResourcePolicy) {
     assert_eq!(
         text(listed, "PolicyArn"),
