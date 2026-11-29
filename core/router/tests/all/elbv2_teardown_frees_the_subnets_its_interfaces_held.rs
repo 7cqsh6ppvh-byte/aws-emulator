@@ -110,7 +110,12 @@ impl Reply {
 }
 
 /// Call one query-protocol operation of `signing_name`, at `version`, with these form members.
-async fn query(
+///
+/// `pub(crate)` with the rest of this harness:
+/// `ec2_elasticache_torn_down_cache_estate_releases_its_network.rs` drives EC2 beside ANOTHER
+/// service over these same two wires, and a second copy of this form-body writer would drift
+/// from this one.
+pub(crate) async fn query(
     router: &MultiServiceRouter,
     signing_name: &str,
     version: &str,
