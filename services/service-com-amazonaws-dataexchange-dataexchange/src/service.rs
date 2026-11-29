@@ -43,27 +43,26 @@
 //! ## The upload plane
 //!
 //! `CreateJob` hands out an upload URL for a job that takes its content from one, and
-//! such a URL is a promise that whoever holds it can WRITE there: it names the endpoint
-//! the CALLER reached this emulator on, under the path space
+//! such a URL is a PRESIGNED promise that whoever holds it — and only whoever holds it —
+//! can WRITE there: it is signed for the emulator's own base URL, under the path space
 //! `crate::state::parse_upload_path` owns, which names no modelled operation — the
 //! modelled job routes stop one segment higher, at `/v1/jobs/{JobId}`. Two seams carry
 //! it, the same pair any emulated data plane uses:
 //!
-//! - [`Service::can_handle`] also claims a request to that path space, so an upload
-//!   that carries neither a credential nor a host naming a service — which is what a
-//!   client following a presigned URL sends — is not answered `UnknownService`;
+//! - [`Service::can_handle`] also claims a request to that path space, so a client
+//!   following a published URL is answered by this service rather than `UnknownService`;
 //! - [`Service::override_routing_error`] serves it. An upload names no modelled
-//!   operation by construction, so the router reaches exactly this seam for it, and
-//!   reaches it BEFORE authentication — which is what lets a presigned URL be followed
-//!   without a signature, as a presigned URL is.
+//!   operation by construction, so the router reaches exactly this seam for it.
 //!
-//! What it does is store the bytes as the content of the job whose URL it is
-//! (`crate::state::ComAmazonawsDataexchangeDataexchangeState::record_upload`), after
-//! judging them: a path this service never minted names no upload, a window the create
-//! call has already announced the end of is an expired request, and bytes that are not
-//! the ones the job's declared MD5 describes are refused — HTTP's own `Content-MD5`, if
-//! the client sent one, is checked against the same digest. The job's own execution
-//! then reads those bytes (`crate::ops::start_job`).
+//! What ADMITS such a request is the authenticator the URL carries, which
+//! [`upload_plane`] reads off the request target and the store checks against the one it
+//! minted for that upload before it writes anything: the path alone is never authority
+//! to write. What it then does is store the bytes as the content of the job whose URL it
+//! is (`crate::state::ComAmazonawsDataexchangeDataexchangeState::record_upload`), after
+//! judging them: a window the create call has already announced the end of is an expired
+//! request, and bytes that are not the ones the job's declared MD5 describes are refused
+//! — HTTP's own `Content-MD5`, if the client sent one, is checked against the same
+//! digest. The job's own execution then reads those bytes (`crate::ops::start_job`).
 //!
 //! ## How an answer that carries no content is framed
 //!
@@ -93,14 +92,14 @@
 //! `tests/all/no_content_framing.rs` pins what this service states, and
 //! `tests/all/no_content_wire_probe.rs` pins what a socket then delivers.
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
+mod boundary_refusal;
+mod upload_plane;
+
+use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
-use aws_smithy_types::body::SdkBody;
 use service_common::no_content_responses::without_content;
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
-};
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
 /// The `com-amazonaws-dataexchange-dataexchange` emulated service: the generated [`ServiceDefinition`] plus
@@ -110,13 +109,13 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The SAME shared engine the generated entry threads into every operation.
+    /// Serves one request to a published upload URL;
+    /// [`Service::override_routing_error`] hands it every request to that path space.
     ///
-    /// Held here because the upload plane is served from
-    /// [`Service::override_routing_error`], which is not an operation and so has no
-    /// `self.engine` of its own; it must write the one store the operations read, not a
+    /// It owns a clone of the SAME shared engine the generated entry threads into every
+    /// operation, because an upload writes the one store the operations read, not a
     /// second copy.
-    engine: Arc<Eng>,
+    upload: upload_plane::UploadPlane<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -126,7 +125,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            engine,
+            upload: upload_plane::UploadPlane::new(engine),
         }
     }
 }
@@ -238,13 +237,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         {
             return true;
         }
-        // An upload carries no credential and, when a client addresses the emulator
-        // directly rather than by endpoint host, no host naming a service either, so
-        // the path this service publishes uploads at is the only thing left to identify
-        // it. Without this the router answers `UnknownService` for a URL this service
-        // announced. Every method is claimed, not only the one that is served: a GET of
-        // a path this service publishes is this service's to refuse as a method. See
-        // the module docs.
+        // A request a client sends to an upload URL this service published is this
+        // service's to answer: it is claimed by that path space as well as by the
+        // credential it carries (a presigned URL's own credential names the service it
+        // was signed for, which the route key above resolves), so a request to a
+        // published path that carries no credential at all is refused by this service
+        // rather than answered `UnknownService`. Every method is claimed, not only the
+        // one that is served: a GET of a path this service publishes is this service's to
+        // refuse as a method. See the module docs.
         crate::state::parse_upload_path(parts.uri.path()).is_some()
     }
 
@@ -263,15 +263,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it. A request that omits a parameter the model requires is
+        // stated as the one sentence this service states a fault of the request's own
+        // parameters with — code and message together — and every other class keeps the
+        // framework's wording; see [`boundary_refusal`].
+        boundary_refusal::stated_refusal(refusal)
     }
 
     fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
@@ -294,9 +290,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // A request to an upload URL this service handed out is exactly that case by
         // construction — the path is not in the model — so this is where such a URL is
-        // served. Anything else keeps the framework's default.
-        let target = crate::state::parse_upload_path(::service_common::request_path(req.uri()))?;
-        Some(self.serve_upload(req, &target))
+        // served, and where a request presenting no authority to write to it is refused
+        // (see [`upload_plane`]). Anything else keeps the framework's default.
+        self.upload.serve(req)
     }
 
     fn override_framework_error(
@@ -314,149 +310,3 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
-    /// Serve one request to a published upload URL.
-    ///
-    /// An upload is a WRITE — that is what the URL was handed out for — so it stores
-    /// the bytes as the content of the job whose URL it is, and a second upload to the
-    /// same URL replaces the first: a PUT is idempotent.
-    ///
-    /// The upload the URL addresses is what decides it, in this order: the method, so a
-    /// path this service publishes states which methods it serves rather than appearing
-    /// absent; the integrity value HTTP itself defines over the body, when the client
-    /// sent one; and then the store, which judges the upload against the job that
-    /// published it (see
-    /// [`crate::state::ComAmazonawsDataexchangeDataexchangeState::record_upload`]).
-    fn serve_upload(&self, req: &RtRequest, target: &crate::state::UploadTarget) -> RtResponse {
-        if req.method() != UPLOAD_METHOD {
-            return method_not_allowed();
-        }
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return upload_error(
-                500,
-                "InternalServerException",
-                "the dataexchange store is unavailable",
-            );
-        };
-        let body = req.body().bytes().unwrap_or_default();
-        if body.len() > crate::state::MAX_UPLOAD_BYTES {
-            return upload_error(413, "RequestEntityTooLarge", TOO_LARGE_MESSAGE);
-        }
-        let digest = crate::state::content_md5(body);
-        if let Some(declared) = req.headers().get(CONTENT_MD5_HEADER) {
-            // A value that is not a Base64 128-bit digest at all cannot be the digest
-            // of anything, so it is refused before any comparison; one that is a digest
-            // but not this body's is the mismatch. The comparison is between digests,
-            // not between texts, so an equal digest written with different padding is
-            // still equal.
-            match ::aws_smithy_types::base64::decode(declared.trim()) {
-                Ok(decoded) if decoded.len() == MD5_DIGEST_BYTES => {
-                    if ::aws_smithy_types::base64::encode(&decoded) != digest {
-                        return upload_error(400, "BadDigest", BAD_DIGEST_MESSAGE);
-                    }
-                }
-                _ => return upload_error(400, "InvalidDigest", INVALID_DIGEST_MESSAGE),
-            }
-        }
-
-        let mut store = state.lock();
-        match store.record_upload(target, &digest, body.to_vec(), crate::state::now()) {
-            crate::state::UploadOutcome::Stored => stored_response(body),
-            crate::state::UploadOutcome::NoSuchUpload => {
-                upload_error(404, "NotFound", NO_SUCH_UPLOAD_MESSAGE)
-            }
-            crate::state::UploadOutcome::Expired => {
-                upload_error(403, "AccessDenied", EXPIRED_MESSAGE)
-            }
-            crate::state::UploadOutcome::DigestMismatch => {
-                upload_error(400, "BadDigest", BAD_DIGEST_MESSAGE)
-            }
-            crate::state::UploadOutcome::StoreFull => {
-                upload_error(507, "InsufficientStorage", STORE_FULL_MESSAGE)
-            }
-        }
-    }
-}
-
-/// The one method an upload URL serves: a presigned upload target takes the bytes by
-/// `PUT`, which is also the method the create call's own documentation sends a client
-/// to it with.
-const UPLOAD_METHOD: &str = "PUT";
-
-/// The integrity header HTTP itself defines over a request body, which a client
-/// uploading to a presigned target sends the content's Base64 MD5 in.
-const CONTENT_MD5_HEADER: &str = "content-md5";
-
-/// How many bytes an MD5 digest is, so a `Content-MD5` of another width is refused as
-/// not being a digest rather than compared.
-const MD5_DIGEST_BYTES: usize = 16;
-
-/// The sentence for a `Content-MD5` that is not a Base64 128-bit digest at all.
-const INVALID_DIGEST_MESSAGE: &str = "The Content-MD5 or checksum value that you specified is not valid.";
-
-/// The sentence for bytes that are not the ones the declared digest describes —
-/// whether the digest came in the request's own `Content-MD5` or was the one the job's
-/// creation declared, because both are statements about these bytes.
-const BAD_DIGEST_MESSAGE: &str = "The Content-MD5 you specified did not match what we received.";
-
-/// The sentence for an upload to a URL whose announced window has closed.
-const EXPIRED_MESSAGE: &str = "Request has expired";
-
-/// The sentence for a path that is not an upload URL this service handed out.
-const NO_SUCH_UPLOAD_MESSAGE: &str = "The requested path is not an upload URL this service published";
-
-/// The sentence for a body larger than one upload retains
-/// ([`crate::state::MAX_UPLOAD_BYTES`]).
-const TOO_LARGE_MESSAGE: &str = "The uploaded content is larger than this emulator retains";
-
-/// The sentence for a store already holding as much content as it retains
-/// ([`crate::state::MAX_CONTENT_BYTES`]).
-const STORE_FULL_MESSAGE: &str = "This emulator is already retaining as many content bytes as it holds";
-
-/// The refusal the upload plane answers a method it does not serve with. RFC 9110
-/// requires a `405` to state which methods the target does support, so the refusal
-/// names it in the `Allow` header as well as in its message.
-fn method_not_allowed() -> RtResponse {
-    let mut response = upload_error(
-        405,
-        "MethodNotAllowed",
-        "An upload URL is served by PUT",
-    );
-    response.headers_mut().insert("allow", UPLOAD_METHOD);
-    response
-}
-
-/// The answer to an upload that was stored: the status a presigned upload target
-/// answers, with the stored content's own entity tag and no body.
-fn stored_response(content: &[u8]) -> RtResponse {
-    let mut response = RtResponse::new(status(200), SdkBody::empty());
-    response
-        .headers_mut()
-        .insert("etag", crate::state::content_etag(content));
-    response.headers_mut().insert("content-length", "0");
-    response
-}
-
-/// One upload-plane error response: the status, the code in `x-amzn-errortype`, and a
-/// JSON body carrying the reason.
-///
-/// The upload plane is plain HTTPS rather than a modelled operation, so it answers in
-/// its own small envelope instead of this service's restJson1 one. The message is built
-/// from constants, never from the request.
-fn upload_error(status_code: u16, code: &str, message: &str) -> RtResponse {
-    let body = ::serde_json::json!({ "message": message, "code": code }).to_string();
-    let mut response = RtResponse::new(status(status_code), SdkBody::from(body));
-    response
-        .headers_mut()
-        .insert("content-type", "application/json");
-    response
-        .headers_mut()
-        .insert("x-amzn-errortype", code.to_string());
-    response
-}
-
-/// A status this plane answers with. Every call site passes a constant of this module,
-/// so the conversion cannot fail.
-fn status(code: u16) -> StatusCode {
-    StatusCode::try_from(code).expect("the upload plane's statuses are valid constants")
-}

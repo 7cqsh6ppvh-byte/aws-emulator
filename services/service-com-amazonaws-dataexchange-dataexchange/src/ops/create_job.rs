@@ -6,9 +6,10 @@
 //! configuration — after refusing a `Details` that does not match `Type`, and one
 //! naming a data set or revision this emulator does not hold. For a job that takes its
 //! content from an upload, the URL this call announces is a real, writable location
-//! until the expiry announced with it: `crate::state::upload_url` mints it and the
-//! upload plane in `crate::service` serves the PUT. The job itself does no work until
-//! `StartJob` moves it on. This is the ONLY file to touch for this operation.
+//! until the expiry announced with it: it is PRESIGNED for this emulator's own endpoint
+//! ([`UploadAddress`]) and the upload plane in `crate::service` serves the PUT. The job
+//! itself does no work until `StartJob` moves it on. This is the ONLY file to touch for
+//! this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -190,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.r#type,
             input.details,
             &job_id,
-            request_endpoint(ctx).as_deref(),
+            &UploadAddress::of(ctx),
             created_at,
         ) {
             Ok(plan) => plan,
@@ -401,15 +402,72 @@ fn details_faults(expected: &str, present: &[&str]) -> Option<String> {
     crate::state::member_set_message(&missing, unsupported)
 }
 
-/// The endpoint THIS request arrived at, from its `Host` header or its URI's own
-/// authority — `None` when it names neither.
-fn request_endpoint(ctx: &smithy_server_runtime::OperationContext<'_>) -> Option<String> {
-    ctx.parts()
-        .headers
-        .get(::http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .or_else(|| ctx.parts().uri.authority().map(::http::uri::Authority::as_str))
-        .map(ToString::to_string)
+/// Mints the URL this call announces an upload at.
+///
+/// AWS answers an Amazon S3 PRESIGNED URL in these members: a URL that carries its own
+/// authorization in its query, so whoever holds it — and only whoever holds it — can PUT
+/// the content. This emulator has no object store, so the upload is served by this
+/// service itself (`crate::service`), and the URL is signed for the emulator's own base
+/// URL by the framework's signer: it leads back here, it verifies at the front door like
+/// any other request, and its window is the one announced beside it.
+struct UploadAddress {
+    signer: ::smithy_server_runtime::UrlSigner,
+    /// The service the URL is signed for, which is this one: the credential a presigned
+    /// URL carries states its service, and that is what routes a request following it.
+    signing_name: String,
+}
+
+impl UploadAddress {
+    /// The address minter for THIS request, signing as the service serving it.
+    fn of(ctx: &smithy_server_runtime::OperationContext<'_>) -> Self {
+        Self {
+            signer: ctx.url_signer(),
+            signing_name: ctx.identity().signing_name().to_string(),
+        }
+    }
+
+    /// The presigned URL a client uploads one job's content to, valid for
+    /// [`UPLOAD_URL_VALIDITY_SECONDS`] — the same window the stored upload accepts bytes
+    /// in — or `None` when no URL this emulator can hold a caller to could be built,
+    /// which leaves the member announcing no address rather than one that leads nowhere
+    /// or one nothing can authorize.
+    fn signed(&self, job_id: &str, leaf: &str) -> Option<SignedUpload> {
+        let path = crate::state::upload_path(job_id, leaf);
+        let request = ::smithy_server_runtime::SignedUrlRequest::new(
+            ::http::Method::PUT,
+            &self.signing_name,
+            &path,
+        );
+        let validity = ::std::time::Duration::from_secs(UPLOAD_URL_VALIDITY_SECONDS as u64);
+        let signed = self.signer.sign(request, validity).ok()?;
+        SignedUpload::of(signed.as_str())
+    }
+}
+
+/// One announced upload: the URL a client follows, and the authenticator that URL
+/// carries.
+///
+/// The two are inseparable, which is the whole point of the type: an upload record is
+/// what admits a PUT, so one may exist only where there IS an authenticator to admit it
+/// by. [`SignedUpload::of`] is the only constructor and it refuses a URL carrying none,
+/// so no code path can announce an address while storing a vacuous credential for it.
+struct SignedUpload {
+    /// The presigned URL, as the announcing member carries it.
+    url: String,
+    /// The authenticator the URL carries, never empty.
+    authenticator: String,
+}
+
+impl SignedUpload {
+    /// The announced upload `url` names, or `None` when `url` carries no authenticator —
+    /// a URL nothing could be held to, which is announced to nobody.
+    fn of(url: &str) -> Option<Self> {
+        let authenticator = crate::state::upload_authenticator(url)?;
+        Some(Self {
+            url: url.to_string(),
+            authenticator,
+        })
+    }
 }
 
 /// Refuse an `AssetConfiguration` the store will not hold.
@@ -453,7 +511,7 @@ fn plan_job(
     job_type: &str,
     details: RequestDetails,
     job_id: &str,
-    endpoint: Option<&str>,
+    address: &UploadAddress,
     created_at: ::aws_smithy_types::DateTime,
 ) -> Result<Plan, String> {
     let expected = details_member_for(job_type).ok_or_else(|| {
@@ -572,29 +630,28 @@ fn plan_job(
         }
         "ImportAssetFromApiGatewayApi" => {
             let detail = details.import_asset_from_api_gateway_api.ok_or_else(missing)?;
-            // The model makes this one's upload URL required, so a request that names
-            // no endpoint to serve it at cannot be answered at all.
-            let upload = crate::state::upload_url(
-                endpoint,
-                job_id,
-                crate::state::UPLOAD_LEAF_API_SPECIFICATION,
-            )
-            .ok_or_else(|| {
-                "the request carries no Host header, so there is no endpoint to serve \
-                 Details.ImportAssetFromApiGatewayApi.ApiSpecificationUploadUrl at"
-                    .to_string()
-            })?;
+            // The model makes this one's upload URL required, so a request this emulator
+            // can announce no upload for cannot be answered at all.
+            let upload = address
+                .signed(job_id, crate::state::UPLOAD_LEAF_API_SPECIFICATION)
+                .ok_or_else(|| {
+                    "no upload URL could be signed, so there is no address to serve \
+                     Details.ImportAssetFromApiGatewayApi.ApiSpecificationUploadUrl at"
+                        .to_string()
+                })?;
             let expires_at = crate::state::later(created_at, UPLOAD_URL_VALIDITY_SECONDS);
             Ok(Plan {
                 data_set_id: detail.data_set_id.clone(),
                 revision_ids: vec![detail.revision_id.clone()],
                 writes_assets: true,
                 // The URL is announced, so the upload it names exists from now until
-                // the expiry announced with it.
+                // the expiry announced with it, and it admits exactly the authenticator
+                // that URL carries.
                 upload: Some(crate::state::JobUpload {
                     leaf: crate::state::UPLOAD_LEAF_API_SPECIFICATION,
                     expires_at,
                     md5_hash: detail.api_specification_md5_hash.clone(),
+                    authenticator: upload.authenticator,
                     content: None,
                 }),
                 details: ResponseDetails {
@@ -605,7 +662,7 @@ fn plan_job(
                             api_key: detail.api_key,
                             api_name: detail.api_name,
                             api_specification_md5_hash: detail.api_specification_md5_hash,
-                            api_specification_upload_url: upload,
+                            api_specification_upload_url: upload.url,
                             api_specification_upload_url_expires_at: expires_at,
                             data_set_id: detail.data_set_id,
                             protocol_type: detail.protocol_type,
@@ -619,23 +676,24 @@ fn plan_job(
         }
         "ImportAssetFromSignedUrl" => {
             let detail = details.import_asset_from_signed_url.ok_or_else(missing)?;
-            let signed_url =
-                crate::state::upload_url(endpoint, job_id, crate::state::UPLOAD_LEAF_ASSET);
-            // The expiry is announced with the URL and only with it, and it is the same
-            // instant the upload stops accepting bytes at.
-            let expires_at = signed_url
-                .is_some()
-                .then(|| crate::state::later(created_at, UPLOAD_URL_VALIDITY_SECONDS));
+            let signed = address.signed(job_id, crate::state::UPLOAD_LEAF_ASSET);
+            // The URL is announced, so the upload it names exists from now until the
+            // expiry announced with it, and it admits exactly the authenticator that URL
+            // carries. The expiry is announced with the URL and only with it, and it is
+            // the same instant the upload stops accepting bytes at.
+            let upload = signed.as_ref().map(|signed| crate::state::JobUpload {
+                leaf: crate::state::UPLOAD_LEAF_ASSET,
+                expires_at: crate::state::later(created_at, UPLOAD_URL_VALIDITY_SECONDS),
+                md5_hash: detail.md5_hash.clone(),
+                authenticator: signed.authenticator.clone(),
+                content: None,
+            });
+            let expires_at = upload.as_ref().map(|upload| upload.expires_at);
             Ok(Plan {
                 data_set_id: detail.data_set_id.clone(),
                 revision_ids: vec![detail.revision_id.clone()],
                 writes_assets: true,
-                upload: expires_at.map(|expires_at| crate::state::JobUpload {
-                    leaf: crate::state::UPLOAD_LEAF_ASSET,
-                    expires_at,
-                    md5_hash: detail.md5_hash.clone(),
-                    content: None,
-                }),
+                upload,
                 details: ResponseDetails {
                     import_asset_from_signed_url: Some(ImportAssetFromSignedUrlResponseDetails {
                         asset_name: detail.asset_name,
@@ -643,7 +701,7 @@ fn plan_job(
                         md5_hash: Some(detail.md5_hash),
                         revision_id: detail.revision_id,
                         signed_url_expires_at: expires_at,
-                        signed_url,
+                        signed_url: signed.map(|signed| signed.url),
                     }),
                     ..ResponseDetails::default()
                 },

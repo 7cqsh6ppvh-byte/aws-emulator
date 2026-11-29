@@ -72,8 +72,8 @@ async fn list_operations(router: &MultiServiceRouter) -> Vec<ListOperation> {
         ListOperation {
             case: "ListJobs",
             path: "/v1/jobs".to_string(),
-            served: 501,
-            enforces_range: false,
+            served: 200,
+            enforces_range: true,
         },
         ListOperation {
             case: "ListEventActions",

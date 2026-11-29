@@ -308,6 +308,19 @@ pub struct JobUpload {
     /// required member of both details that name an upload. It is what the uploaded
     /// bytes are checked against.
     pub md5_hash: String,
+    /// The authenticator the announced URL carries: the signature of the presigned URL
+    /// the create call minted for this upload ([`upload_authenticator`]).
+    ///
+    /// A presigned URL authorizes by being UNGUESSABLE — holding it is the authority it
+    /// confers — so this is what a PUT to the published path has to present, and the
+    /// only thing that admits one: the path alone is never authority to write
+    /// ([`ComAmazonawsDataexchangeDataexchangeState::record_upload`]).
+    ///
+    /// NEVER EMPTY: the create call constructs an upload record only from a URL that
+    /// carries an authenticator, so an announced address always has one to be held to.
+    /// [`authenticates`] refuses an empty one anyway, so even a record built another way
+    /// admits nothing rather than everything.
+    pub authenticator: String,
     /// The bytes a client has uploaded, once it has. Taken out of here by the
     /// execution that imports them, so one upload is imported exactly once.
     pub content: Option<Vec<u8>>,
@@ -607,8 +620,16 @@ impl ComAmazonawsDataexchangeDataexchangeState {
 
     /// Record the bytes one PUT to a published upload URL carried.
     ///
+    /// `presented` is the authenticator the REQUEST carries
+    /// ([`upload_authenticator`]), and it is the first thing read: an upload URL is a
+    /// presigned URL, so what authorizes the write is holding the URL the create call
+    /// minted, and a request presenting anything else — or nothing — has presented no
+    /// authority to write here. It is answered exactly as a path naming no upload is, so
+    /// an unauthorized PUT is not distinguishable from one to an upload that does not
+    /// exist.
+    ///
     /// `digest` is the Base64 MD5 of `body`, computed by the caller ([`content_md5`]).
-    /// The upload the path addresses decides the answer, in this order: a path naming
+    /// The upload the path addresses then decides the answer, in this order: a path naming
     /// no job of this emulator, or a job that published no upload at that path, is no
     /// upload at all; a window that has closed is an expired request, which is a
     /// different answer from one that never existed; bytes whose digest is not the one
@@ -620,6 +641,7 @@ impl ComAmazonawsDataexchangeDataexchangeState {
     pub fn record_upload(
         &mut self,
         target: &UploadTarget,
+        presented: &str,
         digest: &str,
         body: Vec<u8>,
         now: DateTime,
@@ -635,6 +657,9 @@ impl ComAmazonawsDataexchangeDataexchangeState {
         else {
             return UploadOutcome::NoSuchUpload;
         };
+        if !authenticates(presented, &upload.authenticator) {
+            return UploadOutcome::NoSuchUpload;
+        }
         if upload.expires_at.as_secs_f64() <= now.as_secs_f64() {
             return UploadOutcome::Expired;
         }
@@ -1040,20 +1065,46 @@ pub const UPLOAD_LEAF_API_SPECIFICATION: &str = "api-specification";
 /// upload plane claims.
 const UPLOAD_LEAVES: &[&str] = &[UPLOAD_LEAF_ASSET, UPLOAD_LEAF_API_SPECIFICATION];
 
-/// The URL a client uploads the content a job will import to, or `None` when the
-/// request named no endpoint to serve it at.
+/// The path the upload of one job's content is served at, as the model lays a path out
+/// (decoded, from the root): `/v1/jobs/{JobId}/{leaf}`.
 ///
-/// AWS answers an Amazon S3 presigned URL here. This emulator has no object store, so
-/// the URL names THIS job's upload on the endpoint THIS REQUEST ARRIVED AT, under the
-/// path space [`parse_upload_path`] reads back and the upload plane serves: a client
-/// that follows it writes the bytes into this emulator, and the job's own execution
-/// reads them from there. The two sides are built and read here so they cannot drift.
+/// This is what the create call SIGNS to announce the upload — the URL itself is the
+/// signer's ([`smithy_server_runtime::UrlSigner`]), so it names the emulator's own base
+/// URL and carries the SigV4 query credential the front door verifies before the upload
+/// plane runs — and it is what [`parse_upload_path`] reads back. The two sides are built
+/// and read here so they cannot drift.
+pub fn upload_path(job_id: &str, leaf: &str) -> String {
+    format!("{UPLOAD_PATH_ROOT}{job_id}/{leaf}")
+}
+
+/// The query field a presigned URL carries its signature in — the one unguessable part
+/// of such a URL, and so the authenticator a request following it presents.
+const UPLOAD_AUTHENTICATOR_FIELD: &str = "X-Amz-Signature";
+
+/// The authenticator `url_or_target` carries, or `None` for one carrying none.
 ///
-/// When the request names no host there is no endpoint to point at, so `None` comes
-/// back — a baked-in AWS endpoint here would send a following client's bytes to the
-/// real service.
-pub fn upload_url(endpoint: Option<&str>, job_id: &str, leaf: &str) -> Option<String> {
-    endpoint.map(|host| format!("https://{host}{UPLOAD_PATH_ROOT}{job_id}/{leaf}"))
+/// Read off the minted URL when an upload is announced, and off the request target when
+/// one is served, so the two sides read the same field of the same form through the one
+/// reader of a query string this fleet has
+/// (`service_common::query_parameter`).
+pub fn upload_authenticator(url_or_target: &str) -> Option<String> {
+    let query = url_or_target.split_once('?').map(|(_, query)| query)?;
+    let signature = ::service_common::query_parameter(query, UPLOAD_AUTHENTICATOR_FIELD)?;
+    (!signature.is_empty()).then(|| signature.to_string())
+}
+
+/// Whether `presented` is the authenticator `minted` for an upload.
+///
+/// An EMPTY minted authenticator admits nothing: an upload whose URL carries no
+/// signature confers no authority, so a request cannot match it by presenting none
+/// either.
+///
+/// The comparison is a plain equality rather than a constant-time one. Both values are
+/// this process's own: the minted authenticator never leaves this emulator except in the
+/// URL the create call answered its own caller with, and the only thing a timing
+/// difference could leak is a value that caller already holds.
+fn authenticates(presented: &str, minted: &str) -> bool {
+    !minted.is_empty() && presented == minted
 }
 
 /// Which upload a request's path addresses, or `None` for a path that is not one of
@@ -1276,11 +1327,23 @@ pub fn invalid_next_token() -> ValidationException {
 /// count.
 const PARAMETERS_NOT_VALID_PREFIX: &str = "The following parameter(s) are not valid: ";
 
+/// How that one sentence ENDS.
+///
+/// The refusal is a sentence, so it is terminated once, after the last clause — not per
+/// clause: a refusal stating two faults is recorded as `… \"<path>\" is required,
+/// Unsupported request parameter(s) were found.`, with a single full stop at the close
+/// and none between the clauses. A clause therefore carries no terminator of its own and
+/// this is appended by the one envelope below, so a refusal stating ONE fault is
+/// terminated exactly like a refusal stating several.
+const SENTENCE_END: char = '.';
+
 /// The clause stating that the request has to carry a parameter and does not.
 ///
 /// `path` is the parameter's path from the operation's own input — the nesting written
 /// with `.`, as in a `Details` member — and it is quoted in the sentence, which is the
-/// one variable part of the clause.
+/// one variable part of the clause. The clause states the fault and nothing more: the
+/// sentence it goes into is closed by [`SENTENCE_END`], wherever in the sentence this
+/// clause falls.
 pub fn required_parameter(path: &str) -> String {
     format!("{path:?} is required")
 }
@@ -1289,13 +1352,16 @@ pub fn required_parameter(path: &str) -> String {
 /// names none of them: the clause is the whole of what is said about them, so it is
 /// fixed text. Private, so the clause reaches a `Message` only through the one
 /// envelope constructor below.
-const UNSUPPORTED_PARAMETERS: &str = "Unsupported request parameter(s) were found.";
+const UNSUPPORTED_PARAMETERS: &str = "Unsupported request parameter(s) were found";
 
 /// The whole `Message` of a refusal about the request's parameters: the fixed
 /// [`PARAMETERS_NOT_VALID_PREFIX`] followed by `clauses`, one per fault, in the order
-/// the faults were found.
+/// the faults were found, and the [`SENTENCE_END`] that closes the sentence.
 pub fn parameters_not_valid_message(clauses: &[String]) -> String {
-    format!("{PARAMETERS_NOT_VALID_PREFIX}{}", clauses.join(", "))
+    format!(
+        "{PARAMETERS_NOT_VALID_PREFIX}{}{SENTENCE_END}",
+        clauses.join(", ")
+    )
 }
 
 /// The modelled 400 for a request whose own parameters are at fault; the `Message` is
@@ -1323,7 +1389,7 @@ pub fn member_set_message(missing: &[&str], unsupported: bool) -> Option<String>
 /// the model admits for it; see [`parameter_not_in_value_set`].
 pub fn parameter_not_in_value_set_message(parameter: &str, admitted: &[&str]) -> String {
     parameters_not_valid_message(&[format!(
-        "{parameter:?} must be one of [{}].",
+        "{parameter:?} must be one of [{}]",
         admitted.join(", ")
     )])
 }
@@ -1361,7 +1427,7 @@ pub fn not_an_account_id_message(parameter: &str, value: &str) -> String {
     // sent, never against this rendering.
     let echoed = ::service_common::validation::quoted_echo_up_to(value, MAX_ECHOED_VALUE_BYTES);
     parameters_not_valid_message(&[format!(
-        "{parameter:?} with value \"{echoed}\" fails to match the AWS Account Id pattern."
+        "{parameter:?} with value \"{echoed}\" fails to match the AWS Account Id pattern"
     )])
 }
 
@@ -1407,7 +1473,7 @@ fn earliest_data_grant_end_date(now: DateTime) -> Option<::chrono::NaiveDate> {
 /// is the calendar date, which comes from the clock.
 pub fn data_grant_end_too_soon_message(earliest: ::chrono::NaiveDate) -> String {
     parameters_not_valid_message(&[format!(
-        "{DATA_GRANT_END_PARAMETER:?} must be greater than or equal to \"{}T00:00:00.000Z\".",
+        "{DATA_GRANT_END_PARAMETER:?} must be greater than or equal to \"{}T00:00:00.000Z\"",
         earliest.format(ISO_CALENDAR_DATE)
     )])
 }

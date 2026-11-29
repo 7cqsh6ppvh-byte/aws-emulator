@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: pages through the stored jobs, newest first, optionally narrowed to the
+//! ones whose details name one data set and one revision. A read: the only thing it
+//! writes is the terminal state a started job's execution was ALREADY owed. This is the
+//! ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +143,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListJobs"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListJobsErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        // The page size the request asked for; `MaxResults` carries `skip_validation`
+        // on this input, so its modelled `@range` is checked here against the value the
+        // request actually carried. See `crate::state::requested_max_results`.
+        let max_results = match crate::state::requested_max_results(ctx, input.max_results) {
+            Ok(max_results) => max_results,
+            Err(refusal) => return Err(ListJobsErrorModeled::ValidationException(refusal).into()),
+        };
+
+        let mut store = state.lock();
+        // A job's `State` is part of every entry this reports, so the listing first
+        // materialises the terminal state any started job's execution was ALREADY owed
+        // at this instant — a change the clock had made due whether or not anybody
+        // listed, and the same one `GetJob` materialises, so the two cannot report one
+        // job differently.
+        store.settle_jobs(crate::state::now());
+
+        // The model documents this operation as listing jobs "sorted by CreatedAt in
+        // descending order", and the stored order is creation order, so the page walks
+        // it backwards. `DataSetId` and `RevisionId` are filters over the collection
+        // rather than resources this call addresses — the model binds each as an
+        // optional `@httpQuery` — so one naming nothing selects nothing and the page is
+        // empty rather than a 404.
+        let ordered: Vec<String> = store
+            .job_order
+            .iter()
+            .rev()
+            .filter(|id| {
+                store.jobs.get(*id).is_some_and(|record| {
+                    input
+                        .data_set_id
+                        .as_deref()
+                        .is_none_or(|data_set| record.data_set_id == data_set)
+                        && input
+                            .revision_id
+                            .as_deref()
+                            .is_none_or(|revision| record.revision_id.as_deref() == Some(revision))
+                })
+            })
+            .cloned()
+            .collect();
+
+        let Some((start, end)) =
+            crate::state::page_window(&ordered, input.next_token.as_deref(), max_results)
+        else {
+            return Err(
+                ListJobsErrorModeled::ValidationException(crate::state::invalid_next_token())
+                    .into(),
+            );
+        };
+
+        let jobs: Vec<JobEntry> = ordered
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|id| store.jobs.get(id))
+            .map(|record| JobEntry {
+                arn: record.arn.clone(),
+                asset_configuration: record.asset_configuration.clone(),
+                created_at: record.created_at,
+                details: record.details.clone(),
+                errors: (!record.errors.is_empty()).then(|| record.errors.clone()),
+                id: record.id.clone(),
+                state: record.state.clone(),
+                r#type: record.r#type.clone(),
+                updated_at: record.updated_at,
+            })
+            .collect();
+
+        Ok(ListJobsOutput {
+            next_token: crate::state::next_token(&ordered, start, end),
+            jobs: Some(jobs),
+        })
     }
 }

@@ -508,11 +508,11 @@ async fn content_uploaded_to_an_announced_url_is_imported_into_the_revision() {
     }
 }
 
-/// RULE: an upload is served on the endpoint the caller reached this emulator on,
-/// whatever host that is and with no credential: the path the announced URL carries is
-/// what addresses it.
+/// RULE: an upload is served on whatever endpoint the client reached this emulator on —
+/// the path and the authenticator the announced URL carries are what address and admit
+/// it, not the host it was minted against and not a separately signed request.
 #[tokio::test]
-async fn an_announced_upload_path_is_served_unsigned_on_the_emulator_endpoint() {
+async fn an_announced_upload_url_is_served_on_whatever_endpoint_reaches_the_emulator() {
     let (router, engine) = harness();
     let (data_set_id, revision_id) =
         data_set_with_revision(&router, "loopback-upload", "S3_SNAPSHOT").await;
@@ -539,6 +539,96 @@ async fn an_announced_upload_path_is_served_unsigned_on_the_emulator_endpoint() 
         staged_content(&engine, &job_id).as_deref(),
         Some(case.content.as_slice()),
         "case \"loopback endpoint\": expected the uploaded bytes retained"
+    );
+}
+
+/// The query field a presigned URL carries its authenticator in — the unguessable part
+/// of such a URL, which is what authorizes a request following it.
+///
+/// Source: the SigV4 query form AWS documents under *Authenticating requests: using
+/// query parameters*, which is what `smithy_server_runtime::UrlSigner` writes.
+const AUTHENTICATOR_FIELD: &str = "X-Amz-Signature";
+
+/// `url` with the value of its `field` replaced by `value`, or with that field dropped
+/// when `value` is `None`.
+fn with_field(url: &str, field: &str, value: Option<&str>) -> String {
+    let (target, query) = url
+        .split_once('?')
+        .expect("an announced upload URL carries a query");
+    let kept: Vec<String> = query
+        .split('&')
+        .filter(|pair| !pair.starts_with(&format!("{field}=")))
+        .map(ToString::to_string)
+        .chain(value.map(|value| format!("{field}={value}")))
+        .collect();
+    format!("{target}?{}", kept.join("&"))
+}
+
+/// RULE: an announced upload URL authorizes by being UNGUESSABLE, so a PUT to the
+/// published path is admitted only when it presents the authenticator that URL carries:
+/// one presenting none, an empty one, another value, or the authenticator minted for
+/// another upload is answered exactly as a request to an upload that does not exist, and
+/// stores nothing — after which the holder of the URL can still upload.
+#[tokio::test]
+async fn an_upload_is_admitted_only_by_the_authenticator_its_url_carries() {
+    let (router, engine) = harness();
+    let (data_set_id, revision_id) =
+        data_set_with_revision(&router, "upload-authority", "S3_SNAPSHOT").await;
+    let case = &upload_cases()[0];
+    let digest = base64_md5(&case.content);
+    let (job_id, url) =
+        job_with_upload_url(&router, case, &data_set_id, &revision_id, &digest).await;
+    // A second job, so one upload's authenticator can be presented to the other's URL.
+    let (_, other_url) =
+        job_with_upload_url(&router, case, &data_set_id, &revision_id, &digest).await;
+    let other_authenticator = other_url
+        .split_once(&format!("{AUTHENTICATOR_FIELD}="))
+        .map(|(_, value)| value.split('&').next().unwrap_or_default().to_string())
+        .expect("the other announced URL carries an authenticator");
+
+    // The rows span what the rule generalises over: the authenticator absent, empty, a
+    // value of the caller's own, one differing from the minted one in a single
+    // character, and one minted for another upload of the same job type.
+    let minted = url
+        .split_once(&format!("{AUTHENTICATOR_FIELD}="))
+        .map(|(_, value)| value.split('&').next().unwrap_or_default().to_string())
+        .expect("the announced URL carries an authenticator");
+    let mut flipped = minted.clone();
+    flipped.insert(0, 'f');
+    let rows: &[(&str, Option<String>)] = &[
+        ("no authenticator at all", None),
+        ("an empty authenticator", Some(String::new())),
+        ("an authenticator of the caller's own", Some("f".repeat(64))),
+        ("an authenticator one character off", Some(flipped)),
+        ("another upload's authenticator", Some(other_authenticator)),
+    ];
+    for (label, presented) in rows {
+        let target = with_field(&url, AUTHENTICATOR_FIELD, presented.as_deref());
+        let refused = raw(&router, "PUT", &target, &case.content, None).await;
+        assert_eq!(
+            refused.status, 404,
+            "case {label:?}: expected the answer of an upload that does not exist, got {} \
+             body {:?}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            staged_content(&engine, &job_id),
+            None,
+            "case {label:?}: expected nothing stored by an unauthorized PUT"
+        );
+    }
+
+    // The holder of the URL still uploads: the refusals above are about the authority
+    // presented, not about the upload.
+    let uploaded = put_upload(&router, &url, &case.content).await;
+    assert_eq!(
+        uploaded, 200,
+        "case \"the announced URL itself\": expected 200, got {uploaded}"
+    );
+    assert_eq!(
+        staged_content(&engine, &job_id).as_deref(),
+        Some(case.content.as_slice()),
+        "case \"the announced URL itself\": expected the uploaded bytes retained"
     );
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end HTTP tests for the job lifecycle: `CreateJob` and `GetJob`.
+//! End-to-end HTTP tests for the job lifecycle: `CreateJob`, `GetJob` and `ListJobs`.
 //!
 //! Every test drives the service the way the emulator does: through
 //! `MultiServiceRouter::dispatch`, with a real restJson1 request, so the route, the
@@ -35,10 +35,21 @@ const ASSET_ID: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
 /// (`@length(min: 24, max: 24)` plus the base64 pattern): the base64 MD5 of no bytes.
 const MD5_HASH: &str = "1B2M2Y8AsgTpgAmY7PhCfg==";
 
-/// The host the harness sends every request to, and so the endpoint a URL this
-/// service hands out must name.
-fn endpoint() -> String {
-    format!("dataexchange.{REGION}.amazonaws.com")
+/// The query fields a presigned URL carries its authorization in: the credential scope
+/// that names the service and the caller, the window, and the signature that makes the
+/// URL unguessable.
+///
+/// Source: the SigV4 query form AWS documents under *Authenticating requests: using
+/// query parameters*, which is what `smithy_server_runtime::UrlSigner` writes.
+const PRESIGN_FIELDS: &[&str] = &["X-Amz-Credential", "X-Amz-Expires", "X-Amz-Signature"];
+
+/// The value of one query field of `url`, as written, or `None` when it carries none.
+fn query_field<'u>(url: &'u str, field: &str) -> Option<&'u str> {
+    let query = url.split_once('?').map(|(_, query)| query)?;
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find_map(|(name, value)| (name == field).then_some(value))
 }
 
 /// One row of the job catalog: a `Type`, the `Details` member the model pairs it
@@ -234,7 +245,7 @@ pub(crate) async fn create_job(
 
 /// How many jobs the store holds, so a refusal can be shown to have persisted
 /// nothing.
-fn stored_jobs(engine: &engine::InMemoryEngine) -> usize {
+pub(crate) fn stored_jobs(engine: &engine::InMemoryEngine) -> usize {
     engine
         .state::<ComAmazonawsDataexchangeDataexchangeState>()
         .lock()
@@ -352,23 +363,43 @@ async fn create_then_get_round_trips_every_job_type() {
             );
         }
 
-        // A URL this service hands out names the endpoint the request arrived at and
-        // expires after the job was created; it is minted only for the upload an
-        // import takes its content from.
-        for (url_member, expiry_member) in [
-            ("SignedUrl", "SignedUrlExpiresAt"),
+        // A URL this service hands out is PRESIGNED for this emulator at the upload path
+        // of this job, and expires after the job was created; it is minted only for the
+        // upload an import takes its content from.
+        for (url_member, expiry_member, leaf) in [
+            ("SignedUrl", "SignedUrlExpiresAt", "asset"),
             (
                 "ApiSpecificationUploadUrl",
                 "ApiSpecificationUploadUrlExpiresAt",
+                "api-specification",
             ),
         ] {
             let Some(url) = answered.get(url_member).and_then(Value::as_str) else {
                 continue;
             };
-            let expected_prefix = format!("https://{}/v1/jobs/{id}/", endpoint());
+            let expected_path = format!("/v1/jobs/{id}/{leaf}");
+            let addressed = url
+                .split_once("://")
+                .and_then(|(_, rest)| rest.split_once('/'))
+                .map(|(_, path)| format!("/{}", path.split('?').next().unwrap_or_default()))
+                .unwrap_or_default();
+            assert_eq!(
+                addressed, expected_path,
+                "case {label}: expected {url_member} to address {expected_path:?}, got {url:?}"
+            );
+            for field in PRESIGN_FIELDS {
+                assert!(
+                    query_field(url, field).is_some_and(|value| !value.is_empty()),
+                    "case {label}: expected {url_member} to carry {field}, got {url:?}"
+                );
+            }
+            // The credential a presigned URL carries states the service it was signed
+            // for, which is what routes a client following it back to this service.
+            let credential = query_field(url, "X-Amz-Credential").unwrap_or_default();
             assert!(
-                url.starts_with(&expected_prefix),
-                "case {label}: expected {url_member} under {expected_prefix:?}, got {url:?}"
+                credential.contains("dataexchange"),
+                "case {label}: expected {url_member} signed for this service, got \
+                 {credential:?}"
             );
             let expires = seconds(
                 answered
@@ -946,6 +977,222 @@ async fn reading_a_job_changes_nothing() {
             stored_jobs(&engine),
             before,
             "case {label}: expected GetJob to persist nothing"
+        );
+    }
+}
+
+/// The jobs one `ListJobs` answer reports, as `(Id, State)` in the order it reported
+/// them, with the page's `NextToken`.
+async fn list_jobs(router: &MultiServiceRouter, query: &str) -> (Vec<(String, String)>, Option<String>) {
+    let answer = call(router, "GET", &format!("/v1/jobs{query}"), None).await;
+    assert_eq!(
+        answer.status, 200,
+        "case ListJobs{query}: expected 200, got {} body {:?}",
+        answer.status, answer.body
+    );
+    let reported = answer
+        .member("Jobs")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| {
+            (
+                entry["Id"].as_str().unwrap_or_default().to_string(),
+                entry["State"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    (
+        reported,
+        answer
+            .member("NextToken")
+            .as_str()
+            .map(ToString::to_string),
+    )
+}
+
+/// RULE: `ListJobs` reports the stored jobs, newest first (the model documents it as
+/// "sorted by CreatedAt in descending order"), narrowed to the jobs whose details name
+/// the data set and the revision the request filters on, and bounded by the page size
+/// the request asks for, with a `NextToken` that resumes the walk exactly where the page
+/// ended.
+#[tokio::test]
+async fn list_jobs_pages_the_stored_jobs_newest_first() {
+    let router = emulator();
+    let (data_set_id, revision_id) = data_set_with_revision(&router, "listed-jobs").await;
+    let (other_data_set, other_revision) = data_set_with_revision(&router, "other-jobs").await;
+
+    // An empty store reports an empty list rather than an absent member: the model's
+    // `Jobs` is a list, and nothing has been created yet.
+    let (empty, token) = list_jobs(&router, "").await;
+    assert!(
+        empty.is_empty() && token.is_none(),
+        "case an empty store: expected no job and no NextToken, got {empty:?} and {token:?}"
+    );
+
+    // Rows differ along the job type and along which data set and revision the job's
+    // details name, so the filters below are asserted over a collection holding both.
+    let mut here: Vec<String> = Vec::new();
+    let mut elsewhere: Vec<String> = Vec::new();
+    for case in job_cases(&data_set_id, &revision_id) {
+        let created = create_job(
+            &router,
+            case.job_type,
+            json!({ case.member: case.detail }),
+            None,
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {}: expected 201 from CreateJob, got {} body {:?}",
+            case.job_type, created.status, created.body
+        );
+        here.push(created.string("Id"));
+    }
+    for case in job_cases(&other_data_set, &other_revision) {
+        let created = create_job(
+            &router,
+            case.job_type,
+            json!({ case.member: case.detail }),
+            None,
+        )
+        .await;
+        elsewhere.push(created.string("Id"));
+    }
+
+    // Newest first, over every job in the store.
+    let mut newest_first: Vec<String> = here.iter().chain(&elsewhere).cloned().collect();
+    newest_first.reverse();
+    let (listed, token) = list_jobs(&router, "").await;
+    assert_eq!(
+        listed.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+        newest_first,
+        "case every stored job: expected creation order reversed, got {listed:?}"
+    );
+    assert!(
+        token.is_none(),
+        "case a page that exhausted the collection: expected no NextToken, got {token:?}"
+    );
+    assert!(
+        listed.iter().all(|(_, state)| state == "WAITING"),
+        "case every stored job: expected each to be WAITING, got {listed:?}"
+    );
+
+    // The filters: each selects exactly the jobs whose details name it, and one naming
+    // nothing this emulator holds selects nothing rather than refusing the listing.
+    let mut here_newest_first = here.clone();
+    here_newest_first.reverse();
+    for (case, query, expected) in [
+        (
+            "the data set the first batch names",
+            format!("?dataSetId={data_set_id}"),
+            here_newest_first.clone(),
+        ),
+        (
+            "that data set and its revision",
+            format!("?dataSetId={data_set_id}&revisionId={revision_id}"),
+            here_newest_first.clone(),
+        ),
+        (
+            "a revision of the other data set",
+            format!("?revisionId={other_revision}"),
+            elsewhere.iter().rev().cloned().collect::<Vec<_>>(),
+        ),
+        (
+            "a data set this emulator does not hold",
+            format!("?dataSetId={ABSENT_ID}"),
+            Vec::new(),
+        ),
+        (
+            "a data set paired with another data set's revision",
+            format!("?dataSetId={data_set_id}&revisionId={other_revision}"),
+            Vec::new(),
+        ),
+    ] {
+        let (listed, _) = list_jobs(&router, &query).await;
+        assert_eq!(
+            listed.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+            expected,
+            "case filtering on {case}: expected {expected:?}, got {listed:?}"
+        );
+    }
+
+    // Paging: rows differ along the page size asked for, and the pages together are the
+    // whole collection, in the same order, each job once.
+    for size in [1_usize, 3, newest_first.len()] {
+        let mut walked: Vec<String> = Vec::new();
+        let mut query = format!("?maxResults={size}");
+        loop {
+            let (page, token) = list_jobs(&router, &query).await;
+            assert!(
+                page.len() <= size,
+                "case maxResults={size}: expected at most {size} entries, got {page:?}"
+            );
+            walked.extend(page.iter().map(|(id, _)| id.clone()));
+            match token {
+                Some(token) => query = format!("?maxResults={size}&nextToken={token}"),
+                None => break,
+            }
+        }
+        assert_eq!(
+            walked, newest_first,
+            "case maxResults={size}: expected the whole collection in order, got {walked:?}"
+        );
+    }
+
+    // A token this caller was never issued is refused as a 400 rather than served as a
+    // page.
+    let refused = call(&router, "GET", "/v1/jobs?nextToken=not-a-token", None).await;
+    assert_eq!(
+        refused.status, 400,
+        "case a token this service never issued: expected 400, got {} body {:?}",
+        refused.status, refused.body
+    );
+}
+
+/// RULE: `ListJobs` reports, so listing jobs neither changes them nor changes what a
+/// later reader sees — and it reports the same `State` for a job as `GetJob` does.
+#[tokio::test]
+async fn listing_jobs_changes_nothing() {
+    let (router, engine) = harness();
+    let (data_set_id, revision_id) = data_set_with_revision(&router, "stable-listings").await;
+    for case in job_cases(&data_set_id, &revision_id) {
+        let created = create_job(
+            &router,
+            case.job_type,
+            json!({ case.member: case.detail }),
+            None,
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {}: expected 201 from CreateJob, got {} body {:?}",
+            case.job_type, created.status, created.body
+        );
+    }
+
+    let before = stored_jobs(&engine);
+    let first = call(&router, "GET", "/v1/jobs", None).await;
+    let second = call(&router, "GET", "/v1/jobs", None).await;
+    assert_eq!(
+        first.body, second.body,
+        "case two listings: expected the same answer twice, got {:?} then {:?}",
+        first.body, second.body
+    );
+    assert_eq!(
+        stored_jobs(&engine),
+        before,
+        "case the store after two listings: expected ListJobs to persist nothing"
+    );
+
+    for (id, state) in list_jobs(&router, "").await.0 {
+        let read = call(&router, "GET", &format!("/v1/jobs/{id}"), None).await;
+        assert_eq!(
+            read.string("State"),
+            state,
+            "case job {id}: expected ListJobs and GetJob to report one State, got {:?}",
+            read.member("State")
         );
     }
 }
