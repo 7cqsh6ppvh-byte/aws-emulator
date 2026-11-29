@@ -13,10 +13,12 @@
 //!   tagging operation whose `ResourceARN` names one is refused the same way, with the
 //!   same words in the wording that path states them in
 //!   ([`TAGGED_RESOURCE_NOT_FOUND_MESSAGE`]);
-//! * an input that violates a constraint on this service's input — an absent, empty or
-//!   inconsistent member, a value outside a declared enum, length or range, or a cursor
-//!   this listing never issued — is `InvalidParameterException` (HTTP 400) with
-//!   [`INVALID_PARAMETERS_MESSAGE`].
+//! * an input that violates a constraint on this service's input — an absent or empty
+//!   member, a value outside a declared enum, length or range, or a cursor this listing
+//!   never issued — is `InvalidParameterException` (HTTP 400) with
+//!   [`INVALID_PARAMETERS_MESSAGE`]. The two members that name the document to read are
+//!   worded for the member instead, which is `crate::document_source_refusal_wording`'s
+//!   rule, so neither is a row here.
 //!
 //! Each table spans what the rule generalises over: which operation refused, how the
 //! resource is addressed (an `AdapterId` or an ARN), why it names nothing, and which kind
@@ -257,11 +259,14 @@ async fn an_input_that_violates_a_constraint_is_refused_in_textracts_own_wording
     .await;
 
     // The rows span the KINDS of constraint this service's input carries: a required list
-    // present but empty, a value outside a modelled enum, two members that must be
-    // supplied exactly one of, a member absent from a nested structure, a request naming
-    // no change at all, a value that is no ARN, a `Query.Pages` entry outside the forms
-    // AWS documents, and a cursor the listing never issued. `FEATURE_TYPE_VALUES` and
+    // present but empty, a value outside a modelled enum, a request naming no change at
+    // all, a value that is no ARN, a `Query.Pages` entry outside the forms AWS documents,
+    // and a cursor the listing never issued. `FEATURE_TYPE_VALUES` and
     // `AUTO_UPDATE_VALUES` are the FeatureType / AutoUpdate enums of the model.
+    //
+    // The members that name the DOCUMENT to read are not rows here: Amazon Textract words
+    // those two refusals for the member itself rather than with this sentence, which is
+    // `crate::document_source_refusal_wording`'s own rule.
     let unissued_cursor = "bm90LWEtY3Vyc29y";
     let cases = vec![
         ParameterCase {
@@ -284,36 +289,6 @@ async fn an_input_that_violates_a_constraint_is_refused_in_textracts_own_wording
                 "FeatureTypes": ["HANDWRITING"],
             }),
             offending: Some("HANDWRITING".to_string()),
-        },
-        ParameterCase {
-            name: "a Document carrying neither Bytes nor S3Object".to_string(),
-            operation: "AnalyzeDocument",
-            request: json!({ "Document": {}, "FeatureTypes": ["FORMS"] }),
-            offending: None,
-        },
-        ParameterCase {
-            name: "a Document carrying both Bytes and S3Object".to_string(),
-            operation: "DetectDocumentText",
-            request: json!({ "Document": {
-                "Bytes": aws_smithy_types::base64::encode(INVOICE.as_bytes()),
-                "S3Object": { "Bucket": "documents", "Name": "invoice.txt" },
-            } }),
-            offending: None,
-        },
-        ParameterCase {
-            name: "a DocumentLocation carrying no S3Object".to_string(),
-            operation: "StartDocumentTextDetection",
-            request: json!({ "DocumentLocation": {} }),
-            offending: None,
-        },
-        ParameterCase {
-            name: "an S3Object naming a bucket but no object".to_string(),
-            operation: "StartDocumentAnalysis",
-            request: json!({
-                "DocumentLocation": { "S3Object": { "Bucket": "ledger-bucket" } },
-                "FeatureTypes": ["FORMS"],
-            }),
-            offending: Some("ledger-bucket".to_string()),
         },
         ParameterCase {
             name: "CreateAdapter with FeatureTypes present but empty".to_string(),

@@ -273,6 +273,29 @@ pub const UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE: &str = "Request has unsupported d
 /// so a rejected value is never echoed back to the caller.
 pub const INVALID_PARAMETERS_MESSAGE: &str = "Request has invalid parameters";
 
+/// The message Amazon Textract states `InvalidParameterException` with when a synchronous
+/// read is handed a `Document` that names no single usable source — neither `Bytes` nor
+/// `S3Object`, both of them at once, or an `S3Object` without usable bucket/name values.
+///
+/// The refusal of a document SOURCE is worded for that member rather than with the
+/// generic constraint sentence, which names nothing: `InvalidParameterException`'s own
+/// documentation gives this case as its example ("in synchronous operations, an
+/// `InvalidParameterException` exception occurs when neither of the `S3Object` or `Bytes`
+/// values are supplied in the `Document` request parameter"). WHOLLY FIXED text, to its
+/// trailing period: it names the two members of `Document` and echoes no value.
+pub const DOCUMENT_SOURCE_MESSAGE: &str = "Requested document should either contain bytes or s3 object.";
+
+/// The message Amazon Textract states `InvalidParameterException` with when an
+/// asynchronous submit is handed a `DocumentLocation` that does not carry usable
+/// bucket/name values — no `S3Object` at all, or one whose `Bucket` or `Name` is absent or
+/// unusable.
+///
+/// The refusal of the document LOCATION is worded for that member, naming the input member
+/// and the two values it must contain. WHOLLY FIXED text: no bucket, key or version from
+/// the request reaches it.
+pub const DOCUMENT_LOCATION_MESSAGE: &str =
+    "Document Location parameter must contain valid bucket/name values";
+
 /// The message Amazon Textract states `ValidationException` with for a creation-time
 /// window whose bounds do not describe a range.
 ///
@@ -893,6 +916,70 @@ pub fn invalid_parameters() -> InvalidParameterException {
     }
 }
 
+/// The sentence a constraint violation the request boundary found is stated with.
+///
+/// A refusal names the INPUT MEMBER it is about wherever Amazon Textract words that
+/// member's refusal for itself, so the member naming the document to read carries its own
+/// sentence whether the handler's check saw the request name no document
+/// ([`reference_for_document`], [`reference_for_location`]) or the boundary refused that
+/// member before the handler ran: one condition is worded one way, whichever layer found
+/// it. Every other violated constraint — a value past a maximum, outside an enum or a
+/// range, on any other member — keeps the one sentence the class is stated with
+/// ([`INVALID_PARAMETERS_MESSAGE`]), which names neither member nor value.
+///
+/// A violation is reported against the lowerCamel path of the member that carried it
+/// (`documentLocation.s3Object.bucket`), which is how the document members are recognised
+/// here. A request that broke rules on several members at once is refused with the
+/// generic sentence: the member's own sentence is stated only when that member is all
+/// that was wrong.
+pub fn constraint_refusal_message(
+    violations: &[::smithy_server_runtime::Violation],
+) -> &'static str {
+    if violations.is_empty() {
+        return INVALID_PARAMETERS_MESSAGE;
+    }
+    if violations
+        .iter()
+        .all(|violation| names_no_s3_object(&violation.path, "documentLocation"))
+    {
+        return DOCUMENT_LOCATION_MESSAGE;
+    }
+    if violations.iter().all(|violation| {
+        names_no_s3_object(&violation.path, "document") || names_no_bytes(violation)
+    }) {
+        return DOCUMENT_SOURCE_MESSAGE;
+    }
+    INVALID_PARAMETERS_MESSAGE
+}
+
+/// Whether `path` is a violation of `member`'s own S3 object: the member itself, its
+/// `S3Object`, or one of that object's values.
+///
+/// An `S3Object` whose bucket, object name or version is absent, blank or outside its
+/// published bounds identifies no object, so the member it was supplied in names no
+/// document — exactly the condition the two document sentences state.
+fn names_no_s3_object(path: &str, member: &str) -> bool {
+    let Some(rest) = path.strip_prefix(member) else {
+        return false;
+    };
+    matches!(rest, "" | ".s3Object") || rest.starts_with(".s3Object.")
+}
+
+/// Whether `violation` says a synchronous `Document` carries no inline bytes: `Bytes`
+/// absent or shorter than the one byte `ImageBlob` admits.
+///
+/// Bytes PAST that member's ceiling are a document too large to process rather than a
+/// document with no source, so only the absent-or-empty half of the length belongs to the
+/// document-source refusal.
+fn names_no_bytes(violation: &::smithy_server_runtime::Violation) -> bool {
+    violation.path == "document.bytes"
+        && matches!(
+            violation.kind,
+            ::smithy_server_runtime::ViolationKind::MissingRequiredMember
+                | ::smithy_server_runtime::ViolationKind::MinLength(_)
+        )
+}
+
 /// The modelled refusal of a creation-time window that is not a range
 /// ([`INVALID_TIME_RANGE_MESSAGE`]), as every listing taking an
 /// `AfterCreationTime`/`BeforeCreationTime` pair answers it.
@@ -1116,12 +1203,15 @@ impl DocumentRef {
 
 /// The identity of a synchronous `Document`.
 ///
-/// Textract requires exactly one of `Bytes` and `S3Object`: neither (and, equally,
-/// both) violates the input constraint `InvalidParameterException` describes. `Err`
-/// carries the sentence that refusal is stated with ([`INVALID_PARAMETERS_MESSAGE`]).
+/// Textract requires exactly one usable source: neither `Bytes` nor `S3Object`, both of
+/// them at once, and an `S3Object` without usable bucket/name values all leave the request
+/// naming no one document to read, which is the input constraint
+/// `InvalidParameterException` describes. `Err` carries the sentence that refusal of a
+/// document SOURCE is stated with ([`DOCUMENT_SOURCE_MESSAGE`]) rather than the generic
+/// constraint sentence, so a caller can tell this refusal from every other one.
 pub fn reference_for_document(document: &Document) -> Result<DocumentRef, String> {
     match (document.bytes.as_deref(), document.s3_object.as_ref()) {
-        (None, None) | (Some(_), Some(_)) => Err(INVALID_PARAMETERS_MESSAGE.to_string()),
+        (None, None) | (Some(_), Some(_)) => Err(DOCUMENT_SOURCE_MESSAGE.to_string()),
         (Some(bytes), None) => Ok(DocumentRef {
             s3: None,
             bytes_digest: Some(hex::encode(Sha256::digest(bytes))),
@@ -1131,6 +1221,7 @@ pub fn reference_for_document(document: &Document) -> Result<DocumentRef, String
                 s3.bucket.as_deref(),
                 s3.name.as_deref(),
                 s3.version.as_deref(),
+                DOCUMENT_SOURCE_MESSAGE,
             )?),
             bytes_digest: None,
         }),
@@ -1138,25 +1229,33 @@ pub fn reference_for_document(document: &Document) -> Result<DocumentRef, String
 }
 
 /// The identity of an asynchronous `DocumentLocation`, which is always an S3 object.
+///
+/// `Err` carries the sentence the refusal of a document LOCATION is stated with
+/// ([`DOCUMENT_LOCATION_MESSAGE`]): whether the `S3Object` is absent altogether or carries
+/// no usable bucket/name values, the member at fault is the same one.
 pub fn reference_for_location(location: &DocumentLocation) -> Result<DocumentRef, String> {
     let s3 = location
         .s3_object
         .as_ref()
-        .ok_or_else(|| INVALID_PARAMETERS_MESSAGE.to_string())?;
+        .ok_or_else(|| DOCUMENT_LOCATION_MESSAGE.to_string())?;
     Ok(DocumentRef {
         s3: Some(s3_ref(
             s3.bucket.as_deref(),
             s3.name.as_deref(),
             s3.version.as_deref(),
+            DOCUMENT_LOCATION_MESSAGE,
         )?),
         bytes_digest: None,
     })
 }
 
+/// An `S3Object`'s identity, or `refusal` — the sentence the member this object was
+/// supplied in is refused with — when it names no usable bucket/name pair.
 fn s3_ref(
     bucket: Option<&str>,
     name: Option<&str>,
     version: Option<&str>,
+    refusal: &str,
 ) -> Result<S3Ref, String> {
     let bucket = bucket.filter(|b| !b.is_empty());
     let name = name.filter(|n| !n.is_empty());
@@ -1166,7 +1265,7 @@ fn s3_ref(
             name: name.to_string(),
             version: version.filter(|v| !v.is_empty()).map(ToString::to_string),
         }),
-        (None, _) | (_, None) => Err(INVALID_PARAMETERS_MESSAGE.to_string()),
+        (None, _) | (_, None) => Err(refusal.to_string()),
     }
 }
 

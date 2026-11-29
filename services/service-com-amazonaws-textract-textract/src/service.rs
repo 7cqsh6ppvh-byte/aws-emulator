@@ -112,12 +112,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `ValidationException`, is modelled on this service's adapter operations only,
         // and a client branching on it would miss the refusal elsewhere.
         //
-        // The MESSAGE is the one sentence this service states for a constraint violation
-        // (`crate::state::INVALID_PARAMETERS_MESSAGE`), not the boundary's own report:
-        // Textract names neither the member nor the value it refused, so the violated
-        // constraint is not described back to the caller and the rejected value — which
-        // is the caller's own data — never reaches the error surface. What was violated
-        // is logged instead, where an operator reading the emulator's own log can see it.
+        // The MESSAGE is the sentence this service states for what was violated
+        // (`crate::state::constraint_refusal_message`), not the boundary's own report:
+        // Textract names neither the member nor the value for an ordinary constraint
+        // violation, so the violated constraint is not described back to the caller and
+        // the rejected value — which is the caller's own data — never reaches the error
+        // surface. The member that names the document to read is the exception Textract
+        // words for itself, and it is worded the same here as it is when the handler's own
+        // check sees it. What was violated is logged instead, where an operator reading
+        // the emulator's own log can see it.
         match refusal {
             Refusal::Invalid(violations) => {
                 let reported = violations
@@ -132,7 +135,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 );
                 Some(Refused {
                     code: "InvalidParameterException".to_string(),
-                    message: crate::state::INVALID_PARAMETERS_MESSAGE.to_string(),
+                    message: crate::state::constraint_refusal_message(violations).to_string(),
                 })
             }
             // Authentication is not an input-parameter problem; the framework's own
