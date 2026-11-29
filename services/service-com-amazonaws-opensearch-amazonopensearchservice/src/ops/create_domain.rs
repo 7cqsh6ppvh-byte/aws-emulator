@@ -476,7 +476,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .cluster_config
                 .as_ref()
                 .and_then(|cluster| cluster.instance_type.as_deref()),
-            &engine_version,
         ) {
             return Err(CreateDomainErrorModeled::LimitExceededException(refusal).into());
         }

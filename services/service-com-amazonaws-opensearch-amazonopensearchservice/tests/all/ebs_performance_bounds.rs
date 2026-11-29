@@ -21,8 +21,9 @@
 //! range that is a published LIMIT of the pairing rather than a malformed request, so it
 //! is refused with the modelled `LimitExceededException` (`errorKind` client, `httpError`
 //! 409, from `smithy_query(query="shape",shape="LimitExceededException")`) and the
-//! sentence names the two published bounds, the instance type the volume attaches to and
-//! the engine release the domain runs.
+//! sentence names the figure and the two published bounds it has to come back between —
+//! not the pairing those bounds were published for, unlike the sentence a volume SIZE
+//! outside its range earns ([`super::ebs_volume_size_limit`]).
 //!
 //! So the assertions span SETS of inputs: a table of pairings — the burstable class,
 //! whose own attachment narrows both ceilings, and current-generation sizes that reach
@@ -54,10 +55,17 @@ const ROWS: [(&str, &str); 3] = [
 /// range for each.
 const SUB_TYPE: &str = "gp3";
 
-/// Each figure with the limit names its published range is reported under.
-const FIGURES: [(&str, &str, &str); 2] = [
-    ("Iops", "MinimumIops", "MaximumIops"),
-    ("Throughput", "MinimumThroughput", "MaximumThroughput"),
+/// Each figure, as the sentence below NAMES it, with the limit names its published range
+/// is reported under and the `EBSOptions` member it is carried in. `Iops` is named by the
+/// acronym for input/output operations per second and `Throughput` by its own name.
+const FIGURES: [(&str, &str, &str, &str); 2] = [
+    ("IOPS", "Iops", "MinimumIops", "MaximumIops"),
+    (
+        "Throughput",
+        "Throughput",
+        "MinimumThroughput",
+        "MaximumThroughput",
+    ),
 ];
 
 /// One named limit of the `gp3` storage type the data role publishes for `instance_type`,
@@ -95,21 +103,11 @@ async fn published_limit(
 }
 
 /// This suite's OWN statement of the refusal text: the fixed sentence, whose variable
-/// parts are the figure, the two bounds published for the pairing, the instance type the
-/// volume attaches to and the engine release the domain runs. Restated here rather than
-/// imported from the service, so changing it in the service fails this suite instead of
-/// being asserted against itself.
-fn expected_message(
-    figure: &str,
-    minimum: i64,
-    maximum: i64,
-    instance_type: &str,
-    engine_version: &str,
-) -> String {
-    format!(
-        "{figure} must be between {minimum} and {maximum} for {instance_type} instance \
-         type and version {engine_version}"
-    )
+/// parts are the figure as the service names it and the two bounds published for the
+/// pairing. Restated here rather than imported from the service, so changing it in the
+/// service fails this suite instead of being asserted against itself.
+fn expected_message(figure: &str, minimum: i64, maximum: i64) -> String {
+    format!("{figure} must be between {minimum} and {maximum}")
 }
 
 /// Assert one answer IS the service-limit refusal the rule prescribes.
@@ -128,7 +126,7 @@ fn assert_refused(answer: &Answer, expected: &str, case: &str) {
     let actual = answer.body["message"].as_str().unwrap_or_default();
     assert_eq!(
         actual, expected,
-        "case {case}: expected the published bounds and the pairing to be named, got \
+        "case {case}: expected the figure and its published bounds to be named, got \
          {actual:?}"
     );
 }
@@ -150,25 +148,24 @@ async fn a_figure_outside_the_published_range_is_a_service_limit_refusal_on_crea
     let emulator = Emulator::new();
 
     for (row, (engine_version, instance_type)) in ROWS.into_iter().enumerate() {
-        for (figure, floor_name, ceiling_name) in FIGURES {
+        for (figure, member, floor_name, ceiling_name) in FIGURES {
             let minimum =
                 published_limit(&emulator, engine_version, instance_type, floor_name).await;
             let maximum =
                 published_limit(&emulator, engine_version, instance_type, ceiling_name).await;
-            let expected =
-                expected_message(figure, minimum, maximum, instance_type, engine_version);
+            let expected = expected_message(figure, minimum, maximum);
 
             for (end, value) in [("below", minimum - 1), ("above", maximum + 1)] {
                 let name = domain_name(row, figure, end);
                 let case = format!(
-                    "CreateDomain({name}, {instance_type}, {figure}={value}, {engine_version})"
+                    "CreateDomain({name}, {instance_type}, {member}={value}, {engine_version})"
                 );
                 let answer = emulator
                     .create(json!({
                         "DomainName": name,
                         "EngineVersion": engine_version,
                         "ClusterConfig": { "InstanceType": instance_type, "InstanceCount": 1 },
-                        "EBSOptions": ebs_options(figure, value),
+                        "EBSOptions": ebs_options(member, value),
                     }))
                     .await;
                 assert_refused(&answer, &expected, &case);
@@ -291,11 +288,7 @@ async fn an_update_is_judged_on_the_merged_pairing_and_keeps_the_stored_volume()
             json!({ "ClusterConfig": { "InstanceType": narrow, "InstanceCount": 1 } }),
         )
         .await;
-    assert_refused(
-        &answer,
-        &expected_message("Iops", floor, ceiling, narrow, engine_version),
-        &case,
-    );
+    assert_refused(&answer, &expected_message("IOPS", floor, ceiling), &case);
 
     let stored = emulator.describe_config(name).await;
     assert_eq!(

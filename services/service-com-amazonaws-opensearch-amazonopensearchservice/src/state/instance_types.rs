@@ -2196,9 +2196,16 @@ pub fn az_unsupported_instance_type_refusal(
 /// release is what the pairing is refused for, not part of the text. This is the ONE
 /// construction of it, so every operation that refuses such a pairing words the
 /// refusal identically.
-pub fn invalid_instance_type(instance_type: &str) -> InvalidTypeException {
+///
+/// `named` is how the type is SPELLED in the sentence, which the rule that refused it
+/// decides: a release-scoped refusal — the one this service's own API layer answers, on a
+/// create, an update or a limits read — echoes the value exactly as the request carried
+/// it, while a refusal of the NODE a tier would provision states it in the legacy
+/// Elasticsearch vocabulary ([`instance_role_refusal`]). The two spellings denote one
+/// instance type, so either way the sentence names the type the caller asked for.
+pub fn invalid_instance_type(named: &str) -> InvalidTypeException {
     InvalidTypeException {
-        message: Some(format!("Invalid instance type: {instance_type}")),
+        message: Some(format!("Invalid instance type: {named}")),
     }
 }
 
@@ -2312,6 +2319,15 @@ fn node_option_role(node_type: Option<&str>) -> &'static str {
 /// ([`invalid_instance_type`]), the same text an instance type the engine release does
 /// not offer is refused with ([`cluster_instance_type_refusal`]): both say the type named
 /// cannot run the node the request asked for.
+///
+/// It states that type in the LEGACY Elasticsearch vocabulary
+/// ([`legacy_instance_type`]), the vocabulary this service's other TIER refusals name a
+/// type in — `warm_instance_type_refusal`, the one that says which hot-tier types the warm
+/// tier can rest on, is worded the same way: which roles an instance can be provisioned in
+/// is a property of the node rather than of the API version the request came in on, so the
+/// family and size are the request's and only the trailing token is the legacy one. The
+/// RELEASE-scoped refusal is not a property of a node and echoes the request's own
+/// spelling ([`cluster_instance_type_refusal`]).
 pub fn instance_role_refusal(cluster: &ClusterConfig) -> Option<InvalidTypeException> {
     provisioned_nodes(cluster)
         .into_iter()
@@ -2321,7 +2337,7 @@ pub fn instance_role_refusal(cluster: &ClusterConfig) -> Option<InvalidTypeExcep
             // ([`cluster_instance_type_refusal`]), not this rule's.
             publishes_instance_type(instance_type) && !instance_roles(instance_type).contains(role)
         })
-        .map(|(instance_type, _)| invalid_instance_type(instance_type))
+        .map(|(instance_type, _)| invalid_instance_type(&legacy_instance_type(instance_type)))
 }
 
 /// How many Availability Zones a cluster turned on with a standby zone is placed in.
@@ -2400,8 +2416,14 @@ pub fn multi_az_with_standby_refusal(
 /// performance the service does not provision for that volume. Like a volume SIZE outside
 /// its published range ([`ebs_volume_size_refusal`]) that is a published LIMIT of the
 /// pairing rather than a malformed request, so the refusal is the modelled
-/// `LimitExceededException` and the sentence is the one that bound is stated in: the
-/// bounds, and the pairing they are published for.
+/// `LimitExceededException`.
+///
+/// The sentence names the FIGURE and the two bounds it has to come back between, and
+/// nothing else: the instance type and the engine release are what the bounds were
+/// published FOR, not part of the text — unlike a volume SIZE, whose own sentence states
+/// the pairing ([`ebs_volume_size_refusal`]). The figure is named the way the service
+/// words it ([`IOPS_FIGURE`], [`THROUGHPUT_FIGURE`]) rather than by the member's own
+/// spelling.
 ///
 /// A sub-type the figure does not apply to at all publishes no range
 /// ([`crate::service::domain_configuration::ebs_performance_refusal`] refuses the figure
@@ -2410,7 +2432,6 @@ pub fn multi_az_with_standby_refusal(
 pub fn ebs_performance_bounds_refusal(
     ebs: Option<&EBSOptions>,
     instance_type: Option<&str>,
-    engine_version: &str,
 ) -> Option<LimitExceededException> {
     let ebs = ebs?;
     if !ebs.ebs_enabled.unwrap_or(false) {
@@ -2420,10 +2441,10 @@ pub fn ebs_performance_bounds_refusal(
     // Without an instance type the volume attaches to nothing, so only the sub-type's own
     // range bounds the figure: no family named is no attachment to narrow it by.
     let paired = instance_type.unwrap_or("");
-    for (member, figure, range) in [
-        ("Iops", ebs.iops, iops_range(paired, sub_type)),
+    for (named, figure, range) in [
+        (IOPS_FIGURE, ebs.iops, iops_range(paired, sub_type)),
         (
-            "Throughput",
+            THROUGHPUT_FIGURE,
             ebs.throughput,
             throughput_range(paired, sub_type),
         ),
@@ -2435,21 +2456,23 @@ pub fn ebs_performance_bounds_refusal(
         if (minimum..=maximum).contains(&figure) {
             continue;
         }
-        let message = match instance_type {
-            Some(instance_type) => format!(
-                "{member} must be between {minimum} and {maximum} for {instance_type} instance \
-                 type and version {engine_version}"
-            ),
-            None => format!(
-                "{member} must be between {minimum} and {maximum} for version {engine_version}"
-            ),
-        };
         return Some(LimitExceededException {
-            message: Some(message),
+            message: Some(format!("{named} must be between {minimum} and {maximum}")),
         });
     }
     None
 }
+
+/// How the service names `EBSOptions$Iops` — "the baseline input/output (I/O) performance
+/// of EBS volumes attached to data nodes" — where it states that figure's published
+/// bounds: by the ACRONYM for input/output operations per second rather than by the
+/// member's own spelling.
+const IOPS_FIGURE: &str = "IOPS";
+
+/// How the service names `EBSOptions$Throughput` — "the throughput (in MiB/s)" of those
+/// same volumes — in the same sentence: the member's own name, which is already the word
+/// for the figure.
+const THROUGHPUT_FIGURE: &str = "Throughput";
 
 /// The refusal for the first instance type `cluster` provisions a node on that
 /// `version` does not offer, or `None` when the release offers every one of them.

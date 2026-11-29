@@ -13,7 +13,8 @@
 //! refused with the modelled `InvalidTypeException` (`errorKind` client, `httpError`
 //! 409, from `smithy_query(query="shape",shape="InvalidTypeException")`), whose
 //! message is the fixed text `Invalid instance type: ` followed by the instance type
-//! the request named — and nothing else: not the release the pairing was asked on.
+//! the request named, in the spelling the request named it — and nothing else: not the
+//! release the pairing was asked on.
 //! The same wording answers the same pairing whichever operation was asked, and a
 //! refused create or update stores nothing.
 //!
@@ -69,9 +70,9 @@ const OFFERED: [(&str, &str); 8] = [
 ];
 
 /// This suite's OWN statement of the refusal text: the fixed sentence, whose single
-/// variable part is the instance type the request named. Restated here rather than
-/// imported from the service, so changing it in the service fails this suite instead
-/// of being asserted against itself.
+/// variable part is the instance type the request named, spelled as the request spelled
+/// it. Restated here rather than imported from the service, so changing it in the service
+/// fails this suite instead of being asserted against itself.
 fn expected_message(instance_type: &str) -> String {
     format!("Invalid instance type: {instance_type}")
 }

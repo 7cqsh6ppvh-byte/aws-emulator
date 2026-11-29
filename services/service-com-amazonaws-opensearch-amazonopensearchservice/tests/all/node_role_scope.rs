@@ -18,7 +18,12 @@
 //! provision and is refused with the modelled `InvalidTypeException` (`errorKind`
 //! client, `httpError` 409, from
 //! `smithy_query(query="shape",shape="InvalidTypeException")`), whose message is the
-//! fixed text `Invalid instance type: ` followed by the instance type the tier named.
+//! fixed text `Invalid instance type: ` followed by the instance type the tier named, in
+//! the legacy Elasticsearch spelling of it (`<family>.<size>.elasticsearch`) — the
+//! vocabulary this service's other TIER refusals name a type in, among them the
+//! warm-storage one ([`super::warm_storage_instance_family`]). A refusal of the engine RELEASE
+//! rather than of the node, which is not a property of a tier, echoes the request's own
+//! spelling instead ([`super::instance_type_engine_refusal`]).
 //!
 //! So the assertions span SETS of inputs: a table with one row per tier that names an
 //! instance type and per published role class the type it names lacks, each row's premise
@@ -184,11 +189,15 @@ fn accepted_rows() -> Vec<Row> {
 }
 
 /// This suite's OWN statement of the refusal text: the fixed sentence, whose single
-/// variable part is the instance type the tier named. Restated here rather than imported
-/// from the service, so changing it in the service fails this suite instead of being
-/// asserted against itself.
+/// variable part is the instance type the tier named, spelled with the legacy
+/// Elasticsearch trailing token. Restated here rather than imported from the service, so
+/// changing it in the service fails this suite instead of being asserted against itself.
 fn expected_message(instance_type: &str) -> String {
-    format!("Invalid instance type: {instance_type}")
+    let named = match instance_type.strip_suffix(".search") {
+        Some(head) => format!("{head}.elasticsearch"),
+        None => instance_type.to_owned(),
+    };
+    format!("Invalid instance type: {named}")
 }
 
 /// The roles the published catalog reports for one instance type on [`ENGINE_VERSION`],

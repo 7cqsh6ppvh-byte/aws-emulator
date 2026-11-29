@@ -13,9 +13,10 @@
 //! domain" (`smithy_query(query="shape",shape="SnapshotOptions")`) — an hour of the day,
 //! so the values it admits are the 24 hours a day has and one outside them schedules a
 //! snapshot at no time at all. Such a request is refused with the modelled
-//! `ValidationException` (HTTP 400), worded as the constraint report every value outside
-//! its member's bounds is refused with: the value the request carried, the member it was
-//! carried at as the wire names it, and the bound it broke.
+//! `ValidationException` (HTTP 400). The member carries no `@range` trait
+//! (`smithy_query(query="shape",shape="SnapshotOptions")`), so the refusal is not a
+//! modelled-constraint report but the sentence this member is refused with: the member
+//! name, the hour the request carried, and the hours of the day it has to name.
 //!
 //! So the assertions span SETS of inputs: a table of values past each end of the range —
 //! each bound plus one, and values well past both — refused and storing nothing; every
@@ -37,20 +38,14 @@ const LAST_HOUR: i64 = 23;
 /// ends.
 const OUTSIDE: [i64; 5] = [24, 25, 99, -1, -12];
 
-/// This suite's OWN statement of the refusal text: the envelope and clause AWS states a
-/// constraint violation in, naming the value, the member path and the bound it broke.
+/// This suite's OWN statement of the refusal text: the sentence this member is refused
+/// with, naming the member, the hour the request carried and the hours of the day.
 /// Restated here rather than imported from the service, so changing it in the service
 /// fails this suite instead of being asserted against itself.
 fn expected_message(hour: i64) -> String {
-    let requirement = if hour < FIRST_HOUR {
-        format!("Member must have value greater than or equal to {FIRST_HOUR}")
-    } else {
-        format!("Member must have value less than or equal to {LAST_HOUR}")
-    };
     format!(
-        "1 validation error detected: Value '{hour}' at \
-         'snapshotOptions.automatedSnapshotStartHour' failed to satisfy constraint: \
-         {requirement}"
+        "AutomatedSnapshotStartHour specified, {hour}, is not a valid hour of the day. \
+         Please specify a number between {FIRST_HOUR} and {LAST_HOUR}."
     )
 }
 
@@ -76,7 +71,7 @@ fn assert_refused(answer: &Answer, hour: i64, case: &str) {
     assert_eq!(
         actual,
         expected_message(hour),
-        "case {case}: expected the constraint report for the hour, got {actual:?}"
+        "case {case}: expected the snapshot-hour refusal sentence, got {actual:?}"
     );
 }
 

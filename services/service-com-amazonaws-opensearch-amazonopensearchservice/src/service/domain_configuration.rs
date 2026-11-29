@@ -383,8 +383,8 @@ pub fn stored_access_policies(document: Option<String>) -> Option<String> {
 /// request boundary admits every integer and this is where that bound is stated.
 const AUTOMATED_SNAPSHOT_HOUR_RANGE: ::std::ops::RangeInclusive<i32> = 0..=23;
 
-/// The member chain the refusal below names, as a boundary refusal spells the position.
-const AUTOMATED_SNAPSHOT_HOUR_PATH: [&str; 2] = ["SnapshotOptions", "AutomatedSnapshotStartHour"];
+/// The member chain the refusal below names.
+const AUTOMATED_SNAPSHOT_HOUR_MEMBER: &str = "AutomatedSnapshotStartHour";
 
 /// Why the snapshot options a request carries are not ones the service can hold, or
 /// `None` for options it can — the ONE statement of that rule, so the create path and
@@ -396,28 +396,23 @@ const AUTOMATED_SNAPSHOT_HOUR_PATH: [&str; 2] = ["SnapshotOptions", "AutomatedSn
 /// round. A request that carries no options, or options naming no hour, asks for the
 /// service's own default (`0` hours), so there is nothing to refuse.
 ///
-/// Stated as the constraint report every value outside its member's bounds is refused
-/// with ([`crate::service::validation::nested_constraint_report`]), naming the bound the
-/// value broke, so a caller cannot tell this bound from one the model's traits carry.
+/// The bound is the service's OWN and not one the model declares — `SnapshotOptions`
+/// carries no `@range` trait — so the refusal is not the constraint report a value outside
+/// a modelled bound earns: it is the sentence this member is refused with, naming the
+/// member, the hour the request carried and the hours of the day it has to come back
+/// inside. The bounds are read off the range itself, so what the sentence offers a caller
+/// and what the service accepts cannot disagree.
 pub fn snapshot_options_refusal(options: Option<&SnapshotOptions>) -> Option<ValidationException> {
     let hour = options?.automated_snapshot_start_hour?;
     if AUTOMATED_SNAPSHOT_HOUR_RANGE.contains(&hour) {
         return None;
     }
-    let kind = if hour < *AUTOMATED_SNAPSHOT_HOUR_RANGE.start() {
-        ::aws_smithy_schema_server::ViolationKind::MinValue(
-            AUTOMATED_SNAPSHOT_HOUR_RANGE.start().to_string(),
-        )
-    } else {
-        ::aws_smithy_schema_server::ViolationKind::MaxValue(
-            AUTOMATED_SNAPSHOT_HOUR_RANGE.end().to_string(),
-        )
-    };
     Some(ValidationException {
-        message: Some(crate::service::validation::nested_constraint_report(
-            &AUTOMATED_SNAPSHOT_HOUR_PATH,
-            &hour.to_string(),
-            kind,
+        message: Some(format!(
+            "{AUTOMATED_SNAPSHOT_HOUR_MEMBER} specified, {hour}, is not a valid hour of the \
+             day. Please specify a number between {} and {}.",
+            AUTOMATED_SNAPSHOT_HOUR_RANGE.start(),
+            AUTOMATED_SNAPSHOT_HOUR_RANGE.end()
         )),
     })
 }

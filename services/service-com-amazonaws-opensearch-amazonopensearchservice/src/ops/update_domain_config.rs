@@ -819,7 +819,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = crate::state::ebs_performance_bounds_refusal(
             merged.ebs_options.as_ref(),
             merged.cluster_config.instance_type.as_deref(),
-            &merged.engine_version,
         ) {
             return Err(UpdateDomainConfigErrorModeled::LimitExceededException(refusal).into());
         }
