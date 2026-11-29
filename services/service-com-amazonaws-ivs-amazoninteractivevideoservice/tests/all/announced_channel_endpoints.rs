@@ -15,15 +15,14 @@
 //! 2. A member that carries a URL the client FETCHES exactly as it stands keeps the `https`
 //!    scheme and the playlist path `/api/video/v1/<region>.<account>.channel.<id>.m3u8`,
 //!    with the Region, the account and the channel id read off the channel's own ARN, and its
-//!    HOST is a name of this emulator's own: a minted label under the labels this
-//!    service publishes its playback edge in, in the zone this emulator may announce in,
-//!    carrying NO PORT — the port such a URL is dialed on is the one its scheme names.
-//! 3. The ZONE an announced NAME sits in — the host of the announced playback URL — comes
-//!    from the CALLER's own addressing: the loopback zone for a caller that reached an
-//!    address, the reached name for a caller that reached one of this emulator's own names
-//!    — never a zone AWS serves its own names in. The contribute address is a socket this
-//!    deployment bound, so every caller is told that one address whatever addressing reached
-//!    this emulator.
+//!    AUTHORITY is one this emulator ANSWERS on: the `host[:port]` the caller reached this
+//!    emulator at, which is the only address a client of it can fetch anything from.
+//! 3. That authority comes from the CALLER's own addressing: the address the request carried
+//!    for a client that reached this emulator directly, the address this process is SERVED at
+//!    for a client that addressed one of AWS's own hosts instead, and the base an emulator
+//!    served on no port at all reports when there is neither — never a host AWS publishes its
+//!    own endpoints at. The contribute address is a socket this deployment bound, so every
+//!    caller is told that one address whatever addressing reached this emulator.
 //! 4. Every projection of one channel agrees: the create, the single read, the batch read,
 //!    the update and the live stream read off that channel all announce the same addresses
 //!    for the same caller, and a read announces its own caller's addresses without changing
@@ -35,10 +34,10 @@
 //!    socket, the way a publisher outside this process opens one, and through the register a
 //!    client inside this emulator resolves it with — is answered by a server that speaks
 //!    RTMP. A port this emulator opened nothing on is served by nothing.
-//! 7. The announced playback NAME is one a client INSIDE this emulator resolves: the register
-//!    every such client reads answers this service for it, on the bare name and on the port
-//!    its scheme names, and the URL as announced is answered by this service's own playback
-//!    plane.
+//! 7. The announced playback URL is SERVED: fetched exactly as it stands, by a client that
+//!    holds nothing but the value it was handed, it is answered by this service's own
+//!    playback plane — while a URL of the same form naming a channel this store does not
+//!    hold is answered by nobody here, exactly as an address this emulator never announced.
 
 use std::collections::BTreeSet;
 
@@ -58,19 +57,6 @@ const PLAYBACK_PATH_PREFIX: &str = "/api/video/v1";
 /// The suffix of that path.
 const PLAYBACK_PATH_SUFFIX: &str = ".m3u8";
 
-/// The domain label a channel's PLAYBACK host carries between the channel's Region and this
-/// service's own domain: the playlists of a Region's channels are served by that Region's
-/// edge.
-const PLAYBACK_DOMAIN_LABEL: &str = "playback";
-
-/// The label this service's own names sit under, inside the zone the caller's addressing
-/// puts this emulator in.
-const SERVICE_DOMAIN_LABEL: &str = "ivs";
-
-/// How many characters a minted host label is written with, and the alphabet it is written
-/// in: the twelve lowercase-hex characters of an IVS host label.
-const HOST_LABEL_LENGTH: usize = 12;
-
 /// A port this emulator opened nothing on, which nothing may be served at. Chosen outside
 /// the range the core hands a resource listener, so no plane of this deployment can land on
 /// it: the two ports an encoder would APPEND to a bare host, had the announced value not
@@ -82,10 +68,6 @@ const UNOPENED_PORTS: [u16; 2] = [443, 1935];
 /// this deployment answers no SRT, so no plane may be found at that port of the announced
 /// host: a reachability this deployment does not provide must not be claimed.
 const SRT_PORT: u16 = 9000;
-
-/// The port a playback URL is DIALED on, which is the port its `https` scheme names: the
-/// half of the authority the member itself does not carry, exactly as a contribute port is.
-const PLAYBACK_PORT: u16 = 443;
 
 /// Hosts no address this emulator announces may name: a value on one of these leaves the
 /// sandbox, because nothing here answers on an Amazon production host.
@@ -134,61 +116,6 @@ fn split_url(url: &str) -> (String, String) {
         ),
         None => (after_scheme.to_string(), String::new()),
     }
-}
-
-/// Rule 2's form, on one announced HOST: a DNS hostname carrying no
-/// scheme, no path, no userinfo and no port, whose first label is a minted one and whose
-/// remaining labels are `suffix` — the labels this service publishes that plane under,
-/// ending in the zone the caller's own addressing puts this emulator in.
-fn assert_announced_hostname(case: &str, member: &str, host: &str, suffix: &str) {
-    assert!(
-        !host.is_empty(),
-        "case {case:?}: {member} must be announced, got {host:?}"
-    );
-    for forbidden in ["://", "/", "@", " ", ":"] {
-        assert!(
-            !host.contains(forbidden),
-            "case {case:?}: {member} must be a bare hostname carrying no {forbidden:?} (no \
-             scheme, no path, no port), got {host:?}"
-        );
-    }
-    assert!(
-        host.parse::<std::net::IpAddr>().is_err() && !host.starts_with('['),
-        "case {case:?}: {member} must be a hostname, not an address literal, got {host:?}"
-    );
-    for label in host.split('.') {
-        assert!(
-            !label.is_empty()
-                && label
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || character == '-'),
-            "case {case:?}: every label of {member} must be a DNS label, got {label:?} in \
-             {host:?}"
-        );
-    }
-    for domain in FOREIGN_DOMAINS {
-        assert!(
-            !host.ends_with(domain),
-            "case {case:?}: {member} must not send a client to a {domain} host, got {host:?}"
-        );
-    }
-    let label = host
-        .strip_suffix(&format!(".{suffix}"))
-        .unwrap_or_else(|| panic!("case {case:?}: {member} must be a minted label under {suffix:?}, got {host:?}"));
-    assert!(
-        label.chars().count() == HOST_LABEL_LENGTH
-            && label
-                .chars()
-                .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character)),
-        "case {case:?}: {member} must carry a {HOST_LABEL_LENGTH}-character lowercase-hex \
-         label, got {label:?} in {host:?}"
-    );
-}
-
-/// The labels the host of a playback URL carries after its minted label, for a channel of
-/// `region` announced to a caller whose addressing puts this emulator in `zone`.
-fn playback_suffix(region: &str, zone: &str) -> String {
-    format!("{region}.{PLAYBACK_DOMAIN_LABEL}.{SERVICE_DOMAIN_LABEL}.{zone}")
 }
 
 /// Rules 1 and 5 on a channel's INGEST address: the authority this deployment's contribute
@@ -248,24 +175,34 @@ fn assert_dialable_authority(case: &str, member: &str, announced: &str, served_a
     );
 }
 
-/// Rules 2 and 3 on one announced playback URL: the `https` scheme, a HOST of this
-/// emulator's own — a minted label over this service's playback labels in the
-/// zone this caller's addressing puts the emulator in, with no port — and the playlist path
-/// with the channel's own identity in it. Answers the host, so a caller can compare it across
-/// projections.
-fn assert_announced_playback(case: &str, member: &str, url: &str, zone: &str, arn: &str) -> String {
+/// Rules 2 and 3 on one announced playback URL: the `https` scheme, the AUTHORITY this
+/// caller reached this emulator at — `answers_at`, which is where the playlist is really
+/// served — and the playlist path with the channel's own identity in it. Answers the
+/// authority, so a caller can compare it across projections.
+fn assert_announced_playback(
+    case: &str,
+    member: &str,
+    url: &str,
+    answers_at: &str,
+    arn: &str,
+) -> String {
     let (region, account, id) = channel_of_arn(arn);
-    let (host, path) = split_url(url);
+    let (authority, path) = split_url(url);
     assert!(
         url.starts_with("https://"),
         "case {case:?}: {member} must be fetched over https, got {url:?}"
     );
-    assert_announced_hostname(
-        case,
-        &format!("{member}'s host"),
-        &host,
-        &playback_suffix(&region, zone),
+    assert_eq!(
+        authority, answers_at,
+        "case {case:?}: {member}'s authority must be the one this emulator answers this \
+         caller on, got {url:?}"
     );
+    for domain in FOREIGN_DOMAINS {
+        assert!(
+            !::service_common::data_plane_addressing::host_only(&authority).ends_with(domain),
+            "case {case:?}: {member} must not send a client to a {domain} host, got {url:?}"
+        );
+    }
     assert_eq!(
         path,
         format!("{PLAYBACK_PATH_PREFIX}/{region}.{account}.channel.{id}{PLAYBACK_PATH_SUFFIX}"),
@@ -274,15 +211,16 @@ fn assert_announced_playback(case: &str, member: &str, url: &str, zone: &str, ar
     );
     assert_eq!(
         url,
-        format!("https://{host}{path}"),
-        "case {case:?}: {member} must be the host and the path and nothing else, got {url:?}"
+        format!("https://{authority}{path}"),
+        "case {case:?}: {member} must be the authority and the path and nothing else, got \
+         {url:?}"
     );
-    host
+    authority
 }
 
 /// One addressing a client reaches this emulator through: the base the emulator is served
-/// at, the `Host` the client sent, and the zone every name announced to it sits in — the host
-/// of an announced URL included.
+/// at, the `Host` the client sent, and the AUTHORITY every URL announced to it carries — the
+/// address this emulator answers that client on.
 struct Addressing {
     case: &'static str,
     /// The base `OperationContext::endpoint` reports, or `None` for an emulator served on
@@ -291,9 +229,9 @@ struct Addressing {
     /// The host the client addressed, or `None` for a client that names only this
     /// service's published endpoint on the request URI.
     host: Option<&'static str>,
-    /// The zone every name announced to that client must sit in — the zone that client's
-    /// own addressing puts this emulator in.
-    zone: &'static str,
+    /// The `host[:port]` every URL announced to that client must carry: the address that
+    /// client's own addressing reaches this emulator at.
+    answers_at: &'static str,
 }
 
 /// The addressings this suite spans: rows differ along what rules 1-3 generalise over — how
@@ -308,46 +246,48 @@ fn addressings() -> Vec<Addressing> {
             host: None,
             // `smithy_server_runtime::UNSERVED_URL_BASE`: the one base an emulator that is
             // served on no port reports, a name RFC 6761 reserves so that nothing resolves
-            // it — which is the honest zone for a deployment reachable nowhere.
-            zone: "emulator.invalid",
+            // it — which is the honest address for a deployment reachable nowhere.
+            answers_at: "emulator.invalid",
         },
         Addressing {
             case: "a client on the loopback address",
             served_at: None,
             host: Some("127.0.0.1:9297"),
-            // An ADDRESS names no zone, and the zone a resolver answers with the
-            // interface it names is the loopback zone RFC 6761 reserves.
-            zone: "localhost",
+            // The address the client is already talking to: it resolves nothing else, so
+            // that is the address the playlist is announced on.
+            answers_at: "127.0.0.1:9297",
         },
         Addressing {
             case: "a client naming the loopback by name, on another port",
             served_at: None,
             host: Some("localhost:40305"),
-            zone: "localhost",
+            answers_at: "localhost:40305",
         },
         Addressing {
             case: "a client on an IPv6 literal",
             served_at: None,
             host: Some("[::1]:9297"),
-            zone: "localhost",
+            answers_at: "[::1]:9297",
         },
         Addressing {
             case: "a client that resolves AWS's own hosts, on an emulator served on a port",
             served_at: Some("https://127.0.0.1:40305"),
             host: Some("ivs.us-east-1.amazonaws.com"),
-            zone: "localhost",
+            // A caller that addressed one of AWS's own hosts is announced the one address
+            // this process is served at, never the host it addressed.
+            answers_at: "127.0.0.1:40305",
         },
         Addressing {
             case: "an SDK client on an emulator served at a name",
             served_at: Some("https://emulator.test:8443"),
             host: None,
-            zone: "emulator.test",
+            answers_at: "emulator.test:8443",
         },
         Addressing {
             case: "a client on the loopback address of an emulator served elsewhere",
             served_at: Some("https://127.0.0.1:40305"),
             host: Some("localhost:9297"),
-            zone: "localhost",
+            answers_at: "localhost:9297",
         },
     ]
 }
@@ -374,8 +314,8 @@ fn create_requests() -> Vec<(&'static str, Value)> {
 }
 
 /// Rules 1-4 over the addressing table: every operation that projects a channel announces
-/// the one contribute address this deployment serves and the playlist URL on that channel's
-/// own playback host, the latter in the zone that caller's addressing puts this emulator in.
+/// the one contribute address this deployment serves and the playlist URL of that channel,
+/// the latter on the address that caller reaches this emulator at.
 #[tokio::test]
 async fn every_channel_projection_announces_both_addresses_for_its_own_caller() {
     for addressing in addressings() {
@@ -383,7 +323,7 @@ async fn every_channel_projection_announces_both_addresses_for_its_own_caller() 
             case,
             served_at,
             host,
-            zone,
+            answers_at,
         } = addressing;
         let ivs = match served_at {
             Some(base) => Ivs::served_at(base),
@@ -410,7 +350,7 @@ async fn every_channel_projection_announces_both_addresses_for_its_own_caller() 
             case,
             "CreateChannel $.channel.playbackUrl",
             &text(channel, "playbackUrl"),
-            zone,
+            answers_at,
             &arn,
         );
         let ingest = assert_announced_ingest(
@@ -426,7 +366,7 @@ async fn every_channel_projection_announces_both_addresses_for_its_own_caller() 
             case,
             "GetChannel $.channel.playbackUrl",
             &text(&read["channel"], "playbackUrl"),
-            zone,
+            answers_at,
             &arn,
         );
         assert_announced_ingest(case, "GetChannel $.channel", &read["channel"], &ingest);
@@ -435,7 +375,7 @@ async fn every_channel_projection_announces_both_addresses_for_its_own_caller() 
             case,
             "UpdateChannel $.channel.playbackUrl",
             &text(&updated["channel"], "playbackUrl"),
-            zone,
+            answers_at,
             &arn,
         );
         assert_announced_ingest(case, "UpdateChannel $.channel", &updated["channel"], &ingest);
@@ -445,7 +385,7 @@ async fn every_channel_projection_announces_both_addresses_for_its_own_caller() 
             case,
             "BatchGetChannel $.channels[0].playbackUrl",
             &text(batched, "playbackUrl"),
-            zone,
+            answers_at,
             &arn,
         );
         assert_announced_ingest(case, "BatchGetChannel $.channels[0]", batched, &ingest);
@@ -458,21 +398,23 @@ async fn every_channel_projection_announces_both_addresses_for_its_own_caller() 
             case,
             "GetStream $.stream.playbackUrl",
             &text(&stream["stream"], "playbackUrl"),
-            zone,
+            answers_at,
             &arn,
         );
 
         // Rules 1 and 2 together: each value is the address of the plane it names — the
         // contribute address is the socket this deployment bound, carrying its port, and the
-        // playback host is a name of this service's own under the zone this caller's
-        // addressing names, carrying none, because the port its scheme names is the one it is
-        // fetched on.
-        assert!(
-            playback.ends_with(&format!("{SERVICE_DOMAIN_LABEL}.{zone}"))
-                && !playback.contains(':')
-                && playback.contains(&format!(".{PLAYBACK_DOMAIN_LABEL}.")),
-            "case {case:?}: playbackUrl's host must be a port-less name under this service's \
-             playback labels in {zone:?}, got {playback:?}"
+        // playback URL's authority is the one this emulator answers this caller on, which is
+        // where the playlist path is really served.
+        assert_eq!(
+            playback, answers_at,
+            "case {case:?}: playbackUrl's authority must be the address this emulator answers \
+             this caller on, got {playback:?}"
+        );
+        assert_ne!(
+            playback, ingest,
+            "case {case:?}: the playback URL is fetched at this emulator's own endpoint and \
+             the contribute address is the plane's own socket, got {playback:?} for both"
         );
 
         // Rule 5: the contribute server is the account's, so nothing of this channel is in
@@ -498,7 +440,7 @@ async fn every_channel_projection_announces_both_addresses_for_its_own_caller() 
             case,
             "CreateChannel $.channel.playbackUrl (second)",
             &text(&second["channel"], "playbackUrl"),
-            zone,
+            answers_at,
             &second_arn,
         );
         assert_eq!(
@@ -522,16 +464,12 @@ async fn a_read_through_one_address_does_not_change_what_another_caller_is_told(
 
     // Rows: the addresses two clients of one emulator reach it at, each read twice so the
     // second read of the first address proves the first read of the second changed nothing.
-    // The zone a reached NAME puts this emulator in is spanned by the table of
-    // `every_channel_projection_announces_both_addresses_for_its_own_caller`, which varies
-    // the base the emulator is served at as well as the host the client addressed.
-    let addresses = [
-        ("127.0.0.1:9297", "localhost"),
-        ("localhost:40305", "localhost"),
-        ("[::1]:8443", "localhost"),
-    ];
+    // Each client is announced the address IT reached this emulator at. The other addressings
+    // — a client that resolves AWS's own hosts, an emulator served at a name — are spanned by
+    // the table of `every_channel_projection_announces_both_addresses_for_its_own_caller`.
+    let addresses = ["127.0.0.1:9297", "localhost:40305", "[::1]:8443"];
     for round in 1..=2 {
-        for (host, zone) in addresses {
+        for host in addresses {
             let case = format!("round {round} at {host}");
             let read = ivs
                 .call_as("GetChannel", &json!({ "arn": arn }), Some(host), AUTHORIZATION)
@@ -545,7 +483,7 @@ async fn a_read_through_one_address_does_not_change_what_another_caller_is_told(
                 &case,
                 "GetChannel $.channel.playbackUrl",
                 &text(&read.body["channel"], "playbackUrl"),
-                zone,
+                host,
                 &arn,
             );
             assert_announced_ingest(
@@ -598,8 +536,9 @@ async fn the_ingest_endpoint_is_the_accounts_and_not_a_channels() {
                 channel,
                 &ivs.contribute_socket(),
             );
-            // The channel's own Region is in its ARN, and therefore both in the Region label
-            // of its playback host and in the playlist PATH of its playback URL; the create
+            // The channel's own Region is in its ARN, and therefore in the playlist PATH of
+            // its playback URL, while the URL's authority is this emulator's own (here the
+            // base an unserved emulator reports, since this caller named no host); the create
             // minted the channel in the Region its caller signed for.
             assert_announced_playback(
                 &case,
@@ -794,36 +733,38 @@ async fn the_announced_ingest_address_is_served_by_the_contribute_plane() {
     }
 }
 
-/// Rule 7: the playback NAME a channel announces is one a client INSIDE this emulator
-/// resolves — the register every such client reads answers this service for it, on the bare
-/// name and on the port its scheme names — and the URL as announced is answered by this
-/// service's own playback plane rather than by whoever answers an address nobody published.
+/// Rule 7: the playback URL a channel announces is SERVED — fetched exactly as it stands by
+/// a client that holds nothing but the value it was handed, it is answered by this service's
+/// own playback plane, which is the one thing a member whose whole purpose is to be fetched
+/// has to be.
 ///
-/// Rows differ along the Region the caller's credential scope names, because the playback edge
-/// is the channel's own Region's: each Region announces a name of its own, and each has to
-/// resolve. The closing rows are the names nothing announced, which must resolve to nothing —
-/// a Region only a REFUSED create named, and the Region of a channel that was DELETED, because
-/// the records are a projection of the channels this store holds rather than a log of the calls
-/// it was sent.
+/// Rows differ along the Region the caller's credential scope names, which travels in the
+/// playlist path, and along the address the caller reached this emulator at, which is the
+/// URL's authority: each pair is a URL of its own and each has to be answered. The closing
+/// rows are the URLs this emulator announced for nothing — the playlist path of a channel it
+/// never held, and the path of one it DELETED — which this plane claims no longer, because
+/// the paths it answers are a projection of the channels this store holds.
 #[tokio::test]
-async fn the_announced_playback_name_resolves_to_this_service_and_serves_its_path() {
+async fn the_announced_playback_url_is_served_by_this_services_playback_plane() {
     let ivs = Ivs::new();
-    let published = ivs.published_planes();
     // The Regions a caller's credential scope can name, including the label shapes around an
     // ordinary Region code — the same set the contribute rule is driven over.
     let regions = ["us-east-1", "us-west-2", "ap-southeast-2", "a", "x1-2-3"];
+    // The addresses a client reaches this emulator at, cycled over those Regions so the URLs
+    // this suite fetches span both.
+    let hosts = ["127.0.0.1:9297", "localhost:40305", "[::1]:8443"];
     let mut announced: BTreeSet<String> = BTreeSet::new();
-    // Each channel beside the playback host it announced, so the rows below can delete one and
-    // ask what its Region's name resolves to afterwards.
+    // Each channel beside the URL it was announced, so the rows below can delete one and
+    // fetch the URL it had.
     let mut created_channels: Vec<(String, String)> = Vec::new();
 
-    for region in regions {
-        let case = format!("a channel in {region}");
+    for (region, host) in regions.into_iter().zip(hosts.into_iter().cycle()) {
+        let case = format!("a channel in {region} read at {host}");
         let created = ivs
             .call_as(
                 "CreateChannel",
                 &json!({ "name": "resolved" }),
-                Some("127.0.0.1:9297"),
+                Some(host),
                 &authorization_in(region),
             )
             .await;
@@ -835,70 +776,32 @@ async fn the_announced_playback_name_resolves_to_this_service_and_serves_its_pat
         let channel = &created.body["channel"];
         let arn = text(channel, "arn");
         let url = text(channel, "playbackUrl");
-        let host = assert_announced_playback(
+        assert_announced_playback(
             &case,
             "CreateChannel $.channel.playbackUrl",
             &url,
-            "localhost",
+            host,
             &arn,
         );
-
-        // The name itself resolves to THIS service, both as the URL spells it and with the
-        // port its scheme names written out, which is the authority a client that normalises
-        // the URL dials.
-        for (spelling, authority) in [
-            ("the announced name", host.clone()),
-            (
-                "the name on the port its scheme names",
-                format!("{host}:{PLAYBACK_PORT}"),
-            ),
-        ] {
-            let answering = published.answering_service(&authority);
-            assert_eq!(
-                answering.as_deref(),
-                Some("ivs"),
-                "case {case:?}: {spelling} ({authority}) must resolve to this service, got \
-                 {answering:?}"
-            );
-        }
 
         // And the URL as announced is this emulator's to answer: the plane claims the path
         // the URL carries and reports that nothing is packaged for a channel no publisher has
         // reached yet, with no body of its own.
-        let fetched = ivs.fetch(&url).await;
-        assert_eq!(
-            fetched.status, 404,
-            "case {case:?}: the announced URL {url} must be answered by this service's \
-             playback plane, got {} {:?}",
-            fetched.status, fetched.body
-        );
-        assert!(
-            fetched.body.is_empty(),
-            "case {case:?}: a channel nothing publishes to serves no playlist, got {:?}",
-            fetched.body
-        );
-        announced.insert(host.clone());
-        created_channels.push((arn, host));
+        assert_served_by_the_playback_plane(&case, &ivs, &url).await;
+        announced.insert(url.clone());
+        created_channels.push((arn, url));
     }
 
     assert_eq!(
         announced.len(),
         regions.len(),
-        "each Region's channels are played back from that Region's own edge, got {announced:?}"
+        "each channel is played back from a playlist path of its own, got {announced:?}"
     );
 
-    // A create that is REFUSED announces no channel, so it publishes no name either: the
-    // records follow the channels this store persisted, not the calls it was sent. The
-    // authority a successful create in this Region WOULD have published is composed from the
-    // label a successful create in another Region announced, because the label is the
-    // account's and the Region is a label of its own.
+    // A create that is REFUSED announces no channel, so this plane claims no path for one:
+    // the paths it answers follow the channels this store persisted, not the calls it was
+    // sent.
     let refused_region = "eu-west-1";
-    let minted_label = announced
-        .iter()
-        .next()
-        .and_then(|host| host.split_once('.'))
-        .map(|(label, _)| label.to_string())
-        .expect("a created channel announced a playback host");
     let refused = ivs
         .call_as(
             "CreateChannel",
@@ -917,40 +820,42 @@ async fn the_announced_playback_name_resolves_to_this_service_and_serves_its_pat
         refused.status, refused.body
     );
 
-    // A name of the right FORM that this emulator announced for nothing resolves to nothing:
-    // the register answers for the addresses this deployment really published and not for
-    // every name under its own zone.
-    for (case, authority) in [
+    // The account every channel of this deployment is minted in, read off a channel this
+    // store really holds rather than written out here, so the rows below differ from an
+    // announced URL in the channel alone.
+    let held_arn = created_channels
+        .first()
+        .map(|(arn, _)| arn.clone())
+        .expect("a created channel announced a playback URL");
+    let (_, account, _) = channel_of_arn(&held_arn);
+
+    // A URL of the right FORM naming a channel this store does not hold is claimed by nobody
+    // here: the Region only a refused create named, a Region no channel was created in, and a
+    // channel id nothing was minted for.
+    for (case, url) in [
         (
-            "the name a refused create would have published",
-            format!(
-                "{minted_label}.{refused_region}.{PLAYBACK_DOMAIN_LABEL}.\
-                 {SERVICE_DOMAIN_LABEL}.localhost"
-            ),
+            "the playlist path a refused create would have announced",
+            playback_url_for("127.0.0.1:9297", refused_region, &account, "ffffffffffff"),
         ),
         (
-            "a playback name of a Region no channel was created in",
-            format!("ffffffffffff.eu-central-1.{PLAYBACK_DOMAIN_LABEL}.{SERVICE_DOMAIN_LABEL}.localhost"),
+            "a playlist path in a Region no channel was created in",
+            playback_url_for("127.0.0.1:9297", "eu-central-1", &account, "0123456789ab"),
         ),
         (
-            "a label nothing was minted for",
-            format!("000000000000.us-east-1.{PLAYBACK_DOMAIN_LABEL}.{SERVICE_DOMAIN_LABEL}.localhost"),
+            "a channel id nothing was minted for",
+            playback_url_for("127.0.0.1:9297", "us-east-1", &account, "000000000000"),
         ),
     ] {
-        let answering = published.answering_service(&authority);
-        assert!(
-            answering.is_none(),
-            "case {case:?}: {authority} must resolve to nothing, got {answering:?}"
-        );
+        assert_unclaimed_playback(case, &ivs, &url).await;
     }
 
-    // And the records follow the channels the store HOLDS, not the ones it once held: the
-    // Region of a deleted channel announces nothing for the next caller, while every Region
-    // that still holds one keeps resolving.
-    let (deleted_arn, deleted_host) = created_channels
+    // And the paths this plane answers follow the channels the store HOLDS, not the ones it
+    // once held: the URL of a deleted channel is claimed by nobody, while a channel that is
+    // still held keeps being served its own.
+    let (deleted_arn, deleted_url) = created_channels
         .first()
         .cloned()
-        .expect("a created channel announced a playback host");
+        .expect("a created channel announced a playback URL");
     let deleted = ivs
         .call_as(
             "DeleteChannel",
@@ -964,27 +869,52 @@ async fn the_announced_playback_name_resolves_to_this_service_and_serves_its_pat
         "case \"a deleted channel\": DeleteChannel must answer HTTP 204, got {} {}",
         deleted.status, deleted.body
     );
-    for (case, authority) in [
-        ("the deleted channel's Region", deleted_host.clone()),
-        (
-            "the same name on the port its scheme names",
-            format!("{deleted_host}:{PLAYBACK_PORT}"),
-        ),
-    ] {
-        let answering = published.answering_service(&authority);
-        assert!(
-            answering.is_none(),
-            "case {case:?}: {authority} must resolve to nothing once no channel lives there, \
-             got {answering:?}"
-        );
+    assert_unclaimed_playback("the deleted channel's playback URL", &ivs, &deleted_url).await;
+    for (arn, url) in created_channels.iter().skip(1) {
+        assert_served_by_the_playback_plane(&format!("the channel {arn} is still held"), &ivs, url)
+            .await;
     }
-    for (arn, host) in created_channels.iter().skip(1) {
-        let answering = published.answering_service(host);
-        assert_eq!(
-            answering.as_deref(),
-            Some("ivs"),
-            "case {arn:?}: a Region that still holds a channel keeps resolving {host}, got \
-             {answering:?}"
-        );
-    }
+}
+
+/// Rule 7 on one announced URL: fetched as it stands it is answered by THIS service's playback
+/// plane, which reports that nothing is packaged for a channel no publisher has reached yet —
+/// a 404 carrying no body of its own.
+async fn assert_served_by_the_playback_plane(case: &str, ivs: &Ivs, url: &str) {
+    let fetched = ivs.fetch(url).await;
+    assert_eq!(
+        fetched.status, 404,
+        "case {case:?}: the announced URL {url} must be answered by this service's playback \
+         plane, got {} {:?}",
+        fetched.status, fetched.body
+    );
+    assert!(
+        fetched.body.is_empty(),
+        "case {case:?}: a channel nothing publishes to serves no playlist, got {:?}",
+        fetched.body
+    );
+}
+
+/// The other half of rule 7: a URL this emulator announced for NOTHING is claimed by no
+/// service of it, so what answers is the envelope the front door answers an address nobody
+/// published with — never this plane's own bodiless 404, which would say the path belongs to a
+/// channel this store holds.
+async fn assert_unclaimed_playback(case: &str, ivs: &Ivs, url: &str) {
+    let fetched = ivs.fetch(url).await;
+    assert!(
+        fetched.status == 404 && fetched.body.contains("UnknownService"),
+        "case {case:?}: {url} names no channel this store holds, so nothing here may claim \
+         it, got {} {:?}",
+        fetched.status,
+        fetched.body
+    );
+}
+
+/// The URL a channel of `region` in `account` with the id `channel_id` would be announced to a
+/// client that reached this emulator at `authority`: the layout rule 2 states, composed here
+/// so a row can name a channel this store never held.
+fn playback_url_for(authority: &str, region: &str, account: &str, channel_id: &str) -> String {
+    format!(
+        "https://{authority}{PLAYBACK_PATH_PREFIX}/{region}.{account}.channel.{channel_id}\
+         {PLAYBACK_PATH_SUFFIX}"
+    )
 }

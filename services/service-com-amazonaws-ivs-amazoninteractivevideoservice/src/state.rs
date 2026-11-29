@@ -7,7 +7,7 @@
 //! rules the model documents, how this service WORDS the failures it answers, and
 //! the modelled constraints it enforces in its own handlers).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
@@ -159,13 +159,6 @@ pub struct ComAmazonawsIvsAmazoninteractivevideoserviceState {
     /// [`end_stream`] drops it with the stream — because there is no playlist for a
     /// stream that is not live.
     pub playlists: BTreeMap<String, ChannelPlaylist>,
-    /// The Regions this deployment currently has PLAYBACK-NAME records for, where a client
-    /// inside this emulator resolves which service answers at an announced address — see
-    /// [`publish_playback_addresses`], which keeps this set equal to the Regions the channels
-    /// of [`Self::channels`] live in. Held beside those channels so the records are a
-    /// projection of them: bounded by the live channels ([`MAX_CHANNELS`]) rather than by how
-    /// many calls a caller makes, and reconciled by the create and the delete.
-    pub published_playback_regions: BTreeSet<String>,
 }
 
 /// A persisted recording configuration together with the instant at which the

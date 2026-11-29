@@ -3,13 +3,12 @@
 //! The front-door route a channel's PLAYBACK URL is fetched on: how this service claims a
 //! request that followed the `playbackUrl` it announced, and how it answers one.
 //!
-//! The announced value is an `https://` URL on a name of this service's own
-//! ([`crate::state::announced_playback_url`]: a minted label over this service's regional
-//! playback labels, in the zone the caller's addressing puts this emulator in, carrying no
-//! port), so what is claimed here is the PATH that URL carries, whatever host it was fetched
-//! at — this emulator's own endpoint for a player configured with it, and the announced name
-//! for one that resolves it ([`crate::state::publish_playback_addresses`] is where an
-//! in-process client reads which service answers at that name). The request is unsigned,
+//! The announced value is an `https://` URL on the address this emulator is reached at
+//! ([`crate::state::announced_playback_url`]: the `host[:port]` the request carried, with the
+//! channel's whole identity in the path), so what is claimed here is the PATH that URL
+//! carries, whatever host it was fetched at — this emulator's own endpoint for a player
+//! configured with it, and a forwarding front end's host for one that reached the emulator
+//! through it. The request is unsigned,
 //! because a viewer holds no credentials, and on a path the model binds no operation to.
 //! Such a request resolves no modelled operation, which is exactly the seam
 //! [`::smithy_server_runtime::Service::override_routing_error`] is reached at, and so is where

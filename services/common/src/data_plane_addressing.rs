@@ -703,6 +703,42 @@ pub fn reached_emulator_host_and_port(
 /// 443 — what [`reached_emulator_host_and_port`] reports for such an address.
 pub const IMPLICIT_HTTPS_PORT: u16 = 443;
 
+/// The `host[:port]` this emulator ANNOUNCES an address of its own at, for the request
+/// `parts` on a process served at `served_base` — the whole of the reading a plane served at
+/// this emulator's FRONT DOOR announces an address by, so no service writes the chain out a
+/// second time:
+///
+/// * the EMULATOR'S OWN endpoint this request addressed, port included
+///   ([`reached_emulator_endpoint_of_parts`]) — a client configured with one local endpoint
+///   resolves nothing else, so it is handed back the very address it is already talking to;
+/// * else the address this process is SERVED at ([`served_endpoint_authority`]) for a request
+///   that addressed one of AWS's own hosts instead, an in-process call of another service
+///   included, so that caller is announced the one address this process answers on;
+/// * else the base an emulator served on no port at all reports
+///   ([`emulator_endpoint_authority`]'s reading of it, applied to `served_base`) — a host
+///   nothing resolves, which is the truth about such a deployment rather than a name of
+///   AWS's own.
+///
+/// [`reached_emulator_host_and_port`] is the same reading for a resource that publishes the
+/// host and the port as SEPARATE members; this one is for a value that carries the authority
+/// whole — a bare `host[:port]` member, or the authority of a URL a client fetches.
+///
+/// Services still carrying their own copy of this composition, to be MIGRATED onto it (they
+/// predate it):
+/// `services/service-com-amazonaws-grafana-awsgrafanacontrolplane/src/state/announced_endpoint.rs`,
+/// `services/service-com-amazonaws-ivsrealtime-amazoninteractivevideoservicerealtime/src/state/stage_endpoints.rs`
+/// and `services/service-com-amazonaws-kinesisvideo-kinesisvideo-20170930/src/state/announced_channel_endpoint.rs`.
+/// Nothing new inlines it again — call this module.
+#[must_use]
+pub fn announced_emulator_authority(
+    parts: &::http::request::Parts,
+    served_base: &str,
+) -> String {
+    reached_emulator_endpoint_of_parts(parts)
+        .or_else(|| served_endpoint_authority(served_base))
+        .unwrap_or_else(|| url_authority(served_base).trim_end_matches('/').to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -885,6 +921,107 @@ mod tests {
                 *expected,
                 "case ({uri:?}, {header:?}) off the parts: expected {expected:?}, got \
                  {from_parts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_announced_authority_is_the_address_this_emulator_answers_the_caller_on() {
+        // The rows span what the composition generalises over: the address a client reached
+        // this emulator at (an IPv4 literal with a port, a loopback name, a bracketed IPv6
+        // literal), what a forwarding front end states about that address, a caller that
+        // addressed one of AWS's own hosts on a served emulator and on an unserved one, and
+        // a caller that named no host at all in either case.
+        type Row = (
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+            &'static [(&'static str, &'static str)],
+            &'static str,
+        );
+        let rows: &[Row] = &[
+            (
+                "a client on the loopback address",
+                "https://127.0.0.1:9297",
+                Some("127.0.0.1:9297"),
+                &[],
+                "127.0.0.1:9297",
+            ),
+            (
+                "a client naming the loopback by name, on another port",
+                "https://127.0.0.1:9297",
+                Some("localhost:40305"),
+                &[],
+                "localhost:40305",
+            ),
+            (
+                "a client on a bracketed IPv6 literal",
+                "https://127.0.0.1:9297",
+                Some("[::1]:8443"),
+                &[],
+                "[::1]:8443",
+            ),
+            (
+                "a front end stating the address its client dialled",
+                "https://127.0.0.1:9297",
+                Some("127.0.0.1:9297"),
+                &[
+                    ("x-forwarded-host", "198.51.100.7"),
+                    ("x-forwarded-port", "8443"),
+                ],
+                "198.51.100.7:8443",
+            ),
+            (
+                "a caller that resolves AWS's own hosts, on a served emulator",
+                "https://127.0.0.1:40305",
+                Some("s3.us-west-2.amazonaws.com"),
+                &[],
+                "127.0.0.1:40305",
+            ),
+            (
+                "a caller naming no host, on an emulator served at a name",
+                "https://emulator.test:8443",
+                None,
+                &[],
+                "emulator.test:8443",
+            ),
+            (
+                "a caller that resolves AWS's own hosts, on an unserved emulator",
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+                Some("s3.us-west-2.amazonaws.com"),
+                &[],
+                "emulator.invalid",
+            ),
+            (
+                "a caller naming no host, on an unserved emulator",
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+                None,
+                &[],
+                "emulator.invalid",
+            ),
+        ];
+        for (case, served_base, header, stated, expected) in rows {
+            let mut request = ::http::Request::builder().uri("/CreateChannel");
+            if let Some(header) = header {
+                request = request.header(::http::header::HOST, *header);
+            }
+            for (name, value) in *stated {
+                request = request.header(*name, *value);
+            }
+            let parts = request
+                .body(())
+                .expect("the row is a well-formed request")
+                .into_parts()
+                .0;
+            let announced = announced_emulator_authority(&parts, served_base);
+            assert_eq!(
+                &announced, expected,
+                "case {case:?}: expected {expected:?}, got {announced:?}"
+            );
+            assert!(
+                !announced.contains("://") && !announced.contains('/'),
+                "case {case:?}: an announced authority carries no scheme and no path, got \
+                 {announced:?}"
             );
         }
     }
