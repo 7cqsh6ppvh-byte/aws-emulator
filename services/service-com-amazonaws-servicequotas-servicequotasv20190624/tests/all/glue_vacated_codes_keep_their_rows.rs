@@ -17,12 +17,13 @@
 //! `glue_account_planes_under_their_published_codes.rs`, which own it; this suite owns the
 //! half above, so each invariant lives in one place.
 //!
-//! The table spans what the rule generalises over rather than repeating one row: a code
-//! whose own quota no source states carrying a per-table plane beside one carrying an
-//! account plane; a row carrying a sentence beside one whose sentence no source states and
-//! which therefore carries none; and values from 200 to 100,000. Every row is read through
-//! BOTH listings and BOTH code-keyed single reads, and driven through the increase path,
-//! because the code is what a client acts on.
+//! The table spans what the rule generalises over rather than repeating one row: two codes
+//! whose own quota no source states, one carrying a counted plane displaced by a sourced
+//! per-resource binding and one carrying the plane a sourced account binding displaced; a
+//! row carrying a sentence beside one whose sentence no source states and which therefore
+//! carries none; and values from 200 to 1000. Every row is read through BOTH listings and
+//! BOTH code-keyed single reads, and driven through the increase path, because the code is
+//! what a client acts on.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`, `walk_pages`) is the one
 //! `quota_workflow.rs` owns.
@@ -49,28 +50,28 @@ struct Vacated {
 /// The codes this suite pins.
 ///
 /// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of `glue` states the quota
-/// published under `L-096DBB95` (the account's spare compute capacity) and under
-/// `L-83192DBF` (its security configurations); the rows below are the planes those two
-/// bindings displaced, each under a code whose own published quota no source available here
-/// states, at the limit and with the sentence this catalog has carried it under. So none of
-/// these rows is a claim that AWS publishes that plane under that code — what is asserted
-/// here is that the code keeps resolving, and that the plane it carries is published under
-/// exactly one code.
+/// published under `L-76EC689B` (the data processing units of one development endpoint) and
+/// under `L-83192DBF` (the account's security configurations); the rows below are the planes
+/// those two bindings displaced, each under a code whose own published quota no source
+/// available here states, at the limit and with the sentence this catalog has carried it
+/// under. So none of these rows is a claim that AWS publishes that plane under that code —
+/// what is asserted here is that the code keeps resolving, and that the plane it carries is
+/// published under exactly one code.
 const VACATED: &[Vacated] = &[
-    // A PER-TABLE plane: the table versions of one table, under a code whose own quota no
-    // source states, carrying the plane the sourced `L-096DBB95` binding displaced.
+    // A counted ACCOUNT plane carrying its own sentence: the schemas of an account, under a
+    // code whose own quota no source states, carrying the plane the sourced `L-76EC689B`
+    // binding displaced.
     Vacated {
         quota_code: "L-2E9FB93F",
-        quota_name: "Table versions per table",
-        value: 100_000.0,
-        description: Some("The maximum number of table versions per table."),
-        took_by: "L-096DBB95",
-        took_by_quota_name: "Max spare compute capacity consumed in data processing units \
-                             (DPUs) per account.",
+        quota_name: "Schemas per account",
+        value: 1000.0,
+        description: Some("The maximum number of schemas in your account."),
+        took_by: "L-76EC689B",
+        took_by_quota_name: "Max DPUs per dev endpoint",
     },
-    // An ACCOUNT plane rather than a per-table one, and a row whose published sentence no
-    // source available here states — the sentence it had carried belongs to the quota
-    // `L-83192DBF` publishes — so the row carries none rather than one worded here.
+    // A row whose published sentence no source available here states — the sentence it had
+    // carried belongs to the quota `L-83192DBF` publishes — so the row carries none rather
+    // than one worded here.
     Vacated {
         quota_code: "L-4071B0E3",
         quota_name: "Security configurations per account",

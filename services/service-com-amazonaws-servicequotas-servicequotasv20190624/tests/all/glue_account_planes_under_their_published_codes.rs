@@ -161,9 +161,9 @@ const ROWS: &[Row] = &[
 /// The quotas DISPLACED by the bindings above: each is a quota this catalog used to publish
 /// under one of those codes, and no source available here states the code `glue` publishes
 /// it under — so it is published under no code of the service at all, by the `QuotaName` it
-/// was served as. The per-table table-version plane one of them displaced is NOT among them:
-/// it is carried by `L-2E9FB93F`, a code whose own quota no source states, the way the row
-/// tables' module header says such a code keeps a row.
+/// was served as. The account SCHEMA plane the per-development-endpoint DPU binding
+/// displaced is NOT among them: it is carried by `L-2E9FB93F`, a code whose own quota no
+/// source states, the way the row tables' module header says such a code keeps a row.
 const DISPLACED_QUOTA_NAMES: &[&str] = &[
     "Rate of BatchCreatePartition requests",
     "Rate of UpdatePartition requests",

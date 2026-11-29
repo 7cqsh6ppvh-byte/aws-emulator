@@ -2585,15 +2585,17 @@ pub(super) fn glacier_quotas() -> Vec<QuotaRow> {
 /// an account (`L-83192DBF`, which that listing publishes as adjustable), the last two with
 /// the sentences that listing carries for them.
 ///
-/// The same listing states the quota published under six codes this catalog had bound to
+/// The same listing states the quota published under ten codes this catalog had bound to
 /// per-API request RATES or to a plane another code publishes, and each is published below
 /// under the code it names: the concurrent data quality ruleset evaluation runs of an
 /// account (`L-C3952F6C`), its FUNCTIONS (`L-D987EC31`), its DATABASES (`L-F953935E`), its
-/// NAMED TAG EXPRESSIONS (`L-EAC30D24`, whose limit that listing does not state, so the row
-/// keeps the one its code has carried), the table versions of the whole ACCOUNT
-/// (`L-337244C9`) and the job runs an account may have RUNNING AT ONCE (`L-5E4153CA`). A
-/// capacity limit and a throttle rate are different quotas, so the `GetJob`, `GetPartition`,
-/// `GetTableVersions` and `UpdateTable` rates those bindings displaced name no code that
+/// NAMED TAG EXPRESSIONS (`L-EAC30D24`), the table versions of the whole ACCOUNT
+/// (`L-337244C9`), the job runs an account may have RUNNING AT ONCE (`L-5E4153CA`), the
+/// table versions of ONE table (`L-071ABE08`), the tables of ONE DATABASE (`L-B8497671`),
+/// the job runs ONE JOB may have running at once (`L-F574AED9`) and the data processing
+/// units of ONE DEVELOPMENT ENDPOINT (`L-76EC689B`). A capacity limit and a throttle rate
+/// are different quotas, so the `GetJob`, `GetPartition`, `GetTableVersions`, `UpdateTable`,
+/// `GetDatabases` and `UpdateDatabase` rates those bindings displaced name no code that
 /// listing states and are left to the default-quota-set gap.
 ///
 /// The quotas this catalog had served under those codes — the workflow and account-wide
@@ -2605,16 +2607,17 @@ pub(super) fn glacier_quotas() -> Vec<QuotaRow> {
 /// quota's.
 ///
 /// The one code a sourced binding VACATED keeps answering a row, as the module header
-/// states: `L-2E9FB93F` carries the per-table table-version plane the `L-096DBB95` binding
-/// displaced. That is not a claim that AWS publishes that plane under that code, and it is
-/// replaced the moment the quota the code publishes can be sourced: the recorded listing
-/// states the LIMIT that code publishes (10) but neither its name nor its sentence, and a
-/// limit published under a plane named for another quota would state a false limit for that
-/// plane, so the row keeps the plane and the limit it has carried whole. `L-4071B0E3` is the
-/// same case one member at a time: its own quota no source states, and the sentence the row
-/// it has carried was published with belongs to the account's security configurations, which
-/// `L-83192DBF` publishes — so that row keeps the name and limit it has carried and
-/// publishes NO sentence rather than a second row's.
+/// states: `L-2E9FB93F` carries the account SCHEMA plane the sourced `L-76EC689B` binding
+/// displaced, at the limit and with the sentence it carried that plane under. That is not a
+/// claim that AWS publishes that plane under that code, and it is replaced the moment the
+/// quota the code publishes can be sourced: no source available here states that quota's
+/// name, limit or sentence, and a code that resolves to nothing would make a quota the
+/// service does have look nonexistent, so the row keeps a displaced plane whole rather than
+/// mixing one plane's name with another's limit. `L-4071B0E3` is the same case one member at
+/// a time: its own quota no source states, and the sentence the row it has carried was
+/// published with belongs to the account's security configurations, which `L-83192DBF`
+/// publishes — so that row keeps the name and limit it has carried and publishes NO sentence
+/// rather than a second row's.
 pub(super) fn glue_quotas() -> Vec<QuotaRow> {
     let rate = |code: &str, api: &str, per_second: f64| request_rate(code, "Glue", api, per_second);
     vec![
@@ -2625,9 +2628,12 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
         quota("Number of machine learning transforms", 100.0)
             .code("L-04CEE988")
             .describe("The maximum number of machine learning transforms for this account."),
-        quota("Tables per database", 200_000.0)
+        // The table versions of ONE table, under the code the recorded listing binds that
+        // plane to and with the name, limit and sentence it carries for it — beside the
+        // per-database TABLE plane, which that listing publishes under `L-B8497671` below.
+        quota("Max table versions per table", 100_000.0)
             .code("L-071ABE08")
-            .describe("The maximum number of tables per database."),
+            .describe("The maximum number of table versions per table."),
         // The compute capacity an account may use CONCURRENTLY, measured in data
         // processing units, which the recorded listing publishes under this code: a
         // capacity plane rather than the per-table partition plane this catalog had served
@@ -2671,13 +2677,13 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
             .code("L-2C3F5401")
             .describe("The maximum number of partitions per table."),
         // A code whose own published quota no source available here states, carrying the
-        // plane the sourced `L-096DBB95` binding displaced: the table versions of ONE
-        // table, at the limit and with the sentence it carried them under. It is not a
-        // claim that AWS publishes that plane under this code — see the module header —
-        // and it is replaced the moment the quota this code publishes can be sourced.
-        quota("Table versions per table", 100_000.0)
+        // plane the sourced `L-76EC689B` binding displaced: the SCHEMAS of an account, at
+        // the limit and with the sentence it carried them under. It is not a claim that AWS
+        // publishes that plane under this code — see the module header — and it is replaced
+        // the moment the quota this code publishes can be sourced.
+        quota("Schemas per account", 1000.0)
             .code("L-2E9FB93F")
-            .describe("The maximum number of table versions per table."),
+            .describe("The maximum number of schemas in your account."),
         // The table versions of the whole ACCOUNT, under the code the recorded listing
         // binds that plane to, with the name, limit and sentence it carries for it —
         // beside the per-table table-version plane above. The account-wide concurrent job
@@ -2732,9 +2738,13 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
             .code("L-64A88F0A")
             .fixed()
             .describe("The maximum number of schema registries in your account."),
-        quota("Schemas per account", 1000.0)
+        // The data processing units of ONE DEVELOPMENT ENDPOINT, under the code the recorded
+        // listing binds that plane to and with the name, limit and sentence it carries for
+        // it — a per-endpoint capacity plane rather than the account schema plane this
+        // catalog had served under the code, whose own code that listing does not state.
+        quota("Max DPUs per dev endpoint", 50.0)
             .code("L-76EC689B")
-            .describe("The maximum number of schemas in your account."),
+            .describe("The maximum number of DPUs in your development endpoint."),
         // The Data Catalog's global TAG plane, under the code the recorded listing binds
         // it to, with the terse `Catalog: …` sentence that listing carries for it. The
         // VALUE is the one the listing publishes under this code: the replay reports this
@@ -2784,13 +2794,6 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
         quota("Maximum number of in-flight completion requests allowed per account", 10.0)
             .code("L-958728D1")
             .describe("The maximum number of in-flight completion requests allowed per account"),
-        // `L-A457CBAB` keeps the `CreateTable` call rate of the catalog-API rate class:
-        // the recorded listing names the quota it publishes under this code (the
-        // orchestration plane of an account's queued job runs) but states neither the
-        // VALUE nor the sentence it carries for it, and inheriting the rate row's limit
-        // would be exactly the carry-over the rule at the head of this module forbids
-        // — so the row is left as it stands rather than published with a limit no source
-        // states.
         // The queued job runs of an account's ORCHESTRATION plane, under the code the
         // recorded listing binds it to, with the name, value and sentence it carries for
         // it. The `CreateTable` call rate this catalog had served under the code names no
@@ -2818,7 +2821,14 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
             .describe(
                 "The maximum file size of an individual label file that can be imported.",
             ),
-        rate("L-B8497671", "GetDatabases", 50.0),
+        // The TABLES of one database, under the code the recorded listing binds that plane
+        // to and with the name, limit and sentence it carries for it: a counted plane rather
+        // than the `GetDatabases` call rate this catalog had served under the code, whose
+        // own code that listing does not state, so that rate is left to the
+        // default-quota-set gap.
+        quota("Max tables per database", 200_000.0)
+            .code("L-B8497671")
+            .describe("The maximum number of tables per database."),
         // The concurrent DATA QUALITY RULESET EVALUATION RUNS of an account, under the code
         // the recorded listing binds that plane to, with the name and sentence it carries
         // for it and at the limit it publishes under the code: a counted concurrency plane
@@ -2886,13 +2896,11 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
              units (M-DPUs).",
         ),
         // The account's NAMED TAG EXPRESSIONS, under the code the recorded listing binds
-        // that plane to, with the name and sentence it carries for it — a sentence this
-        // service publishes WITHOUT a closing period and in the singular. That listing does
-        // not state the plane's limit, so the row keeps the one this code has carried,
-        // which is no claim about what AWS publishes for it (see the module header). The
+        // that plane to, with the name, limit and sentence it carries for it — a sentence
+        // this service publishes WITHOUT a closing period and in the singular. The
         // `GetTableVersions` call rate this catalog had served under the code names no code
         // the listing states, so it is left to the default-quota-set gap.
-        quota("Max Named Tag Expressions", 50.0)
+        quota("Max Named Tag Expressions", 25_000.0)
             .code("L-EAC30D24")
             .describe("The maximum number of named tag expression allowed per account"),
         rate("L-EEC98450", "GetUserDefinedFunction", 50.0),
@@ -2919,7 +2927,14 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
         quota("Number of connection types", 1000.0)
             .code("L-F545C262")
             .describe("The maximum number of connection types per AWS Region for this account."),
-        rate("L-F574AED9", "UpdateDatabase", 10.0),
+        // The job runs ONE JOB may have running at once, under the code the recorded listing
+        // binds that plane to and with the name, limit and sentence it carries for it —
+        // beside the account-wide job-concurrency plane published under `L-5E4153CA` above.
+        // The `UpdateDatabase` call rate this catalog had served under the code names no
+        // code that listing states, so it is left to the default-quota-set gap.
+        quota("Max concurrent job runs per job", 4000.0)
+            .code("L-F574AED9")
+            .describe("The maximum number of concurrent job runs for a job."),
         // The DATABASE plane of an ACCOUNT, under the code the recorded listing binds it
         // to, with the name, value and sentence it carries for it — beside the per-catalog
         // database plane published under `L-A57B5BCE` above. The `UpdateTable` call rate
