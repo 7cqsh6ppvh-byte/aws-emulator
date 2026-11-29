@@ -5,6 +5,11 @@
 //! [`crate::state`] is what every later `GetCluster`, `ListClusters`,
 //! `UpdateCluster`, `DeleteCluster` and `CreateClusterSnapshot` reads.
 //!
+//! The operation is `@idempotent` and its `clientToken` is an `@idempotencyToken`, so a
+//! call carrying a token this service has already served is the SDK's retry of that call:
+//! it is answered with the cluster that token minted rather than minting a second cluster
+//! or refusing the name the first call took ([`crate::state::idempotency`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -248,6 +253,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "This parameter is stored as a lowercase string" — CreateClusterInput$clusterName.
         let cluster_name = input.cluster_name.to_ascii_lowercase();
         let region = state::request_region(ctx.parts());
+        // `clientToken` is this operation's `@idempotencyToken` and the operation is
+        // `@idempotent`: an SDK reuses the token verbatim when it retries a call whose
+        // response it never saw, so a request carrying a token this service has already
+        // served is that retry and is answered with the cluster that call minted — not with
+        // a second cluster, and not with the refusal of the name the first call took.
+        // Resolved before anything is minted or opened, so a retry costs no cluster, no
+        // identity and no socket.
+        let client_token = input.client_token.clone();
+        if let Some(cluster) =
+            store
+                .lock()
+                .replayed_cluster(Self::NAME, client_token.as_deref(), None)
+        {
+            return Ok(CreateClusterOutput { cluster });
+        }
 
         let cluster_id = state::new_resource_id();
         let cluster_arn = state::ResourceKind::Cluster.arn(&region, &cluster_id);
@@ -340,6 +360,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The socket is held beside the record, because dropping the handle closes the
             // port: it lives exactly as long as the cluster does.
             guard.cluster_planes.insert(&cluster_arn, plane);
+            // The token this create was sent with is what a retry of it carries, so it is
+            // remembered against the cluster it minted.
+            guard.remember_client_token(Self::NAME, client_token.as_deref(), &cluster_arn);
             cluster
         };
 

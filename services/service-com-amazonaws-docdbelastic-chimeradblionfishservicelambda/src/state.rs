@@ -20,6 +20,10 @@ use std::time::{Duration, Instant, SystemTime};
 /// documents behind it, and the address `clusterEndpoint` publishes.
 pub mod cluster_data_plane;
 
+/// What this store remembers about the `@idempotencyToken` its cluster writes carry, so a
+/// retry of one of them is answered with what the call it repeats produced.
+pub mod idempotency;
+
 /// How long a change to a resource this store ALREADY holds — what `UpdateCluster`,
 /// `StopCluster` or `StartCluster` applies to a cluster that was already there — stays
 /// in flight for a further call that ACTS on that resource.
@@ -64,6 +68,10 @@ pub struct ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
     /// and a live socket is not. Dropping an entry closes the port, which is what deleting
     /// the cluster does.
     pub cluster_planes: cluster_data_plane::ClusterDataPlanes,
+    /// Which client token has already served which cluster write, so a RETRY of an
+    /// `@idempotent` cluster write is answered with the cluster that call produced
+    /// instead of acting a second time ([`idempotency`]).
+    pub client_tokens: idempotency::IdempotencyLedger,
 }
 
 impl ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {

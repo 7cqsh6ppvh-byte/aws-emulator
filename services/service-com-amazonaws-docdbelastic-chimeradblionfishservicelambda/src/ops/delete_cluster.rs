@@ -190,6 +190,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // severs every session on it and drops the documents that cluster held, which is what
         // deleting an elastic cluster does.
         guard.cluster_planes.close(&input.cluster_arn);
+        // The client-token records that named this cluster go with it too: a token can no
+        // longer answer a retry with a cluster this store does not hold, and the next call
+        // carrying it is a request of its own.
+        guard.forget_client_tokens_of(&input.cluster_arn);
         drop(guard);
 
         Ok(DeleteClusterOutput { cluster })

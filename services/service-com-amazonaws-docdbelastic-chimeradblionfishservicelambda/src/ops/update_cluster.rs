@@ -10,6 +10,11 @@
 //! only from a settled status: a request arriving while a change is still in flight is
 //! refused with `ConflictException` (409) rather than applied on top of it.
 //!
+//! The operation is `@idempotent` and its `clientToken` is an `@idempotencyToken`, so that
+//! refusal is not what the SDK's own retry of an applied change meets: a request carrying a
+//! token this service has already applied to the cluster is answered with the cluster that
+//! call produced and applies nothing again ([`crate::state::idempotency`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -230,6 +235,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut guard = store.lock();
+        // `clientToken` is this operation's `@idempotencyToken` and the operation is
+        // `@idempotent`: a request carrying a token this service has already applied to
+        // this cluster is the SDK's retry of that call, so it is answered with the cluster
+        // that call produced and applies nothing again. Resolved BEFORE the status gate
+        // below, because the change such a retry repeats is the very change still in
+        // flight — gating it would answer a retry with a conflict.
+        if let Some(cluster) = guard.replayed_cluster(
+            Self::NAME,
+            input.client_token.as_deref(),
+            Some(&input.cluster_arn),
+        ) {
+            return Ok(UpdateClusterOutput { cluster });
+        }
         let Some(record) = guard.clusters.get_mut(&input.cluster_arn) else {
             return Err(UpdateClusterErrorModeled::ResourceNotFoundException(
                 state::not_found(state::ResourceKind::Cluster, &input.cluster_arn),
@@ -312,6 +330,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if applied {
             state::cluster_data_plane::refresh_credentials(&guard, &input.cluster_arn);
         }
+        // This call has been served, so the token it carried is what a retry of it will
+        // carry: it is remembered against the cluster it was applied to, whether or not the
+        // request named a member to change, because the retry is owed this same answer.
+        guard.remember_client_token(
+            Self::NAME,
+            input.client_token.as_deref(),
+            &input.cluster_arn,
+        );
         drop(guard);
 
         Ok(UpdateClusterOutput { cluster })
