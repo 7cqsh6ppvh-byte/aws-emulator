@@ -21,62 +21,41 @@
 //! address, whichever Region a caller signs for, and this emulator serves every Region's Amazon
 //! ECS surface there — including the agent's own calls.
 //!
-//! Amazon ECS answers the three on three different HOSTS, which one emulator endpoint cannot
-//! do; what the agent needs of them is that they be three distinct addresses it can tell apart
-//! and dial, so each is announced on the one address this process serves under a PATH of its
-//! own. The base is the only authority a client on this machine can reach, and the path names
-//! which of the three planes the address stands for, so no two members answer the same URL.
+//! Each announced member is a BASE address: the scheme and authority the agent resolves its OWN
+//! request path against, and no path segment of this service's own. That is the form the agent
+//! consumes — it appends the path of the plane it is dialling (agent communication, telemetry,
+//! the Service Connect configuration poll) to the value it was handed — so a segment baked into
+//! a member would reappear in every URL the agent derives from it and address something neither
+//! side intends. Amazon ECS distinguishes the three planes by HOST, the part of the value that is
+//! per-deployment and never a requirement; this emulator answers on one address, so it announces
+//! that address, and which plane a member stands for is carried by the MEMBER the agent read it
+//! from, not by a path.
 //!
-//! The path costs no reachability: the agent-side protocols these addresses carry — the agent
-//! communication and telemetry channels, and the Service Connect configuration poll — are not
-//! among the surfaces this emulator serves at ANY address, so what a member can promise is the
-//! authority a client can reach and which plane it stands for. The authority is the one this
-//! process routes, and the path is where the plane is named; an agent that dials a plane this
-//! emulator does not serve is answered by the router rather than by a host outside the machine.
+//! The model constrains none of the three (plain `String` members, no length or pattern), so the
+//! exact spelling of the base is recorded behaviour, and it is not the same for all three: the
+//! two agent-channel members are announced as base URLs ending in the root `/`
+//! ([`agent_announced_endpoint`]) and the Service Connect configuration member as the bare
+//! scheme-and-authority base, with no path part at all ([`agent_service_connect_endpoint`]).
 
-/// The path segment [`agent_telemetry_endpoint`] announces its plane under, so the telemetry
-/// address is not the poll address: Amazon ECS answers the two on different hosts, and this
-/// emulator answers on one, so the plane is named in the path instead.
-const TELEMETRY_PLANE_PATH: &str = "telemetry";
-
-/// The path segment [`agent_service_connect_endpoint`] announces its plane under
-/// ([`TELEMETRY_PLANE_PATH`]).
-const SERVICE_CONNECT_PLANE_PATH: &str = "service-connect";
-
-/// The endpoint this service announces to the agent for `plane`: the base URL this emulator is
-/// served at, as the BASE URL every one of these members is documented and recorded as — an
-/// address the agent appends its own path to, with the trailing `/` that makes it one — under
-/// the path segment that distinguishes this plane from the others, if any.
+/// "The endpoint for the Amazon ECS agent to poll" and "[t]he telemetry endpoint for the Amazon
+/// ECS agent", on the address this emulator is reached at: the base URL this emulator is served
+/// at, in the form those two members are recorded in — scheme and authority with the root `/`
+/// an agent resolves its own plane path against, and no path of our own.
 ///
 /// `OperationContext::endpoint` reports that base as `scheme://host[:port]` and nothing else
 /// (`EndpointUrl::parse` admits no path, query or fragment), so the announced URL carries the
 /// scheme and authority this deployment is actually reached at and nothing is parsed out of it.
-fn announced_agent_endpoint(emulator_endpoint: &str, plane: Option<&str>) -> String {
-    let base = emulator_endpoint.trim_end_matches('/');
-    match plane {
-        Some(path) => format!("{base}/{path}/"),
-        None => format!("{base}/"),
-    }
+pub fn agent_announced_endpoint(emulator_endpoint: &str) -> String {
+    format!("{}/", emulator_endpoint.trim_end_matches('/'))
 }
 
-/// "The endpoint for the Amazon ECS agent to poll", on the address this emulator is reached at
-/// ([`announced_agent_endpoint`]) — the plane the agent polls for its work is the service's own
-/// address, so it carries no further path.
-pub fn agent_poll_endpoint(emulator_endpoint: &str) -> String {
-    announced_agent_endpoint(emulator_endpoint, None)
-}
-
-/// "The telemetry endpoint for the Amazon ECS agent", on the address this emulator is reached at
-/// ([`announced_agent_endpoint`]), under [`TELEMETRY_PLANE_PATH`].
-pub fn agent_telemetry_endpoint(emulator_endpoint: &str) -> String {
-    announced_agent_endpoint(emulator_endpoint, Some(TELEMETRY_PLANE_PATH))
-}
-
-/// "The endpoint for the Amazon ECS agent to poll for Service Connect configuration", on the
-/// address this emulator is reached at ([`announced_agent_endpoint`]), under
-/// [`SERVICE_CONNECT_PLANE_PATH`].
+/// "The endpoint for the Amazon ECS agent to poll for Service Connect configuration", on that
+/// same address: the BARE base — scheme and authority with no path part at all, which is the form
+/// this member is recorded in, rather than the root-path base URL the two agent-channel members
+/// above carry. The agent appends the Service Connect configuration path it polls to it, so the
+/// address it reaches is this deployment either way.
 pub fn agent_service_connect_endpoint(emulator_endpoint: &str) -> String {
-    announced_agent_endpoint(emulator_endpoint, Some(SERVICE_CONNECT_PLANE_PATH))
+    emulator_endpoint.trim_end_matches('/').to_string()
 }
 
 /// `ClientException$message` for a `containerInstance` this operation cannot resolve to an

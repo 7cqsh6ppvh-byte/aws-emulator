@@ -201,16 +201,17 @@ async fn discover_poll_endpoint_announces_this_emulators_own_address_for_a_regis
         register_agent(&router, OTHER_CLUSTER, "i-0e1e2e3e4e5e6e7e8", None, "fixture").await;
 
     // The three members an agent discovers are addresses it DIALS afterwards, so each is this
-    // emulator's own base URL — whatever that base is — and the three are DISTINCT, Amazon ECS
-    // answering each on a host of its own: here the plane is named in the path instead. The rows
-    // below move that base along its forms (the unserved base, an IPv4 address with a port, an
-    // IPv6 literal with a port, a host name), which is what the rule generalises over: nothing
-    // of the announced value comes from the Region the request was signed for, from the
-    // resources it named, or from any host written into this service.
+    // emulator's own BASE address — scheme and authority, with no plane path of ours on it,
+    // whatever that base is: the two agent-channel members with the root `/` they are recorded
+    // with, and the Service Connect configuration member bare. The rows below move that base along
+    // its forms (the unserved base, an IPv4 address with a port, an IPv6 literal with a port, a
+    // host name), which is what the rule generalises over: nothing of the announced value comes
+    // from the Region the request was signed for, from the resources it named, or from any host
+    // written into this service.
     let members = [
-        ("endpoint", ""),
-        ("telemetryEndpoint", "telemetry/"),
-        ("serviceConnectEndpoint", "service-connect/"),
+        ("endpoint", "/"),
+        ("telemetryEndpoint", "/"),
+        ("serviceConnectEndpoint", ""),
     ];
     let bases = [
         (
@@ -256,21 +257,19 @@ async fn discover_poll_endpoint_announces_this_emulators_own_address_for_a_regis
             smithy_server_runtime::EndpointUrl::parse(base)
                 .unwrap_or_else(|| panic!("case {served:?}: {base} is an endpoint base")),
         );
-        let expected = format!("{base}/");
+        let expected = base.clone();
         for (asked, request) in &accepted {
             let case = format!("{asked} while served at {served}");
             let case = case.as_str();
             let body = ok(&router, "DiscoverPollEndpoint", request.clone(), case).await;
-            let mut announced: Vec<String> = Vec::new();
-            for (member, plane) in &members {
+            for (member, root) in &members {
                 let answered = string(&body, member, case);
-                let wanted = format!("{expected}{plane}");
+                let wanted = format!("{expected}{root}");
                 assert_eq!(
                     answered, wanted,
-                    "case {case:?}: expected {member} to be this emulator's own address \
+                    "case {case:?}: expected {member} to be this emulator's own base address \
                      {wanted:?}, got {answered:?}"
                 );
-                announced.push(answered.clone());
                 // The invariant each row is really about: the host announced is the one this
                 // emulator answers on, and never a host AWS publishes its own endpoints at.
                 let authority = service_common::data_plane_addressing::url_authority(&answered)
@@ -290,17 +289,6 @@ async fn discover_poll_endpoint_announces_this_emulators_own_address_for_a_regis
                      {answered:?}"
                 );
             }
-            // The other half of the rule: the three planes are three DISTINCT addresses, so an
-            // agent can tell the one it polls from the one it reports telemetry to.
-            let mut distinct = announced.clone();
-            distinct.sort();
-            distinct.dedup();
-            assert_eq!(
-                distinct.len(),
-                announced.len(),
-                "case {case:?}: expected the three announced endpoints to differ, got \
-                 {announced:?}"
-            );
         }
     }
 

@@ -2,9 +2,10 @@
 
 //! @op DiscoverPollEndpoint
 //! Answers the Amazon ECS agent with the endpoints it polls: the agent-communication
-//! endpoint, the telemetry endpoint and the Service Connect configuration endpoint, each an
-//! address THIS emulator is reached at ([`crate::state::agent_poll_endpoint`] and the two
-//! beside it), since each is an address the agent dials afterwards. The call RESOLVES
+//! endpoint, the telemetry endpoint and the Service Connect configuration endpoint, each the
+//! base address THIS emulator is reached at ([`crate::state::agent_announced_endpoint`] and
+//! [`crate::state::agent_service_connect_endpoint`]),
+//! since each is an address the agent dials afterwards. The call RESOLVES
 //! the cluster and, when the request names one, the container instance it is called for,
 //! so an agent that names a cluster or an instance this store does not hold is refused
 //! rather than handed endpoints.
@@ -259,20 +260,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // process answers Amazon ECS on. An agent that discovered its endpoints through this
         // deployment is pointed back at this deployment.
         //
-        // The three are three DISTINCT addresses, as Amazon ECS answers them on three different
-        // hosts: here they share the one authority this process serves and name their plane in
-        // the PATH (`crate::state::agent_endpoints`). What that limits is stated there: the
-        // agent-side protocols these addresses carry — agent communication, telemetry and the
-        // Service Connect configuration poll — are not among the surfaces this emulator serves
-        // at any address, so a member promises the authority a client can reach and which plane
-        // it stands for, and an agent dialling one is answered by this router rather than by a
-        // host outside the machine.
+        // Every member is announced in the BASE form the agent consumes — the scheme and authority
+        // it resolves the request path of the plane it dials against, with no path segment of ours
+        // (`crate::state::agent_endpoints`): the two agent-channel members as the root-path base
+        // URL they are recorded in (`agent_announced_endpoint`) and the Service Connect
+        // configuration member as the bare base its own recording carries
+        // (`agent_service_connect_endpoint`). Amazon ECS tells the three planes apart by HOST, the
+        // per-deployment part of the value; this process answers on one address, so all three name
+        // it, and which plane a value stands for is carried by the member it was read from.
         let here = ctx.endpoint();
-        let here = here.as_str();
+        let announced = crate::state::agent_announced_endpoint(here.as_str());
         Ok(DiscoverPollEndpointOutput {
-            endpoint: Some(crate::state::agent_poll_endpoint(here)),
-            telemetry_endpoint: Some(crate::state::agent_telemetry_endpoint(here)),
-            service_connect_endpoint: Some(crate::state::agent_service_connect_endpoint(here)),
+            endpoint: Some(announced.clone()),
+            telemetry_endpoint: Some(announced),
+            service_connect_endpoint: Some(crate::state::agent_service_connect_endpoint(
+                here.as_str(),
+            )),
         })
     }
 }
