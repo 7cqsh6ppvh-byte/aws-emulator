@@ -105,6 +105,26 @@ impl RegisteredConnectionTypeEntry {
         }
     }
 
+    /// What the service states about this type wherever it states it: the name it was
+    /// registered under, what the registration says it is for, and what the connector it
+    /// declared supports — the summary a LISTING reports and a read of this one type is
+    /// composed from.
+    pub fn summary(&self) -> ConnectionTypeSummary {
+        let family = CUSTOM_CONNECTION_FAMILY;
+        ConnectionTypeSummary {
+            connection_type: self.connection_type.clone(),
+            description: self.description.clone(),
+            capabilities: Capabilities {
+                supported_authentication_types: self
+                    .connector_authentication_configuration
+                    .authentication_types
+                    .clone(),
+                supported_data_operations: family.supported_data_operations(),
+                supported_compute_environments: family.supported_compute_environments(),
+            },
+        }
+    }
+
     /// Everything `DescribeConnectionType` reports about this type: the registration's own
     /// data — what it is for, the credentials it takes, the properties a connection of it is
     /// created with and the REST configuration its traffic is interpreted by — beside the
@@ -112,20 +132,14 @@ impl RegisteredConnectionTypeEntry {
     /// ([`CUSTOM_CONNECTION_FAMILY`]).
     pub fn details(&self) -> ConnectionTypeDetails {
         let family = CUSTOM_CONNECTION_FAMILY;
-        let capabilities = Capabilities {
-            supported_authentication_types: self
-                .connector_authentication_configuration
-                .authentication_types
-                .clone(),
-            supported_data_operations: family.supported_data_operations(),
-            supported_compute_environments: family.supported_compute_environments(),
-        };
+        let summary = self.summary();
+        let capabilities = summary.capabilities;
         let connection_options = family.connection_options();
         let compute_environment_configurations =
             family.compute_environment_configurations(&capabilities, &connection_options);
         ConnectionTypeDetails {
-            connection_type: self.connection_type.clone(),
-            description: self.description.clone(),
+            connection_type: summary.connection_type,
+            description: summary.description,
             capabilities,
             connection_properties: self.connection_property_descriptors(),
             connection_options,

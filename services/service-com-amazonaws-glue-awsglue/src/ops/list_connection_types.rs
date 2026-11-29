@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListConnectionTypes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListConnectionTypes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListConnectionTypes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the connection types a connection can be created with — the connectors the
+//! service itself ships ([`crate::state::CONNECTION_TYPE_CATALOG`]) beside the custom ones
+//! this account registered
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::registered_connection_types`]) — one
+//! `MaxResults`-sized page at a time in connection-type order, with a `NextToken` that
+//! resumes the walk. Each brief carries the summary a `DescribeConnectionType` of that same
+//! type is composed from ([`crate::state::ConnectionTypeSummary`]), so a listing and a read
+//! of one type cannot disagree. Reporting only — nothing is written.
+//!
+//! The members a brief does NOT carry are the ones nothing in the service's record states:
+//! a console display name, a vendor, a category, a logo and a type's variants are published
+//! neither by the model (the `ConnectionType` enum documents no value) nor by a
+//! registration, so they are reported for no type rather than invented per type.
 //!
 //! ## Shape of an operation
 //!
@@ -74,9 +79,59 @@
 //!
 //! * `AccessDeniedException` (HTTP 400) — Access to a resource was denied.
 //! * `InternalServiceException` (HTTP 500) — An internal service error occurred.
+//! * `InvalidInputException` (HTTP 400) — widened in through `extra_errors` (see below): the
+//!   class a continuation token this listing did not mint is refused with.
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The largest page `MaxResults` accepts, from the member's own range
+/// (`ListConnectionTypesRequest$MaxResults`, range 1..100) — and so the page size for a
+/// request that names none.
+const MAX_PAGE_SIZE: i32 = 100;
+
+/// One entry of the listing: a connector the service itself ships, or a custom connection
+/// type this account registered. Both kinds are listed, "including both built-in connection
+/// types and custom connection types registered via RegisterConnectionType", and each is
+/// summarised from its own record.
+enum Listed<'store> {
+    /// A connector the service ships, as the connection-type catalog records it.
+    Shipped(&'static crate::state::ConnectionTypeEntry),
+    /// A custom connection type, as this account's registration of it recorded it.
+    Registered(&'store crate::state::RegisteredConnectionTypeEntry),
+}
+
+impl Listed<'_> {
+    /// The name this entry is listed and ordered under, which is the address every
+    /// operation over the type names it by.
+    fn connection_type(&self) -> &str {
+        match self {
+            Self::Shipped(entry) => entry.connection_type,
+            Self::Registered(entry) => &entry.connection_type,
+        }
+    }
+
+    /// What a listing reports about this entry: the brief composed from the same summary a
+    /// read of this one type is composed from.
+    fn brief(&self) -> ConnectionTypeBrief {
+        let summary = match self {
+            Self::Shipped(entry) => entry.summary(),
+            Self::Registered(entry) => entry.summary(),
+        };
+        ConnectionTypeBrief {
+            connection_type: Some(summary.connection_type),
+            description: summary.description,
+            capabilities: Some(summary.capabilities),
+            // See the module header: nothing the service records states a display name, a
+            // vendor, a category, a logo or the variants of a connection type.
+            display_name: None,
+            vendor: None,
+            categories: None,
+            logo_url: None,
+            connection_type_variants: None,
+        }
+    }
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -89,11 +144,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `ListConnectionTypesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#ListConnectionTypes")]
+// The operation's MODELED errors, plus the one shape widened in through `extra_errors`:
+// `InvalidInputException`, which this SERVICE models and the sibling listings of this crate
+// declare, while this operation's own `errors` list omits it. It is the class a continuation
+// token this store did not mint is refused with, exactly as every other paginated Glue
+// listing refuses one, so the refusal carries the service's own error shape rather than a
+// synthetic one.
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#ListConnectionTypes",
+    extra_errors = ["InvalidInputException"]
+)]
 #[derive(Debug)]
 pub enum ListConnectionTypesErrorModeled {
     AccessDeniedException(AccessDeniedException),
     InternalServiceException(InternalServiceException),
+    InvalidInputException(InvalidInputException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -147,18 +212,98 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListConnectionTypes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListConnectionTypesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListConnectionTypes"))
+        // The connectors the service ships are the same for every caller and the registered
+        // types are this ACCOUNT's, addressed by name alone, so nothing here depends on the
+        // request's Region.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                ListConnectionTypesErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the Glue connection type store is unavailable".into()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "The maximum number of results to return" (`MaxResults`, range 1..100). Absent,
+        // the page is the largest the model accepts for it; the clamp re-states that range
+        // here so the page size is never 0 even if the boundary validator ever stops
+        // enforcing it.
+        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+            .unwrap_or(MAX_PAGE_SIZE as usize)
+            .clamp(1, MAX_PAGE_SIZE as usize);
+
+        // Reporting only: the catalog and the registered records are projected out and
+        // nothing is written.
+        let store = state.lock();
+        // "A list of connection types with high-level details of what is supported for each
+        // connection type, including both built-in connection types and custom connection
+        // types registered via RegisterConnectionType": one entry per type a
+        // `CreateConnection` may name, listed in connection-type order so one page follows
+        // another deterministically. A custom name can never collide with a shipped one —
+        // it carries the prefix its registration requires, which no modelled value has.
+        let mut listed: Vec<Listed<'_>> = crate::state::CONNECTION_TYPE_CATALOG
+            .iter()
+            .map(Listed::Shipped)
+            .chain(
+                store
+                    .registered_connection_types
+                    .values()
+                    .map(Listed::Registered),
+            )
+            .collect();
+        listed.sort_unstable_by(|left, right| left.connection_type().cmp(right.connection_type()));
+
+        // "A continuation token, if this is a continuation call": the token names the type
+        // the previous page ended at, so this page resumes at the first type strictly after
+        // it — which stays correct across types registered or deleted between two calls.
+        // The token is opaque and bound to THIS listing ([`crate::state::pagination`]), so a
+        // value this store did not mint for it names no position and is refused rather than
+        // resolved against a name that happens to sort somewhere; it also keeps a registered
+        // type's name out of a value clients log and pass around.
+        let token_scope = crate::state::listing_scope(Self::NAME, &[]);
+        let start = match input.next_token.as_deref() {
+            Some(token) => {
+                let Some(cursor) =
+                    crate::state::decode_page_token(&store.page_token_key, &token_scope, token)
+                else {
+                    return Err(ListConnectionTypesErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into());
+                };
+                listed.partition_point(|entry| entry.connection_type() <= cursor.as_str())
+            }
+            None => 0,
+        };
+        // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose can
+        // never index outside the set.
+        let page: Vec<&Listed<'_>> = listed.iter().skip(start).take(page_size).collect();
+        let end = start.saturating_add(page.len());
+        // "A continuation token, if the current list segment is not the last": it names the
+        // last type of the page, read off the page itself so there is no index arithmetic to
+        // underflow on an empty page.
+        let next_token = (end < listed.len()).then(|| {
+            let cursor = page
+                .last()
+                .map_or_else(String::new, |entry| entry.connection_type().to_string());
+            crate::state::encode_page_token(&store.page_token_key, &token_scope, &cursor)
+        });
+
+        Ok(ListConnectionTypesOutput {
+            // "A list of ConnectionTypeBrief objects containing brief information about the
+            // supported connection types", each summarised from its own record.
+            connection_types: Some(page.iter().map(|entry| entry.brief()).collect()),
+            next_token,
+        })
     }
 }

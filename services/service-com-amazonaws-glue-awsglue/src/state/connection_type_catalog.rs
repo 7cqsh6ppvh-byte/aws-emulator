@@ -146,19 +146,40 @@ pub struct ConnectionTypeDetails {
     pub rest_configuration: Option<RestConfiguration>,
 }
 
+/// What a LISTING of the service's connection types reports about ONE of them: the type's
+/// own identity, what a connection of it connects to and what it supports.
+///
+/// These are the three things the service states about a connection type whichever kind it
+/// is, so a listing and a read of one type are composed from the SAME summary
+/// ([`ConnectionTypeEntry::summary`] for a connector the service ships,
+/// [`RegisteredConnectionTypeEntry::summary`] for one this account registered) and cannot
+/// disagree about them. What a read adds beyond the summary is the per-property descriptors
+/// of the create, which a listing does not report ([`ConnectionTypeDetails`]).
+#[derive(Debug, Clone)]
+pub struct ConnectionTypeSummary {
+    /// The type summarised, as the service records its name.
+    pub connection_type: String,
+    /// What a connection of this type connects to, or `None` where nothing states it — a
+    /// custom type whose registration carried no `Description`.
+    pub description: Option<String>,
+    /// The authentication types, data operations and compute environments it supports.
+    pub capabilities: Capabilities,
+}
+
 /// Everything the service knows about `connection_type`, or `None` when it serves no such
 /// connection type: the catalog entry recorded for that type, with the descriptors the way
 /// it reaches its source carries.
 pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeDetails> {
     let entry = connection_type_entry(connection_type)?;
     let family = entry.family;
-    let capabilities = entry.capabilities();
+    let summary = entry.summary();
+    let capabilities = summary.capabilities;
     let connection_options = family.connection_options();
     let compute_environment_configurations =
         family.compute_environment_configurations(&capabilities, &connection_options);
     Some(ConnectionTypeDetails {
-        connection_type: entry.connection_type.to_string(),
-        description: Some(family.describe(entry.source)),
+        connection_type: summary.connection_type,
+        description: summary.description,
         capabilities,
         connection_properties: family
             .connection_properties(takes_stored_credentials(entry.authentication_types)),
@@ -186,6 +207,17 @@ impl ConnectionTypeEntry {
                 .collect(),
             supported_data_operations: self.family.supported_data_operations(),
             supported_compute_environments: self.family.supported_compute_environments(),
+        }
+    }
+
+    /// What the service states about this type wherever it states it: its name, what a
+    /// connection of it connects to, and what it supports — the summary a LISTING reports
+    /// and a read of this one type is composed from.
+    pub fn summary(&self) -> ConnectionTypeSummary {
+        ConnectionTypeSummary {
+            connection_type: self.connection_type.to_string(),
+            description: Some(self.family.describe(self.source)),
+            capabilities: self.capabilities(),
         }
     }
 }
