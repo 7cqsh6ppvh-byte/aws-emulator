@@ -21,10 +21,13 @@
 //!   one, so a decision is only ever about a resource that exists. A thing group's
 //!   policies include those attached to the groups ABOVE it, because a policy attached to
 //!   a parent group governs the groups beneath it.
-//! * `cognitoIdentityPoolId` — the `<region>:<id>` form an identity pool is named by,
-//!   resolved no further than its form: identity pools live in another service, and a pool
-//!   and an identity are named in the same form, so both share one key space in the
-//!   relation.
+//! * `cognitoIdentityPoolId` — the `<region>:<id>` form an identity pool is named by. Its
+//!   FORM is read here, and whether the pool EXISTS is the holder's answer: Amazon Cognito
+//!   Identity creates, describes and deletes identity pools, so a pool it does not hold is
+//!   refused as missing ([`crate::state::holds_identity_pool`]), the way every other reader
+//!   of a named resource refuses one nothing holds. A pool and an identity are named in the
+//!   SAME form, so both share one key space in the relation: a policy attached to
+//!   `<region>:<id>` governs whoever is named by that string.
 //! * `policyNamesToAdd` / `policyNamesToSkip` — policies "treated as if they are attached
 //!   to the principal being authorized" and as if they are not, so a decision can be asked
 //!   about a policy set the relation does not hold. Neither list is written anywhere: the
@@ -246,8 +249,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             if let Some(pool_id) = input.cognito_identity_pool_id.as_deref() {
+                // An identity pool is named in the `<region>:<id>` form, so the FORM is read
+                // here ([`crate::state::parse_policy_target`]) and anything else is not a pool
+                // id at all.
                 match crate::state::parse_policy_target(pool_id) {
                     Ok(crate::state::PolicyTarget::CognitoIdentity(identity)) => {
+                        // ... and whether the pool EXISTS is the holder's answer: Amazon
+                        // Cognito Identity is the service that creates, describes and deletes
+                        // identity pools, so a pool it does not hold is a pool there is none
+                        // of, and the question asked about it is the modelled
+                        // `ResourceNotFoundException` (HTTP 404) in the holder's own wording —
+                        // never a decision computed from the empty policy set of an identity
+                        // nothing could be federated into.
+                        if !crate::state::holds_identity_pool(&*self.engine, pool_id) {
+                            return Err(not_found(crate::state::missing_identity_pool_message(
+                                pool_id,
+                            )));
+                        }
                         scope.push(crate::state::PolicyTarget::CognitoIdentity(identity).key());
                     }
                     _ => {

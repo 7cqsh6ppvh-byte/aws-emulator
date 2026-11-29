@@ -29,6 +29,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_cognitoidentity_awscognitoidentityservice::EmulatedService as CognitoIdentityService;
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -169,7 +170,8 @@ fn policy_member(entry: &Value, path: &[&str], member: &str) -> Vec<String> {
 }
 
 /// The emulator under test: ONE shared engine with the IoT service mounted on it, reached
-/// the way the production router reaches it.
+/// the way the production router reaches it. Amazon Cognito Identity is mounted on the same
+/// engine because an identity pool a decision names is that service's resource.
 struct Emulator {
     router: MultiServiceRouter,
 }
@@ -179,8 +181,17 @@ impl Emulator {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(CognitoIdentityService::new(engine));
         Self { router }
+    }
+
+    /// Amazon Cognito Identity's `CreateIdentityPool`, through the one caller of that API
+    /// this suite tree has (`crate::effective_policies::created_identity_pool`): the pool a
+    /// decision names has to exist where identity pools live.
+    async fn given_identity_pool(&self, identity_pool_name: &str) -> String {
+        crate::effective_policies::created_identity_pool(&self.router, REGION, identity_pool_name)
+            .await
     }
 
     async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Reply {
@@ -1152,11 +1163,14 @@ async fn every_principal_form_is_decided_from_its_own_attachments() {
         );
     }
 
-    // A Cognito identity pool is named in the same form, and names the same key space.
+    // A Cognito identity pool is named in the same form, and names the same key space — so
+    // a policy attached to the id of a pool the holder has decides that pool's questions.
+    let pool_id = emulator.given_identity_pool("federated-subscribers").await;
+    given_attached_policy(&emulator, "pool-subscribe", &subscribe, &pool_id).await;
     let by_pool = emulator
         .test_authorization(
             &json!({
-                "cognitoIdentityPoolId": cognito_identity,
+                "cognitoIdentityPoolId": pool_id,
                 "authInfos": [{ "actionType": "SUBSCRIBE", "resources": [resource] }],
             }),
             None,
@@ -1167,6 +1181,13 @@ async fn every_principal_form_is_decided_from_its_own_attachments() {
         decided.decision, "ALLOWED",
         "case a Cognito identity pool id: expected ALLOWED, got {:?} ({:?})",
         decided.decision, by_pool.body
+    );
+    assert_eq!(
+        decided.allowed,
+        vec!["pool-subscribe".to_string()],
+        "case a Cognito identity pool id: expected the policy attached to the pool id, got \
+         {:?}",
+        decided.allowed
     );
 }
 
