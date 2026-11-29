@@ -328,6 +328,14 @@ impl Session {
             "USE" => self.use_database(&rest),
             "BEGIN" | "START" => self.begin().await,
             "COMMIT" | "ROLLBACK" | "END" => self.end_transaction(&verb).await,
+            // `ABORT` is the PostgreSQL family's own spelling of `ROLLBACK`
+            // ("ABORT — abort the current transaction … ABORT is a PostgreSQL
+            // extension … it is equivalent to ROLLBACK"), so the server ends the
+            // transaction on it exactly as it does on a `ROLLBACK`. MySQL has no
+            // such statement, so on that wire it stays the engine's to refuse.
+            "ABORT" if matches!(self.wire, EngineWire::Postgres | EngineWire::Redshift) => {
+                self.end_transaction("ROLLBACK").await
+            }
             _ => self.run_statement(statement).await,
         }
     }

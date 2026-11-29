@@ -33,7 +33,11 @@
 //! * which DIALECT of the PostgreSQL protocol the endpoint answers in
 //!   ([`EngineWire::Redshift`]): the server behind it is a data warehouse and
 //!   not a PostgreSQL server, so `version()` names the warehouse and a
-//!   constraint its engine enforces carries the warehouse's own condition code.
+//!   constraint its engine enforces carries the warehouse's own condition code;
+//! * how the warehouse resolves two sessions writing at once
+//!   ([`ClusterFacts::concurrency`]): each session's transaction runs on the
+//!   database as it stood when that transaction opened, so nothing a session has
+//!   written reaches another session until it commits.
 //!
 //! The listener is held on the cluster's own record
 //! ([`StoredCluster::endpoint_plane`]), so the port stays open for as long as

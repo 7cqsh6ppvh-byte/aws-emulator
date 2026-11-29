@@ -103,6 +103,10 @@ pub mod analyze_compression;
 /// `PG_TABLE_DEF` reports.
 pub mod column_encodings;
 
+/// How a table's rows are distributed over a warehouse's nodes and in which
+/// order they are stored, as the catalogue views report it.
+pub mod table_distribution;
+
 /// `UNLOAD`: the objects an export writes to Amazon S3, and its manifest.
 pub mod unload_export;
 
@@ -1086,6 +1090,11 @@ pub struct Database {
     /// its `CREATE TABLE` declared it ([`column_encodings`]), which
     /// `PG_TABLE_DEF` reports.
     encodings: column_encodings::ColumnEncodings,
+    /// How each table's rows are declared to be distributed over the
+    /// warehouse's nodes and in which order they are stored, as its `CREATE
+    /// TABLE` declared it ([`table_distribution`]), which `PG_TABLE_DEF` and
+    /// `SVV_TABLE_INFO` report.
+    distribution: table_distribution::DeclaredStorage,
 }
 
 impl Database {
@@ -1183,6 +1192,7 @@ impl Database {
             settings: HashMap::new(),
             load_counts: load_counters::SessionLoadCounts::default(),
             encodings: column_encodings::ColumnEncodings::default(),
+            distribution: table_distribution::DeclaredStorage::default(),
         })
     }
 
@@ -2093,8 +2103,43 @@ fn carry_out(
                 .encodings
                 .record(&table, declared.columns, MAX_ENCODED_TABLES);
         }
+        // And the same for how its ROWS are spread and ordered, which the
+        // catalogue reports per column and per table ([`table_distribution`]).
+        // The record is PRUNED to the relations the engine holds first, so a
+        // record whose table has been dropped goes with it and what is held is
+        // bounded by the tables the engine itself holds.
+        if let Some(declared) = warehouse_statements::storage_attributes(sql) {
+            let held = engine_relations(&database.connection);
+            database.distribution.retain_relations(&held);
+            database.distribution.record(declared);
+        }
     }
     produced
+}
+
+/// The keys the ENGINE's own catalog holds every relation of one database under,
+/// which is what the declared storage of a table is pruned against
+/// ([`table_distribution::relation_key`]).
+///
+/// A catalog that could not be read answers no keys, and the caller then prunes
+/// everything rather than reporting storage for relations nobody confirmed —
+/// which reads back as a table that declared nothing.
+fn engine_relations(connection: &rusqlite::Connection) -> BTreeSet<String> {
+    let Ok(mut listing) = connection.prepare(
+        "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') \
+         AND name NOT LIKE 'sqlite_%'",
+    ) else {
+        return BTreeSet::new();
+    };
+    let Ok(rows) = listing.query_map([], |row| row.get::<_, String>(0)) else {
+        return BTreeSet::new();
+    };
+    rows.filter_map(Result::ok)
+        .map(|name| {
+            let (schema, table) = split_relation(&name);
+            table_distribution::relation_key(schema, table)
+        })
+        .collect()
 }
 
 /// Whether the engine one statement runs on reads a DELIMITED identifier's
@@ -2480,7 +2525,10 @@ fn prepare_references(
             &mut database.system,
             &plane.facts.database,
             &queues,
-            &database.encodings,
+            &system_tables::DeclaredStorage {
+                encodings: &database.encodings,
+                distribution: &database.distribution,
+            },
             plane.facts.slices,
             &system,
         )?;

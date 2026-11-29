@@ -249,7 +249,7 @@ pub fn materialise(
     log: &mut SystemLog,
     database: &str,
     queues: &[super::session_settings::QueueConfig],
-    encodings: &super::column_encodings::ColumnEncodings,
+    storage: &DeclaredStorage<'_>,
     slices: i64,
     tables: &[&'static str],
 ) -> rusqlite::Result<()> {
@@ -262,12 +262,31 @@ pub fn materialise(
             "stv_recents" => materialise_recents(connection, log)?,
             "stl_load_errors" => materialise_load_errors(connection, log)?,
             "stv_blocklist" => materialise_blocklist(connection, log, slices)?,
-            "svv_table_info" => materialise_table_info(connection, log, database, slices)?,
-            "pg_table_def" => materialise_table_def(connection, encodings)?,
+            "svv_table_info" => {
+                materialise_table_info(connection, log, database, storage.distribution, slices)?
+            }
+            "pg_table_def" => {
+                materialise_table_def(connection, storage.encodings, storage.distribution)?
+            }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// What the tables of one database DECLARED about how they are STORED, which is
+/// what the catalogue views report beside the engine's own catalog: the
+/// compression of each column and the distribution and sort key of each table.
+///
+/// Carried together because they are read together — a `CREATE TABLE` declares
+/// both, and `PG_TABLE_DEF` reports both — and because the engine is handed the
+/// statement with all of them stripped.
+pub struct DeclaredStorage<'a> {
+    /// The compression each column declares ([`super::column_encodings`]).
+    pub encodings: &'a super::column_encodings::ColumnEncodings,
+    /// The distribution and sort key each table declares
+    /// ([`super::table_distribution`]).
+    pub distribution: &'a super::table_distribution::DeclaredStorage,
 }
 
 /// `PG_TABLE_DEF`: "information about table columns".
@@ -276,12 +295,14 @@ pub fn materialise(
 /// own catalog — the table's schema and name, the column's name and the type it
 /// was declared with, and whether a NULL is allowed in it — beside the
 /// compression encoding the column is stored under, which is what the table's
-/// `CREATE TABLE` declared for it ([`super::column_encodings`]). `distkey` and
-/// `sortkey` describe how a CLUSTER distributes and orders a table's rows, which
-/// this engine does not model, so nothing is claimed for them.
+/// `CREATE TABLE` declared for it ([`super::column_encodings`]), and beside
+/// `distkey` and `sortkey`, which are what the same statement declared about how
+/// a cluster distributes and orders that table's rows
+/// ([`super::table_distribution`]).
 fn materialise_table_def(
     connection: &rusqlite::Connection,
     encodings: &super::column_encodings::ColumnEncodings,
+    distribution: &super::table_distribution::DeclaredStorage,
 ) -> rusqlite::Result<()> {
     create(
         connection,
@@ -304,6 +325,9 @@ fn materialise_table_def(
         // What the relation DECLARES about each of its columns, read from its
         // own definition.
         let declared = super::column_origins::declared_columns(definition.as_deref());
+        // What that relation's own `CREATE TABLE` declared about how its rows
+        // are spread and ordered.
+        let spread = distribution.declared(schema, table);
         let quoted = name.replace('"', "\"\"");
         let probe = match connection.prepare(&format!("SELECT * FROM \"{quoted}\" LIMIT 0")) {
             Ok(probe) => probe,
@@ -328,8 +352,14 @@ fn materialise_table_def(
                     encodings.declared(&name, column.name()),
                     declared_type.as_deref(),
                 )),
-                Value::Integer(i64::from(NOT_DISTRIBUTED)),
-                Value::Integer(NOT_SORTED),
+                Value::Integer(i64::from(super::table_distribution::reported_distkey(
+                    spread,
+                    column.name(),
+                ))),
+                Value::Integer(super::table_distribution::reported_sortkey(
+                    spread,
+                    column.name(),
+                )),
                 Value::Integer(i64::from(!nullable)),
             ]);
         }
@@ -344,14 +374,6 @@ fn materialise_table_def(
     Ok(())
 }
 
-/// `distkey`: "whether the column is the distribution key for the table". This
-/// engine stores a table in one place, so no column is one.
-const NOT_DISTRIBUTED: bool = false;
-
-/// `sortkey`: "the order of the column in the sort key", which is zero for a
-/// column that is not part of one — and none is here, for the same reason.
-const NOT_SORTED: i64 = 0;
-
 /// `SVV_TABLE_INFO`: "summary information about tables in the database".
 ///
 /// The tables are the ones the DATABASE holds — "this view is visible only to
@@ -361,14 +383,17 @@ const NOT_SORTED: i64 = 0;
 /// "the size of the table, in 1 MB data blocks", which is the blocks its columns
 /// occupy on every slice of this warehouse — the same geometry `STV_BLOCKLIST`
 /// lists block by block ([`super::storage_blocks`]), so the two cannot disagree
-/// about what a table occupies. The columns that describe how a cluster SPREADS
-/// a table (its skew, its distribution style and sort keys) and how much of the
-/// cluster's own space it takes are not facts of this engine, which stores a
-/// table one way, so nothing is claimed for them.
+/// about what a table occupies. The columns that describe how a table is
+/// DECLARED to be spread and ordered are what its `CREATE TABLE` declared
+/// ([`super::table_distribution`]); the ones that describe how skewed a cluster's
+/// copy of it has become and how much of the cluster's own space it takes are not
+/// facts of this engine, which stores a table one way, so nothing is claimed for
+/// them.
 fn materialise_table_info(
     connection: &rusqlite::Connection,
     log: &mut SystemLog,
     database: &str,
+    distribution: &super::table_distribution::DeclaredStorage,
     slices: i64,
 ) -> rusqlite::Result<()> {
     create(
@@ -418,6 +443,9 @@ fn materialise_table_info(
                     .saturating_mul(storage_blocks::spread_over(slices))
             })
             .unwrap_or_default();
+        // What this table's own `CREATE TABLE` declared about how its rows are
+        // spread and ordered.
+        let spread = distribution.declared(&schema, &table);
         insert.execute(rusqlite::params![
             database,
             schema,
@@ -426,13 +454,13 @@ fn materialise_table_info(
             // Nothing here is column-compressed, which is what `encoded`
             // reports.
             "N",
-            // "diststyle: the distribution style or distribution key column":
-            // AUTO is the style a table nothing declared one for carries.
-            "AUTO(ALL)",
-            // No sort key is declared, so there is none to report.
-            "",
+            // "diststyle: the distribution style or distribution key column".
+            super::table_distribution::reported_diststyle(spread),
+            // "sortkey1: first column in the sort key, if a sort key is
+            // defined", and nothing for a table that defined none.
+            super::table_distribution::reported_sortkey1(spread),
             0_i64,
-            0_i64,
+            super::table_distribution::reported_sortkey_num(spread),
             // The blocks this table occupies, counted the same way the block
             // list lists them.
             size,

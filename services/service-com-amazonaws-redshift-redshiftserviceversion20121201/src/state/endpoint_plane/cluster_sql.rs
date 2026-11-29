@@ -41,9 +41,12 @@
 //!   a cruder one would refuse writes the warehouse admits. That half is left to
 //!   its own issue;
 //! * `PG_TABLE_DEF`, the view a Redshift client reads a table's columns out of,
+//!   and `SVV_TABLE_INFO`, the one it reads a table's own storage out of, both
 //!   materialised from the engine's own catalog
 //!   ([`::service_common::sql_wire_planes::catalog_views`], the one reading of
-//!   that catalog) immediately before a statement that references it runs;
+//!   that catalog) immediately before a statement that references them runs,
+//!   beside the DISTRIBUTION and SORT KEY each table declared, which the engine
+//!   is handed the table without;
 //! * the sentence `version()` answers, which names Amazon Redshift and the
 //!   engine build this service publishes;
 //! * the `SQLSTATE` a refused statement is reported under, which for this
@@ -54,10 +57,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use ::service_com_amazonaws_redshiftdata_redshiftdata::state::warehouse_statements::{
-    self, DistributionStyle, SortStyle, StorageAttributes,
+    self, StorageAttributes,
 };
 use ::service_com_amazonaws_redshiftdata_redshiftdata::state::{
-    database_principals, join_planning, redshift_sql, TempRelations,
+    database_principals, join_planning, redshift_sql, table_distribution, TempRelations,
 };
 use ::service_common::sql_wire_planes::catalog_views;
 use ::service_common::sql_wire_planes::session::Answer;
@@ -88,11 +91,11 @@ const TABLE_INFO_VIEW: &str = "svv_table_info";
 /// The schema prefix this endpoint's engine holds the temporary relations of its
 /// connection under.
 ///
-/// The engine behind the endpoint runs ONE connection for the database, so the
-/// temporary relations of this endpoint are that connection's: they are held
-/// under one prefix, spelled after the schema PostgreSQL names a session's
-/// temporary relations with (`pg_temp`), and the catalogue views leave a
-/// relation held under it out of the database's own catalogue.
+/// Every session on the endpoint shares one engine for the database, so the
+/// temporary relations of this endpoint are held under one prefix, spelled after
+/// the schema PostgreSQL names a session's temporary relations with (`pg_temp`),
+/// and the catalogue views leave a relation held under it out of the database's
+/// own catalogue.
 const TEMPORARY_PREFIX: &str = "pg_temp_endpoint";
 
 /// How many schemas the database behind one endpoint may hold.
@@ -151,7 +154,8 @@ struct Catalogue {
     temporary: BTreeSet<String>,
     /// How this warehouse STORES each table of the database — the distribution
     /// and sort attributes the `CREATE TABLE` that made it declared — by the key
-    /// that table's catalog entry is found under ([`relation_key`]).
+    /// that table's catalog entry is found under
+    /// ([`table_distribution::relation_key`]).
     ///
     /// They are not facts of the engine behind this endpoint, which stores a
     /// table one way and is handed a `CREATE TABLE` with those clauses already
@@ -472,13 +476,14 @@ impl SqlDialect for ClusterSql {
                 if_exists,
                 cascade,
             } => drop_schemas(&mut held, engine, view, &names, if_exists, cascade),
-            // "LOCK … Restricts access to a database table": the engine behind
-            // this endpoint runs ONE connection for the database, so no other
-            // session's statement can run while this one holds it and the
-            // access the statement restricts is already restricted for the
-            // whole of its transaction. The tables it names are RESOLVED all
-            // the same — a `LOCK` on a table that is not there is an error on
-            // the real service too — so the statement is reported as taken only
+            // "LOCK … Restricts access to a database table": a session on this
+            // endpoint runs its transaction on its OWN view of the database
+            // ([`super::ClusterFacts::concurrency`]), so no other session's
+            // statement can see or change what this one writes for the whole of
+            // its transaction, and the access the statement restricts is
+            // already restricted. The tables it names are RESOLVED all the
+            // same — a `LOCK` on a table that is not there is an error on the
+            // real service too — so the statement is reported as taken only
             // when they are.
             Translated::Lock { tables, .. } => match resolve_relations(engine, view, &tables) {
                 Ok(()) => DialectReading::Answered(answered("LOCK TABLE")),
@@ -943,7 +948,7 @@ fn resolve_relations(
 
 /// Put the catalogue views a statement REFERENCES on the engine before it runs:
 /// the standard `information_schema` views and the warehouse's own
-/// `PG_TABLE_DEF`.
+/// `PG_TABLE_DEF` and `SVV_TABLE_INFO`.
 ///
 /// Rebuilt per statement, because the catalog has moved on since the last
 /// statement read it. A statement that references none of them prepares nothing.
@@ -999,33 +1004,16 @@ fn record_storage(
     };
     let holds: BTreeSet<String> = declared
         .iter()
-        .map(|column| relation_key(&column.table_schema, &column.table_name))
+        .map(|column| table_distribution::relation_key(&column.table_schema, &column.table_name))
         .collect();
     held.storage.retain(|key, _| holds.contains(key));
-    let key = {
-        let Some((table, qualifier)) = attributes.table.split_last() else {
-            return;
-        };
-        relation_key(
-            qualifier.last().map_or(DEFAULT_SCHEMA, String::as_str),
-            table,
-        )
+    let Some(key) = table_distribution::declaration_key(&attributes) else {
+        return;
     };
     if holds.contains(&key) {
         return;
     }
     held.storage.insert(key, attributes);
-}
-
-/// The key one table's storage record is held under: its schema and its name,
-/// folded to one case, because the engine resolves a relation's name without
-/// regard to it.
-fn relation_key(schema: &str, table: &str) -> String {
-    format!(
-        "{}.{}",
-        schema.to_ascii_lowercase(),
-        table.to_ascii_lowercase()
-    )
 }
 
 /// `PG_TABLE_DEF`: one row for each column of each table the database holds.
@@ -1054,13 +1042,10 @@ fn materialise_table_def(
     let rows: Vec<String> = declared
         .iter()
         .map(|column| {
-            let stored = storage.get(&relation_key(&column.table_schema, &column.table_name));
-            let distkey = stored.is_some_and(|attributes| {
-                attributes
-                    .distribution_key
-                    .as_deref()
-                    .is_some_and(|named| named.eq_ignore_ascii_case(&column.column_name))
-            });
+            let stored = storage.get(&table_distribution::relation_key(
+                &column.table_schema,
+                &column.table_name,
+            ));
             format!(
                 "({}, {}, {}, {}, {}, {}, {}, {})",
                 literal(&column.table_schema),
@@ -1068,11 +1053,11 @@ fn materialise_table_def(
                 literal(&column.column_name),
                 literal(&column.full_data_type()),
                 literal(NO_COMPRESSION_ENCODING),
-                i64::from(distkey),
-                stored.map_or(0, |attributes| sort_position(
-                    attributes,
+                i64::from(table_distribution::reported_distkey(
+                    stored,
                     &column.column_name
                 )),
+                table_distribution::reported_sortkey(stored, &column.column_name),
                 i64::from(column.not_null),
             )
         })
@@ -1085,31 +1070,6 @@ fn materialise_table_def(
          encoding CHARACTER(32), distkey BOOLEAN, sortkey INTEGER, \"notnull\" BOOLEAN",
         &rows,
     )
-}
-
-/// `PG_TABLE_DEF.sortkey`: where `column` sits in its table's sort key, and 0
-/// for a column that is not part of one.
-///
-/// Source: the Amazon Redshift *PG_TABLE_DEF* reference — "Order of the column
-/// in the sort key. If the table uses a compound sort key, then all columns that
-/// are part of the sort key have a positive value that indicates the position of
-/// the column in the sort key. If the table uses an interleaved sort key, then
-/// each column that is part of the sort key has a value that is alternately
-/// positive or negative, where the absolute value indicates the position of the
-/// column in the sort key."
-fn sort_position(attributes: &StorageAttributes, column: &str) -> i64 {
-    let Some(index) = attributes
-        .sort_key
-        .iter()
-        .position(|named| named.eq_ignore_ascii_case(column))
-    else {
-        return 0;
-    };
-    let position = i64::try_from(index).unwrap_or(i64::MAX - 1) + 1;
-    match attributes.sort_style {
-        SortStyle::Interleaved if position % 2 == 0 => -position,
-        _ => position,
-    }
 }
 
 /// `SVV_TABLE_INFO`: one row for each TABLE the database holds, carrying how
@@ -1143,7 +1103,7 @@ fn materialise_table_info(
         if column.table_type != BASE_TABLE {
             continue;
         }
-        let key = relation_key(&column.table_schema, &column.table_name);
+        let key = table_distribution::relation_key(&column.table_schema, &column.table_name);
         if !seen.insert(key.clone()) {
             continue;
         }
@@ -1171,11 +1131,10 @@ fn materialise_table_info(
             literal(&column.table_schema),
             literal(&column.table_name),
             literal(NOT_ENCODED),
-            literal(&distribution_style_of(stored)),
-            stored
-                .and_then(|attributes| attributes.sort_key.first())
-                .map_or_else(|| "NULL".to_string(), |named| literal(named)),
-            stored.map_or(0, |attributes| attributes.sort_key.len()),
+            literal(&table_distribution::reported_diststyle(stored)),
+            table_distribution::reported_sortkey1(stored)
+                .map_or_else(|| "NULL".to_string(), literal),
+            table_distribution::reported_sortkey_num(stored),
         ));
     }
     catalog_views::rebuild(
@@ -1215,39 +1174,10 @@ fn engine_relation_name(schema: &str, table: &str) -> String {
     format!("{schema}.{table}")
 }
 
-/// `SVV_TABLE_INFO.diststyle`: "the distribution style or distribution key
-/// column, if key distribution is defined", as the reference words the values.
+/// `SVV_TABLE_INFO.diststyle`, `sortkey1` and `sortkey_num` are what the
+/// declaration said, read through the one statement of what each of those
+/// columns reports ([`table_distribution`]).
 ///
-/// A table this endpoint holds no record for — one whose declaration it did not
-/// read — has the style a declaration that names none has, which is the
-/// documented default.
-fn distribution_style_of(stored: Option<&StorageAttributes>) -> String {
-    let Some(attributes) = stored else {
-        return AUTO_DISTRIBUTION.to_string();
-    };
-    match attributes.style() {
-        DistributionStyle::Even => "EVEN".to_string(),
-        DistributionStyle::All => "ALL".to_string(),
-        DistributionStyle::Key => match &attributes.distribution_key {
-            Some(column) => format!("KEY({column})"),
-            None => "KEY".to_string(),
-        },
-        DistributionStyle::Auto => AUTO_DISTRIBUTION.to_string(),
-    }
-}
-
-/// What `SVV_TABLE_INFO` reports for a table whose distribution a cluster
-/// chooses.
-///
-/// Source: the Amazon Redshift `CREATE TABLE` reference on `DISTSTYLE AUTO` —
-/// "Amazon Redshift assigns ALL distribution to a small table, then changes the
-/// table to EVEN distribution when the table grows larger" — and the view, which
-/// reports the style inside `AUTO(…)`. The engine behind this endpoint spreads a
-/// table over no nodes at all, so what it reports is the style such a table is
-/// created with rather than one a growth it does not model would have moved it
-/// to.
-const AUTO_DISTRIBUTION: &str = "AUTO(ALL)";
-
 /// What `SVV_TABLE_INFO.encoded` reports for a table none of whose columns are
 /// compressed, which every table of this engine is
 /// ([`NO_COMPRESSION_ENCODING`]).
