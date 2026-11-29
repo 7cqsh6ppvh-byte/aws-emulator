@@ -123,13 +123,9 @@ const UNVERIFIABLE_TOKEN_MESSAGE: &str =
 /// federate without registering an OpenID Connect provider for it.
 const COGNITO_ISSUER: &str = "https://cognito-identity.amazonaws.com";
 
-/// An issuer this account has registered no OpenID Connect provider for.
+/// An issuer this account has registered no OpenID Connect provider for, and whose key set
+/// lives outside this emulator either way.
 const UNREGISTERED_ISSUER: &str = "https://accounts.google.com";
-
-/// How AWS words the refusal of a token whose issuer the account cannot resolve at all.
-fn no_provider_message(issuer: &str) -> String {
-    format!("No OpenIDConnect provider found in your account for {issuer}")
-}
 
 /// An unsigned `AssumeRoleWithWebIdentity` is served by STS and classified by its token:
 /// never a JSON `UnknownService`, never a 501, and never credentials for a token nothing
@@ -277,18 +273,20 @@ async fn an_unsigned_assume_role_with_web_identity_is_classified_by_its_token() 
             format!("must be before the expiration date/time {}", now_secs()),
         ),
         (
-            // The account registered no provider for this issuer, so there is no provider
-            // whose keys or condition keys the token could be read against.
+            // The issuer publishes its key set at its own endpoint, outside this emulator,
+            // so nothing here can read the key the signature would be checked under —
+            // whether or not the account registered a provider for that issuer, since
+            // registering one does not make the key readable.
             "an issuer the account has registered no provider for",
             token(valid_header, &unexpired(UNREGISTERED_ISSUER)),
             "InvalidIdentityToken",
-            no_provider_message(UNREGISTERED_ISSUER),
+            UNVERIFIABLE_TOKEN_MESSAGE.to_string(),
         ),
         (
             "another unregistered issuer",
             token(valid_header, &unexpired("https://login.example.test/oauth2")),
             "InvalidIdentityToken",
-            no_provider_message("https://login.example.test/oauth2"),
+            UNVERIFIABLE_TOKEN_MESSAGE.to_string(),
         ),
         (
             "a signature nothing here can verify, from the Cognito issuer",

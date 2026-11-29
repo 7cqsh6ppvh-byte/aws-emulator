@@ -8,15 +8,19 @@
 //! (`iam:CreateOpenIDConnectProvider`), or Amazon Cognito Identity's own, which every
 //! account's identity pools are issued by — so a token whose issuance this emulator holds
 //! the record of is exchanged only when its issuer resolves that way, and is otherwise
-//! `InvalidIdentityToken` / HTTP 400 naming that issuer. The issuer is joined to the
-//! provider on the identifier the provider is KNOWN BY, the issuer's `<host>[:<port>]/<path>`
-//! with its URL scheme dropped, which is the form the provider is registered and keyed
-//! under, the form its ARN carries and the form its condition keys are prefixed with.
+//! refused `InvalidIdentityToken` / HTTP 400 as a token the exchange could not VALIDATE: an
+//! issuance no registered provider vouches for is not a validated one, and the refusal
+//! reports what the verification established rather than the account's provider inventory.
+//! The issuer is joined to the provider on the identifier the provider is KNOWN BY, the
+//! issuer's `<host>[:<port>]/<path>` with its URL scheme dropped, which is the form the
+//! provider is registered and keyed under, the form its ARN carries and the form its
+//! condition keys are prefixed with.
 //!
 //! That is what makes a token minted by an issuer this emulator HOSTS — the projected
 //! service account token an Amazon EKS cluster's Kubernetes API server issues, recorded in
 //! the same registry — exchangeable once the account registers a provider for the issuer
-//! that cluster announces, and named as unregistered until it is.
+//! that cluster announces, and refused as unvalidated until it is (and again once the
+//! account deregisters that provider).
 //!
 //! The rows differ along what the rule generalises over: whether the account registered a
 //! provider for the issuer at all, whether the issuer is the one provider no account has to
@@ -39,7 +43,12 @@ use super::web_identity_verification::{create_federated_role, exchange, register
 
 /// The audience every issuance below was made for, which is also the client id the provider
 /// is registered with and the value the role's trust policy conditions on.
-const AUDIENCE: &str = "sts.amazonaws.com";
+///
+/// `pub(crate)` beside the two fixture helpers below, because the suite that covers WHICH
+/// SENTENCE each refusal class carries drives the same issuances
+/// (`web_identity_refusal_names_the_verification`) and a second copy of a fixture is a second
+/// place it can drift.
+pub(crate) const AUDIENCE: &str = "sts.amazonaws.com";
 
 /// The session name `exchange` asks for, as that helper's own constant spells it.
 const SESSION_NAME: &str = "federated";
@@ -106,7 +115,7 @@ fn rows() -> Vec<Row> {
 
 /// The identifier the provider of `issuer` is known by: the issuer with its URL scheme
 /// dropped and no trailing slash, which is what a trust policy spells it as.
-fn provider_name(issuer: &str) -> &str {
+pub(crate) fn provider_name(issuer: &str) -> &str {
     issuer
         .trim_start_matches("https://")
         .trim_end_matches('/')
@@ -114,7 +123,7 @@ fn provider_name(issuer: &str) -> &str {
 
 /// Record, in the shared registry the redeemer reads, that this emulator issued `token` for
 /// the identity named — what the service that MINTS such a token writes when it issues one.
-fn record_issuance(
+pub(crate) fn record_issuance(
     engine: &engine::InMemoryEngine,
     token: &str,
     issuer: &str,
@@ -137,10 +146,12 @@ fn record_issuance(
     );
 }
 
-/// How AWS words the refusal of a token whose issuer the account cannot resolve at all.
-fn no_provider_message(issuer: &str) -> String {
-    format!("No OpenIDConnect provider found in your account for {issuer}")
-}
+/// How AWS words the refusal of a token this exchange could not validate as a trusted
+/// issuance — which is what an issuance of an issuer the account resolves no provider for
+/// is. Fixed text, naming nothing of the token or of the account.
+const UNVALIDATED_TOKEN_MESSAGE: &str =
+    "The web identity token provided could not be validated. See the \
+     AssumeRoleWithWebIdentity documentation for requirements.";
 
 #[tokio::test]
 async fn an_emulator_issued_token_is_exchanged_only_while_its_issuer_resolves() {
@@ -183,10 +194,10 @@ async fn an_emulator_issued_token_is_exchanged_only_while_its_issuer_resolves() 
                 Some("InvalidIdentityToken"),
                 "case {case:?}: expected the code InvalidIdentityToken, got {body}"
             );
-            let expected = no_provider_message(issuer);
+            let expected = UNVALIDATED_TOKEN_MESSAGE;
             assert_eq!(
                 element(&body, "Message").as_deref(),
-                Some(expected.as_str()),
+                Some(expected),
                 "case {case:?}: expected the message {expected:?}, got {body}"
             );
             continue;

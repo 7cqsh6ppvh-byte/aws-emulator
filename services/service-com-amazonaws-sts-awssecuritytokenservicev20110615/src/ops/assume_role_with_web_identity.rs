@@ -674,10 +674,11 @@ fn not_authorized_message(action: &str) -> String {
 /// ([`crate::state::web_identity::resolve`]); this is only which modelled error each class
 /// travels as. A token the clock has run out on is `ExpiredToken` / HTTP 400 — the one class
 /// with an error of its own — and every other class is `InvalidIdentityToken` / HTTP 400,
-/// told apart by the fixed text its class carries: a token nothing signed, a signature that
-/// did not check out, an issuer the account registered no provider for, a token the
-/// partition's own web identity issuer minted, a verification key that could not be
-/// retrieved, and a value that is no token at all.
+/// told apart by the fixed text its class carries: a token nothing signed, a token
+/// verification material was read for that did not establish a trusted issuance (a
+/// signature that did not check out, or an issuer the account resolves no identity provider
+/// for), a token the partition's own web identity issuer minted, a verification key that
+/// could not be retrieved, and a value that is no token at all.
 fn refuse_token(defect: crate::state::web_identity::TokenDefect) -> AssumeRoleWithWebIdentityError {
     let message = Some(defect.message());
     match defect {

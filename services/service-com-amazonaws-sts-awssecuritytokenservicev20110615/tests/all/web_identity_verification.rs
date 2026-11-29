@@ -6,9 +6,10 @@
 //! RULE: a presented web identity token is federated only when the issuer it names is one
 //! the account registered a provider for AND the token's signature checks out against the
 //! key set that issuer publishes; every other outcome is refused as the class it is, each
-//! with the fixed text AWS words for that class — a token nothing signed, a signature that
-//! did not check out against the published keys, an issuer the account registered no
-//! provider for, and an issuer whose verification key could not be retrieved at all.
+//! with the fixed text AWS words for that class — a token nothing signed, a token
+//! verification material was read for that did not establish a trusted issuance (a signature
+//! that did not check out against the published keys, or an issuer the account resolves no
+//! provider for), and an issuer whose verification key could not be retrieved at all.
 //!
 //! The issuers whose keys can be read are the ones this emulator SERVES: an Amazon Cognito
 //! user pool publishes its key set at `<iss>/.well-known/jwks.json` in this same process, so
@@ -72,8 +73,9 @@ const SESSION_NAME: &str = "federated";
 /// How AWS words the refusal of a token NOTHING signed: RFC 7519 §6's unsecured JWT.
 const UNSIGNED_TOKEN_MESSAGE: &str = "We don't accept unsigned JWTs";
 
-/// How AWS words the refusal of a signed token whose signature does not check out against
-/// the key set its issuer publishes.
+/// How AWS words the refusal of a token verification material was read for that did not
+/// establish a trusted issuance: a signature that does not check out against the key set its
+/// issuer publishes, and a token of an issuer the account resolves no identity provider for.
 const UNVALIDATED_TOKEN_MESSAGE: &str =
     "The web identity token provided could not be validated. See the \
      AssumeRoleWithWebIdentity documentation for requirements.";
@@ -496,16 +498,11 @@ async fn a_web_identity_is_federated_only_when_its_issuers_published_key_signed_
         ),
         (
             // A genuine, pool-signed token of a pool the account registered no provider
-            // for: there is no provider whose keys it could be read against.
+            // for: the key set was read and the signature checks out, but no registered
+            // provider vouches for that issuance, so it is not one the exchange validated.
             "a genuine token of a pool no provider was registered for",
             unregistered.id_token.clone(),
-            Expected::Refused(
-                "InvalidIdentityToken",
-                format!(
-                    "No OpenIDConnect provider found in your account for {}",
-                    unregistered.issuer
-                ),
-            ),
+            Expected::Refused("InvalidIdentityToken", UNVALIDATED_TOKEN_MESSAGE.to_string()),
         ),
         (
             // A registered issuer OUTSIDE the emulator: its key set lives at its own

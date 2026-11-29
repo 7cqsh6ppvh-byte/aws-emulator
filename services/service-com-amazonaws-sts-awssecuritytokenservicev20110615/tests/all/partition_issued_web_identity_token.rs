@@ -48,12 +48,12 @@ const INVALID_IDENTITY_TOKEN_STATUS: u16 = 400;
 const STS_ISSUED_TOKEN_MESSAGE: &str =
     "AssumeRoleWithWebIdentity with STS-issued tokens is not yet supported.";
 
-/// How AWS words the refusal of a token whose issuer the account can resolve no provider
-/// for: the class every OTHER unresolvable issuer keeps, which is what tells this suite the
-/// new class did not swallow it.
-fn no_provider_message(issuer: &str) -> String {
-    format!("No OpenIDConnect provider found in your account for {issuer}")
-}
+/// How AWS words the refusal of a token whose verification key could not be retrieved at
+/// all: the class every OTHER issuer outside this emulator keeps, which is what tells this
+/// suite the new class did not swallow it.
+const UNVERIFIABLE_TOKEN_MESSAGE: &str =
+    "Couldn't retrieve verification key from your identity provider, please reference \
+     AssumeRoleWithWebIdentity documentation for requirements";
 
 /// The two algorithms a web identity token may be signed under: "Valid values are RS256 (RSA
 /// with SHA-256) and ES384 (ECDSA using P-384 curve with SHA-384)"
@@ -312,7 +312,7 @@ async fn a_token_of_another_issuer_keeps_its_own_class() {
     let (held_role, _role_id) = seed_demo_role(&engine);
     let issuer = enable_federation(&router).await;
 
-    // Rows: issuers the account can resolve no provider for — a third party, a host of this
+    // Rows: issuers whose key set lives outside this emulator — a third party, a host of this
     // emulator that is not an issuer it hosts, and the account's own issuer with its opaque
     // segment altered, which is an address of this emulator that names no issuer at all.
     let others = [
@@ -334,8 +334,8 @@ async fn a_token_of_another_issuer_keeps_its_own_class() {
         );
         assert_eq!(
             member(&case, &body, "Message"),
-            no_provider_message(&other),
-            "case {case:?}: expected the unresolvable-issuer sentence, got {body}"
+            UNVERIFIABLE_TOKEN_MESSAGE,
+            "case {case:?}: expected the unretrievable-key sentence, got {body}"
         );
     }
 }

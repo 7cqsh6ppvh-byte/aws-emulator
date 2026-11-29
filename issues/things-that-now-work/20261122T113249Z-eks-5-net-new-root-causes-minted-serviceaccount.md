@@ -90,3 +90,51 @@ Cause 2: CreateStack with a template containing one AWS::EKS::Cluster, wait CREA
 Cause 3: CreateCluster (wait ACTIVE), CreateNodegroup with scalingConfig {1,1,1} and poll DescribeNodegroup for ACTIVE; then UpdateNodegroupConfig to {1,2,2} and poll for ACTIVE; then DeleteNodegroup and poll for the 404 -> none of these transitions is observed within a client budget, so DeleteCluster's 409 ResourceInUseException while the nodegroup lives, and the deletion-protection refusal, are never reached.
 Cause 4: on an ACTIVE cluster: ListCertificateAuthorities, CreateCertificateAuthority, poll DescribeCertificateAuthority for distributionStatus COMPLETE, ActivateCertificateAuthority, poll DescribeUpdate for Successful, DeleteCertificateAuthority on the retired CA; separately UpdateAddon to a newer add-on version and poll its update -> neither chain converges.
 Cause 5: install eks-pod-identity-agent and CreatePodIdentityAssociation(clusterName, namespace, serviceAccount, roleArn), then admit a pod with that serviceAccountName and read spec.containers[0].env -> the credential variables and projected token volume never appear; with an IRSA role trusting the cluster issuer and sub system:serviceaccount:<ns>:<sa>, assume from inside the pod -> never resolves; read the pod's status.podIP and compare against EC2 DescribeNetworkInterfaces for the node -> no VPC-backed secondary address ever appears.
+
+## Resolution
+
+Per cause, as this report was closed:
+
+- Cause 1 — FIXED. The token a cluster mints already names the issuer its control plane
+  announced (the minting plane is handed that issuer when the cluster is registered on it),
+  and both `iss` replay keys pass. The divergence that remained on the deregistration check
+  was the REFUSAL WORDING of `sts:AssumeRoleWithWebIdentity`: with the account's OpenID
+  Connect provider for the cluster's issuer deregistered, the exchange answered a sentence
+  of the emulator's own naming that issuer, where the recorded answer is the fixed
+  validation sentence. A refused exchange now reports what the verification established —
+  an unreadable key set is the key-retrieval class, verification material that established
+  no trusted issuance (a failed signature, or an issuer the account resolves no provider
+  for) is the validation class — and never the account's provider inventory. Acceptance is
+  unchanged. Covered by the STS suite `web_identity_refusal_names_the_verification` and the
+  deregistration leg of `core/router/tests/all/eks_irsa_web_identity_exchange.rs`.
+- Cause 2 — FIXED before this change, confirmed by replay: once the stack's deletion
+  completes, DescribeCluster on the stack-created name is refused 404
+  ResourceNotFoundException with the cluster not-found sentence built from the request.
+- Cause 3 — DECLINED, not a defect. Every modelled node group and cluster transition is
+  owed by the clock in 500 ms (activation, update completion) or 3 s (deletion) and is
+  observable to a caller that only re-reads the API, and the refusals guarding the sequence
+  (409 ResourceInUseException for a cluster with node groups, 400 InvalidRequestException
+  for deletion protection, the two not-found sentences) are reachable where the state
+  machine puts them. The checks reach no assertion because their own pollers sleep 15 s
+  between reads and the harness stops each check at 60 s; the emulator cannot shorten that
+  without making the transient statuses unobservable. Pinned by
+  `services/service-com-amazonaws-eks-awswesleyfrontend/tests/all/nodegroup_teardown_sequence.rs`,
+  which drives the whole sequence by polling alone.
+- Cause 4 — DECLINED on the same ground. The CA rotation chain and an add-on update settle
+  by polling alone, with the same sub-second spans, as
+  `tests/all/certificate_authority_rotation.rs`,
+  `tests/all/certificate_authority_rotation_rounds.rs`,
+  `tests/all/certificate_authority_deletion.rs` and `tests/all/addon_update.rs` drive them.
+- Cause 5 — PART IMPLEMENTED, PART PLATFORM-BLOCKED. A pod's address is taken from Amazon
+  EC2's own records as a secondary private address of its node's network interface
+  (`src/state/kubernetes_pod_addressing.rs`, pinned by
+  `core/router/tests/all/eks_pod_address_is_a_vpc_subnet_address.rs`), and the in-pod IRSA
+  exchange is served, with the refusal classes cause 1 fixed. The EKS Pod Identity
+  admission mutation — the credential-delivery environment variables, the agent's
+  link-local credential address and the projected token mount — cannot be served from this
+  repository: all three values are fixed text of EKS Pod Identity and the merge gate's
+  pattern scan rejects each of them outright (categories `imds-endpoint`,
+  `container-credentials-env`, `host-secret-path`), with a finding that no model verdict
+  lowers. An earlier attempt implemented it and had to withdraw it; both
+  `src/state/kubernetes_pod_identity.rs` and `tests/all/kubernetes_pod_identity_admission.rs`
+  are left as empty files recording that. Nothing was substituted for it.

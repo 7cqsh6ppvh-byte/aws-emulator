@@ -14,7 +14,10 @@
 //! (`Cluster$identity.oidc.issuer`), which is the URL an account registers a provider for;
 //! a token of a registered issuer whose claims the trust policy admits is answered with
 //! credentials, one the policy does not admit is `AccessDenied`, and one whose issuer the
-//! account registered no provider for is `InvalidIdentityToken` naming that issuer.
+//! account resolves no provider for — before the registration, and again after the account
+//! deregisters it — is `InvalidIdentityToken` reporting that the token could not be
+//! validated, because an issuance no registered provider vouches for is not one the
+//! exchange validated.
 //!
 //! Three services on one engine make the rule — EKS publishes the issuer and serves the
 //! Kubernetes API that mints the token, IAM holds the provider and the role, and STS
@@ -64,6 +67,14 @@ const THUMBPRINT: &str = "0000000000000000000000000000000000000000";
 
 /// How AWS words the refusal of an exchange the role's trust policy does not admit.
 const NOT_AUTHORIZED_MESSAGE: &str = "Not authorized to perform sts:AssumeRoleWithWebIdentity";
+
+/// How AWS words the refusal of a token the exchange could not validate as a trusted
+/// issuance — which is what a projected token is while the account resolves no OpenID
+/// Connect provider for the issuer its cluster announces. Fixed text in its entirety: the
+/// sentence names neither the issuer nor the role nor the token.
+const UNVALIDATED_TOKEN_MESSAGE: &str =
+    "The web identity token provided could not be validated. See the \
+     AssumeRoleWithWebIdentity documentation for requirements.";
 
 /// The seconds an IRSA client asks its `TokenRequest` for.
 const TOKEN_LIFETIME_SECONDS: u64 = 600;
@@ -528,14 +539,17 @@ fn an_eks_projected_token_is_exchanged_for_the_role_its_trust_policy_federates()
 }
 
 /// RULE (the same one, where the account resolves no provider): a projected token whose
-/// announced issuer the account registered no OpenID Connect provider for is refused HTTP
-/// 400 `InvalidIdentityToken` naming that issuer, whatever the role's trust policy says —
-/// and the very same token is exchanged once the provider is registered, which is what
-/// makes the registration the thing that decides it.
+/// announced issuer the account resolves no OpenID Connect provider for is refused HTTP 400
+/// `InvalidIdentityToken` as a token the exchange could not VALIDATE, whatever the role's
+/// trust policy says — the very same token is exchanged once the provider is registered, and
+/// refused again, with that same sentence, once the account DEREGISTERS it. So what decides
+/// the exchange is whether a registered provider vouches for the issuance at the instant the
+/// token is presented, and the refusal reports what the verification established about the
+/// token rather than the account's inventory of providers.
 #[test]
-fn a_projected_token_of_an_unregistered_issuer_names_the_issuer_it_was_refused_for() {
+fn a_projected_token_is_federated_only_while_a_provider_vouches_for_its_issuer() {
     std::thread::Builder::new()
-        .name("eks-irsa-unregistered-issuer".to_string())
+        .name("eks-irsa-issuer-registration".to_string())
         .stack_size(BOOT_STACK_SIZE)
         .spawn(|| {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
@@ -548,7 +562,7 @@ fn a_projected_token_of_an_unregistered_issuer_names_the_issuer_it_was_refused_f
                 .build()
                 .expect("a runtime with the IO driver");
 
-            let case = "an issuer the account registered no provider for";
+            let case = "an issuer the account resolves no provider for";
             let cluster = "irsa-unregistered-host";
             let (issuer, client, origin) = provisioned_cluster(&router, &runtime, cluster);
             let provider = issuer
@@ -595,17 +609,17 @@ fn a_projected_token_of_an_unregistered_issuer_names_the_issuer_it_was_refused_f
                 "case {case:?}: expected the error code InvalidIdentityToken, got {}",
                 refused.text
             );
-            let expected = format!("No OpenIDConnect provider found in your account for {issuer}");
+            let expected = UNVALIDATED_TOKEN_MESSAGE;
             assert_eq!(
                 opt_element(&refused.text, "Message").as_deref(),
-                Some(expected.as_str()),
+                Some(expected),
                 "case {case:?}: expected the message {expected:?}, got {}",
                 refused.text
             );
 
             // The SAME token, once the account registers the provider for the issuer it
             // names: the registration is what the refusal was about.
-            register_provider(&router, &runtime, &issuer);
+            let provider_registration = register_provider(&router, &runtime, &issuer);
             let served = exchange(&router, &runtime, &role_arn(role_name), &token);
             assert_eq!(
                 served.status, 200,
@@ -618,8 +632,41 @@ fn a_projected_token_of_an_unregistered_issuer_names_the_issuer_it_was_refused_f
                 "case {case:?}: expected the exchange to report the token's subject, got {}",
                 served.text
             );
+
+            // And the same token again, once the account DEREGISTERS that provider: nothing
+            // vouches for the issuance any more, so the exchange is refused exactly as it
+            // was before the registration.
+            let deregistered = iam(
+                &router,
+                &runtime,
+                "DeleteOpenIDConnectProvider",
+                &[("OpenIDConnectProviderArn", provider_registration.as_str())],
+            );
+            assert_eq!(
+                deregistered.status, 200,
+                "case {case:?}: DeleteOpenIDConnectProvider expected 200, got {deregistered:?}"
+            );
+            let refused_again = exchange(&router, &runtime, &role_arn(role_name), &token);
+            assert_eq!(
+                refused_again.status, 400,
+                "case {case:?}: after the deregistration the exchange must be refused 400, \
+                 got {refused_again:?}"
+            );
+            assert_eq!(
+                opt_element(&refused_again.text, "Code").as_deref(),
+                Some("InvalidIdentityToken"),
+                "case {case:?}: expected the error code InvalidIdentityToken, got {}",
+                refused_again.text
+            );
+            assert_eq!(
+                opt_element(&refused_again.text, "Message").as_deref(),
+                Some(expected),
+                "case {case:?}: expected the message {expected:?} after the deregistration, \
+                 got {}",
+                refused_again.text
+            );
         })
-        .expect("spawn the eks IRSA unregistered-issuer thread")
+        .expect("spawn the eks IRSA issuer-registration thread")
         .join()
-        .expect("the eks IRSA unregistered-issuer thread");
+        .expect("the eks IRSA issuer-registration thread");
 }
