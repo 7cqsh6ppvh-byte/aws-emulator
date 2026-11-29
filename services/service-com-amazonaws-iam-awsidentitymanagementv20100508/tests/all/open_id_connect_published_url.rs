@@ -36,13 +36,18 @@ const SERVED_BASE: &str = "https://127.0.0.1:9297";
 /// providers was registered under it.
 const SERVED_AUTHORITY: &str = "127.0.0.1:9297";
 
-/// A router serving only this service over one shared engine, SERVED at [`SERVED_BASE`] —
-/// the state the production router is in once the data port is bound.
-fn served_router() -> MultiServiceRouter {
+/// A router serving only this service over one shared engine, SERVED at `base` — the state
+/// the production router is in once the data port is bound.
+///
+/// `base` is a parameter rather than [`SERVED_BASE`] because the serving address is itself an
+/// axis the registered-URL rule generalises over, which
+/// `tests/all/open_id_connect_url_survives_the_serving_address.rs` spans by taking this same
+/// constructor with every address in its table.
+pub(crate) fn served_router(base: &str) -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.set_url_base(EndpointUrl::parse(SERVED_BASE).expect("a served endpoint"));
+    router.set_url_base(EndpointUrl::parse(base).expect("a served endpoint"));
     router.register_service(
         service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(engine),
     );
@@ -98,7 +103,7 @@ const REPORTED: &[Reported] = &[
 async fn a_read_reports_the_registered_issuer() {
     for row in REPORTED {
         // One account per row, so the provider a read reports is this row's.
-        let router = served_router();
+        let router = served_router(SERVED_BASE);
         let (status, created) = call(
             &router,
             "CreateOpenIDConnectProvider",
@@ -162,7 +167,7 @@ async fn a_read_reports_the_registered_issuer() {
 /// collides on the issuer the request named.
 #[tokio::test]
 async fn the_registered_issuer_is_the_providers_identity() {
-    let router = served_router();
+    let router = served_router(SERVED_BASE);
     let issuer = "https://cognito-idp.us-west-2.amazonaws.com/us-west-2_Z9y8X7w6V";
     let (status, created) = call(&router, "CreateOpenIDConnectProvider", &[("Url", issuer)]).await;
     assert_eq!(
