@@ -432,7 +432,11 @@ fn refused_before_dispatch(
 /// what guards a browser against DNS rebinding), the operator's own address when they bound
 /// a routable one, and any `Host` on a wildcard bind — there the operator exposed the port
 /// deliberately and no single address names it.
-fn host_allowed(host: &str) -> bool {
+///
+/// `pub(crate)` because the OPENING HANDSHAKE arriving on the same socket owes the same
+/// reading ([`super::transport`]), and a native listener gets neither of the core's own
+/// request-level readings made for it.
+pub(crate) fn host_allowed(host: &str) -> bool {
     if ::emulator_server::is_loopback_host(host) {
         return true;
     }
@@ -448,16 +452,22 @@ fn host_allowed(host: &str) -> bool {
 }
 
 /// The statuses this module answers itself, for a request that never reached the router.
+/// [`MISDIRECTED_REQUEST`] is `pub(crate)` for the handshake that owes the same answer; see
+/// [`HOST_NOT_ALLOWED`].
 const BAD_REQUEST: u16 = 400;
 const FORBIDDEN: u16 = 403;
 const REQUEST_TIMEOUT: u16 = 408;
 const PAYLOAD_TOO_LARGE: u16 = 413;
-const MISDIRECTED_REQUEST: u16 = 421;
+pub(crate) const MISDIRECTED_REQUEST: u16 = 421;
 const UNPLACEABLE: u16 = 500;
 const SERVICE_UNAVAILABLE: u16 = 503;
 
 /// What this endpoint answers a request whose `Host` is not the address it serves.
-const HOST_NOT_ALLOWED: &str = "This endpoint does not serve that host.\n";
+///
+/// `pub(crate)` with [`MISDIRECTED_REQUEST`]: the opening handshake on this same socket
+/// answers the same reading, in the `{"message": …}` envelope its refusals carry
+/// ([`super::transport`]), so the sentence is stated once.
+pub(crate) const HOST_NOT_ALLOWED: &str = "This endpoint does not serve that host.\n";
 
 /// What it answers a request that names no host at all, which no HTTP/1.1 request may.
 const HOST_REQUIRED: &str = "This endpoint requires the host it is addressed by.\n";

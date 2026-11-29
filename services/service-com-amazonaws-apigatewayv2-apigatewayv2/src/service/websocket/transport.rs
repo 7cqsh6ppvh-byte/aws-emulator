@@ -607,13 +607,14 @@ impl Refusal {
 /// Whether this opening handshake is completed, from the api's own records and from what the
 /// connection request's own backend answered.
 ///
-/// The steps, in the order API Gateway applies them, with the core's own browser check in
-/// front of them:
+/// The steps, in the order API Gateway applies them, with the two readings a core HTTP
+/// listener makes for every request on one of its own ports in front of them
+/// ([`addressing_refusal`], which this socket makes itself because it is a native listener):
+/// the `Host` names the interface this socket was bound on, and the browser-set fields say the
+/// handshake was not made FROM ANOTHER SITE — where the origin THIS address is addressed by is
+/// its own, so the handshake a WebSocket client library makes about the very address it dialled
+/// is served, and the api's own records decide it.
 ///
-/// 0. a handshake a BROWSER made from another site is refused before anything of the api is
-///    read ([`browser_refusal`]) — the check the core applies to every request on one of its
-///    own HTTP listeners, applied here because an RFC 6455 handshake is a request a page can
-///    make to a loopback port without a CORS preflight;
 /// 1. the path names a stage THIS api holds, and that stage has a deployment released to it;
 ///    a step that resolves nothing is `403` `{"message":"Forbidden"}`, which is what the
 ///    `execute-api` endpoint answers for a stage it does not serve;
@@ -659,7 +660,7 @@ async fn admission(
     connection_id: &str,
     request_id: &str,
 ) -> Decided {
-    if let Some(refusal) = browser_refusal(offer) {
+    if let Some(refusal) = addressing_refusal(offer) {
         return Decided::refused(None, refusal);
     }
     // The stage this handshake names, read the way the service endpoint reads it: the path's
@@ -947,6 +948,90 @@ fn offered(
     })
 }
 
+/// The refusal a handshake's own ADDRESSING owes before anything of the api is read, or `None`
+/// for one this address serves.
+///
+/// Two readings, and both are the ones a core HTTP listener makes for every request on one of
+/// its own ports: this socket is a NATIVE listener, so the core makes neither for it and the
+/// handler is where they live — exactly as the HTTP half of this same socket makes them
+/// ([`super::endpoint_http`]).
+///
+/// 1. The `Host` the handshake was addressed by names the interface this socket was bound on
+///    ([`super::endpoint_http::host_allowed`], the DNS-rebinding guard: a page that resolved a
+///    name of its own to this address is addressing the socket by a name no bind of this
+///    emulator answers). A handshake carrying no `Host` at all names no address to check and is
+///    left to the browser reading below, which has no self-origin to admit and so admits no
+///    origin.
+/// 2. The BROWSER-SET fields say the handshake was not made from ANOTHER SITE. An RFC 6455
+///    handshake is one of the few requests a page can make to a port on the developer's own
+///    machine with no CORS preflight to stop it, and the frames it then carries are ones that
+///    page may read, so those fields are read by the CORE'S OWN reading of them
+///    (`emulator_server::classify_browser_request`) rather than by a second rule written here.
+///    What this address admits is its OWN origin: a client library states, as the `Origin` of
+///    its handshake, the very address it dialled — `https://<authority>` for the `wss://` URI
+///    this api announced, `http://<authority>` for the `ws://` one — and a page served from
+///    this address states the same, so both spellings of the handshake's own authority are the
+///    self-origin the reading is made against. Every OTHER origin, the `null` one of a
+///    sandboxed document included, is refused `403` `{"message":"Forbidden"}` before any record
+///    of the api is read. The policy is the default one — no origin of another site reaches a
+///    data plane — because nothing here is an operator knob.
+///
+/// A request carrying neither field is no browser's and is served, which is what lets an SDK,
+/// a CLI and a test harness reach the api at all.
+fn addressing_refusal(offer: &Offer) -> Option<Refusal> {
+    let authority = offer
+        .header(::http::header::HOST.as_str())
+        .unwrap_or_default();
+    let named = ::service_common::data_plane_addressing::host_only(&authority);
+    if !named.is_empty() && !super::endpoint_http::host_allowed(named) {
+        tracing::info!(
+            host = %named,
+            "refusing a WebSocket handshake addressed by a host this socket does not serve"
+        );
+        return Some(Refusal::gateway(
+            super::endpoint_http::MISDIRECTED_REQUEST,
+            super::endpoint_http::HOST_NOT_ALLOWED.trim_end(),
+        ));
+    }
+    let origin = offer.header(::http::header::ORIGIN.as_str());
+    let classification = offer.header("sec-fetch-site");
+    let verdict = ::emulator_server::classify_browser_request(
+        origin.as_deref(),
+        classification.as_deref(),
+        // The origin this very address is addressed by, in both spellings of the scheme the
+        // one announced socket serves: the handshake's own authority is what it admits, and
+        // the `Host` it names is confined to this emulator's own bind by the reading above.
+        &::emulator_server::RemoteOrigins::Exact(vec![
+            format!("https://{authority}"),
+            format!("http://{authority}"),
+        ]),
+        true,
+    );
+    match verdict {
+        ::emulator_server::BrowserVerdict::Allow => {
+            if origin.is_some() || classification.is_some() {
+                // Served rather than refused, and never silently: the fields a browser sets
+                // are on the record, so an operator reading this emulator's log sees which
+                // handshake was admitted on the strength of this address being its own origin.
+                tracing::info!(
+                    ?origin,
+                    ?classification,
+                    "serving a WebSocket handshake made at this api's own address"
+                );
+            }
+            None
+        }
+        ::emulator_server::BrowserVerdict::Forbid(reason) => {
+            tracing::info!(
+                %reason,
+                ?origin,
+                "refusing a WebSocket handshake a browser made from another site"
+            );
+            Some(forbidden())
+        }
+    }
+}
+
 /// `403` `{"message":"Forbidden"}`, the answer an `execute-api` endpoint gives for a stage it
 /// does not serve.
 fn forbidden() -> Refusal {
@@ -954,34 +1039,6 @@ fn forbidden() -> Refusal {
         super::super::data_plane::FORBIDDEN_STATUS,
         super::super::data_plane::FORBIDDEN_MESSAGE,
     )
-}
-
-/// The refusal a handshake a BROWSER made from ANOTHER SITE owes, or `None` for every other
-/// client.
-///
-/// An RFC 6455 handshake is one of the few requests a page can make to a port on the
-/// developer's own machine with no CORS preflight to stop it, so the browser-set fields are
-/// read by the CORE'S OWN reading of them (`emulator_server::classify_browser_request`,
-/// which the core applies to every request on one of its HTTP listeners) rather than by a
-/// second rule written here: a request carrying no `Origin` and no `Sec-Fetch-Site` is not a
-/// browser's and is served, a same-origin one is served, and a cross-site one is refused
-/// `403` before any record of the api is read. The policy is the default one — same-origin
-/// only, and no remote origin reaches a data plane — because nothing here is an operator
-/// knob.
-fn browser_refusal(offer: &Offer) -> Option<Refusal> {
-    let verdict = ::emulator_server::classify_browser_request(
-        offer.header(::http::header::ORIGIN.as_str()).as_deref(),
-        offer.header("sec-fetch-site").as_deref(),
-        &::emulator_server::RemoteOrigins::SameOriginOnly,
-        false,
-    );
-    match verdict {
-        ::emulator_server::BrowserVerdict::Allow => None,
-        ::emulator_server::BrowserVerdict::Forbid(reason) => {
-            tracing::info!(%reason, "refusing a WebSocket handshake a browser made cross-site");
-            Some(forbidden())
-        }
-    }
 }
 
 /// `500` `{"message":"Internal server error"}`, the answer a gateway gives for a call its
