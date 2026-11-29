@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: sets the tags of the Mail Manager resource the `ResourceArn` addresses — an
+//! address list, an archive, a relay, a rule set or a traffic policy, resolved by the ARN each
+//! record carries, the same lookup `ListTagsForResource` reads through — so the tag set grows
+//! by the keys this call writes and keeps every key it already carried, and refuses an ARN this
+//! service holds no resource under with the modelled `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +139,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with the modelled `ValidationException` rather than a
+            // 501, which would claim the operation is unwritten.
+            return Err(TagResourceErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+            })
+            .into());
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        // The removal the clock already owed, applied before the ARN is resolved, so a tag
+        // write never lands on an archive whose pending-deletion window has elapsed — the same
+        // materialisation every other handler of this service begins with.
+        store.purge_permanently_deleted(now);
+
+        // The tags live INSIDE the addressed resource's own record, which is where the tag read
+        // looks: the keys this call writes are ADDED to the keys the resource already carries
+        // (a key written again takes the new value), so a tag submitted at create time and a
+        // tag added afterwards are both reported by the next read.
+        match store.apply_tags(&input.resource_arn, &input.tags) {
+            Ok(()) => Ok(TagResourceOutput {}),
+            Err(crate::state::TagWriteRefusal::NotFound) => {
+                Err(TagResourceErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::taggable_resource_not_found_message(
+                            &input.resource_arn,
+                        )),
+                    },
+                )
+                .into())
+            }
+            Err(crate::state::TagWriteRefusal::QuotaExceeded) => {
+                Err(TagResourceErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "The maximum number of tags ({}) for the resource has been \
+                             reached. Remove a tag before adding another.",
+                            crate::state::MAX_TAGS_PER_RESOURCE
+                        )),
+                    },
+                )
+                .into())
+            }
+        }
     }
 }

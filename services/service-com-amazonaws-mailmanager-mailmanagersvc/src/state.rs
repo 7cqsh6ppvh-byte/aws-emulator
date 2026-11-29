@@ -87,6 +87,16 @@ pub const MAX_ADDRESS_LISTS: usize = 100;
 /// bounded by it too.
 pub const MAX_ARCHIVES: usize = 100;
 
+/// The most tags one taggable resource of this service carries.
+///
+/// This number is MODELLED, not chosen: the tag set of a resource is reported through
+/// `ListTagsForResourceResponse$Tags`, a **required** `TagList` of `@length 0..200`
+/// (`smithy_query(query="shape",shape="TagList")`), so a resource that held more tags than
+/// that could not be described by the read at all. A tag write that would take a resource past
+/// it is refused with the modelled `ServiceQuotaExceededException` ("Occurs when an operation
+/// exceeds a predefined service quota or limit"), which `TagResource` declares.
+pub const MAX_TAGS_PER_RESOURCE: usize = 200;
+
 /// One stored email archive. The single source of truth for every archive operation:
 /// `CreateArchive` writes it, `GetArchive`/`ListArchives` read it back, and
 /// `UpdateArchive`/`DeleteArchive` mutate it in place.
@@ -1255,6 +1265,111 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
             .find(|record| record.traffic_policy_arn == resource_arn)
             .map(|record| record.tags.as_slice())
     }
+
+    /// The tag set of the Mail Manager resource `resource_arn` addresses, to WRITE, or `None`
+    /// where this store holds no resource under that ARN.
+    ///
+    /// The write side of [`Self::tags_of_resource`], resolving the ARN exactly the way the read
+    /// does — the same records, in the same order — so a tag write and the tag read that
+    /// follows it always reach the one tag set the resource carries. The tags live INSIDE the
+    /// resource's own record, so there is no second copy for the two to disagree about and
+    /// deleting the resource takes its tags along.
+    fn tags_of_resource_mut(&mut self, resource_arn: &str) -> Option<&mut Vec<Tag>> {
+        if let Some(record) = self
+            .address_lists
+            .values_mut()
+            .find(|record| record.address_list_arn == resource_arn)
+        {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self
+            .archives
+            .values_mut()
+            .find(|record| record.archive_arn == resource_arn)
+        {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self
+            .relays
+            .values_mut()
+            .find(|record| record.relay_arn == resource_arn)
+        {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self
+            .rule_sets
+            .values_mut()
+            .find(|record| record.rule_set_arn == resource_arn)
+        {
+            return Some(&mut record.tags);
+        }
+        self.traffic_policies
+            .values_mut()
+            .find(|record| record.traffic_policy_arn == resource_arn)
+            .map(|record| &mut record.tags)
+    }
+
+    /// Set every tag of `tags` on the Mail Manager resource `resource_arn` addresses.
+    ///
+    /// A tag set is keyed by `TagKey`, so a key the resource already carries has its value
+    /// REPLACED where it stands and a key it does not carry is appended: the write adds to the
+    /// tag set rather than replacing it, writing one key twice leaves one entry, and the
+    /// entries a caller has already read keep the positions it read them in (the modelled
+    /// member is a list, so the order is observable).
+    ///
+    /// `Err(TagWriteRefusal::NotFound)` where this store holds no resource under that ARN, and
+    /// `Err(TagWriteRefusal::QuotaExceeded)` where the write would take the resource past
+    /// [`MAX_TAGS_PER_RESOURCE`]; a refused write stores nothing.
+    pub fn apply_tags(&mut self, resource_arn: &str, tags: &[Tag]) -> Result<(), TagWriteRefusal> {
+        let Some(stored) = self.tags_of_resource_mut(resource_arn) else {
+            return Err(TagWriteRefusal::NotFound);
+        };
+
+        // Merged beside the stored set, so a write this refuses leaves the resource with the
+        // tags it had.
+        let mut merged = stored.clone();
+        for tag in tags {
+            match merged.iter_mut().find(|held| held.key == tag.key) {
+                Some(held) => held.value = tag.value.clone(),
+                None => merged.push(tag.clone()),
+            }
+        }
+        if merged.len() > MAX_TAGS_PER_RESOURCE {
+            return Err(TagWriteRefusal::QuotaExceeded);
+        }
+
+        *stored = merged;
+        Ok(())
+    }
+
+    /// Remove every tag whose key is in `tag_keys` from the Mail Manager resource `resource_arn`
+    /// addresses.
+    ///
+    /// A key the resource does not carry is already in the state the caller asks for, so it is
+    /// simply not removed — which is what makes the removal `@idempotent`, as the model declares
+    /// it. The keys the resource keeps stay in the order they were in, so a removal does not
+    /// re-describe the tags a caller has already read.
+    ///
+    /// `false` where this store holds no resource under that ARN; a removal has no ceiling of
+    /// its own to refuse.
+    pub fn remove_tags(&mut self, resource_arn: &str, tag_keys: &[String]) -> bool {
+        let Some(stored) = self.tags_of_resource_mut(resource_arn) else {
+            return false;
+        };
+        stored.retain(|held| !tag_keys.contains(&held.key));
+        true
+    }
+}
+
+/// Why a tag write refuses the resource it was handed; see
+/// [`ComAmazonawsMailmanagerMailmanagersvcState::apply_tags`]. The wording of the refusal is
+/// built by the handler, because each tag operation models its own error enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagWriteRefusal {
+    /// No taggable resource of this service is stored under that ARN.
+    NotFound,
+    /// A resource is stored, but the write would take it past [`MAX_TAGS_PER_RESOURCE`].
+    QuotaExceeded,
 }
 
 /// The identifier minted for the `sequence`-th resource of its kind: 32 lowercase hex
