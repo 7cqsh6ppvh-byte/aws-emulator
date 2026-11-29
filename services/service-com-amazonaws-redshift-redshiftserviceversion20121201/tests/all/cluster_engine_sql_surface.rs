@@ -29,10 +29,10 @@ use crate::cluster_engine_endpoint::{
 use crate::cluster_lifecycle::Emulator;
 
 /// The cluster every case below runs against, created once per test.
-const DATABASE: &str = "devdb";
+pub(crate) const DATABASE: &str = "devdb";
 
 /// Open a session on a freshly created, serving cluster's published endpoint.
-async fn session_on(emulator: &Emulator, identifier: &str) -> PostgresSession {
+pub(crate) async fn session_on(emulator: &Emulator, identifier: &str) -> PostgresSession {
     let described = available_cluster(
         emulator,
         identifier,

@@ -30,7 +30,7 @@
 
 use sqlparser::tokenizer::Token;
 
-use super::redshift_sql::{is_keyword, qualified_name};
+use super::redshift_sql::{is_keyword, qualified_name, within_readable_length};
 
 /// One statement of this vocabulary, as the caller wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -820,6 +820,291 @@ fn after_optional_group(tokens: &[Token], from: usize) -> usize {
     // An unclosed list is not a clause this strips: the statement is left as it
     // stands and the engine reports on it.
     from
+}
+
+/// How a Redshift cluster DISTRIBUTES the rows of a table over its nodes.
+///
+/// Source: the Amazon Redshift `CREATE TABLE` reference — "DISTSTYLE { AUTO |
+/// EVEN | KEY | ALL }", whose default is `AUTO`, and "DISTKEY ( column_name )",
+/// which "specifies that the column is the distribution key for the table" and
+/// so makes the style `KEY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DistributionStyle {
+    /// "Amazon Redshift assigns an optimal distribution style based on the size
+    /// of the table data": the style of a table that declares none.
+    #[default]
+    Auto,
+    /// "The data in the table is spread evenly across the nodes in a cluster in
+    /// a round-robin distribution."
+    Even,
+    /// "The data is distributed by the values in the DISTKEY column."
+    Key,
+    /// "A copy of the entire table is distributed to every node."
+    All,
+}
+
+/// In which ORDER a Redshift cluster stores the rows of a table.
+///
+/// Source: the same reference — "[ COMPOUND | INTERLEAVED ] SORTKEY (
+/// column_name [, … ] )", whose default is `COMPOUND`, and "SORTKEY AUTO".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortStyle {
+    /// A sort key whose columns sort the table in the order they are named.
+    #[default]
+    Compound,
+    /// "INTERLEAVED … gives equal weight to each column, or subset of columns,
+    /// in the sort key."
+    Interleaved,
+    /// `SORTKEY AUTO`: the cluster chooses the sort key, so the declaration
+    /// names no sort column of its own.
+    Auto,
+}
+
+/// The STORAGE attributes one `CREATE TABLE` of this dialect declares: the
+/// table it creates, how that table's rows are distributed over a cluster's
+/// nodes and in which order they are stored.
+///
+/// None of them changes what the table HOLDS, which is why the statement the
+/// engine runs for it carries none ([`without_storage_attributes`]) — but they
+/// are what the catalogue a Redshift cluster publishes reports for the table
+/// (`PG_TABLE_DEF`, `SVV_TABLE_INFO`), so they are READ here and recorded by the
+/// endpoint that serves that catalogue.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StorageAttributes {
+    /// The table the statement creates, in the parts its name was written in:
+    /// `[schema, table]` for a qualified name and `[table]` for an unqualified
+    /// one.
+    pub table: Vec<String>,
+    /// The distribution style the statement NAMED, and `None` for one that
+    /// named none — which is not the same as naming `AUTO`, so
+    /// [`StorageAttributes::style`] is what reports the style the table has.
+    pub distribution: Option<DistributionStyle>,
+    /// The distribution key column, where the statement names one — as a table
+    /// attribute (`DISTKEY ( column )`) or on the column itself.
+    pub distribution_key: Option<String>,
+    /// The sort key columns, in the order the statement names them, and empty
+    /// for a table that declares no sort key.
+    pub sort_key: Vec<String>,
+    /// How those columns sort the table.
+    pub sort_style: SortStyle,
+}
+
+impl StorageAttributes {
+    /// The distribution style the table HAS: the one its declaration named,
+    /// `KEY` for a declaration that named a distribution key alone, and the
+    /// documented default `AUTO` for one that named neither.
+    #[must_use]
+    pub fn style(&self) -> DistributionStyle {
+        self.distribution.unwrap_or(if self.distribution_key.is_some() {
+            DistributionStyle::Key
+        } else {
+            DistributionStyle::Auto
+        })
+    }
+}
+
+/// The storage attributes the `CREATE TABLE` `sql` declares, and `None` for
+/// every other statement.
+///
+/// Reported for EVERY `CREATE TABLE`, including one that names no attribute at
+/// all: what a table has is the attributes of its own declaration, so the record
+/// a create writes has to be able to say "none of them" — otherwise a table
+/// created under a name some earlier table had would be reported with that
+/// table's keys.
+///
+/// Read from the tokens the dialect's own tokenizer produced, like every other
+/// statement of this vocabulary, so a keyword inside a string literal or a
+/// comment is part of that literal or comment. A text longer than the engine
+/// itself accepts is not read at all ([`super::redshift_sql`] states why).
+#[must_use]
+pub fn storage_attributes(sql: &str) -> Option<StorageAttributes> {
+    if !within_readable_length(sql) {
+        return None;
+    }
+    let dialect = sqlparser::dialect::RedshiftSqlDialect {};
+    let tokens: Vec<Token> = sqlparser::tokenizer::Tokenizer::new(&dialect, sql)
+        .tokenize()
+        .ok()?
+        .into_iter()
+        .filter(|token| !matches!(token, Token::Whitespace(_)))
+        .collect();
+    if !leads_with_create_table(&tokens) {
+        return None;
+    }
+    let rest = after_create_table(&tokens)?;
+    let (table, rest) = qualified_name(rest)?;
+    let mut attributes = StorageAttributes {
+        table,
+        ..StorageAttributes::default()
+    };
+    let rest = read_column_storage(&mut attributes, rest)?;
+    read_table_storage(&mut attributes, rest);
+    Some(attributes)
+}
+
+/// What follows the `CREATE [ LOCAL | GLOBAL ] [ TEMP | TEMPORARY ] TABLE [ IF
+/// NOT EXISTS ]` a `CREATE TABLE` opens with, which is the name of the table it
+/// creates.
+///
+/// The `TABLE` keyword is one of the first four words of such a statement
+/// ([`leads_with_create_table`] has already established that), so the search for
+/// it is bounded by that and never walks the statement looking for a word a
+/// column could be named.
+fn after_create_table(tokens: &[Token]) -> Option<&[Token]> {
+    let mut index = 1_usize;
+    while !is_keyword(tokens.get(index)?, "table") {
+        index += 1;
+        if index > 3 {
+            return None;
+        }
+    }
+    index += 1;
+    if starts_with_keywords(tokens.get(index..)?, &["if", "not", "exists"]) {
+        index += 3;
+    }
+    tokens.get(index..)
+}
+
+/// Read the COLUMN-level storage attributes out of a `CREATE TABLE`'s column
+/// list — `dkey INT NOT NULL DISTKEY`, `fid INT SORTKEY` — and report what
+/// follows that list.
+///
+/// Each element of the list declares one column, so an attribute written inside
+/// it belongs to the column its element names; an element that declares a table
+/// CONSTRAINT names no column and carries none. `None` for a statement whose
+/// column list is not there or not closed, which is not a declaration this reads.
+fn read_column_storage<'a>(
+    attributes: &mut StorageAttributes,
+    tokens: &'a [Token],
+) -> Option<&'a [Token]> {
+    if !matches!(tokens.first(), Some(Token::LParen)) {
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut column: Option<String> = None;
+    let mut at_element_start = false;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::LParen => {
+                depth += 1;
+                if depth == 1 {
+                    at_element_start = true;
+                    column = None;
+                }
+            }
+            Token::RParen => {
+                // Saturating, so a statement whose parentheses do not balance is
+                // read to its end and reported as no declaration rather than
+                // taking this reader below zero.
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return tokens.get(index + 1..);
+                }
+            }
+            // A token inside a column's own parentheses — a type's length, a
+            // default's expression — is part of that column's declaration and
+            // names no attribute of the table.
+            _ if depth != 1 => {}
+            Token::Comma => {
+                at_element_start = true;
+                column = None;
+            }
+            token if at_element_start => {
+                at_element_start = false;
+                column = name(token).filter(|_| !is_table_constraint(token));
+            }
+            token if is_keyword(token, "distkey") => {
+                if let Some(named) = column.clone() {
+                    attributes.distribution_key = Some(named);
+                }
+            }
+            token if is_keyword(token, "sortkey") => {
+                if let Some(named) = column.clone() {
+                    attributes.sort_key.push(named);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Read the TABLE-level storage attributes that follow a `CREATE TABLE`'s column
+/// list: `DISTSTYLE <style>`, `DISTKEY ( column )`, `[ COMPOUND | INTERLEAVED ]
+/// SORTKEY ( column [, … ] )` and `SORTKEY AUTO`.
+fn read_table_storage(attributes: &mut StorageAttributes, tokens: &[Token]) {
+    let mut rest = tokens;
+    while let Some(head) = rest.first() {
+        if is_keyword(head, "diststyle") {
+            if let Some(style) = rest.get(1).and_then(distribution_style) {
+                attributes.distribution = Some(style);
+                rest = &rest[2..];
+                continue;
+            }
+        }
+        if is_keyword(head, "distkey") {
+            let (columns, tail) = column_list(&rest[1..]);
+            if let Some(named) = columns.first() {
+                attributes.distribution_key = Some(named.clone());
+                rest = tail;
+                continue;
+            }
+        }
+        if is_keyword(head, "sortkey") {
+            if rest.get(1).is_some_and(|token| is_keyword(token, "auto")) {
+                attributes.sort_style = SortStyle::Auto;
+                attributes.sort_key.clear();
+                rest = &rest[2..];
+                continue;
+            }
+            let (columns, tail) = column_list(&rest[1..]);
+            if !columns.is_empty() {
+                attributes.sort_key = columns;
+                rest = tail;
+                continue;
+            }
+        }
+        if (is_keyword(head, "compound") || is_keyword(head, "interleaved"))
+            && rest.get(1).is_some_and(|token| is_keyword(token, "sortkey"))
+        {
+            let (columns, tail) = column_list(&rest[2..]);
+            if !columns.is_empty() {
+                attributes.sort_style = if is_keyword(head, "interleaved") {
+                    SortStyle::Interleaved
+                } else {
+                    SortStyle::Compound
+                };
+                attributes.sort_key = columns;
+                rest = tail;
+                continue;
+            }
+        }
+        rest = &rest[1..];
+    }
+}
+
+/// The distribution style the word `token` names, and `None` for a word that
+/// names none of them.
+fn distribution_style(token: &Token) -> Option<DistributionStyle> {
+    [
+        ("auto", DistributionStyle::Auto),
+        ("even", DistributionStyle::Even),
+        ("key", DistributionStyle::Key),
+        ("all", DistributionStyle::All),
+    ]
+    .into_iter()
+    .find_map(|(word, style)| is_keyword(token, word).then_some(style))
+}
+
+/// Whether `token` opens an element of a column list that is a TABLE CONSTRAINT
+/// rather than a column declaration.
+///
+/// Source: the `CREATE TABLE` reference's `table_constraints` — `UNIQUE`,
+/// `PRIMARY KEY`, `FOREIGN KEY`, and a `CONSTRAINT` naming one of them.
+fn is_table_constraint(token: &Token) -> bool {
+    ["constraint", "unique", "primary", "foreign"]
+        .iter()
+        .any(|word| is_keyword(token, word))
 }
 
 /// `EXTERNAL TABLE [ IF NOT EXISTS ] <schema>.<table> ( <column> <type> [, …] )

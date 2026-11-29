@@ -539,14 +539,21 @@ fn run_statement(connection: &Connection, sql: &str) -> Result<(ResultSet, bool)
             declared_type: column.decl_type().map(str::to_string),
         })
         .collect();
+    // What the engine has changed in all before this statement runs, which is
+    // what says whether the statement changed any ROWS at all: the engine's
+    // per-statement count is the count of the last statement that changed rows,
+    // so a statement that declares an object — not read-only, and yet writing no
+    // row — would otherwise be reported with the count of the write before it.
+    let changed_before = connection.total_changes();
     if columns.is_empty() {
         let writes = !statement.readonly();
-        let affected = statement.raw_execute().map_err(engine_error)?;
+        let _ran = statement.raw_execute().map_err(engine_error)?;
+        let changed = connection.total_changes() > changed_before;
         return Ok((
             ResultSet {
                 columns,
                 rows: Vec::new(),
-                affected: u64::try_from(affected).unwrap_or_default(),
+                affected: if changed { connection.changes() } else { 0 },
                 last_insert_id: connection.last_insert_rowid(),
             },
             writes,
@@ -583,10 +590,11 @@ fn run_statement(connection: &Connection, sql: &str) -> Result<(ResultSet, bool)
         }
         rows.push(cells);
     }
-    // The counts belong to a statement that WROTE: a read-only statement
-    // changed nothing and minted no row id, and the connection's own counters
-    // still carry the last write's.
-    let (affected, last_insert_id) = if writes {
+    // The counts belong to a statement that changed ROWS: a statement that
+    // changed none — a read, and a statement that declares an object — minted no
+    // row id either, and the connection's own counters still carry the last
+    // write's.
+    let (affected, last_insert_id) = if writes && connection.total_changes() > changed_before {
         (connection.changes(), connection.last_insert_rowid())
     } else {
         (0, 0)

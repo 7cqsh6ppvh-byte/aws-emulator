@@ -534,7 +534,7 @@ fn respell_date_part(expr: &mut Expr) -> bool {
 /// `SQLITE_LIMIT_SQL_LENGTH`) is handed to the engine unread: the engine is what
 /// refuses it, and every pass this module makes is therefore bounded by the
 /// length of text the engine accepts rather than by whatever a request carries.
-fn within_readable_length(sql: &str) -> bool {
+pub(super) fn within_readable_length(sql: &str) -> bool {
     usize::try_from(super::MAX_SQL_BYTES).is_ok_and(|max| sql.len() <= max)
 }
 

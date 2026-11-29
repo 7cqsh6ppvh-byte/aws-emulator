@@ -55,7 +55,8 @@
 use std::sync::Arc;
 
 use ::service_common::sql_wire_planes::{
-    self, DatabaseFacts, EngineWire, IssuedCredential, ServedDatabase, ServingState, SqlDialect,
+    self, Concurrency, DatabaseFacts, EngineWire, IssuedCredential, ServedDatabase, ServingState,
+    SqlDialect,
 };
 
 use super::*;
@@ -255,6 +256,24 @@ impl ServedDatabase for ClusterFacts {
 
     fn dialect(&self) -> Option<Arc<dyn SqlDialect>> {
         Some(Arc::clone(&self.sql) as Arc<dyn SqlDialect>)
+    }
+
+    /// How a cluster's engine resolves two sessions writing at the same time:
+    /// OPTIMISTICALLY, each transaction on the database as it stood when that
+    /// transaction began.
+    ///
+    /// Source: the Amazon Redshift Database Developer Guide, "Managing
+    /// concurrent write operations" and "Serializable isolation" — a cluster
+    /// runs concurrent transactions as if each had the database to itself,
+    /// holds no row against another writer, and ABORTS one of two transactions
+    /// whose work cannot be serialised rather than making either wait. So each
+    /// SESSION on this endpoint has a transaction of its own: it reads its own
+    /// uncommitted work and no other session's, a `BEGIN` it sends is its own
+    /// whatever another session has open, a `ROLLBACK` leaves the database
+    /// exactly as it was — the `CREATE TABLE` inside the transaction included —
+    /// and the commit whose rows another transaction changed first is refused.
+    fn concurrency(&self) -> Concurrency {
+        Concurrency::Optimistic
     }
 }
 

@@ -53,6 +53,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
+use ::service_com_amazonaws_redshiftdata_redshiftdata::state::warehouse_statements::{
+    self, DistributionStyle, SortStyle, StorageAttributes,
+};
 use ::service_com_amazonaws_redshiftdata_redshiftdata::state::{
     database_principals, join_planning, redshift_sql, TempRelations,
 };
@@ -73,6 +76,14 @@ use redshift_sql::{SchemaSet, Translated};
 /// … stores information about table columns" — whose columns are the ones
 /// [`materialise_table_def`] declares.
 const TABLE_DEF_VIEW: &str = "pg_table_def";
+
+/// The view a Redshift client reads a TABLE's own storage out of, by the name a
+/// statement references it under.
+///
+/// Source: the Amazon Redshift *System views* reference — "SVV_TABLE_INFO …
+/// shows summary information for tables in the database" — whose columns are
+/// the ones [`materialise_table_info`] declares.
+const TABLE_INFO_VIEW: &str = "svv_table_info";
 
 /// The schema prefix this endpoint's engine holds the temporary relations of its
 /// connection under.
@@ -116,13 +127,14 @@ fn redshift_version_sentence(server_version: &str) -> String {
 }
 
 /// The catalogue the database behind ONE endpoint holds beside its tables: the
-/// schemas a `CREATE SCHEMA` added, and the temporary relations its connection
-/// holds.
+/// schemas a `CREATE SCHEMA` added, the temporary relations its connection
+/// holds, and how this warehouse stores each of its tables.
 ///
-/// Both decide how a NAME resolves, so they are held for as long as the endpoint
-/// is: a qualified name reaches a schema's table only while the database holds
-/// that schema, and a temporary relation is resolved only while the connection
-/// holds it.
+/// All three decide what a statement is ANSWERED, so they are held for as long
+/// as the endpoint is: a qualified name reaches a schema's table only while the
+/// database holds that schema, a temporary relation is resolved only while the
+/// connection holds it, and the catalogue views report a table's keys only while
+/// that table is the one whose declaration named them.
 #[derive(Debug)]
 struct Catalogue {
     /// The schemas the database holds, which a qualified name is resolved
@@ -137,6 +149,19 @@ struct Catalogue {
     /// The temporary relations the endpoint's connection holds, as the caller
     /// named them.
     temporary: BTreeSet<String>,
+    /// How this warehouse STORES each table of the database — the distribution
+    /// and sort attributes the `CREATE TABLE` that made it declared — by the key
+    /// that table's catalog entry is found under ([`relation_key`]).
+    ///
+    /// They are not facts of the engine behind this endpoint, which stores a
+    /// table one way and is handed a `CREATE TABLE` with those clauses already
+    /// read off it, so they are held here: the catalogue this warehouse
+    /// publishes ([`materialise_table_def`], [`materialise_table_info`]) is what
+    /// reports them. Written by the create that declares them and only for a
+    /// table the database does not already hold, and the entries of tables the
+    /// database no longer holds are dropped as they are written, so this holds
+    /// at most one record per table of the database ([`record_storage`]).
+    storage: BTreeMap<String, StorageAttributes>,
     /// The PRINCIPALS the database holds: its groups, their members and the
     /// privileges granted to each — the state the group statements of this
     /// dialect write and a privilege check reads
@@ -157,6 +182,7 @@ impl Default for Catalogue {
                 .collect(),
             owners: BTreeMap::new(),
             temporary: BTreeSet::new(),
+            storage: BTreeMap::new(),
             principals: Principals::new(),
         }
     }
@@ -389,15 +415,15 @@ impl SqlDialect for ClusterSql {
         engine: &DatabaseEngine,
         view: &mut EngineView,
     ) -> DialectReading {
-        if let Err(error) = prepare_catalogue(statement, engine, view) {
-            return DialectReading::Refused(error);
-        }
         let mut held = self.catalogue.lock().unwrap_or_else(PoisonError::into_inner);
         // What the session may reach is decided BEFORE the statement is read as
         // anything else: a statement that names a schema this session holds no
         // privilege on is refused rather than run.
         if let Some(refused) = self.refused_access(statement, &held, &view.user) {
             return DialectReading::Refused(refused);
+        }
+        if let Err(error) = prepare_catalogue(statement, engine, view, &held.storage) {
+            return DialectReading::Refused(error);
         }
         let translated = {
             let temporary = TempRelations::held_by(TEMPORARY_PREFIX, &held.temporary);
@@ -409,7 +435,17 @@ impl SqlDialect for ClusterSql {
             )
         };
         match translated {
-            Translated::Run(sql) => DialectReading::Run(sql),
+            // A `CREATE TABLE` of this dialect carries the storage attributes of
+            // this warehouse, and the reading above took them off the statement
+            // the engine runs: they are recorded here, because the catalogue this
+            // warehouse publishes is what reports them and the engine keeps no
+            // account of them.
+            Translated::Run(sql) => {
+                if let Some(attributes) = warehouse_statements::storage_attributes(statement) {
+                    record_storage(&mut held, engine, view, attributes);
+                }
+                DialectReading::Run(sql)
+            }
             // A temporary relation belongs to the connection that created it, so
             // the name the caller gave it is recorded here: the next statement
             // of this endpoint resolves it to the relation the engine really
@@ -915,6 +951,7 @@ fn prepare_catalogue(
     statement: &str,
     engine: &DatabaseEngine,
     view: &mut EngineView,
+    storage: &BTreeMap<String, StorageAttributes>,
 ) -> Result<(), EngineError> {
     let relations = redshift_sql::referenced_relations(statement);
     if relations.is_empty() {
@@ -925,13 +962,70 @@ fn prepare_catalogue(
         let catalog = view.database.clone();
         catalog_views::materialise(engine, view, &catalog, &standard)?;
     }
-    if relations
-        .iter()
-        .any(|relation| relation.eq_ignore_ascii_case(TABLE_DEF_VIEW))
-    {
-        materialise_table_def(engine, view)?;
+    let references = |view: &str| {
+        relations
+            .iter()
+            .any(|relation| relation.eq_ignore_ascii_case(view))
+    };
+    if references(TABLE_DEF_VIEW) {
+        materialise_table_def(engine, view, storage)?;
+    }
+    if references(TABLE_INFO_VIEW) {
+        materialise_table_info(engine, view, storage)?;
     }
     Ok(())
+}
+
+/// Record how this warehouse stores the table a `CREATE TABLE` declares.
+///
+/// The record is that DECLARATION's, so it is written only for a table the
+/// database does not hold yet: a create naming one it already holds is refused,
+/// and the table that is there keeps the attributes it was made with. The
+/// records of tables the database no longer holds go at the same time, so a name
+/// that is created again is reported from the declaration that created it and
+/// never from one that is gone.
+///
+/// A catalog this engine could not be read says nothing about which tables the
+/// database holds, so nothing is recorded and nothing is dropped: the statement
+/// still runs, and the views report what the catalog does answer for.
+fn record_storage(
+    held: &mut Catalogue,
+    engine: &DatabaseEngine,
+    view: &mut EngineView,
+    attributes: StorageAttributes,
+) {
+    let Ok(declared) = catalog_views::declared_columns(engine, view) else {
+        return;
+    };
+    let holds: BTreeSet<String> = declared
+        .iter()
+        .map(|column| relation_key(&column.table_schema, &column.table_name))
+        .collect();
+    held.storage.retain(|key, _| holds.contains(key));
+    let key = {
+        let Some((table, qualifier)) = attributes.table.split_last() else {
+            return;
+        };
+        relation_key(
+            qualifier.last().map_or(DEFAULT_SCHEMA, String::as_str),
+            table,
+        )
+    };
+    if holds.contains(&key) {
+        return;
+    }
+    held.storage.insert(key, attributes);
+}
+
+/// The key one table's storage record is held under: its schema and its name,
+/// folded to one case, because the engine resolves a relation's name without
+/// regard to it.
+fn relation_key(schema: &str, table: &str) -> String {
+    format!(
+        "{}.{}",
+        schema.to_ascii_lowercase(),
+        table.to_ascii_lowercase()
+    )
 }
 
 /// `PG_TABLE_DEF`: one row for each column of each table the database holds.
@@ -943,27 +1037,42 @@ fn prepare_catalogue(
 /// reading of it ([`catalog_views::declared_columns`]), with each column's type
 /// under the name the warehouse reports it by.
 ///
-/// The three columns that describe how a CLUSTER STORES a column — its
-/// compression encoding, whether it is the distribution key and its position in
-/// the sort key — are not facts of this engine, which stores a table one way and
-/// is handed a `CREATE TABLE` with its storage attributes already read off it:
-/// they carry the values a column that declares none has, which is what every
-/// column of this engine is.
+/// `distkey` and `sortkey` describe how a CLUSTER STORES the column, which the
+/// `CREATE TABLE` that declared the table said and the engine behind this
+/// endpoint keeps no account of: they are reported from the record that create
+/// left ([`Catalogue::storage`]), so the keys a client declared are the keys the
+/// catalogue reports — and a table that declared none reports none, which is
+/// what a column of a table with no distribution or sort key has. `encoding` is
+/// the compression of the column, and every column of this engine is stored
+/// uncompressed ([`NO_COMPRESSION_ENCODING`]).
 fn materialise_table_def(
     engine: &DatabaseEngine,
     view: &mut EngineView,
+    storage: &BTreeMap<String, StorageAttributes>,
 ) -> Result<(), EngineError> {
     let declared = catalog_views::declared_columns(engine, view)?;
     let rows: Vec<String> = declared
         .iter()
         .map(|column| {
+            let stored = storage.get(&relation_key(&column.table_schema, &column.table_name));
+            let distkey = stored.is_some_and(|attributes| {
+                attributes
+                    .distribution_key
+                    .as_deref()
+                    .is_some_and(|named| named.eq_ignore_ascii_case(&column.column_name))
+            });
             format!(
-                "({}, {}, {}, {}, {}, 0, 0, {})",
+                "({}, {}, {}, {}, {}, {}, {}, {})",
                 literal(&column.table_schema),
                 literal(&column.table_name),
                 literal(&column.column_name),
                 literal(&column.full_data_type()),
                 literal(NO_COMPRESSION_ENCODING),
+                i64::from(distkey),
+                stored.map_or(0, |attributes| sort_position(
+                    attributes,
+                    &column.column_name
+                )),
                 i64::from(column.not_null),
             )
         })
@@ -977,6 +1086,181 @@ fn materialise_table_def(
         &rows,
     )
 }
+
+/// `PG_TABLE_DEF.sortkey`: where `column` sits in its table's sort key, and 0
+/// for a column that is not part of one.
+///
+/// Source: the Amazon Redshift *PG_TABLE_DEF* reference — "Order of the column
+/// in the sort key. If the table uses a compound sort key, then all columns that
+/// are part of the sort key have a positive value that indicates the position of
+/// the column in the sort key. If the table uses an interleaved sort key, then
+/// each column that is part of the sort key has a value that is alternately
+/// positive or negative, where the absolute value indicates the position of the
+/// column in the sort key."
+fn sort_position(attributes: &StorageAttributes, column: &str) -> i64 {
+    let Some(index) = attributes
+        .sort_key
+        .iter()
+        .position(|named| named.eq_ignore_ascii_case(column))
+    else {
+        return 0;
+    };
+    let position = i64::try_from(index).unwrap_or(i64::MAX - 1) + 1;
+    match attributes.sort_style {
+        SortStyle::Interleaved if position % 2 == 0 => -position,
+        _ => position,
+    }
+}
+
+/// `SVV_TABLE_INFO`: one row for each TABLE the database holds, carrying how
+/// this warehouse stores it.
+///
+/// The columns are the ones the Amazon Redshift *SVV_TABLE_INFO* reference
+/// publishes that this endpoint can answer truthfully: the `database`, the
+/// `schema` and the `table`, whether its columns are `encoded` (compressed), its
+/// `diststyle`, the first column of its sort key (`sortkey1`) and how many
+/// columns that key has (`sortkey_num`), the width of its widest `VARCHAR`
+/// column (`max_varchar`) and how many rows it holds (`tbl_rows`).
+///
+/// The reference's remaining columns describe the BLOCKS a cluster's nodes hold
+/// the table in — `size`, `pct_used`, `empty`, `unsorted`, `stats_off`, the skew
+/// columns, `risk_event`, `vacuum_sort_benefit` — and the engine behind this
+/// endpoint holds no blocks: they are not carried at all rather than filled in
+/// with a guess, which is the rule the standard catalog views are built under
+/// ([`catalog_views`]).
+fn materialise_table_info(
+    engine: &DatabaseEngine,
+    view: &mut EngineView,
+    storage: &BTreeMap<String, StorageAttributes>,
+) -> Result<(), EngineError> {
+    let declared = catalog_views::declared_columns(engine, view)?;
+    let catalog = view.database.clone();
+    let mut rows: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for column in &declared {
+        // A view declares columns but holds no storage of its own, so the
+        // reference's "tables in the database" is the tables.
+        if column.table_type != BASE_TABLE {
+            continue;
+        }
+        let key = relation_key(&column.table_schema, &column.table_name);
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let columns: Vec<&catalog_views::DeclaredColumn> = declared
+            .iter()
+            .filter(|held| {
+                held.table_schema == column.table_schema && held.table_name == column.table_name
+            })
+            .collect();
+        let widest = columns
+            .iter()
+            .filter(|held| held.data_type() == VARYING_CHARACTER_TYPE)
+            .filter_map(|held| held.character_maximum_length())
+            .max()
+            .unwrap_or(0);
+        let stored = storage.get(&key);
+        let held_rows = table_rows(
+            engine,
+            view,
+            &engine_relation_name(&column.table_schema, &column.table_name),
+        )?;
+        rows.push(format!(
+            "({}, {}, {}, {}, {}, {}, {}, {widest}, {held_rows})",
+            literal(&catalog),
+            literal(&column.table_schema),
+            literal(&column.table_name),
+            literal(NOT_ENCODED),
+            literal(&distribution_style_of(stored)),
+            stored
+                .and_then(|attributes| attributes.sort_key.first())
+                .map_or_else(|| "NULL".to_string(), |named| literal(named)),
+            stored.map_or(0, |attributes| attributes.sort_key.len()),
+        ));
+    }
+    catalog_views::rebuild(
+        engine,
+        view,
+        TABLE_INFO_VIEW,
+        "database VARCHAR(128), schema VARCHAR(128), \"table\" VARCHAR(128), \
+         encoded CHARACTER(3), diststyle VARCHAR(128), sortkey1 VARCHAR(128), \
+         sortkey_num INTEGER, max_varchar INTEGER, tbl_rows BIGINT",
+        &rows,
+    )
+}
+
+/// How many rows the relation the engine holds as `relation` holds, which is
+/// what `SVV_TABLE_INFO.tbl_rows` reports ("total number of rows in the table").
+fn table_rows(
+    engine: &DatabaseEngine,
+    view: &mut EngineView,
+    relation: &str,
+) -> Result<i64, EngineError> {
+    let answered =
+        engine.execute_as(view, &format!("SELECT count(*) FROM {}", quoted(relation)))?;
+    Ok(match answered.rows.first().and_then(|row| row.first()) {
+        Some(Cell::Integer(count)) => *count,
+        _ => 0,
+    })
+}
+
+/// The name the ENGINE holds the relation `schema`.`table` under: a table of the
+/// default schema under its own name, and one of any other schema under the
+/// qualified name ([`redshift_sql::engine_table_name`] is the same reading, for
+/// a name a statement wrote).
+fn engine_relation_name(schema: &str, table: &str) -> String {
+    if schema.eq_ignore_ascii_case(DEFAULT_SCHEMA) {
+        return table.to_string();
+    }
+    format!("{schema}.{table}")
+}
+
+/// `SVV_TABLE_INFO.diststyle`: "the distribution style or distribution key
+/// column, if key distribution is defined", as the reference words the values.
+///
+/// A table this endpoint holds no record for — one whose declaration it did not
+/// read — has the style a declaration that names none has, which is the
+/// documented default.
+fn distribution_style_of(stored: Option<&StorageAttributes>) -> String {
+    let Some(attributes) = stored else {
+        return AUTO_DISTRIBUTION.to_string();
+    };
+    match attributes.style() {
+        DistributionStyle::Even => "EVEN".to_string(),
+        DistributionStyle::All => "ALL".to_string(),
+        DistributionStyle::Key => match &attributes.distribution_key {
+            Some(column) => format!("KEY({column})"),
+            None => "KEY".to_string(),
+        },
+        DistributionStyle::Auto => AUTO_DISTRIBUTION.to_string(),
+    }
+}
+
+/// What `SVV_TABLE_INFO` reports for a table whose distribution a cluster
+/// chooses.
+///
+/// Source: the Amazon Redshift `CREATE TABLE` reference on `DISTSTYLE AUTO` —
+/// "Amazon Redshift assigns ALL distribution to a small table, then changes the
+/// table to EVEN distribution when the table grows larger" — and the view, which
+/// reports the style inside `AUTO(…)`. The engine behind this endpoint spreads a
+/// table over no nodes at all, so what it reports is the style such a table is
+/// created with rather than one a growth it does not model would have moved it
+/// to.
+const AUTO_DISTRIBUTION: &str = "AUTO(ALL)";
+
+/// What `SVV_TABLE_INFO.encoded` reports for a table none of whose columns are
+/// compressed, which every table of this engine is
+/// ([`NO_COMPRESSION_ENCODING`]).
+const NOT_ENCODED: &str = "N";
+
+/// How [`catalog_views::declared_columns`] classifies a relation that is a
+/// TABLE, as the standard view's `table_type` spells it.
+const BASE_TABLE: &str = "BASE TABLE";
+
+/// The type whose declared length `SVV_TABLE_INFO.max_varchar` reports, under
+/// the name the catalog reading reports it by
+/// ([`catalog_views::canonical_type_name`]).
+const VARYING_CHARACTER_TYPE: &str = "character varying";
 
 /// What `PG_TABLE_DEF` reports as the compression encoding of a column that is
 /// stored uncompressed, which every column of this engine is.

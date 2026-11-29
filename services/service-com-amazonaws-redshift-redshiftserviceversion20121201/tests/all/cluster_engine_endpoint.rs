@@ -1097,12 +1097,14 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Connection 
 /// What a client holds: the stream, whatever it is now.
 type Client = Box<dyn Connection>;
 
-/// A refusal the server sent: the SQLSTATE a client branches on and the
-/// sentence it reports.
+/// A refusal the server sent: the SQLSTATE a client branches on, the sentence it
+/// reports, and the DETAIL block beside it, which is where a product says more
+/// about a refusal of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refusal {
     pub(crate) code: String,
     pub(crate) message: String,
+    pub(crate) detail: Option<String>,
 }
 
 /// One result set a client read.
@@ -1151,6 +1153,7 @@ impl PostgresSession {
                 return Err(refusal.unwrap_or(Refusal {
                     code: "08006".to_string(),
                     message: "the server closed the connection".to_string(),
+                    detail: None,
                 }));
             };
             match kind {
@@ -1439,11 +1442,12 @@ async fn postgres_try_read(conn: &mut Client) -> Option<(u8, Vec<u8>)> {
     Some((header[0], body))
 }
 
-/// The SQLSTATE and the message an `ErrorResponse` carries.
+/// The SQLSTATE, the message and the detail an `ErrorResponse` carries.
 fn postgres_refusal(body: &[u8]) -> Refusal {
     let mut refusal = Refusal {
         code: String::new(),
         message: String::new(),
+        detail: None,
     };
     let mut at = 0usize;
     while at < body.len() && body[at] != 0 {
@@ -1452,6 +1456,7 @@ fn postgres_refusal(body: &[u8]) -> Refusal {
         match field {
             b'C' => refusal.code = value,
             b'M' => refusal.message = value,
+            b'D' => refusal.detail = Some(value),
             _ => {}
         }
         at = next;
