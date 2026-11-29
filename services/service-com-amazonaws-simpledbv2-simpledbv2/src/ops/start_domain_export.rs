@@ -345,7 +345,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 s3_sse_kms_key_id: input.s3_sse_kms_key_id,
                 s3_bucket_owner: input.s3_bucket_owner,
                 export_manifest: None,
-                items_count: None,
                 export_data_cutoff_time: None,
                 failure_code: None,
                 failure_message: None,

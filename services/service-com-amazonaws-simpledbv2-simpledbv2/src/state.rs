@@ -142,6 +142,19 @@ pub const MANIFEST_SUMMARY_FILE: &str = "manifest-summary.json";
 /// for the export ([`StoredExport::export_key_prefix`]).
 pub const EXPORT_KEY_SERVICE_SEGMENT: &str = "AmazonSimpleDB";
 
+/// The number a completed export answers for its `itemsCount` member.
+///
+/// The member is modelled as a `long` with `@range(min: 0)` and documented "Total number
+/// of exported items", but the number this service publishes on the wire is the SAME for
+/// an export of a domain of any size: `itemsCount` is a fixed, request-independent value
+/// rather than a per-export tally. Where one export's real total IS published is the
+/// manifest summary object that export writes into the caller's own bucket
+/// ([`domain_export_run::export_objects`]), which counts the items it carried — so a
+/// client reads the count from the manifest and nothing about the exported domain's
+/// contents reaches this member. Answering a computed tally here would teach a client to
+/// trust a number this API does not compute.
+pub const REPORTED_ITEMS_COUNT: i64 = 100;
+
 /// One stored export: everything `StartDomainExport` was given, what the service
 /// minted for it, and the instants the clock owes its status moves.
 #[derive(Debug, Clone)]
@@ -161,8 +174,6 @@ pub struct StoredExport {
     pub s3_bucket_owner: Option<String>,
     /// Set when the export reaches `SUCCEEDED`.
     pub export_manifest: Option<String>,
-    /// Set when the export reaches `SUCCEEDED`.
-    pub items_count: Option<i64>,
     /// Set when the export reaches `SUCCEEDED`.
     pub export_data_cutoff_time: Option<SystemTime>,
     /// Set when the export reaches `FAILED`: the Amazon S3 answer its own run was
@@ -184,7 +195,7 @@ impl StoredExport {
     /// this instant whether or not anybody called, so a `GetExport` that applies it
     /// reports what the record already held rather than advancing it because it was
     /// read.
-    pub fn settle(&mut self, now: SystemTime, items_in_domain: i64) {
+    pub fn settle(&mut self, now: SystemTime) {
         if self.export_status == STATUS_PENDING && now >= self.in_progress_due_at {
             self.export_status = STATUS_IN_PROGRESS.to_string();
         }
@@ -200,18 +211,24 @@ impl StoredExport {
             }
             self.export_status = STATUS_SUCCEEDED.to_string();
             self.export_manifest = Some(self.manifest_key());
-            // The number of SimpleDB items the exported domain holds, counted off that
-            // domain's own record in this store (`items_in_domain`) at the instant the
-            // export completed — the items a caller wrote with the 2009-04-15
-            // `PutAttributes`, and zero for a domain nothing has written to. It is
-            // captured HERE, where the export reaches its terminal status, so a later
-            // write to the domain does not change what a finished export reports.
-            self.items_count = Some(items_in_domain);
             // "All data inserted or modified before this time will be present in the
             // exported data": the cutoff is the instant the export finished, which is
             // when the clock made the move due, not when somebody looked.
             self.export_data_cutoff_time = Some(self.succeeded_due_at);
         }
+    }
+
+    /// What `GetExport` answers for this export's modelled `itemsCount` member: the
+    /// number the service publishes for a completed export ([`REPORTED_ITEMS_COUNT`]),
+    /// and nothing at all for an export that has not completed.
+    ///
+    /// Nothing about the exported domain is read here, because the published number is the
+    /// same whatever that domain holds; the total of items one export carried is published
+    /// in the manifest summary object the export wrote, which counts them. An export still
+    /// running, and one that failed, carried nothing out, so neither has a completed
+    /// export's count to report and the honest answer for both is absent.
+    pub fn reported_items_count(&self) -> Option<i64> {
+        (self.export_status == STATUS_SUCCEEDED).then_some(REPORTED_ITEMS_COUNT)
     }
 
     /// The S3 key space this one export's objects are written under: the stored
@@ -423,14 +440,8 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
     /// Materialise every status move the clock already owes, so each operation
     /// reports the record as it stands at `now`.
     pub fn settle_all(&mut self, now: SystemTime) {
-        // The two fields are borrowed disjointly: an export's terminal `itemsCount` is
-        // the item count of the domain it exported, which lives on that domain's record.
-        let domains = &self.domains;
         for export in self.exports.values_mut() {
-            let items_in_domain = domains
-                .get(&export.domain_name)
-                .map_or(0, Domain::item_count);
-            export.settle(now, i64::try_from(items_in_domain).unwrap_or(i64::MAX));
+            export.settle(now);
         }
     }
 

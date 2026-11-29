@@ -26,9 +26,7 @@ use service_com_amazonaws_simpledbv2_simpledbv2::state::simpledb_domains::{
     MAX_DOMAIN_NAME_LEN, MAX_LIST_DOMAINS, MAX_TEXT_BYTES, MIN_DOMAIN_NAME_LEN,
 };
 
-use crate::domain_export_lifecycle::{
-    call, emulator, error_code, member, ok_call, poll_until_succeeded, REGION,
-};
+use crate::domain_export_lifecycle::{call, emulator, error_code, member, ok_call, REGION};
 
 /// The XML namespace every document of this API carries.
 pub(crate) const SDB_NAMESPACE: &str = "http://sdb.amazonaws.com/doc/2009-04-15/";
@@ -73,7 +71,7 @@ async fn query(router: &MultiServiceRouter, parameters: &[(&str, &str)]) -> (u16
 }
 
 /// One call that must be served, returning the document it answered with.
-async fn served(
+pub(crate) async fn served(
     router: &MultiServiceRouter,
     action: &str,
     parameters: &[(&str, &str)],
@@ -155,13 +153,13 @@ pub(crate) fn attribute_pairs(document: &str) -> Vec<(String, String)> {
 }
 
 /// Create `domain` on the 2009-04-15 wire.
-async fn create_domain(router: &MultiServiceRouter, domain: &str) {
+pub(crate) async fn create_domain(router: &MultiServiceRouter, domain: &str) {
     served(router, "CreateDomain", &[("DomainName", domain)]).await;
 }
 
 /// Put one attribute pair on `item` of `domain`, replacing what that name held when
 /// `replace` says so.
-async fn put_attribute(
+pub(crate) async fn put_attribute(
     router: &MultiServiceRouter,
     domain: &str,
     item: &str,
@@ -779,93 +777,9 @@ async fn list_domains_pages_in_name_order() {
     );
 }
 
-/// One row of [`an_exports_item_count_is_the_exported_domains_own_item_total`]: how many
-/// items the exported domain holds, and how many attribute pairs each of those items
-/// carries.
-///
-/// The count under test counts ITEMS, so the pairs per item vary independently of it: a
-/// row whose items are multi-valued must report the same total as a row whose items carry
-/// one pair each.
-type ItemCountRow = (&'static str, usize, usize);
-
-/// `GetExport.itemsCount` is the total of items the export carried out of the domain —
-/// "Total number of exported items"
-/// (`smithy_query(query="doc",shape="GetExportResponse",member="itemsCount")`), a
-/// `@range(min: 0)` long — so it is computed from the exported domain's own contents at the
-/// instant the export completed, and a finished export keeps reporting that total however
-/// the domain changes afterwards. The items it counts are the ones written on the
-/// 2009-04-15 query wire this endpoint serves, which is the ONE store both wires share.
-///
-/// The rows span what the rule generalises over: the number of items in the domain, from
-/// the modelled minimum of zero (an empty domain) upwards, and how many attribute pairs
-/// each item holds, which the total must ignore.
-#[tokio::test]
-async fn an_exports_item_count_is_the_exported_domains_own_item_total() {
-    let rows: &[ItemCountRow] = &[
-        ("a domain nothing was ever written to", 0, 1),
-        ("a domain holding one single-valued item", 1, 1),
-        ("a domain holding two items", 2, 1),
-        ("a domain holding two multi-valued items", 2, 3),
-        ("a domain holding three single-valued items", 3, 1),
-        ("a domain holding seven items", 7, 2),
-    ];
-    let router = emulator();
-
-    for (case, items, pairs_per_item) in rows {
-        let domain = format!("sized-{items}-by-{pairs_per_item}");
-        create_domain(&router, &domain).await;
-        for item in 0..*items {
-            for pair in 0..*pairs_per_item {
-                put_attribute(
-                    &router,
-                    &domain,
-                    &format!("item-{item}"),
-                    "colour",
-                    &format!("shade-{pair}"),
-                    false,
-                )
-                .await;
-            }
-        }
-
-        let started = ok_call(
-            &router,
-            "StartDomainExport",
-            &json!({ "domainName": domain, "s3Bucket": BUCKET }),
-        )
-        .await;
-        let export_arn = member(&started, "exportArn")
-            .unwrap_or_else(|| panic!("case {case:?}: no exportArn in {started:?}"));
-
-        let succeeded = poll_until_succeeded(&router, case, &export_arn).await;
-        let expected = i64::try_from(*items).expect("a row's item count fits a long");
-        let actual = succeeded
-            .get("itemsCount")
-            .and_then(serde_json::Value::as_i64);
-        assert_eq!(
-            actual,
-            Some(expected),
-            "case {case:?}: itemsCount is the number of items the export carried; expected \
-             {expected}, got {actual:?} in {succeeded:?}"
-        );
-
-        // A write made AFTER the export completed belongs to no finished export, so the
-        // total that export reports stays the one it exported.
-        put_attribute(&router, &domain, "item-written-later", "colour", "late", false).await;
-        let again = ok_call(
-            &router,
-            "GetExport",
-            &json!({ "exportArn": export_arn.clone() }),
-        )
-        .await;
-        assert_eq!(
-            again.get("itemsCount").and_then(serde_json::Value::as_i64),
-            Some(expected),
-            "case {case:?}: a finished export reports the total it exported, not the \
-             domain's later size; expected {expected}, got {again:?}"
-        );
-    }
-}
+// What a finished export answers for its `itemsCount` member, and where the total of
+// items one export really carried is published, are pinned by `export_items_count.rs`,
+// which seeds its domains over the helpers above.
 
 /// A read on this wire does not change what a later caller sees.
 #[tokio::test]

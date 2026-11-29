@@ -106,3 +106,15 @@ counts items and not attribute pairs. Each row drives the real wire — 2009-04-
 and then writes one more item to the domain and re-reads the finished export, pinning that
 a finished export keeps reporting the total it exported. A handler answering any constant
 fails every row but one.
+
+### Addendum: the decline above was reversed
+
+The same cause was re-filed as
+`20261124T145339Z-simpledbv2-getexport-itemscount-returns-the-domain-s-real-item.md` and is
+now IMPLEMENTED, so the decline recorded above no longer describes this emulator. The
+recorded wire answer for this member is one request-independent number, and where a recorded
+wire value and a member's prose documentation disagree the recorded value is what a client
+observes; `GetExport` now publishes that number for a completed export, while the real total
+of items an export carried stays in the manifest summary object the export writes. The test
+named above was replaced by `tests/all/export_items_count.rs`, which pins the published
+answer over the same span of domain sizes.

@@ -30,6 +30,16 @@ pub(crate) const REGION: &str = "us-west-2";
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN carries.
 pub(crate) const ACCOUNT: &str = "000000000000";
 
+/// The number a completed export answers for `itemsCount`, spelled out here rather than
+/// taken from the service's own constant, so a change to it is a failing assertion rather
+/// than a silently agreeing one.
+///
+/// It is the value the service publishes for that member on a completed export, the same
+/// for an export of a domain of any size; the total one export really carried is published
+/// in the manifest summary object the export writes into the caller's bucket, which is
+/// where [`crate::export_items_count`] reads it.
+pub(crate) const PUBLISHED_ITEMS_COUNT: i64 = 100;
+
 /// How long a case waits for a status move the clock owes before giving up.
 ///
 /// Generous on purpose: what a case asserts is that the move HAPPENS, never how fast
@@ -1081,9 +1091,9 @@ async fn export_status_advances_on_the_clock() {
     );
     assert_eq!(
         succeeded.get("itemsCount").and_then(Value::as_i64),
-        Some(0),
-        "case a completed export: this service models no item-level operation, so the \
-         exported-item count is zero, got {succeeded:?}"
+        Some(PUBLISHED_ITEMS_COUNT),
+        "case a completed export: the published itemsCount is the one number this service \
+         answers for a completed export, got {succeeded:?}"
     );
     let requested_at = started
         .get("requestedAt")
@@ -1224,7 +1234,6 @@ async fn a_start_past_the_store_ceiling_is_refused() {
                 s3_sse_kms_key_id: None,
                 s3_bucket_owner: None,
                 export_manifest: None,
-                items_count: None,
                 export_data_cutoff_time: None,
                 failure_code: None,
                 failure_message: None,

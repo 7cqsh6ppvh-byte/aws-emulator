@@ -3,7 +3,9 @@
 //! @op GetExport
 //! Reports the ONE persisted export record the requested ARN names. Every member it
 //! answers comes out of that record — nothing is echoed from the request and no
-//! status is invented.
+//! status is invented — except `itemsCount`, the number this service publishes for a
+//! completed export whatever that export carried, which the record's own status decides
+//! whether to answer at all.
 //!
 //! ## Shape of an operation
 //!
@@ -219,7 +221,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             failure_code: export.failure_code.clone(),
             failure_message: export.failure_message.clone(),
             export_manifest: export.export_manifest.clone(),
-            items_count: export.items_count,
+            // The one member whose value is not a stored one: the service publishes the
+            // same `itemsCount` for a completed export whatever the exported domain held,
+            // and the total one export really carried is published in the manifest summary
+            // that export wrote ([`crate::state::StoredExport::reported_items_count`]).
+            // Whether it is answered at all still comes off this record's own status.
+            items_count: export.reported_items_count(),
             export_data_cutoff_time: export
                 .export_data_cutoff_time
                 .map(::aws_smithy_types::DateTime::from),

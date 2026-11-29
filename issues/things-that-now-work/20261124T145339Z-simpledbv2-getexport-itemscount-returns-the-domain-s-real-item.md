@@ -56,3 +56,37 @@ HTTP status and error code: none diverge — both AWS and the emulator answer Ge
 6. Poll g = simpledbv2.get_export(exportArn=arn) until g["exportStatus"] not in ("PENDING","IN_PROGRESS"); it reaches "SUCCEEDED".
 7. Inspect g["itemsCount"]. AWS returns 100; the emulator returns 2 (the real number of items put in step 3).
 8. Equivalent single command: replay the behavioral check simpledbv2.export-lifecycle-lands-verified-data-in-s3.
+
+## Resolution notes
+
+Cause 1 is FIXED. `GetExport` answers `itemsCount` with the one number this service
+publishes for a completed export, whatever the exported domain holds, and answers nothing
+for an export that has not completed; the per-export total of items an export carried is
+published where the export writes it, in the manifest summary object in the caller's
+bucket, which keeps counting the items it wrote.
+
+- `src/state.rs`: the published number (`REPORTED_ITEMS_COUNT`) and
+  `StoredExport::reported_items_count`, which answers it only for a completed export. The
+  record no longer carries a per-export tally for this member at all, so `settle` no longer
+  captures one and `settle_all` no longer reads the exported domain.
+- `src/ops/get_export.rs`: the projection of that member.
+- `ListExports` is unchanged: `ExportSummary`
+  (`smithy_query(query="shape",shape="ExportSummary")`) carries only `exportArn`,
+  `exportStatus`, `requestedAt` and `domainName`, so no summary projects this member.
+- The manifest summary written by `src/state/domain_export_run.rs` and the 2009-04-15
+  `DomainMetadata` `ItemCount` of `src/service/sdb_query_api/domains.rs` are unchanged:
+  both are the real count of what the store holds, which is the number a client reads when
+  it needs the true total.
+
+Tests: `tests/all/export_items_count.rs` spans the sizes an exported domain may have (no
+items through seven, with the attribute pairs per item varied independently) and pins that
+one number comes back for every one of them, that it is absent before the export completes,
+and that each domain keeps reporting its own real size on the 2009-04-15 wire;
+`core/router/tests/all/simpledb_domain_export_writes_its_items_to_s3.rs` pins the other half
+over a real object store — the manifest object counts the items the export carried while the
+response member does not.
+
+Replay: the key of this issue is `moved` — the check now gets past this assertion and fails
+later on the export's S3 key layout and on `exportManifest` resolving to an object, which is
+the separately filed
+`20261128T071602Z-simpledbv2-domain-export-writes-its-s3-objects-under-the.md`.

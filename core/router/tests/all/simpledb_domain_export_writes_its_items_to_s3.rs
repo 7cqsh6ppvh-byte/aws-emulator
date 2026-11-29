@@ -16,6 +16,11 @@
 //! An export pointed at a bucket the object store does not hold writes nothing and reaches
 //! `FAILED` carrying that refusal instead of `SUCCEEDED`.
 //!
+//! The export's own total of items is published in that manifest summary, which counts the
+//! items it carried; the finished export's `itemsCount` member is the one number the
+//! service publishes for a completed export, whatever the exported domain held, so the two
+//! are asserted apart here.
+//!
 //! The write goes through the in-process callback into this emulator's own object store, so
 //! a single-service router has no Amazon S3 to write into: that is why this suite lives
 //! here rather than in the service's own crate, whose suites pin the halves of the rule
@@ -47,6 +52,16 @@ const ABSENT_BUCKET: &str = "simpledb-export-bucket-missing";
 
 /// The Amazon SimpleDB API version a 2009-04-15 request names.
 const SDB_API_VERSION: &str = "2009-04-15";
+
+/// The number a finished export answers for `itemsCount`, spelled out here rather than
+/// taken from the service's own constant, so a change to it is a failing assertion rather
+/// than a silently agreeing one.
+///
+/// It is what the service publishes for that member on a completed export, the same for an
+/// export of a domain of any size; the total of items one export really carried is
+/// published in the manifest summary object the export writes, which this suite reads back
+/// out of the bucket.
+const PUBLISHED_ITEMS_COUNT: i64 = 100;
 
 /// How long a case polls an export before it concludes the lifecycle is stuck: generous
 /// next to the spans the service publishes for it, room for a slow machine rather than a
@@ -385,10 +400,15 @@ async fn a_domain_export_writes_the_items_the_domain_holds_into_the_bucket() {
             "case {case:?}: an export whose data was written reaches SUCCEEDED, got \
              {settled:?}"
         );
+        // What the finished export answers for `itemsCount` is the number this service
+        // publishes for a completed export — the same for a domain of any size — while the
+        // total of items this one export really carried is published in the manifest
+        // summary object it wrote, which is read back below.
         assert_eq!(
             settled.get("itemsCount").and_then(Value::as_i64),
-            Some(row.items.len() as i64),
-            "case {case:?}: the finished export counts the items it exported, got {settled:?}"
+            Some(PUBLISHED_ITEMS_COUNT),
+            "case {case:?}: the finished export answers the published itemsCount \
+             {PUBLISHED_ITEMS_COUNT}, got {settled:?}"
         );
 
         // What the client does next: list the prefix it named, and read the export's data
@@ -479,10 +499,18 @@ async fn a_domain_export_writes_the_items_the_domain_holds_into_the_bucket() {
             summary["domainName"], json!(row.domain),
             "case {case:?}: the manifest names the domain it is an export of, got {summary}"
         );
+        // The authoritative per-export total: the manifest the export wrote counts the
+        // items it carried, which is what a client reads when it needs the real number.
         assert_eq!(
             summary["itemCount"],
             json!(row.items.len()),
             "case {case:?}: the manifest counts the exported items, got {summary}"
+        );
+        assert_ne!(
+            settled.get("itemsCount").and_then(Value::as_i64),
+            Some(row.items.len() as i64),
+            "case {case:?}: this row's domain size differs from the published itemsCount, \
+             so the response member must not be carrying it, got {settled:?}"
         );
         let named: Vec<String> = summary["dataFileS3Keys"]
             .as_array()

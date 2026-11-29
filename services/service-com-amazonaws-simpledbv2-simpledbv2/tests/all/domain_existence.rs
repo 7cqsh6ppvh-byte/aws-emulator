@@ -313,7 +313,6 @@ async fn a_stored_export_is_evidence_of_its_domain() {
             s3_sse_kms_key_id: None,
             s3_bucket_owner: None,
             export_manifest: None,
-            items_count: None,
             export_data_cutoff_time: None,
             failure_code: None,
             failure_message: None,
