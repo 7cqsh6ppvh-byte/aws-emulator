@@ -258,14 +258,12 @@ async fn created_file_round_trips_through_get() {
             file["content"]
         );
         // `AssetFile$metadata` carries the members the request described for the
-        // file, completed with the media type of the content the service stored
-        // for it — see the `mimeType` rule in `probe_mime`.
+        // file, completed with the media type of the file the service stored — see
+        // the `mimeType` rule in `asset_wire_projection`.
         let mut expected_metadata = input.get("metadata").cloned().unwrap_or_else(|| json!({}));
-        expected_metadata["mimeType"] = json!(if input["content"].get("text").is_some() {
-            service_com_amazonaws_devopsagent_devopsagent::state::MEDIA_TYPE_MARKDOWN
-        } else {
-            service_com_amazonaws_devopsagent_devopsagent::state::MEDIA_TYPE_OCTET_STREAM
-        });
+        expected_metadata["mimeType"] = json!(crate::asset_wire_projection::served_media_type(
+            &input["content"]
+        ));
         assert_eq!(
             file["metadata"], expected_metadata,
             "case {case:?}: metadata came back as {:?}",

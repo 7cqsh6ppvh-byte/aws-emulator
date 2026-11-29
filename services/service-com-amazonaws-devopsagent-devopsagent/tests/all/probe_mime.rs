@@ -126,69 +126,87 @@ fn completed_with(described: Option<&Value>, field: &str, value: &str) -> Value 
 }
 
 /// One probe: how the file arrives, what the caller described about it, and the
-/// media type its stored content has.
+/// media type the service reports for the content it holds.
 struct FileCase {
     name: &'static str,
     /// The file's path, as the asset holds it.
     path: &'static str,
+    /// The `content` union the request carries the file's body in.
+    content: Value,
     /// The `metadata` document the request described the file with, if any.
     described: Option<Value>,
-    /// The media type of the body the file is stored with.
+    /// The media type the service reports for the stored content.
     media_type: &'static str,
 }
 
 /// RULE: the `metadata` document this service serves for an asset file carries the
 /// members the caller described it with, completed with the member the SERVICE
-/// maintains — the media type of the content it holds, under `mimeType`: text
-/// content is markdown, bytes are an opaque stream — and a member the caller
-/// described is never replaced.
+/// maintains — the media type of the content it holds, under `mimeType`: content the
+/// service can read as a JSON document is `application/json`, other text is markdown,
+/// and bytes are an opaque stream — and a member the caller described is never
+/// replaced.
 #[tokio::test]
 async fn served_file_metadata_carries_the_media_type_of_its_content() {
     // The rows differ along what the rule generalises over: the body variant the
-    // content arrived in (text, bytes), whether a metadata document was described
-    // for the file, whether it described the service's own member itself, and the
-    // shape of the path (flat, nested, an extension that says something else about
-    // the content, none at all).
+    // content arrived in (text, bytes), what the content IS (a JSON document, other
+    // text, opaque bytes), whether a metadata document was described for the file,
+    // whether it described the service's own member itself, and the shape of the path
+    // (flat, nested, an extension that says something else about the content, none at
+    // all).
     let cases: Vec<FileCase> = vec![
         FileCase {
             name: "text body, nothing described",
             path: "notes.md",
+            content: json!({"text": "# content"}),
             described: None,
             media_type: MEDIA_TYPE_MARKDOWN,
         },
         FileCase {
             name: "text body at a path whose extension is not markdown",
             path: "data.json",
+            content: json!({"text": "# content"}),
             described: None,
             media_type: MEDIA_TYPE_MARKDOWN,
         },
         FileCase {
+            name: "text body that IS a JSON document",
+            path: "settings.md",
+            content: json!({"text": "{\"stage\": \"published\"}"}),
+            described: None,
+            media_type: "application/json",
+        },
+        FileCase {
             name: "text body at a path with no extension",
             path: "dir/README",
+            content: json!({"text": "# content"}),
             described: None,
             media_type: MEDIA_TYPE_MARKDOWN,
         },
         FileCase {
             name: "bytes body",
             path: "payload.bin",
+            content: json!({"bytes": "AAECAw=="}),
             described: None,
             media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         FileCase {
             name: "bytes body at a path whose extension is markdown",
             path: "binary.md",
+            content: json!({"bytes": "AAECAw=="}),
             described: None,
             media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         FileCase {
             name: "text body with other members described",
             path: "described.md",
+            content: json!({"text": "# content"}),
             described: Some(json!({"reviewed": true, "owner": "team"})),
             media_type: MEDIA_TYPE_MARKDOWN,
         },
         FileCase {
             name: "the caller describes the service's own member",
             path: "typed.md",
+            content: json!({"text": "# content"}),
             described: Some(json!({"mimeType": "text/plain"})),
             media_type: MEDIA_TYPE_MARKDOWN,
         },
@@ -226,12 +244,7 @@ async fn served_file_metadata_carries_the_media_type_of_its_content() {
 
     for case in &cases {
         let name = case.name;
-        let body = if case.media_type == MEDIA_TYPE_OCTET_STREAM {
-            json!({"bytes": "AAECAw=="})
-        } else {
-            json!({"text": "# content"})
-        };
-        let mut request = json!({"content": body});
+        let mut request = json!({"content": case.content.clone()});
         if let Some(described) = &case.described {
             request["metadata"] = described.clone();
         }

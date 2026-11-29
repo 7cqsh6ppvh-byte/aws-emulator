@@ -165,12 +165,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateAssetFileErrorModeled::InternalServerException(InternalServerException {
                 message: "the DevOps Agent state store is unavailable".to_string(),
             })
         })?;
+
+        // Changing a file changes the asset, so the identity this request speaks for is
+        // the identity the asset is attributed its last change to.
+        let editor = crate::state::caller_identity(ctx.parts());
 
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
@@ -297,6 +300,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // file moves the asset to its next revision and freezes the content the
         // previous one was read with.
         let version = asset.begin_next_version(now);
+        asset.mark_edited_by(editor, now);
         let file = asset.files.get_mut(&input.path).ok_or_else(|| {
             UpdateAssetFileErrorModeled::InternalServerException(InternalServerException {
                 message: format!("asset file {} was not persisted", input.path),

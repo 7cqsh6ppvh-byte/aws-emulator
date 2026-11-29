@@ -157,7 +157,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateAssetErrorModeled::InternalServerException(InternalServerException {
                 message: "the DevOps Agent state store is unavailable".to_string(),
@@ -252,6 +251,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             prior_versions: ::std::collections::BTreeMap::new(),
             source_url,
             content_is_one_file,
+            // An asset is attributed to the identity that created it, which is the
+            // principal this request was signed as.
+            creator: crate::state::caller_identity(ctx.parts()),
+            // Nothing has changed the asset yet, so it has no editor.
+            editor: None,
         };
         if let Some(token) = input.client_token.as_deref() {
             store.record_client_token(&token_scope, token, &asset_id, now);
@@ -322,6 +326,20 @@ fn asset_metadata(
         }
     };
 
+    // What one asset's metadata holds is bounded however it arrived, so a create that
+    // would plant a document larger than what an update may merge into is refused
+    // rather than persisted.
+    if let ::aws_smithy_types::Document::Object(members) = &metadata {
+        if members.len() > crate::state::MAX_ASSET_METADATA_FIELDS {
+            return Err(CreateAssetErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: crate::state::asset_metadata_quota_message(),
+                },
+            )
+            .into());
+        }
+    }
+
     // A type with no rule imposes no metadata requirement of its own, so its
     // metadata is persisted as the caller described it.
     if let Some(rule) = crate::state::asset_type_rule(asset_type) {
@@ -351,17 +369,15 @@ fn asset_metadata(
 
 /// The files one `AssetContent` materialises into, by the path each is stored at.
 ///
-/// A single `file` is stored at the path the request names. A `zip` bundle becomes
-/// the archive's own entries, read with the `zip` crate — the content is what a
-/// later read of the asset serves, so the bundle is unpacked at create time rather
-/// than held as an opaque blob. A `sourceUrl` names content outside this emulator,
-/// which makes no outbound connections: the asset is created and the URL persisted,
-/// and no file is invented for content nothing fetched.
+/// A single `file` is stored at the path the request names. A `zip` bundle becomes the
+/// archive's own entries, read through [`crate::state::archive_files`] — the content is
+/// what a later read of the asset serves, so the bundle is unpacked at create time
+/// rather than held as an opaque blob. A `sourceUrl` names content outside this
+/// emulator, which makes no outbound connections: the asset is created and the URL
+/// persisted, and no file is invented for content nothing fetched.
 ///
-/// ONE rule decides what an asset's file may be called, whichever variant it
-/// arrived in: [`crate::state::names_a_file_of_the_asset`]. A path the request
-/// names and a name an archive carries are the same thing once stored, so they are
-/// held to the same requirement.
+/// ONE rule decides what an asset's file may be called, whichever variant it arrived
+/// in: [`crate::state::names_a_file_of_the_asset`].
 fn content_files(
     content: &AssetContent,
     now: ::std::time::SystemTime,

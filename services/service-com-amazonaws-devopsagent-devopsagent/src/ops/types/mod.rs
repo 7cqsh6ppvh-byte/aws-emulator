@@ -14,6 +14,18 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
+// The schema/codec macros a structure of this service uses when it carries a member the
+// checked-in model does not declare, because the vendored codegen builds a schema from the
+// model alone and cannot. Hand-added, not generated; see the module's own note.
+// `#[macro_use]`, and declared FIRST, so the macros are in the textual scope of every
+// `*_types` module below.
+#[macro_use]
+pub mod attribution_wire;
+
+// The form an instant of the asset plane takes on the wire, and the one place that
+// resolution lives.
+pub mod date_time_wire;
+
 pub mod associate_service_types;
 pub mod create_agent_space_types;
 pub mod create_asset_file_types;

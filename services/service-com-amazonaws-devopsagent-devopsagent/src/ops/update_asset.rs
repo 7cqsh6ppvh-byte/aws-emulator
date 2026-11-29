@@ -6,7 +6,8 @@
 //! fields it carries are merged into the asset's own, and the content it carries
 //! replaces what the asset holds. An update moves the asset to its next revision, and
 //! a revision of an asset is a snapshot of its content, so the content the previous
-//! revision was read with stays readable at that version.
+//! revision was read with stays readable at that version. The identity the request is
+//! signed as is recorded as the asset's `editor`.
 //!
 //! ## Shape of an operation
 //!
@@ -165,7 +166,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateAssetErrorModeled::InternalServerException(InternalServerException {
                 message: "the DevOps Agent state store is unavailable".to_string(),
@@ -174,6 +174,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
+        // An update changes the asset, so the identity this request speaks for is the
+        // identity the asset is attributed its last change to.
+        let editor = crate::state::caller_identity(ctx.parts());
 
         // The asset plane authorises the caller against the named Agent Space before it
         // can know whether anything inside it exists, so an `agentSpaceId` that names
@@ -282,6 +285,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(metadata) = updated_metadata {
             asset.metadata = metadata;
         }
+        // The asset was changed, by the identity this request speaks for.
+        asset.mark_edited_by(editor, now);
 
         // Read the response back out of the store, so what the caller sees is what was
         // persisted.

@@ -140,12 +140,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteAssetFileErrorModeled::InternalServerException(InternalServerException {
                 message: "the DevOps Agent state store is unavailable".to_string(),
             })
         })?;
+
+        // Removing a file changes the asset, so the identity this request speaks for is
+        // the identity the asset is attributed its last change to.
+        let editor = crate::state::caller_identity(ctx.parts());
 
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
@@ -202,6 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read with — the same way replacing a file's content does.
         asset.begin_next_version(now);
         asset.files.remove(&input.path);
+        asset.mark_edited_by(editor, now);
 
         // An asset created from a SINGLE file IS that file: "Provide a single file, a
         // zip bundle, or a sourceUrl to import from", so deleting the one file its

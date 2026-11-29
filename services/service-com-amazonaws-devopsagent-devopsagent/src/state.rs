@@ -15,10 +15,10 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
-    AgentSpace, Asset, AssetFile, AssetFileBody, AssetFileSummary, AssetVersionMetadata,
-    ChatExecution, IamAuthConfiguration, IdcAuthConfiguration, IdpAuthConfiguration,
-    Recommendation, RecommendationContent, Recurrence, ReferenceOutput, ScheduleCondition,
-    ScheduleSpec, Task, Trigger, TriggerCondition,
+    AgentSpace, Asset, AssetFile, AssetFileBody, AssetFileSummary, AssetIdentity,
+    AssetVersionMetadata, ChatExecution, IamAuthConfiguration, IdcAuthConfiguration,
+    IdpAuthConfiguration, Recommendation, RecommendationContent, Recurrence, ReferenceOutput,
+    ScheduleCondition, ScheduleSpec, Task, Trigger, TriggerCondition,
 };
 
 /// The most AgentSpaces this emulator stores for the account before
@@ -706,6 +706,53 @@ pub fn to_date_time(at: SystemTime) -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from(at)
 }
 
+/// Convert a stored instant into the modelled `Timestamp` at the resolution the asset
+/// plane reports one in: whole epoch seconds, as
+/// [`crate::ops::types::date_time_wire`] states that form.
+pub use crate::ops::types::date_time_wire::to_epoch_seconds;
+
+/// How this service names the KIND of identity a request signed with AWS credentials
+/// speaks for.
+///
+/// ONE value, because one kind is what the recorded responses carry: every recorded asset
+/// this service attributes names `IAM role user` and no other kind
+/// (`issues/things-that-now-work/20261127T212020Z-devops-agent-asset-and-assetfile-projections-omit-creator.md`
+/// records the expected `creator`/`editor` of the recorded step). That follows from how
+/// the plane is reached: every call on it is signed with the credentials of an IAM
+/// identity, and this service operates in the caller's account through the IAM role it is
+/// given to assume there (`AWSConfiguration$assumableRoleArn` — "Role ARN to be assumed by
+/// AIDevOps to operate on behalf of customer"), so the user it attributes a call to is
+/// that IAM role's user whichever credential presented it: the two kinds
+/// [`::service_common::management_events::recorded_caller`] can tell apart from a
+/// credential scope — a long-term key and a session key — are both that one identity
+/// reaching the service the same way. Nothing this service serves is reachable unsigned,
+/// or through an identity provider this emulator stands in for, so no other kind arises.
+pub const IAM_IDENTITY_DISPLAY_NAME: &str = "IAM role user";
+
+/// The identity a request speaks for, as an asset's attribution records it.
+///
+/// The `uid` names the principal the request was signed as. It is the canonical UUID text
+/// of a digest of the credential the request presented, rendered through this tree's one
+/// rendering of 16 opaque bytes as a UUID
+/// ([`::service_common::uuid_from_random_bytes`]), so two calls by one principal
+/// attribute to one uid, two principals practically never share one, and nothing of it
+/// depends on when the call arrived. A request that presented no credential this emulator
+/// can read an identity from speaks for the principal its own long-term credential names,
+/// which is the account's ambient IAM user.
+pub fn caller_identity(parts: &::http::request::Parts) -> AssetIdentity {
+    let caller = ::service_common::management_events::recorded_caller(parts);
+    let seed = caller
+        .access_key_id
+        .unwrap_or_else(::service_common::caller_principal::ambient_user_arn);
+    let digest = Sha256::digest(seed.as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    AssetIdentity {
+        uid: ::service_common::uuid_from_random_bytes(bytes),
+        display_name: IAM_IDENTITY_DISPLAY_NAME.to_string(),
+    }
+}
+
 /// A persisted AgentSpace and the backlog tasks it owns.
 #[derive(Debug, Clone)]
 pub struct AgentSpaceRecord {
@@ -1051,6 +1098,11 @@ pub struct AssetRecord {
     /// is settled by the content the create carried, so it is persisted with the
     /// asset rather than guessed at later from how many files it happens to hold.
     pub content_is_one_file: bool,
+    /// The identity that created this asset, recorded from the request that did.
+    pub creator: AssetIdentity,
+    /// The identity that last changed this asset, absent while nothing has changed
+    /// it since it was created.
+    pub editor: Option<AssetIdentity>,
 }
 
 impl AssetRecord {
@@ -1064,9 +1116,23 @@ impl AssetRecord {
                 &[(METADATA_STATUS_FIELD, &self.status)],
             ),
             version: self.version,
-            created_at: to_date_time(self.created_at),
-            updated_at: to_date_time(self.updated_at),
+            created_at: to_epoch_seconds(self.created_at),
+            updated_at: to_epoch_seconds(self.updated_at),
+            // Who the asset is attributed to: the identity that created it always,
+            // and the identity that last changed it once anything has.
+            creator: Some(self.creator.clone()),
+            editor: self.editor.clone(),
         }
+    }
+
+    /// Record that `editor` changed this asset at `now`.
+    ///
+    /// One place for what a change to an asset records about itself, so every
+    /// operation that changes one reports the same thing: the instant the asset was
+    /// last changed, and the identity that changed it.
+    pub fn mark_edited_by(&mut self, editor: AssetIdentity, now: SystemTime) {
+        self.updated_at = now;
+        self.editor = Some(editor);
     }
 
     /// The bytes of content this asset currently holds, across all of its files.
@@ -1105,13 +1171,13 @@ impl AssetRecord {
             .iter()
             .map(|(version, revision)| AssetVersionMetadata {
                 version: *version,
-                created_at: to_date_time(revision.created_at),
-                updated_at: to_date_time(revision.updated_at),
+                created_at: to_epoch_seconds(revision.created_at),
+                updated_at: to_epoch_seconds(revision.updated_at),
             })
             .chain(::std::iter::once(AssetVersionMetadata {
                 version: self.version,
-                created_at: to_date_time(self.version_created_at),
-                updated_at: to_date_time(self.updated_at),
+                created_at: to_epoch_seconds(self.version_created_at),
+                updated_at: to_epoch_seconds(self.updated_at),
             }))
             .collect()
     }
@@ -1189,8 +1255,8 @@ impl AssetFileRecord {
             content: self.body.clone(),
             metadata: self.metadata_to_api(),
             version: self.version,
-            created_at: to_date_time(self.created_at),
-            updated_at: to_date_time(self.updated_at),
+            created_at: to_epoch_seconds(self.created_at),
+            updated_at: to_epoch_seconds(self.updated_at),
         }
     }
 
@@ -1203,8 +1269,8 @@ impl AssetFileRecord {
             path: self.path.clone(),
             metadata: self.metadata_to_api(),
             version: self.version,
-            created_at: to_date_time(self.created_at),
-            updated_at: to_date_time(self.updated_at),
+            created_at: to_epoch_seconds(self.created_at),
+            updated_at: to_epoch_seconds(self.updated_at),
         }
     }
 
@@ -1387,16 +1453,35 @@ pub const METADATA_MIME_TYPE_FIELD: &str = "mimeType";
 
 /// The media type of one stored file's content.
 ///
-/// The model types a file's content as either TEXT (`AssetFileText`) or BYTES
-/// (`AssetFileBytes`), and that is what the service knows about it: text content is
-/// the markdown this service's assets are authored in, and bytes are an opaque
-/// stream, because nothing about them says what they are.
+/// A file's media type follows from the CONTENT the service holds for it, not from the
+/// name it is stored under: content it can read as a JSON document is
+/// `application/json`, other text is the markdown this service's assets are authored in,
+/// and bytes it can read as nothing are an opaque stream, because nothing about them says
+/// what they are. The read is a real parse, by the JSON parser this crate already
+/// carries, so a file is typed by what its content IS and a name that suggests another
+/// format does not change it.
 pub fn file_media_type(body: &AssetFileBody) -> &'static str {
+    if is_json_document(body_content(body)) {
+        return MEDIA_TYPE_JSON;
+    }
     match body {
         AssetFileBody::Text(_) => MEDIA_TYPE_MARKDOWN,
         AssetFileBody::Bytes(_) => MEDIA_TYPE_OCTET_STREAM,
     }
 }
+
+/// Whether `content` is a JSON document: an object or an array, which is what a document
+/// of structured data is. A bare scalar is valid JSON text but is no document, so a file
+/// holding a number or a quoted word is not typed as JSON.
+fn is_json_document(content: &[u8]) -> bool {
+    matches!(
+        ::serde_json::from_slice::<::serde_json::Value>(content),
+        Ok(::serde_json::Value::Object(_) | ::serde_json::Value::Array(_))
+    )
+}
+
+/// The media type of content an asset holds as a JSON document.
+pub const MEDIA_TYPE_JSON: &str = "application/json";
 
 /// The media type of text content an asset holds.
 pub const MEDIA_TYPE_MARKDOWN: &str = "text/markdown";

@@ -212,8 +212,9 @@ fn items(case: &str, body: &Value) -> Vec<Value> {
 
 /// The epoch-seconds instant one member of a reported revision carries.
 ///
-/// A timestamp renders as restJson1's default epoch seconds here, so a case can
-/// order two instants by reading them as numbers.
+/// Every instant of the asset plane is reported as epoch seconds — a JSON number — so a
+/// case reads one as a number to order two of them. The FORM itself is pinned in
+/// `asset_wire_projection`.
 fn instant(case: &str, item: &Value, member: &str) -> f64 {
     item.get(member)
         .and_then(Value::as_f64)
