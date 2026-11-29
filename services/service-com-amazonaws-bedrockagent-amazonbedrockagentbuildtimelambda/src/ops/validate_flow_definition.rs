@@ -267,6 +267,27 @@ fn mentions(expression: &str, name: &str) -> bool {
     })
 }
 
+/// The `FlowNodeIODataType` values that carry a STRUCTURED value — one a target input's
+/// expression reaches INTO — as against the scalar types, which carry the whole value and
+/// nothing to reach into (`smithy_query(query="shape",shape="FlowNodeIODataType")` ->
+/// String, Number, Boolean, Object, Array).
+const STRUCTURED_IO_DATA_TYPES: &[&str] = &["Object", "Array"];
+
+/// Whether the two declared types of a data connection are comparable AT ALL, which is the
+/// only case in which disagreeing ones are a defect: what arrives on the target input is
+/// what left the source output only when the value is a scalar taken WHOLE — the input's
+/// expression is the bare root, so nothing is projected out of it.
+///
+/// A structured output ([`STRUCTURED_IO_DATA_TYPES`]), or an expression that reaches a member
+/// or an element below the root, means the input receives a PROJECTION of the value that
+/// left: its declared type is the type of that projection, which the source output's own
+/// declared type does not determine, so nothing about the two declarations can be decided
+/// before the flow runs.
+fn declared_types_are_comparable(source_type: &str, target_expression: &str) -> bool {
+    !STRUCTURED_IO_DATA_TYPES.contains(&source_type)
+        && target_expression.trim() == NODE_INPUT_EXPRESSION_ROOT
+}
+
 /// Whether `expression` addresses the data arriving on the input, which the
 /// expression language roots at [`NODE_INPUT_EXPRESSION_ROOT`] — either the root
 /// itself or a member or element reached from it.
@@ -706,7 +727,9 @@ fn check_connection(
                 ));
             }
             if let (Some(output), Some(input)) = (source_output, target_input) {
-                if output.r#type != input.r#type {
+                if declared_types_are_comparable(&output.r#type, &input.expression)
+                    && output.r#type != input.r#type
+                {
                     findings.push(finding(
                         "IncompatibleConnectionDataType",
                         SEVERITY_ERROR,

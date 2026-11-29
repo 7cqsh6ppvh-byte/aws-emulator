@@ -183,6 +183,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) else {
             return Err(not_found().into());
         };
+        // An `executionIdentifier` in ARN form carries the alias the execution belongs to, so
+        // one naming a DIFFERENT alias than `flowAliasIdentifier` is a request whose two
+        // identifiers disagree — refused as the request fault it is, before the execution is
+        // looked up, exactly as the read of one execution refuses it.
+        if executions::names_another_alias(&input.execution_identifier, &placed.alias_id) {
+            return Err(ListFlowExecutionEventsErrorModeled::ValidationException(
+                executions::alias_mismatch(),
+            )
+            .into());
+        }
         let Some(name) = executions::execution_name_from_identifier(
             &input.execution_identifier,
             &placed.flow_id,

@@ -42,18 +42,24 @@ use std::time::{Duration, SystemTime};
 
 use ::aws_smithy_types::DateTime;
 
-use crate::ops::types::{ConflictException, ResourceNotFoundException};
+use crate::ops::types::{ConflictException, ResourceNotFoundException, ValidationException};
 
 use super::ComAmazonawsBedrockagentruntimeAmazonbedrockagentruntimeserviceState as ServiceState;
 
 /// How long after the start the run the start computed is due to finish, which is when the
 /// clock owes `Running` -> `Succeeded`.
 ///
-/// The span this emulator gives a transition its clock owes, as the flow plane's own
-/// preparation takes (`agent_state::FLOW_PREPARATION_SPAN`). It is NOT the 24 hours the
-/// model documents an execution times out after: that is the bound on a run nothing here
-/// keeps running, not the length of one.
-pub const FLOW_EXECUTION_SPAN: Duration = Duration::from_secs(3);
+/// The span this emulator gives a transition its clock owes, the same one the flow plane's
+/// own preparation takes (`agent_state::FLOW_PREPARATION_SPAN`): non-zero, so a caller acting
+/// straight after the start still sees the execution `Running` and can stop it, and well
+/// under the settling time a client gives the operation, so a script that starts an execution
+/// and polls for its outcome reads a TERMINAL status inside its own wait. It is deliberately
+/// shorter than the few seconds a PROVISIONING transition takes here: the outcome of the run
+/// was computed when the start resolved it, so what this span models is the reporting of that
+/// outcome rather than work still being done. It is NOT the 24 hours the model documents an
+/// execution times out after: that is the bound on a run nothing here keeps running, not the
+/// length of one.
+pub const FLOW_EXECUTION_SPAN: Duration = Duration::from_millis(500);
 
 /// The most executions this emulator holds at once, over every flow alias.
 ///
@@ -102,6 +108,18 @@ pub struct FlowExecutionKey {
     pub name: String,
 }
 
+/// The input one execution was started with, as the request carried it: the node the input
+/// addressed, the output of that node it entered on, and the document itself.
+///
+/// Compared whole, so two starts carry the same input only when they enter the same flow at
+/// the same place with the same document.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecutionInput {
+    pub node_name: String,
+    pub node_output_name: Option<String>,
+    pub document: ::aws_smithy_types::Document,
+}
+
 /// One started execution of a flow.
 #[derive(Debug)]
 pub struct FlowExecution {
@@ -115,9 +133,14 @@ pub struct FlowExecution {
     pub flow_id: String,
     /// The alias of that flow the execution was started on.
     pub alias_id: String,
-    /// The version the alias routed to AT THE START, so an alias repointed afterwards does
-    /// not change what this execution ran.
+    /// The flow version the alias routed to AT THE START, so an alias repointed afterwards
+    /// does not change what this execution ran.
     pub flow_version: String,
+    /// The input this execution was started with: the node the request addressed and the
+    /// document it carried. A second start under a name this alias already holds compares its
+    /// own input to this one, which is what the conflict it is refused with is worded by
+    /// ([`execution_name_in_use`]).
+    pub input: ExecutionInput,
     /// The flow metadata and definition that version packaged AT THE START
     /// ([`super::flow_snapshot::FlowSnapshot`]), which is what
     /// `GetExecutionFlowSnapshot` reports: a flow edited after the start does not move it,
@@ -232,14 +255,81 @@ const EXECUTION_RESOURCE_TYPE: &str = "FlowExecution";
 /// so a second start under a name in use conflicts with the execution holding it rather than
 /// displacing it.
 ///
-/// The variable part is the name the request carried, which is the one thing the caller has
-/// to change to be served.
-pub fn execution_name_in_use(name: &str) -> ConflictException {
+/// AWS words the conflict by whether the submitted input MATCHES the input the existing
+/// execution was started with: a caller that re-submitted the same request is told only that
+/// the execution already exists, while one that submitted different data under a name already
+/// in use is told that too — which is what lets a client tell an idempotent re-submission from
+/// a genuine name collision. The only variable part of either sentence is the execution the
+/// name already names.
+pub fn execution_name_in_use(name: &str, same_input: bool) -> ConflictException {
     ConflictException {
-        message: Some(format!(
-            "Flow execution {name} already exists and cannot be started again."
-        )),
+        message: Some(if same_input {
+            format!(
+                "Couldn't perform StartFlowExecution operation because there already exists \
+                 an execution with id {name}."
+            )
+        } else {
+            format!(
+                "Couldn't perform StartFlowExecution operation because there already exists \
+                 execution with id {name} and the existing execution's input doesn't match \
+                 the input provided in the current request."
+            )
+        }),
     }
+}
+
+/// The modelled `ValidationException` (HTTP 400) an execution-scoped operation answers when
+/// the `executionIdentifier` it was given is an execution ARN whose `/alias/<id>` segment
+/// names an alias OTHER than the one `flowAliasIdentifier` addresses.
+///
+/// The two identifiers disagree about which alias the execution belongs to, which is a fault
+/// in the request rather than a missing execution: an ARN names one execution of one alias, so
+/// a caller that pairs it with another alias is told the two do not match and can correct the
+/// one it meant. Fixed text for this class, as AWS words it, with nothing interpolated.
+pub fn alias_mismatch() -> ValidationException {
+    ValidationException {
+        message: Some(
+            "The Flow Alias Id in the FlowAliasIdentifier does not match the Flow Alias Id in \
+             the FlowExecutionIdentifier. Please confirm the Flow Alias Ids match when using \
+             an Arn for the FlowExecutionIdentifier."
+                .to_string(),
+        ),
+    }
+}
+
+/// Whether `identifier` is an execution ARN naming an alias other than `alias_id`.
+///
+/// Only an ARN carries an alias: the bare `flowExecutionName` form names no alias at all, so
+/// it can disagree with none and names the execution of that name on the alias the request
+/// addressed. An ARN this emulator could not have minted names no execution here either way,
+/// so what it says about the alias is not read — [`execution_name_from_identifier`] answers
+/// that one not-found.
+pub fn names_another_alias(identifier: &str, alias_id: &str) -> bool {
+    alias_in_execution_identifier(identifier).is_some_and(|named| named != alias_id)
+}
+
+/// The alias an `executionIdentifier` in ARN form names, for an ARN this emulator could
+/// itself have minted ([`execution_arn`]).
+fn alias_in_execution_identifier(identifier: &str) -> Option<String> {
+    if !identifier.starts_with("arn:") {
+        return None;
+    }
+    let named = ::service_common::arn::parse(identifier)?;
+    if named.vendor != super::ARN_NAMESPACE || named.account != ::engine::EMULATOR_ACCOUNT_ID {
+        return None;
+    }
+    let mut segments = named.resource.split('/');
+    let (Some("flow"), Some(_flow), Some("alias"), Some(alias), Some("execution"), Some(name)) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return None;
+    };
+    (!alias.is_empty() && !name.is_empty()).then(|| alias.to_string())
 }
 
 /// The modelled `ConflictException` (HTTP 409) a stop answers for an execution that has

@@ -494,9 +494,15 @@ pub fn included_data_carries_definition(included_data: Option<&str>) -> bool {
 /// flow. It is deliberately non-zero so a caller that reads the flow back
 /// immediately still observes the transient `Preparing` status the modelled
 /// `FlowStatus` declares ("Preparing – The flow is being prepared so that the
-/// DRAFT version contains the latest changes for testing"), and short enough
-/// that a client script polling the flow converges promptly.
-pub const FLOW_PREPARATION_SPAN: Duration = Duration::from_secs(3);
+/// DRAFT version contains the latest changes for testing"), and well under the
+/// settling time a client gives the operation, so a script that prepares a flow and
+/// polls `GetFlow` for the outcome reads a TERMINAL status — `Prepared`, or `Failed`
+/// with the findings — inside its own wait rather than being handed `Preparing`
+/// until it gives up. It is deliberately shorter than the few seconds a PROVISIONING
+/// transition takes in this emulator: preparation packages a definition already in
+/// the store, and the outcome is decided when the call is accepted, so what this span
+/// models is the reporting of that outcome rather than work still being done.
+pub const FLOW_PREPARATION_SPAN: Duration = Duration::from_millis(500);
 
 /// The `FlowStatus` values this slice of the service can hold, named as the
 /// model's `FlowStatus` enum names them on the wire.
@@ -3075,15 +3081,19 @@ pub struct ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
     id_sequence: u64,
 }
 
-/// The alphabet an `agentId` is drawn from: the modelled `Id` pattern is
-/// `^[0-9a-zA-Z]{10}$`.
-const ID_ALPHABET: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+/// The alphabet every id this plane MINTS is drawn from: the uppercase alphanumerics.
+///
+/// The modelled `Id` pattern (`^[0-9a-zA-Z]{10}$`, and `FlowId`'s own identical one) is the
+/// ACCEPT pattern for an id arriving in a request, which admits either case; the ids this
+/// plane hands out are the narrower uppercase form, so a client that canonicalises or
+/// case-normalises an id it was given still names the resource it was given.
+const ID_ALPHABET: &[u8; 36] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 /// Characters in a minted `agentId`, from that same pattern.
 const ID_LEN: usize = 10;
 
 impl ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
-    /// The next candidate id drawn from the modelled `^[0-9a-zA-Z]{10}$` alphabet.
+    /// The next candidate id drawn from the [`ID_ALPHABET`] this plane mints ids from.
     /// Whether it is free is the caller's question: every resource family keys its
     /// own map.
     fn next_id_candidate(&mut self, now: SystemTime) -> String {
@@ -3092,10 +3102,11 @@ impl ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
         self.id_sequence.hash(&mut hasher);
         epoch_nanos(now).hash(&mut hasher);
         let mut bits = hasher.finish();
+        let base = ID_ALPHABET.len() as u64;
         let mut id = String::with_capacity(ID_LEN);
         for _ in 0..ID_LEN {
-            id.push(char::from(ID_ALPHABET[(bits % 62) as usize]));
-            bits /= 62;
+            id.push(char::from(ID_ALPHABET[(bits % base) as usize]));
+            bits /= base;
         }
         id
     }

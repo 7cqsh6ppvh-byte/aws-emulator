@@ -57,6 +57,10 @@ tracing = { workspace = true }
 # document spells it in).
 stop-words = "0.8"
 rust-stemmers = "1.2"
+# The invocation a flow's `LambdaFunction` node makes: the node's work IS the function's own
+# run, so it is invoked through the Lambda this emulator serves, over the framework's
+# in-process callback transport (`state::flow_graph`). No connection leaves the host.
+aws-sdk-lambda = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

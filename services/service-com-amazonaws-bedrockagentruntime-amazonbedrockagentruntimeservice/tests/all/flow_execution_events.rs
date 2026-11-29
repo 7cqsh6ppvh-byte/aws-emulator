@@ -34,7 +34,8 @@ use serde_json::{json, Value};
 
 use crate::agent_and_flow_invocations::{
     execution_arn, execution_not_found, fan_out_definition, flow_execution_instant, label,
-    passthrough_definition, prompt_node_definition,
+    passthrough_definition, projecting_definition, prompt_node_definition,
+    unperformed_node_definition,
 };
 use crate::agent_memory::{form_encoded, Emulator, Reply, ACCOUNT_KEY};
 
@@ -160,13 +161,13 @@ fn wide_fan_out_definition(outputs: usize) -> Value {
             "name": "FlowInput",
             "type": "Input",
             "configuration": { "input": {} },
-            "outputs": [{ "name": "document", "type": "String" }],
+            "outputs": [{ "name": "document", "type": "Object" }],
         }))
         .chain(names.iter().map(|name| json!({
             "name": name,
             "type": "Output",
             "configuration": { "output": {} },
-            "inputs": [{ "name": "document", "type": "String", "expression": "$.data" }],
+            "inputs": [{ "name": "document", "type": "Object", "expression": "$.data" }],
         })))
         .collect::<Vec<Value>>(),
         "connections": names
@@ -227,15 +228,30 @@ async fn the_events_of_a_run_are_the_steps_it_took_on_the_side_the_request_asks_
         },
         Row {
             case: "a path into a node kind nothing here runs",
-            definition: prompt_node_definition(),
+            definition: unperformed_node_definition(),
             flow_running: vec!["flowInputEvent"],
             flow_finished: vec!["flowInputEvent", "flowFailureEvent"],
             node_running: vec!["nodeOutputEvent"],
-            node_finished: vec!["nodeOutputEvent", "nodeFailureEvent"],
+            node_finished: vec!["nodeOutputEvent", "nodeInputEvent", "nodeFailureEvent"],
             // A flow-level failure names no node: the member the modelled `FlowFailureEvent`
             // carries is the error, not a node.
             flow_nodes: vec!["FlowInput"],
-            node_nodes: vec!["FlowInput", "Rewrite"],
+            node_nodes: vec!["FlowInput", "Transform", "Transform"],
+        },
+        Row {
+            case: "a path through a prompt node, which runs its prompt",
+            definition: prompt_node_definition(),
+            flow_running: vec!["flowInputEvent"],
+            flow_finished: vec!["flowInputEvent", "flowOutputEvent"],
+            node_running: vec!["nodeOutputEvent"],
+            node_finished: vec![
+                "nodeOutputEvent",
+                "nodeInputEvent",
+                "nodeOutputEvent",
+                "nodeInputEvent",
+            ],
+            flow_nodes: vec!["FlowInput", "FlowOutput"],
+            node_nodes: vec!["FlowInput", "Rewrite", "Rewrite", "FlowOutput"],
         },
     ];
 
@@ -361,15 +377,21 @@ async fn the_events_of_a_run_are_the_steps_it_took_on_the_side_the_request_asks_
             }
         }
 
-        // A failed run reports the SAME sentence through its events as the read of the
-        // execution reports as the error of its run, and the codes the two planes model for
-        // a failure caused by a node.
+        // A failed run reports the failure on both sides in the one class a failure caused by
+        // a node carries: the FLOW's own account says which node did not produce a value, and
+        // the NODE's says what went wrong inside it — which is the sentence the read of the
+        // execution reports as the error of its run, against the node it names.
         if row.flow_finished.contains(&"flowFailureEvent") {
             let message = execution["errors"][0]["message"].as_str().unwrap_or_default();
             assert!(
                 !message.is_empty(),
                 "case {case:?}: a failed execution reports the error of its run, got \
                  {execution:?}"
+            );
+            assert_eq!(
+                execution["errors"][0]["nodeName"].as_str(),
+                Some("Transform"),
+                "case {case:?}: the error names the node the run failed at, got {execution:?}"
             );
             let flow = emulator
                 .list_flow_execution_events(&flow_id, &alias_id, &name, "Flow", "")
@@ -380,25 +402,28 @@ async fn the_events_of_a_run_are_the_steps_it_took_on_the_side_the_request_asks_
                 failure,
                 json!({
                     "timestamp": execution["endedAt"],
-                    "errorCode": "NODE_EXECUTION_FAILED",
-                    "errorMessage": message,
+                    "errorCode": "DEPENDENCY_FAILED",
+                    "errorMessage": "Node Transform execution failed",
                 }),
-                "case {case:?}: the flow's failure is the one the run came to, got {failure:?}"
+                "case {case:?}: the flow's failure names the node whose execution failed, got \
+                 {failure:?}"
             );
             let node = emulator
                 .list_flow_execution_events(&flow_id, &alias_id, &name, "Node", "")
                 .await
                 .json(case);
-            let failure = event_body(case, &events(case, &node)[1]);
+            let events = events(case, &node);
+            let failure = event_body(case, &events[events.len() - 1]);
             assert_eq!(
                 failure,
                 json!({
-                    "nodeName": "Rewrite",
+                    "nodeName": "Transform",
                     "timestamp": execution["endedAt"],
                     "errorCode": "DEPENDENCY_FAILED",
                     "errorMessage": message,
                 }),
-                "case {case:?}: the node's failure names the node nothing ran, got {failure:?}"
+                "case {case:?}: the node's failure says what went wrong inside it, got \
+                 {failure:?}"
             );
         }
     }
@@ -418,23 +443,40 @@ async fn a_node_event_carries_the_fields_the_stored_flow_declares() {
         hops: Vec<(&'static str, &'static str, &'static str, &'static str)>,
         /// The declared type of the input node's own output.
         input_type: &'static str,
+        /// The document the run is entered with.
+        document: Value,
+        /// What each hop's expression projects out of that document, which is what arrives at
+        /// the node.
+        arrives: Value,
     }
 
     let rows = [
         Row {
-            case: "one hop, extracting the whole document",
+            case: "one hop, taking the whole document",
             definition: passthrough_definition(),
-            hops: vec![("FlowOutput", "document", "$.data", "String")],
-            input_type: "String",
+            hops: vec![("FlowOutput", "document", "$.data", "Object")],
+            input_type: "Object",
+            document: json!({ "data": { "left": 1, "right": "right" } }),
+            arrives: json!({ "data": { "left": 1, "right": "right" } }),
         },
         Row {
-            case: "two hops, each extracting its own branch",
+            case: "two hops, each taking the whole document",
             definition: fan_out_definition(),
             hops: vec![
-                ("LeftOutput", "document", "$.data.left", "Object"),
-                ("RightOutput", "document", "$.data.right", "Object"),
+                ("LeftOutput", "document", "$.data", "Object"),
+                ("RightOutput", "document", "$.data", "Object"),
             ],
             input_type: "Object",
+            document: json!({ "data": { "left": 2, "right": "right" } }),
+            arrives: json!({ "data": { "left": 2, "right": "right" } }),
+        },
+        Row {
+            case: "one hop, projecting one member out of the document",
+            definition: projecting_definition(),
+            hops: vec![("FlowOutput", "amount", "$.data.amount", "Number")],
+            input_type: "Object",
+            document: json!({ "amount": 37, "tag": "pump" }),
+            arrives: json!(37),
         },
     ];
 
@@ -442,7 +484,7 @@ async fn a_node_event_carries_the_fields_the_stored_flow_declares() {
         let emulator = Emulator::new();
         let case = row.case;
         let name = format!("fields-run-{index}");
-        let document = json!({ "data": { "left": index, "right": "right" } });
+        let document = row.document.clone();
         let (flow_id, _, alias_id, _) = emulator
             .flow_with_execution(case, row.definition.clone(), &name, document.clone())
             .await;
@@ -488,7 +530,7 @@ async fn a_node_event_carries_the_fields_the_stored_flow_declares() {
                 arrived["fields"],
                 json!([{
                     "name": input,
-                    "content": { "document": document.clone() },
+                    "content": { "document": row.arrives.clone() },
                     "source": {
                         "nodeName": "FlowInput",
                         "outputFieldName": "document",
@@ -729,12 +771,6 @@ async fn a_listing_resolves_the_execution_it_addresses_in_every_identifier_form(
             flow_id.clone(),
             alias_id.clone(),
             "never-started".to_string(),
-        ),
-        (
-            "an execution ARN of another alias",
-            flow_id.clone(),
-            alias_id.clone(),
-            execution_arn(&flow_id, "ZYXWVUTSRQ", name),
         ),
         (
             "an execution of a flow nothing holds",

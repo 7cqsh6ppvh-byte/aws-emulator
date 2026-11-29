@@ -104,7 +104,9 @@ async fn bedrock(
 
 /// A passthrough flow definition: one `Input` node wired straight to one `Output` node. The
 /// node types, the union keys and the IO data types are the build-time model's own
-/// `FlowNodeType` / `FlowNodeConfiguration` / `FlowNodeIODataType` values.
+/// `FlowNodeType` / `FlowNodeConfiguration` / `FlowNodeIODataType` values. The input node
+/// declares an `Object` output, which is the type of the document the execution below enters
+/// the flow with.
 fn passthrough_definition() -> Value {
     json!({
         "nodes": [
@@ -112,13 +114,13 @@ fn passthrough_definition() -> Value {
                 "name": "FlowInput",
                 "type": "Input",
                 "configuration": { "input": {} },
-                "outputs": [{ "name": "document", "type": "String" }],
+                "outputs": [{ "name": "document", "type": "Object" }],
             },
             {
                 "name": "FlowOutput",
                 "type": "Output",
                 "configuration": { "output": {} },
-                "inputs": [{ "name": "document", "type": "String", "expression": "$.data" }],
+                "inputs": [{ "name": "document", "type": "Object", "expression": "$.data" }],
             },
         ],
         "connections": [

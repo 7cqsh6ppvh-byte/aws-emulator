@@ -58,9 +58,15 @@ pub mod document_content;
 /// See the module docs: whether the customer managed key a request named for the data it has
 /// encrypted is one AWS KMS holds.
 pub mod encryption_key;
+/// See the module docs: whether one condition of a flow's condition node holds for the
+/// values that arrived at it.
+pub mod flow_condition;
 /// See the module docs: the asynchronous EXECUTION of a flow this plane owns, and the
 /// status machine a start, a read and a stop of one move.
 pub mod flow_execution;
+/// See the module docs: the walk of a flow's definition — which node ran, what reached it
+/// and what it produced.
+pub mod flow_graph;
 /// See the module docs: what happened during one flow execution, which is what a listing of
 /// its events reports.
 pub mod flow_execution_event;

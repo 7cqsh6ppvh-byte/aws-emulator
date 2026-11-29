@@ -180,6 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) else {
             return Err(not_found().into());
         };
+        // An `executionIdentifier` in ARN form carries the alias the execution belongs to, so
+        // one naming a DIFFERENT alias than `flowAliasIdentifier` is a request whose two
+        // identifiers disagree — refused as the request fault it is, before the execution is
+        // looked up, so a mismatched pair is never reported as a missing execution.
+        if executions::names_another_alias(&input.execution_identifier, &placed.alias_id) {
+            return Err(GetFlowExecutionErrorModeled::ValidationException(
+                executions::alias_mismatch(),
+            )
+            .into());
+        }
         let Some(name) = executions::execution_name_from_identifier(
             &input.execution_identifier,
             &placed.flow_id,
@@ -210,15 +220,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // modelled `FlowExecutionErrorType` carries one code (`ExecutionTimedOut`),
             // which is not what such a run came to, so the error states the message of the
             // failure and no code it would not be — every member of `FlowExecutionError` is
-            // optional. A run that delivered the flow's outputs reports no error at all
-            // rather than an empty list the service does not send.
+            // optional. A run that failed AT a node names that node, which is "the node in
+            // the flow where the error occurred". A run that delivered the flow's outputs
+            // reports no error at all rather than an empty list the service does not send.
             errors: execution
                 .failure
                 .as_ref()
                 .filter(|_| execution.status == executions::FlowExecutionStatus::Failed)
                 .map(|message| {
                     vec![FlowExecutionError {
-                        node_name: None,
+                        node_name: execution.trace.failed_node.clone(),
                         error: None,
                         message: Some(message.clone()),
                     }]

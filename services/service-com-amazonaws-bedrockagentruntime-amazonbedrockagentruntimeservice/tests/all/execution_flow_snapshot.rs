@@ -571,12 +571,6 @@ async fn an_execution_nothing_started_has_no_snapshot() {
             "held".to_string(),
         ),
         (
-            "an execution ARN naming another alias",
-            flow.as_str(),
-            alias.as_str(),
-            execution_arn(&flow, &other_alias, "held"),
-        ),
-        (
             "an execution ARN naming another account",
             flow.as_str(),
             alias.as_str(),

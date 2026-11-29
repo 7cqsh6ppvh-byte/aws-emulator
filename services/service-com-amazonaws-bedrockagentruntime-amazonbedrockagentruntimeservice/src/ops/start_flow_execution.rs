@@ -196,8 +196,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.flow_identifier,
             &input.flow_alias_identifier,
             &entry.node_name,
+            entry.node_output_name.as_deref(),
             document,
         )
+        .await
         .map_err(|refusal| match refusal {
             flows::FlowRefusal::StoreUnavailable => internal("the flow store is unavailable"),
             flows::FlowRefusal::NotFound(resource) => {
@@ -206,15 +208,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into()
             }
-            flows::FlowRefusal::InputNodeUnavailable(node) => {
-                StartFlowExecutionErrorModeled::DependencyFailedException(
-                    DependencyFailedException {
-                        message: Some(flows::dependency_failed_message()),
-                        resource_name: Some(node),
+            // An input addressed to a node that is not the flow's input node is a fault in
+            // the REQUEST, named against the flow version being executed, so it is refused
+            // before anything is started; a flow whose definition declares no input node at
+            // all names none to provide, which leaves the run depending on something that is
+            // not there.
+            flows::FlowRefusal::NotTheInputNode {
+                submitted,
+                input_node,
+            } => match input_node {
+                Some(input_node) => StartFlowExecutionErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(flows::not_the_input_node_message(&submitted, &input_node)),
                     },
                 )
-                .into()
-            }
+                .into(),
+                None => StartFlowExecutionErrorModeled::DependencyFailedException(
+                    DependencyFailedException {
+                        message: Some(flows::dependency_failed_message()),
+                        resource_name: Some(submitted),
+                    },
+                )
+                .into(),
+            },
             flows::FlowRefusal::Unservable(message) => {
                 crate::scaffolded::Scaffolded::validation(message)
             }
@@ -251,9 +267,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             alias_id: run.alias_id.clone(),
             name: name.clone(),
         };
-        if guard.flow_executions.contains_key(&key) {
+        // The input this start carries, which is also what a conflict with an execution
+        // already holding this name is worded by.
+        let submitted = executions::ExecutionInput {
+            node_name: entry.node_name.clone(),
+            node_output_name: entry.node_output_name.clone(),
+            document: document.clone(),
+        };
+        if let Some(held) = guard.flow_executions.get(&key) {
             return Err(StartFlowExecutionErrorModeled::ConflictException(
-                executions::execution_name_in_use(&name),
+                executions::execution_name_in_use(&name, held.input == submitted),
             )
             .into());
         }
@@ -276,6 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             flow_id: run.flow_id,
             alias_id: run.alias_id,
             flow_version: run.flow_version,
+            input: submitted,
             // The flow as it stood when this start resolved the run, copied into the
             // execution's own record: `GetExecutionFlowSnapshot` reports it, and a later
             // edit of the flow leaves it unchanged (`crate::state::flow_snapshot`).

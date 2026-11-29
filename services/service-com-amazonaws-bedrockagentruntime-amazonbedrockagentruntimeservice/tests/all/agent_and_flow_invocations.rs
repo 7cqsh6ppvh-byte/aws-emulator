@@ -110,7 +110,7 @@ const PREPARED: &str = "Prepared";
 
 /// The working copy of a flow, as a routing configuration names the version an alias routes
 /// to (`DraftVersion` is `^DRAFT$`); every other value it may name is a `NumericalVersion`.
-const DRAFT_VERSION: &str = "DRAFT";
+pub(crate) const DRAFT_VERSION: &str = "DRAFT";
 
 /// The one member of `FlowResponseStream` that ends a run
 /// (`smithy_query(query="shape",shape="FlowResponseStream")`).
@@ -122,9 +122,9 @@ const OUTPUT_EVENT: &str = "flowOutputEvent";
 /// See [`COMPLETION_EVENT`]: the member one trace of the run travels under.
 const TRACE_EVENT: &str = "flowTraceEvent";
 
-/// See [`COMPLETION_EVENT`]: the member a failure of something the run depended on travels
-/// under.
-const DEPENDENCY_FAILED_EVENT: &str = "dependencyFailedException";
+/// See [`COMPLETION_EVENT`]: the member a fault in the request travels under once the
+/// invocation has begun.
+const VALIDATION_EVENT: &str = "validationException";
 
 /// One frame of an event-stream body, read the way an SDK's decoder reads it.
 pub(crate) struct Frame {
@@ -192,7 +192,7 @@ impl Emulator {
     }
 
     /// One `InvokeFlow` call over the modelled URI.
-    async fn invoke_flow(&self, flow: &str, alias: &str, body: Value) -> Reply {
+    pub(crate) async fn invoke_flow(&self, flow: &str, alias: &str, body: Value) -> Reply {
         self.bedrock(
             ACCOUNT_KEY,
             "POST",
@@ -293,7 +293,7 @@ impl Emulator {
 
     /// The same, under a name the caller chooses: one flow holds at most one alias of a
     /// given name, so a flow carrying several aliases names each of them.
-    async fn create_named_flow_alias(
+    pub(crate) async fn create_named_flow_alias(
         &self,
         case: &str,
         flow_id: &str,
@@ -406,6 +406,80 @@ pub(crate) fn passthrough_definition() -> Value {
                 "name": "FlowInput",
                 "type": "Input",
                 "configuration": { "input": {} },
+                "outputs": [{ "name": "document", "type": "Object" }],
+            },
+            {
+                "name": "FlowOutput",
+                "type": "Output",
+                "configuration": { "output": {} },
+                "inputs": [{ "name": "document", "type": "Object", "expression": "$.data" }],
+            },
+        ],
+        "connections": [
+            {
+                "name": "InputToOutput",
+                "type": "Data",
+                "source": "FlowInput",
+                "target": "FlowOutput",
+                "configuration": { "data": { "sourceOutput": "document", "targetInput": "document" } },
+            },
+        ],
+    })
+}
+
+/// The same `Input` fanned out to TWO `Output` nodes, so one invocation delivers two
+/// outputs. Each output takes the whole document the input node handed on (`$.data` IS the
+/// value the connection carried), so one value leaves the flow twice.
+pub(crate) fn fan_out_definition() -> Value {
+    json!({
+        "nodes": [
+            {
+                "name": "FlowInput",
+                "type": "Input",
+                "configuration": { "input": {} },
+                "outputs": [{ "name": "document", "type": "Object" }],
+            },
+            {
+                "name": "LeftOutput",
+                "type": "Output",
+                "configuration": { "output": {} },
+                "inputs": [{ "name": "document", "type": "Object", "expression": "$.data" }],
+            },
+            {
+                "name": "RightOutput",
+                "type": "Output",
+                "configuration": { "output": {} },
+                "inputs": [{ "name": "document", "type": "Object", "expression": "$.data" }],
+            },
+        ],
+        "connections": [
+            {
+                "name": "InputToLeft",
+                "type": "Data",
+                "source": "FlowInput",
+                "target": "LeftOutput",
+                "configuration": { "data": { "sourceOutput": "document", "targetInput": "document" } },
+            },
+            {
+                "name": "InputToRight",
+                "type": "Data",
+                "source": "FlowInput",
+                "target": "RightOutput",
+                "configuration": { "data": { "sourceOutput": "document", "targetInput": "document" } },
+            },
+        ],
+    })
+}
+
+/// The passthrough flow whose input node declares a SCALAR output: its `String` output takes
+/// a bare-string document, which is the type that node's own definition declares.
+pub(crate) fn scalar_passthrough_definition() -> Value {
+    json!({
+        "nodes": [
+            {
+                "name": "FlowInput",
+                "type": "Input",
+                "configuration": { "input": {} },
                 "outputs": [{ "name": "document", "type": "String" }],
             },
             {
@@ -427,9 +501,10 @@ pub(crate) fn passthrough_definition() -> Value {
     })
 }
 
-/// The same `Input` fanned out to TWO `Output` nodes, so one invocation delivers two
-/// outputs.
-pub(crate) fn fan_out_definition() -> Value {
+/// An `Input` node whose value the output node PROJECTS one member out of: the output's input
+/// declares the expression `$.data.amount`, so what leaves the flow is the `amount` member of
+/// the document the invocation carried and not the document itself.
+pub(crate) fn projecting_definition() -> Value {
     json!({
         "nodes": [
             {
@@ -439,32 +514,21 @@ pub(crate) fn fan_out_definition() -> Value {
                 "outputs": [{ "name": "document", "type": "Object" }],
             },
             {
-                "name": "LeftOutput",
+                "name": "FlowOutput",
                 "type": "Output",
                 "configuration": { "output": {} },
-                "inputs": [{ "name": "document", "type": "Object", "expression": "$.data.left" }],
-            },
-            {
-                "name": "RightOutput",
-                "type": "Output",
-                "configuration": { "output": {} },
-                "inputs": [{ "name": "document", "type": "Object", "expression": "$.data.right" }],
+                "inputs": [
+                    { "name": "amount", "type": "Number", "expression": "$.data.amount" },
+                ],
             },
         ],
         "connections": [
             {
-                "name": "InputToLeft",
+                "name": "InputToOutput",
                 "type": "Data",
                 "source": "FlowInput",
-                "target": "LeftOutput",
-                "configuration": { "data": { "sourceOutput": "document", "targetInput": "document" } },
-            },
-            {
-                "name": "InputToRight",
-                "type": "Data",
-                "source": "FlowInput",
-                "target": "RightOutput",
-                "configuration": { "data": { "sourceOutput": "document", "targetInput": "document" } },
+                "target": "FlowOutput",
+                "configuration": { "data": { "sourceOutput": "document", "targetInput": "amount" } },
             },
         ],
     })
@@ -1198,9 +1262,9 @@ async fn a_prepared_flow_delivers_the_outputs_its_own_definition_reaches() {
             document: json!({ "data": { "left": 1, "right": [true, null, "x"] } }),
         },
         Row {
-            case: "the same fan-out carrying a scalar document",
-            definition: fan_out_definition(),
-            outputs: vec!["LeftOutput", "RightOutput"],
+            case: "an input node declaring a scalar output, carrying a bare string",
+            definition: scalar_passthrough_definition(),
+            outputs: vec!["FlowOutput"],
             document: json!("a bare string"),
         },
     ];
@@ -1313,25 +1377,25 @@ async fn a_flow_invocation_this_service_cannot_run_is_refused_inside_the_stream(
             flow_request("FlowInput", json!({ "data": "hello" })),
             "validationException",
             "message",
-            "NotPrepared",
+            "The flow alias is not in prepared state.",
         ),
         (
             "an input node the flow does not hold",
             &ready,
             &ready_alias,
             flow_request("NoSuchNode", json!({ "data": "hello" })),
-            "dependencyFailedException",
-            "resourceName",
-            "NoSuchNode",
+            "validationException",
+            "message",
+            "Node 'NoSuchNode' is not the flow input node",
         ),
         (
             "a node of the flow that is not its input node",
             &ready,
             &ready_alias,
             flow_request("FlowOutput", json!({ "data": "hello" })),
-            "dependencyFailedException",
-            "resourceName",
-            "FlowOutput",
+            "validationException",
+            "message",
+            "Node 'FlowOutput' is not the flow input node",
         ),
     ];
 
@@ -2083,9 +2147,37 @@ async fn a_flow_execution_name_is_unique_inside_its_alias() {
         (
             409,
             "ConflictException".to_string(),
-            "Flow execution shared-name already exists and cannot be started again.".to_string()
+            "Couldn't perform StartFlowExecution operation because there already exists an \
+             execution with id shared-name."
+                .to_string()
         ),
         "case {case:?}: expected a name in use to conflict, got {second}"
+    );
+
+    // The SAME name with a DIFFERENT input is the same conflict, worded for the input that
+    // does not match what the held execution is running.
+    let case = "two starts under one name with different inputs";
+    let reply = emulator
+        .start_flow_execution(
+            &flow_id,
+            &alias_id,
+            "FlowInput",
+            json!({ "data": "twice" }),
+            Some("shared-name"),
+        )
+        .await;
+    let differing = reply.json(case);
+    assert_eq!(
+        (reply.status, reply.error_code(case), reply.message(case)),
+        (
+            409,
+            "ConflictException".to_string(),
+            "Couldn't perform StartFlowExecution operation because there already exists \
+             execution with id shared-name and the existing execution's input doesn't match \
+             the input provided in the current request."
+                .to_string()
+        ),
+        "case {case:?}: expected the conflict to say the inputs differ, got {differing}"
     );
 
     let case = "the same name on another alias";
@@ -2138,10 +2230,16 @@ async fn a_flow_execution_reaches_the_status_its_run_came_to() {
             errors: false,
         },
         Row {
-            case: "a path that reaches a node nothing here runs",
-            definition: prompt_node_definition(),
+            case: "a path through a node whose work nothing here performs",
+            definition: unperformed_node_definition(),
             then: "Failed",
             errors: true,
+        },
+        Row {
+            case: "a path through a prompt node, which runs its prompt",
+            definition: prompt_node_definition(),
+            then: "Succeeded",
+            errors: false,
         },
     ];
 
@@ -2223,9 +2321,9 @@ async fn a_flow_execution_reaches_the_status_its_run_came_to() {
                 errors[0]["message"]
                     .as_str()
                     .unwrap_or_default()
-                    .contains("Prompt"),
-                "case {case:?}: expected the error to name the node kind nothing here runs, \
-                 got {finished}"
+                    .contains("Transform"),
+                "case {case:?}: expected the error to name the node whose work nothing here \
+                 performs, got {finished}"
             );
         }
 
@@ -2307,12 +2405,15 @@ async fn an_alias_on_a_published_version_runs_the_version_it_packages() {
         ),
     ];
 
-    // The `Document` forms one invocation may carry, which the run passes through unchanged.
+    // The `Document` forms one invocation may carry under an input node whose output is
+    // declared `Object`, which the run passes through unchanged. The declared type is what
+    // bounds the forms: a document of another type is refused before any node runs
+    // (`a_mistyped_document_is_refused_against_the_declared_type`).
     let documents = [
         json!({ "data": "the pump is serviced every 90 days" }),
         json!({ "data": { "left": [1, 2, 3], "right": null } }),
-        json!("a bare string"),
-        json!(7),
+        json!({ "data": "a bare string", "note": null }),
+        json!({ "count": 7 }),
     ];
 
     // Every execution the invocations below ran as: each names none, so each is one of this
@@ -2441,9 +2542,9 @@ async fn an_alias_on_a_published_version_runs_the_version_it_packages() {
             }
         }
 
-        // An input addressed at a node the PACKAGED definition does not hold leaves the flow's
-        // own input node without the input the run depends on, which is still a served
-        // execution: the failure travels inside the stream.
+        // An input addressed at a node the PACKAGED definition does not hold is a fault in the
+        // REQUEST, named against the flow version being invoked, which is still a served
+        // execution: the refusal travels inside the stream.
         let case =
             format!("an alias routing to {routed_case}, an input node the flow does not hold");
         let case = case.as_str();
@@ -2464,8 +2565,8 @@ async fn an_alias_on_a_published_version_runs_the_version_it_packages() {
         let frames = decode_frames(case, &reply.body);
         assert_eq!(
             frame_names(&frames),
-            vec![DEPENDENCY_FAILED_EVENT],
-            "case {case:?}: expected the in-stream {DEPENDENCY_FAILED_EVENT}"
+            vec![VALIDATION_EVENT],
+            "case {case:?}: expected the in-stream {VALIDATION_EVENT}"
         );
         assert_eq!(
             frames[0].message_type, "exception",
@@ -2473,9 +2574,13 @@ async fn an_alias_on_a_published_version_runs_the_version_it_packages() {
             frames[0].message_type
         );
         assert_eq!(
-            frames[0].payload["resourceName"].as_str(),
-            Some("NoSuchInputNode"),
-            "case {case:?}: the refusal names the dependency that failed, got {:?}",
+            frames[0].payload["message"].as_str(),
+            Some(
+                "Node 'NoSuchInputNode' is not the flow input node of the flow version being \
+                 executed. Provide 'FlowInput'."
+            ),
+            "case {case:?}: the refusal names the node submitted and the flow's own input \
+             node, got {:?}",
             frames[0].payload
         );
         executions.push(reply.header(EXECUTION_ID_HEADER));
@@ -2657,8 +2762,8 @@ async fn a_flow_execution_nothing_started_is_not_found() {
         reply.status,
         reply.json(setup)
     );
-    // A second executable flow, so an execution can be addressed through an alias that is
-    // not the one it runs on.
+    // A second executable flow, so an execution can be addressed through a flow that is not
+    // the one it runs on.
     let (other_flow, _, other_alias, _) = emulator
         .executable_flow(setup, "execution-other-flow", passthrough_definition())
         .await;
@@ -2672,10 +2777,10 @@ async fn a_flow_execution_nothing_started_is_not_found() {
             "never-started".to_string(),
         ),
         (
-            "the ARN of an execution of another alias",
-            flow_id.clone(),
-            alias_id.clone(),
-            execution_arn(&other_flow, &other_alias, "held"),
+            "the name of an execution of another flow's alias",
+            other_flow.clone(),
+            other_alias.clone(),
+            "held".to_string(),
         ),
         (
             "the execution's name under another alias of the same flow",
@@ -2760,11 +2865,11 @@ async fn a_start_of_a_flow_that_cannot_run_persists_nothing() {
             prepared: true,
             unheld: None,
             node: "NotTheInputNode",
-            status: 424,
-            code: "DependencyFailedException",
+            status: 400,
+            code: "ValidationException",
             message: Some(
-                "There was an issue with a dependency. Check the resource configurations and \
-                 retry the request."
+                "Node 'NotTheInputNode' is not the flow input node of the flow version being \
+                 executed. Provide 'FlowInput'."
                     .to_string(),
             ),
         },
@@ -2989,10 +3094,10 @@ async fn a_start_names_the_type_of_the_resource_that_did_not_resolve() {
     );
 }
 
-/// A flow whose input node leads to a node kind nothing in this emulator performs the work
-/// of, so no value can be computed for the run that reaches it. The build-time plane PREPARES
-/// it like any other flow: it carries a starting node, an ending node, and a connection
-/// feeding every node input.
+/// A flow whose input node leads through a `Prompt` node: the node runs its prompt against
+/// the model its configuration names and hands the completion on to the output node. The
+/// build-time plane PREPARES it like any other flow: it carries a starting node, an ending
+/// node, and a connection feeding every node input.
 pub(crate) fn prompt_node_definition() -> Value {
     json!({
         "nodes": [
@@ -3000,7 +3105,7 @@ pub(crate) fn prompt_node_definition() -> Value {
                 "name": "FlowInput",
                 "type": "Input",
                 "configuration": { "input": {} },
-                "outputs": [{ "name": "document", "type": "String" }],
+                "outputs": [{ "name": "document", "type": "Object" }],
             },
             {
                 "name": "Rewrite",
@@ -3018,7 +3123,7 @@ pub(crate) fn prompt_node_definition() -> Value {
                         },
                     },
                 },
-                "inputs": [{ "name": "document", "type": "String", "expression": "$.data" }],
+                "inputs": [{ "name": "document", "type": "Object", "expression": "$.data" }],
                 "outputs": [{ "name": "modelCompletion", "type": "String" }],
             },
             {
@@ -3045,6 +3150,60 @@ pub(crate) fn prompt_node_definition() -> Value {
                 "target": "FlowOutput",
                 "configuration": {
                     "data": { "sourceOutput": "modelCompletion", "targetInput": "document" },
+                },
+            },
+        ],
+    })
+}
+
+/// A flow whose input node leads to a node kind nothing in this emulator performs the work of
+/// — an `InlineCode` node, whose work is running the code it carries — so no value can be
+/// computed for the run that reaches it. The build-time plane PREPARES it like any other flow.
+pub(crate) fn unperformed_node_definition() -> Value {
+    json!({
+        "nodes": [
+            {
+                "name": "FlowInput",
+                "type": "Input",
+                "configuration": { "input": {} },
+                "outputs": [{ "name": "document", "type": "Object" }],
+            },
+            {
+                "name": "Transform",
+                "type": "InlineCode",
+                "configuration": {
+                    "inlineCode": {
+                        "code": "def handler(event):\n    return event\n",
+                        "language": "Python_3",
+                    },
+                },
+                "inputs": [{ "name": "codeHookInput", "type": "Object", "expression": "$.data" }],
+                "outputs": [{ "name": "codeHookOutput", "type": "Object" }],
+            },
+            {
+                "name": "FlowOutput",
+                "type": "Output",
+                "configuration": { "output": {} },
+                "inputs": [{ "name": "document", "type": "Object", "expression": "$.data" }],
+            },
+        ],
+        "connections": [
+            {
+                "name": "InputToCode",
+                "type": "Data",
+                "source": "FlowInput",
+                "target": "Transform",
+                "configuration": {
+                    "data": { "sourceOutput": "document", "targetInput": "codeHookInput" },
+                },
+            },
+            {
+                "name": "CodeToOutput",
+                "type": "Data",
+                "source": "Transform",
+                "target": "FlowOutput",
+                "configuration": {
+                    "data": { "sourceOutput": "codeHookOutput", "targetInput": "document" },
                 },
             },
         ],

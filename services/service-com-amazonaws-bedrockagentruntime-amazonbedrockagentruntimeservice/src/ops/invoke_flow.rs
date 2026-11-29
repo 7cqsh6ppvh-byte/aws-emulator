@@ -212,32 +212,29 @@ impl<Eng: Send + Sync + 'static> InvokeFlow<Eng> {
     fn respond(
         &self,
         protocol: &dyn ServerHttpProtocol,
-        ctx: &OperationContext<'_>,
         input: &InvokeFlowInput,
         execution_id: &str,
+        served: Result<flows::FlowRun, InStream>,
     ) -> Response {
         let mut frames = Vec::new();
-        match self.run(ctx, input) {
-            Ok(outputs) => {
+        match served.and_then(|run| {
+            let trace = run.trace;
+            run.outcome
+                .map(|outputs| (outputs, trace))
+                .map_err(InStream::Invalid)
+        }) {
+            Ok((outputs, trace)) => {
                 // A request that asked for the trace is served the trace of the run that
-                // really happened, beside its outputs: what the entry node emitted, and
-                // what reached each output node it is connected to.
-                let traced = input.enable_trace == Some(true);
-                if traced {
-                    for trace in entry_output_traces(input, &outputs) {
-                        if let Err(error) = frame_trace(protocol, &mut frames, trace) {
+                // really happened: what each node of the flow the run went through received,
+                // and what it handed on.
+                if input.enable_trace == Some(true) {
+                    for one in run_traces(&trace) {
+                        if let Err(error) = frame_trace(protocol, &mut frames, one) {
                             return self.framing_failure(protocol, error);
                         }
                     }
                 }
                 for output in outputs {
-                    if traced {
-                        if let Some(trace) = node_input_trace(&output) {
-                            if let Err(error) = frame_trace(protocol, &mut frames, trace) {
-                                return self.framing_failure(protocol, error);
-                            }
-                        }
-                    }
                     if let Err(error) = frame(
                         protocol,
                         &mut frames,
@@ -352,30 +349,42 @@ impl<Eng: Send + Sync + 'static> InvokeFlow<Eng> {
     }
 
     /// Run the flow, with every outcome of the run stated as what the stream delivers.
-    /// Run the flow, with every outcome of the run stated as what the stream delivers.
     ///
     /// `ctx` is what keys the resolution to the PRINCIPAL the authorization decision was
     /// made about — the account that principal acts in and the Region it signed for — so the
     /// flow this walks is one that caller's own account holds and never one named by the
-    /// request's identifiers alone (see `flows::run`).
-    fn run(
+    /// request's identifiers alone (see `flows::run_resolved`).
+    async fn run(
         &self,
         ctx: &OperationContext<'_>,
         input: &InvokeFlowInput,
-    ) -> Result<Vec<flows::FlowOutputValue>, InStream> {
-        let entry = input
-            .inputs
-            .first()
-            .ok_or_else(|| InStream::Invalid("inputs carries no input to enter the flow with".to_string()))?;
+    ) -> Result<flows::FlowRun, InStream> {
+        // An `executionId` continues a conversation this service is holding open for the
+        // caller: "The unique identifier for the current flow execution"
+        // (`smithy_query(query="doc",shape="InvokeFlowRequest",member="executionId")`). A
+        // flow run by this emulator never suspends — it delivers the flow's outputs or it
+        // fails — so no invocation leaves a conversation open to continue, and an id naming
+        // one, whether it was never issued or belonged to a run that has finished, resolves
+        // to no session context to carry on from.
+        if let Some(requested) = input.execution_id.as_deref() {
+            return Err(InStream::Invalid(format!(
+                "Error retrieving session context: {requested}"
+            )));
+        }
+        let entry = input.inputs.first().ok_or_else(|| {
+            InStream::Invalid("inputs carries no input to enter the flow with".to_string())
+        })?;
         let FlowInputContent::Document(document) = &entry.content;
-        let outputs = flows::run(
+        flows::run_resolved(
             &*self.engine,
             ctx,
             &input.flow_identifier,
             &input.flow_alias_identifier,
             &entry.node_name,
+            entry.node_output_name.as_deref(),
             document,
         )
+        .await
         .map_err(|refusal| match refusal {
             flows::FlowRefusal::StoreUnavailable => {
                 InStream::Internal("the flow store is unavailable".to_string())
@@ -383,10 +392,21 @@ impl<Eng: Send + Sync + 'static> InvokeFlow<Eng> {
             flows::FlowRefusal::NotFound(resource) => {
                 InStream::NotFound(flows::not_found_message(resource))
             }
-            flows::FlowRefusal::InputNodeUnavailable(node) => InStream::DependencyFailed(node),
+            // An input addressed to a node that is not the flow's input node is a fault in
+            // the REQUEST, named against the flow version being invoked; a flow whose
+            // definition declares no input node at all names none to provide, which leaves
+            // the run depending on something that is not there.
+            flows::FlowRefusal::NotTheInputNode {
+                submitted,
+                input_node,
+            } => match input_node {
+                Some(input_node) => {
+                    InStream::Invalid(flows::not_the_input_node_message(&submitted, &input_node))
+                }
+                None => InStream::DependencyFailed(submitted),
+            },
             flows::FlowRefusal::Unservable(message) => InStream::Invalid(message),
-        })?;
-        Ok(outputs)
+        })
     }
 }
 
@@ -408,65 +428,45 @@ enum InStream {
 /// their `:event-type`.
 const TRACE_EVENT: &str = "flowTraceEvent";
 
-/// The traces of what the flow's ENTRY node emitted: one per output name the walk really
-/// carried the invocation's document out on, with the document that left.
+/// The traces of the run that really happened: for each node the walk ran, what it handed on
+/// and what reached it, under the field names the stored flow's own connections carry.
 ///
-/// The field name is the connection's own `sourceOutput` where the connection names one,
-/// else the `nodeOutputName` the request supplied the document as — both are names the
-/// stored flow or the request carries, never invented. One trace per distinct output name,
-/// because a value fanned out to two nodes left the entry node once on each name it left
-/// by.
-fn entry_output_traces(
-    input: &InvokeFlowInput,
-    outputs: &[flows::FlowOutputValue],
-) -> Vec<FlowTrace> {
-    let Some(entry) = input.inputs.first() else {
-        return Vec::new();
-    };
-    let mut named: Vec<(String, &::aws_smithy_types::Document)> = Vec::new();
-    for output in outputs {
-        let FlowInputContent::Document(document) = &entry.content;
-        let name = output
-            .carried_by
-            .as_ref()
-            .map(|carried| carried.source_output.clone())
-            .or_else(|| entry.node_output_name.clone());
-        let Some(name) = name else { continue };
-        if named.iter().any(|(seen, _)| *seen == name) {
-            continue;
-        }
-        named.push((name, document));
-    }
-    named
-        .into_iter()
-        .map(|(name, document)| {
-            FlowTrace::nodeOutputTrace(FlowTraceNodeOutputEvent {
-                node_name: entry.node_name.clone(),
+/// One `nodeOutputTrace` per node that produced values and one `nodeInputTrace` per node that
+/// received them, in the order the run went through them — every name, type and document read
+/// off the run's own steps (`crate::state::flow_graph`), never invented.
+fn run_traces(trace: &flows::FlowRunTrace) -> Vec<FlowTrace> {
+    let mut traces = Vec::new();
+    for step in &trace.steps {
+        if !step.outputs.is_empty() {
+            traces.push(FlowTrace::nodeOutputTrace(FlowTraceNodeOutputEvent {
+                node_name: step.node_name.clone(),
                 timestamp: crate::state::now(),
-                fields: vec![FlowTraceNodeOutputField {
-                    node_output_name: name,
-                    content: FlowTraceNodeOutputContent::Document(document.clone()),
-                }],
-            })
-        })
-        .collect()
-}
-
-/// The trace of what reached ONE node of the flow: the input of that node the connection
-/// carried the value to, and the document that arrived.
-///
-/// `None` for a hop whose connection names no input — a trace field's `nodeInputName` is
-/// `@required`, and nothing here invents a name the stored flow does not carry.
-fn node_input_trace(output: &flows::FlowOutputValue) -> Option<FlowTrace> {
-    let carried = output.carried_by.as_ref()?;
-    Some(FlowTrace::nodeInputTrace(FlowTraceNodeInputEvent {
-        node_name: output.node_name.clone(),
-        timestamp: crate::state::now(),
-        fields: vec![FlowTraceNodeInputField {
-            node_input_name: carried.target_input.clone(),
-            content: FlowTraceNodeInputContent::Document(output.document.clone()),
-        }],
-    }))
+                fields: step
+                    .outputs
+                    .iter()
+                    .map(|field| FlowTraceNodeOutputField {
+                        node_output_name: field.name.clone(),
+                        content: FlowTraceNodeOutputContent::Document(field.document.clone()),
+                    })
+                    .collect(),
+            }));
+        }
+        if !step.inputs.is_empty() {
+            traces.push(FlowTrace::nodeInputTrace(FlowTraceNodeInputEvent {
+                node_name: step.node_name.clone(),
+                timestamp: crate::state::now(),
+                fields: step
+                    .inputs
+                    .iter()
+                    .map(|field| FlowTraceNodeInputField {
+                        node_input_name: field.name.clone(),
+                        content: FlowTraceNodeInputContent::Document(field.document.clone()),
+                    })
+                    .collect(),
+            }));
+        }
+    }
+    traces
 }
 
 /// Append one `flowTraceEvent` to the stream.
@@ -568,8 +568,10 @@ impl<Eng: Send + Sync + 'static> EventStreamOperation for InvokeFlow<Eng> {
                 return error_response(protocol, &InvokeFlowError::AccessDeniedException(denied));
             }
             // `ctx` travels on into the run: the resolution of the flow and its alias is
-            // keyed to the same principal this decision was made about (see `flows::run`).
-            self.respond(protocol, ctx, &input, &execution_id(&input))
+            // keyed to the same principal this decision was made about (see
+            // `flows::run_resolved`).
+            let served = self.run(ctx, &input).await;
+            self.respond(protocol, &input, &execution_id(&input), served)
         })
     }
 }

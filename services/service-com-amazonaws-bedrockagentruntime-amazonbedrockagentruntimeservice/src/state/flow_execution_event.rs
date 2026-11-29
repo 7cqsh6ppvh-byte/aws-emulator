@@ -44,7 +44,8 @@ use crate::ops::types::{
 };
 
 use super::flow_execution::{FlowExecution, FlowExecutionStatus};
-use super::flow_invocation::{FlowRunHop, FlowRunTrace};
+use super::flow_graph::OUTPUT_NODE;
+use super::flow_invocation::{FlowRunStep, FlowRunTrace};
 
 /// The most events one page of a listing carries.
 ///
@@ -92,15 +93,26 @@ impl EventPlane {
 /// It is the class `StartFlowExecution` refuses an unreachable input node with, too.
 const NODE_DEPENDENCY_FAILED: &str = "DEPENDENCY_FAILED";
 
-/// The `FlowErrorCode` a flow whose run failed AT A NODE earns
-/// (`smithy_query(query="shape",shape="FlowErrorCode")` -> VALIDATION, INTERNAL_SERVER,
-/// NODE_EXECUTION_FAILED).
-const FLOW_NODE_EXECUTION_FAILED: &str = "NODE_EXECUTION_FAILED";
+/// The code a flow whose run failed AT A NODE reports for the FLOW: the failure is the one
+/// its dependency — the node that did not produce a value — came to, and AWS states it in
+/// this same class on both sides of the run, so the flow-level and the node-level failure of
+/// one run carry the same code ([`NODE_DEPENDENCY_FAILED`]).
+const FLOW_DEPENDENCY_FAILED: &str = NODE_DEPENDENCY_FAILED;
 
-/// See [`FLOW_NODE_EXECUTION_FAILED`]: the code a run that failed on the flow's own wiring
-/// earns, where no node of it ran at all — the definition does not carry the input to an
-/// output, so what is invalid is the flow rather than any node of it.
+/// The code a run that failed on the flow's own wiring, or on the document it was entered
+/// with, earns: no node of it ran at all, so what is invalid is the flow or the request
+/// rather than any node of it (`smithy_query(query="shape",shape="FlowErrorCode")` ->
+/// VALIDATION, INTERNAL_SERVER, NODE_EXECUTION_FAILED).
 const FLOW_VALIDATION: &str = "VALIDATION";
+
+/// The message the FLOW-level failure of a run that failed at a node states.
+///
+/// Fixed text for this class, as AWS words it, with the node the run failed at as its one
+/// variable part: the flow's own account of the failure names WHICH node did not produce a
+/// value, and what went wrong inside that node is the node-level failure's to state.
+pub fn node_execution_failed_message(node_name: &str) -> String {
+    format!("Node {node_name} execution failed")
+}
 
 /// The events of `execution` on `plane`, in the order they occurred.
 ///
@@ -139,24 +151,23 @@ fn flow_events(execution: &FlowExecution) -> Vec<FlowExecutionEvent> {
         // Every value the run delivered left the flow at an output node, in the field that
         // node's definition declares it arrived in.
         FlowExecutionStatus::Succeeded => {
-            for hop in &trace.hops {
-                let Some(name) = hop.target_input.clone() else {
-                    continue;
-                };
-                events.push(FlowExecutionEvent::flowOutputEvent(
-                    FlowExecutionOutputEvent {
-                        node_name: hop.target_node.clone(),
-                        timestamp: ended,
-                        fields: vec![FlowOutputField {
-                            name,
-                            content: FlowExecutionContent::Document(trace.document.clone()),
-                        }],
-                    },
-                ));
+            for step in trace.steps.iter().filter(|step| step.node_type == OUTPUT_NODE) {
+                for field in &step.inputs {
+                    events.push(FlowExecutionEvent::flowOutputEvent(
+                        FlowExecutionOutputEvent {
+                            node_name: step.node_name.clone(),
+                            timestamp: ended,
+                            fields: vec![FlowOutputField {
+                                name: field.name.clone(),
+                                content: FlowExecutionContent::Document(field.document.clone()),
+                            }],
+                        },
+                    ));
+                }
             }
         }
         FlowExecutionStatus::Failed => {
-            if let Some(message) = execution.failure.clone() {
+            if let Some(message) = flow_failure_message(execution) {
                 events.push(FlowExecutionEvent::flowFailureEvent(FlowFailureEvent {
                     timestamp: ended,
                     error_code: flow_error_code(trace).to_string(),
@@ -171,69 +182,95 @@ fn flow_events(execution: &FlowExecution) -> Vec<FlowExecutionEvent> {
     events
 }
 
-/// The node-level events: what the input node handed on, what each node it reached received,
-/// and the failure of a node that could not be run.
+/// The node-level events: what the input node handed on, what each node the run went through
+/// received and produced, and the failure of a node whose run did not come to a value.
 fn node_events(execution: &FlowExecution) -> Vec<FlowExecutionEvent> {
     let trace = &execution.trace;
     let mut events = Vec::new();
-    if let Some(name) = trace.input_field.clone() {
-        events.push(FlowExecutionEvent::nodeOutputEvent(NodeOutputEvent {
-            node_name: trace.input_node.clone(),
-            timestamp: execution.started_at,
-            fields: vec![NodeOutputField {
-                name,
-                content: NodeExecutionContent::Document(trace.document.clone()),
-                // Where that output goes next: the nodes the flow's own connections carry it
-                // to, and the input of each that it arrives at.
-                next: next_of(&trace.hops),
-                r#type: trace.input_field_type.clone(),
-            }],
-        }));
+    // The first step is the input node's, which the START did: it is reported from the moment
+    // the execution exists, with the instant it started.
+    if let Some(step) = trace.steps.first() {
+        events.extend(outputs_of(step, execution.started_at));
     }
     let Some(ended) = ended_at(execution) else {
         return events;
     };
-    match execution.status {
-        FlowExecutionStatus::Succeeded => {
-            for hop in &trace.hops {
-                let Some(name) = hop.target_input.clone() else {
-                    continue;
-                };
-                events.push(FlowExecutionEvent::nodeInputEvent(NodeInputEvent {
-                    node_name: hop.target_node.clone(),
-                    timestamp: ended,
-                    fields: vec![NodeInputField {
-                        name,
-                        content: NodeExecutionContent::Document(trace.document.clone()),
-                        source: source_of(trace, hop),
-                        r#type: hop.target_input_type.clone(),
-                        category: hop.target_input_category.clone(),
-                        // Nothing this emulator runs nests a node inside an iterator or a
-                        // loop (`super::flow_invocation`: a run leaving the input node for
-                        // any node kind but an output is what fails), so no run has an
-                        // execution path through nested nodes to report.
-                        execution_chain: None,
-                    }],
-                }));
-            }
+    // Every node the run reached after the input node, in the order it ran them: what
+    // arrived, then what left.
+    for step in trace.steps.iter().skip(1) {
+        events.extend(inputs_of(step, ended));
+        events.extend(outputs_of(step, ended));
+    }
+    if execution.status == FlowExecutionStatus::Failed {
+        // Reported for the node the failure IS about: a run that failed on the flow's own
+        // wiring, or on the document it was entered with, ran no node that failed.
+        if let (Some(node_name), Some(message)) =
+            (trace.failed_node.clone(), execution.failure.clone())
+        {
+            events.push(FlowExecutionEvent::nodeFailureEvent(NodeFailureEvent {
+                node_name,
+                timestamp: ended,
+                error_code: NODE_DEPENDENCY_FAILED.to_string(),
+                error_message: message,
+            }));
         }
-        FlowExecutionStatus::Failed => {
-            // Reported for the node the failure IS about: a run that failed on the flow's
-            // own wiring ran no node, so there is no node of it that failed.
-            if let (Some(node_name), Some(message)) =
-                (trace.failed_node.clone(), execution.failure.clone())
-            {
-                events.push(FlowExecutionEvent::nodeFailureEvent(NodeFailureEvent {
-                    node_name,
-                    timestamp: ended,
-                    error_code: NODE_DEPENDENCY_FAILED.to_string(),
-                    error_message: message,
-                }));
-            }
-        }
-        _ => {}
     }
     events
+}
+
+/// The `nodeInputEvent` of one step: the fields that arrived at the node, with the source,
+/// the expression and the declared type the stored flow gives each one.
+///
+/// `fields` is modelled `@length(min: 1)`, so a step nothing arrived at reports no event
+/// rather than one with no field.
+fn inputs_of(step: &FlowRunStep, timestamp: DateTime) -> Option<FlowExecutionEvent> {
+    if step.inputs.is_empty() {
+        return None;
+    }
+    Some(FlowExecutionEvent::nodeInputEvent(NodeInputEvent {
+        node_name: step.node_name.clone(),
+        timestamp,
+        fields: step
+            .inputs
+            .iter()
+            .map(|field| NodeInputField {
+                name: field.name.clone(),
+                content: NodeExecutionContent::Document(field.document.clone()),
+                source: Some(NodeInputSource {
+                    node_name: field.source_node.clone(),
+                    output_field_name: field.source_output.clone(),
+                    expression: field.expression.clone(),
+                }),
+                r#type: field.r#type.clone(),
+                category: field.category.clone(),
+                // The execution path a node nested inside an iterator or a loop runs on:
+                // nothing this emulator runs nests one, so no run has a chain to report.
+                execution_chain: None,
+            })
+            .collect(),
+    }))
+}
+
+/// The `nodeOutputEvent` of one step: the fields the node produced, and where each one goes
+/// next.
+fn outputs_of(step: &FlowRunStep, timestamp: DateTime) -> Option<FlowExecutionEvent> {
+    if step.outputs.is_empty() {
+        return None;
+    }
+    Some(FlowExecutionEvent::nodeOutputEvent(NodeOutputEvent {
+        node_name: step.node_name.clone(),
+        timestamp,
+        fields: step
+            .outputs
+            .iter()
+            .map(|field| NodeOutputField {
+                name: field.name.clone(),
+                content: NodeExecutionContent::Document(field.document.clone()),
+                next: next_of(&field.next),
+                r#type: field.r#type.clone(),
+            })
+            .collect(),
+    }))
 }
 
 /// The instant the run ENDED, for an execution that has ended.
@@ -246,41 +283,36 @@ fn ended_at(execution: &FlowExecution) -> Option<DateTime> {
         .filter(|_| execution.status.is_terminal())
 }
 
-/// Where the input node's output goes next: one entry per hop the flow's connections carry
-/// it along, for those the connection names an input of its target for.
-fn next_of(hops: &[FlowRunHop]) -> Option<Vec<NodeOutputNext>> {
-    let next: Vec<NodeOutputNext> = hops
+/// Where one output of a node goes next: one entry per connection the flow carries it along,
+/// with the input of the target it arrives at.
+fn next_of(next: &[(String, String)]) -> Option<Vec<NodeOutputNext>> {
+    let next: Vec<NodeOutputNext> = next
         .iter()
-        .filter_map(|hop| {
-            hop.target_input.clone().map(|input_field_name| NodeOutputNext {
-                node_name: hop.target_node.clone(),
-                input_field_name,
-            })
+        .map(|(node_name, input_field_name)| NodeOutputNext {
+            node_name: node_name.clone(),
+            input_field_name: input_field_name.clone(),
         })
         .collect();
     (!next.is_empty()).then_some(next)
 }
 
-/// Where one node's input came from: the node that produced the value, the output of it the
-/// value left by, and the expression that input extracts its data with.
-///
-/// All three members are modelled required, so the source is reported only when the stored
-/// flow names all three; a connection that names no fields reports no source rather than one
-/// with a name nothing declared.
-fn source_of(trace: &FlowRunTrace, hop: &FlowRunHop) -> Option<NodeInputSource> {
-    Some(NodeInputSource {
-        node_name: trace.input_node.clone(),
-        output_field_name: hop.source_output.clone()?,
-        expression: hop.target_input_expression.clone()?,
-    })
-}
-
-/// The `FlowErrorCode` a failed run earns: the node one failed at, else the flow's own
-/// wiring.
+/// The code a failed run earns at the FLOW level: the one a failure at a node carries, else
+/// the one a run that ran no node at all carries.
 fn flow_error_code(trace: &FlowRunTrace) -> &'static str {
     if trace.failed_node.is_some() {
-        FLOW_NODE_EXECUTION_FAILED
+        FLOW_DEPENDENCY_FAILED
     } else {
         FLOW_VALIDATION
+    }
+}
+
+/// What the FLOW-level failure of a failed run states: for a run that failed at a node, that
+/// the node's execution failed ([`node_execution_failed_message`]); for one that ran no node,
+/// the sentence the run itself came to — which is what the read of the execution reports as
+/// the error of its run either way.
+fn flow_failure_message(execution: &FlowExecution) -> Option<String> {
+    match execution.trace.failed_node.as_deref() {
+        Some(node_name) => Some(node_execution_failed_message(node_name)),
+        None => execution.failure.clone(),
     }
 }

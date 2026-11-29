@@ -22,26 +22,15 @@
 //! the resource the resolution failed on ([`FlowResourceType`]), which is the only place a
 //! caller can read it from, since the status and the error code are the same for all three.
 //!
-//! NO LANGUAGE MODEL, LAMBDA FUNCTION OR OTHER EXTERNAL WORKER RUNS IN THIS EMULATOR, so
-//! the walk computes exactly the nodes it can and REFUSES the rest rather than inventing a
-//! value for them: the request's document enters at the flow's input node and reaches the
-//! output nodes that node is connected to. A path through any other node kind — a prompt, a
-//! knowledge base, a Lambda function, a condition, an iterator — is refused with the
-//! sentence [`FlowRefusal::Unservable`] carries, because an output synthesised for a node
-//! nothing ran would be indistinguishable from one the flow really produced.
+//! The RUN itself — which node of the definition ran, what reached it and what it produced —
+//! is [`super::flow_graph`]; this module is the RESOLUTION that hands that walk the one
+//! definition the alias routed to at the instant it resolved it, and the wording of every
+//! refusal the resolution earns.
 //!
-//! An input that addresses no INPUT NODE of the flow is a different refusal
-//! ([`FlowRefusal::InputNodeUnavailable`]): the flow is invocable and the request is well
-//! formed, but the node the input was sent to is not a node the flow enters at, so the
-//! flow's own input node is left without the input the run depends on.
-//!
-//! The walk also records, for each hop it takes, the two field names the connection it
-//! followed carries ([`CarriedBy`]), because those are what a TRACE of the run reports: the
-//! output of the source node the value left by and the input of the target it arrived at,
-//! both read from the stored flow rather than invented. The whole walk is reported the same
-//! way ([`FlowRunTrace`]): where the input entered, which field of which node each value
-//! left by and arrived at, and the node a failed walk is about — which is what the EVENTS of
-//! a persisted run are composed from (`super::flow_execution_event`).
+//! An input that addresses a node which is not the flow's own input node is one of those
+//! refusals ([`FlowRefusal::NotTheInputNode`]): the flow is invocable and the request is well
+//! formed, but the node the input names is not where this flow is entered, so the request is
+//! at fault rather than anything the run depended on.
 //!
 //! READ-ONLY for everything a later caller can observe: the one write on its path is the
 //! build-time plane materialising the status transitions its own clock had already made
@@ -53,6 +42,12 @@ use ::aws_smithy_types::Document;
 
 use ::service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::ops::types::FlowDefinition;
 use ::service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::state as agent_state;
+
+pub use super::flow_graph::{
+    CarriedBy, FlowOutputValue, FlowRunStep, FlowRunStepInput, FlowRunStepOutput, FlowRunTrace,
+};
+
+use super::flow_graph::{self, EntryProblem};
 
 /// Why a flow invocation cannot be served.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,11 +63,13 @@ pub enum FlowRefusal {
     /// string is the sentence the refusal states, naming what about the flow or the request
     /// it could not compute.
     Unservable(String),
-    /// The request's input does not address the flow's own input node, so the flow cannot
-    /// be run at all: the node it names is not one the flow holds, or is not the flow's
-    /// input node, and the flow's real input node is then left with no input. The string is
-    /// the name of what the input addressed, which is the dependency the failure is about.
-    InputNodeUnavailable(String),
+    /// The request's input does not address the flow's own input node, so the flow cannot be
+    /// entered: the name the request submitted, and the name of the flow's own input node
+    /// where its definition declares one.
+    NotTheInputNode {
+        submitted: String,
+        input_node: Option<String>,
+    },
 }
 
 /// Which resource of the flow surface a resolution failed on.
@@ -108,51 +105,14 @@ impl FlowResourceType {
     }
 }
 
-/// One value a flow invocation delivers: the output node it left the flow at, and the
-/// document that reached it.
-#[derive(Debug, Clone)]
-pub struct FlowOutputValue {
-    /// The name of the flow output node the value left the flow at.
-    pub node_name: String,
-    /// The document that reached that node.
-    pub document: Document,
-    /// The OUTPUT of the source node the connection carried the value from, and the INPUT
-    /// of `node_name` it carried it to, as the connection the walk followed names them
-    /// (`FlowDataConnectionConfiguration`). `None` for a connection that carries no such
-    /// configuration, which names neither end's field.
-    pub carried_by: Option<CarriedBy>,
-}
-
-/// The two field names one data connection of a flow names: which output of its source the
-/// value left by, and which input of its target it arrived at.
-#[derive(Debug, Clone)]
-pub struct CarriedBy {
-    /// The source node's output the value left by.
-    pub source_output: String,
-    /// The target node's input the value arrived at.
-    pub target_input: String,
-}
-
-/// The `FlowNodeType` of a flow's input node, as the build-time model spells it
-/// (`smithy_query(query="shape",shape="FlowNodeType")` -> Input, Output, KnowledgeBase,
-/// Condition, Lex, Prompt, LambdaFunction, Storage, Agent, Retrieval, Iterator, Collector,
-/// InlineCode, Loop, LoopInput, LoopController).
-const INPUT_NODE: &str = "Input";
-
-/// See [`INPUT_NODE`]: the type of a flow's output node.
-const OUTPUT_NODE: &str = "Output";
-
-/// The `FlowConnectionType` of a connection that carries a VALUE from one node to the next
-/// (`smithy_query(query="shape",shape="FlowConnectionType")` -> Data, Conditional).
-const DATA_CONNECTION: &str = "Data";
-
 /// The `FlowStatus` a flow has to be in to be invoked: preparation is what turns a
 /// definition into something invocable
 /// (`smithy_query(query="shape",shape="FlowStatus")` -> Failed, Prepared, Preparing,
 /// NotPrepared).
 const PREPARED: &str = "Prepared";
 
-/// Run `document` through the flow the alias routes to, entering at `input_node`.
+/// Run `document` through the flow the alias routes to, entering at `input_node` on the
+/// output `input_output_name`.
 ///
 /// The resolution is keyed to the PRINCIPAL the authorization decision was made about, not
 /// to the request's identifiers alone, and `ctx` is where both halves of that key come from:
@@ -169,26 +129,26 @@ const PREPARED: &str = "Prepared";
 /// answered not-found rather than reduced to a bare id that would resolve in the caller's
 /// own place ([`names_this_place`]). This is the rule the sibling knowledge-base lookup of
 /// this plane keeps (`crate::state::knowledge_base_retrieval::knowledge_base_id_from_identifier`).
-///
-/// The whole lookup happens under ONE hold of the build-time plane's store, so the
-/// definition that is walked is the one the alias routed to at that instant.
-pub fn run<Eng: Send + Sync + 'static>(
+pub async fn run<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     flow_identifier: &str,
     flow_alias_identifier: &str,
     input_node: &str,
+    input_output_name: Option<&str>,
     document: &Document,
 ) -> Result<Vec<FlowOutputValue>, FlowRefusal> {
-    run_resolved(
+    let run = run_resolved(
         engine,
         ctx,
         flow_identifier,
         flow_alias_identifier,
         input_node,
+        input_output_name,
         document,
     )
-    .and_then(|run| run.outcome.map_err(FlowRefusal::Unservable))
+    .await?;
+    run.outcome.map_err(FlowRefusal::Unservable)
 }
 
 /// What one run of a flow really ran: the flow and the alias the identifiers named, the
@@ -210,8 +170,8 @@ pub struct FlowRun {
     /// ([`super::flow_snapshot::FlowSnapshot`]), copied so that an operation which PERSISTS
     /// a run can report what the run went through however the flow moves afterwards.
     pub snapshot: super::flow_snapshot::FlowSnapshot,
-    /// What the walk came to: the values it delivered, or the sentence saying which of the
-    /// flow's own nodes it could compute no value for.
+    /// What the walk came to: the values it delivered, or the sentence saying what the run
+    /// failed on.
     ///
     /// The two are a RUN's outcome rather than a refusal of the call, because the flow was
     /// invocable and the request was well formed: a synchronous invocation has to deliver one
@@ -223,69 +183,77 @@ pub struct FlowRun {
     pub trace: FlowRunTrace,
 }
 
-/// What one walk of a flow's definition did: where the input entered, which field of which
-/// node each value left by and arrived at, and the node a failed walk is about.
-///
-/// Every member is read from the STORED definition — the node names, the field names, the
-/// expression a target input extracts with, the declared IO types — so an operation that
-/// reports the steps of a run reports what the flow itself says they were, and nothing a
-/// request happened to word.
-#[derive(Debug, Clone)]
-pub struct FlowRunTrace {
-    /// The flow input node the run's input entered at.
-    pub input_node: String,
-    /// The field the document entered as: the input node's own declared output, which is
-    /// what the flow's input schema names the value that enters there. `None` for an input
-    /// node whose definition declares no output, which names no field for it.
-    pub input_field: Option<String>,
-    /// The declared `FlowNodeIODataType` of [`FlowRunTrace::input_field`], when there is one.
-    pub input_field_type: Option<String>,
-    /// The document the run entered the flow with.
-    pub document: Document,
-    /// One entry per hop the walk took out of the input node, ordered by the node the hop
-    /// reached — the order the walk delivers its outputs in.
-    pub hops: Vec<FlowRunHop>,
-    /// The node a failed walk is about: the one whose kind nothing in this emulator performs
-    /// the work of. `None` when the failure is about the flow's own wiring rather than one of
-    /// its nodes, so nothing ran and no node of it failed.
-    pub failed_node: Option<String>,
-}
-
-/// One hop of a walk: the node the value reached, and the fields of both ends the connection
-/// named, as the stored definition declares them.
-#[derive(Debug, Clone)]
-pub struct FlowRunHop {
-    /// The node the hop reached.
-    pub target_node: String,
-    /// The source node's output the value left by, for a connection that names it.
-    pub source_output: Option<String>,
-    /// The target node's input the value arrived at, for a connection that names it.
-    pub target_input: Option<String>,
-    /// The expression that input extracts its data with, as the target node declares it.
-    pub target_input_expression: Option<String>,
-    /// The declared `FlowNodeIODataType` of that input.
-    pub target_input_type: Option<String>,
-    /// The declared `FlowNodeInputCategory` of that input, for one the target node puts in a
-    /// category. Both planes spell the two enums identically
-    /// (`smithy_query(query="shape",shape="FlowNodeIODataType,FlowNodeInputCategory")` in
-    /// either model), so what the definition declares is what a reader of the run reports.
-    pub target_input_category: Option<String>,
-}
-
 /// [`run`], reporting the identities the run was resolved against beside its outcome.
 ///
 /// The `Err` channel is for a call that cannot run the flow AT ALL — a flow, alias or
 /// version this plane does not hold, a version nothing has prepared, an input that addresses
-/// no input node of the flow — while a path the walk can compute no value for is the RUN's
+/// no input node of the flow — while what the walk of a runnable flow came to is the RUN's
 /// own outcome ([`FlowRun::outcome`]).
-pub fn run_resolved<Eng: Send + Sync + 'static>(
+pub async fn run_resolved<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     flow_identifier: &str,
     flow_alias_identifier: &str,
     input_node: &str,
+    input_output_name: Option<&str>,
     document: &Document,
 ) -> Result<FlowRun, FlowRefusal> {
+    // The definition the alias routes to, copied out under ONE hold of the build-time plane's
+    // store, so what is walked is what that alias routed to at that instant and no later edit
+    // of the flow moves it. The walk itself holds no store: a node of it may invoke another
+    // service of this emulator, which must not happen under another plane's lock.
+    let routed = routed_definition(engine, ctx, flow_identifier, flow_alias_identifier)?;
+    let walked = flow_graph::walk(
+        &routed.definition,
+        input_node,
+        input_output_name,
+        document,
+        ctx,
+    )
+    .await
+    .map_err(|problem| match problem {
+        EntryProblem::NotTheInputNode {
+            submitted,
+            input_node,
+        } => FlowRefusal::NotTheInputNode {
+            submitted,
+            input_node,
+        },
+    })?;
+    Ok(FlowRun {
+        flow_id: routed.flow_id,
+        alias_id: routed.alias_id,
+        flow_version: routed.flow_version,
+        snapshot: super::flow_snapshot::FlowSnapshot {
+            definition: routed.definition,
+            execution_role_arn: routed.execution_role_arn,
+            customer_encryption_key_arn: routed.customer_encryption_key_arn,
+        },
+        outcome: walked.outcome,
+        trace: walked.trace,
+    })
+}
+
+/// The flow, the alias, the version and the definition one pair of identifiers resolves to,
+/// for a flow that may be invoked at all.
+#[derive(Debug)]
+struct RoutedFlow {
+    flow_id: String,
+    alias_id: String,
+    flow_version: String,
+    definition: FlowDefinition,
+    execution_role_arn: String,
+    customer_encryption_key_arn: Option<String>,
+}
+
+/// Resolve the identifiers to the definition the alias routes to, under one hold of the
+/// build-time plane's store.
+fn routed_definition<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    flow_identifier: &str,
+    flow_alias_identifier: &str,
+) -> Result<RoutedFlow, FlowRefusal> {
     let placed = placement(engine, ctx, flow_identifier, flow_alias_identifier)?;
     let (flow_id, alias_id) = (placed.flow_id, placed.alias_id);
     let Some(agents) = agent_state::service_state(engine) else {
@@ -319,7 +287,7 @@ pub fn run_resolved<Eng: Send + Sync + 'static>(
         == agent_state::DRAFT_VERSION
     {
         (
-            flow.definition.as_ref(),
+            flow.definition.clone(),
             flow.status.as_wire(),
             flow.execution_role_arn.clone(),
             flow.customer_encryption_key_arn.clone(),
@@ -333,17 +301,14 @@ pub fn run_resolved<Eng: Send + Sync + 'static>(
             return Err(FlowRefusal::NotFound(FlowResourceType::FlowVersion));
         };
         (
-            version.definition.as_ref(),
+            version.definition.clone(),
             version.status.as_wire(),
             version.execution_role_arn.clone(),
             version.customer_encryption_key_arn.clone(),
         )
     };
     if status != PREPARED {
-        return Err(FlowRefusal::Unservable(format!(
-            "the flow version {routed} this alias routes to is in status {status}: prepare \
-             the flow before invoking it"
-        )));
+        return Err(FlowRefusal::Unservable(alias_not_prepared_message()));
     }
     let Some(definition) = definition else {
         return Err(FlowRefusal::Unservable(format!(
@@ -351,21 +316,13 @@ pub fn run_resolved<Eng: Send + Sync + 'static>(
              is no node for the input to enter at"
         )));
     };
-    let walked = walk(definition, input_node, document)?;
-    Ok(FlowRun {
+    Ok(RoutedFlow {
         flow_id: flow_id.to_string(),
         alias_id,
         flow_version: routed,
-        // Copied here, under the one hold of the build-time store the resolution took, so
-        // the snapshot is the flow as it stood when this run resolved it and no later edit
-        // of the flow can move it (`super::flow_snapshot`).
-        snapshot: super::flow_snapshot::FlowSnapshot {
-            definition: definition.clone(),
-            execution_role_arn,
-            customer_encryption_key_arn: encryption_key,
-        },
-        outcome: walked.outcome,
-        trace: walked.trace,
+        definition,
+        execution_role_arn,
+        customer_encryption_key_arn: encryption_key,
     })
 }
 
@@ -429,6 +386,47 @@ pub struct FlowPlacement {
     pub alias_id: String,
 }
 
+/// The flow alone, for an operation whose request names no alias: the same resolution
+/// [`placement`] makes of a `flowIdentifier`, reading no store.
+pub fn flow_placement<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    flow_identifier: &str,
+) -> Result<String, FlowRefusal> {
+    let caller = crate::state::caller(engine, ctx);
+    let account = crate::state::caller_account(&caller).unwrap_or_default();
+    if account != ::engine::emulator_account_id() {
+        return Err(FlowRefusal::NotFound(FlowResourceType::Flow));
+    }
+    let region = crate::state::request_region(ctx);
+    if !names_this_place(flow_identifier, &account, &region) {
+        return Err(FlowRefusal::NotFound(FlowResourceType::Flow));
+    }
+    agent_state::flow_id_from_identifier(flow_identifier)
+        .map(str::to_string)
+        .ok_or(FlowRefusal::NotFound(FlowResourceType::Flow))
+}
+
+/// The resource an identity-based policy for a `bedrock:` action on a FLOW names, for an
+/// operation that addresses the flow rather than one of its aliases.
+///
+/// An identifier that is already an ARN IS that resource; a bare id names the flow of that id
+/// in the region the caller signed for. Built without a store lookup, for the reason
+/// [`alias_resource_arn`] states.
+pub fn flow_resource_arn(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    flow_identifier: &str,
+) -> String {
+    if flow_identifier.starts_with("arn:") {
+        return flow_identifier.to_string();
+    }
+    ::engine::emulator_arn(
+        crate::state::ARN_NAMESPACE,
+        &crate::state::request_region(ctx),
+        &format!("flow/{flow_identifier}"),
+    )
+}
+
 /// Whether `identifier` names a resource of THIS caller's place: a bare identifier always
 /// does — it names the resource of that id in the account and Region the caller acts in —
 /// and an ARN only when its partition, its service, its Region and its account are the ones
@@ -454,137 +452,6 @@ fn names_this_place(identifier: &str, account: &str, region: &str) -> bool {
         && named.account == account
 }
 
-/// What one walk came to, and the trace of the steps it took ([`FlowRunTrace`]).
-///
-/// The outcome is the RUN's — the values it delivered, or the sentence saying what it could
-/// compute no value for — because a path the walk cannot compute is something the run came
-/// to rather than a refusal of the call that started it; the trace is recorded either way,
-/// so the steps a failed run did take are reported too.
-struct Walked {
-    outcome: Result<Vec<FlowOutputValue>, String>,
-    trace: FlowRunTrace,
-}
-
-/// The values the request's document reaches the flow's output nodes with.
-///
-/// The walk is one hop by construction: the input node's `Data` connections are followed,
-/// and a target that is anything but an output node is refused. See the module docs for
-/// why nothing further is computed.
-fn walk(
-    definition: &FlowDefinition,
-    input_node: &str,
-    document: &Document,
-) -> Result<Walked, FlowRefusal> {
-    let nodes = definition.nodes.as_deref().unwrap_or_default();
-    let node_named = |name: &str| nodes.iter().find(|node| node.name == name);
-    let Some(entry) = node_named(input_node) else {
-        return Err(FlowRefusal::InputNodeUnavailable(input_node.to_string()));
-    };
-    if entry.r#type != INPUT_NODE {
-        return Err(FlowRefusal::InputNodeUnavailable(input_node.to_string()));
-    }
-
-    // The field the flow's input arrived as, read from the input node's own declared output:
-    // that is what the flow's input schema names the value entering there.
-    let entry_output = entry.outputs.as_deref().unwrap_or_default().first();
-    let mut trace = FlowRunTrace {
-        input_node: input_node.to_string(),
-        input_field: entry_output.map(|output| output.name.clone()),
-        input_field_type: entry_output.map(|output| output.r#type.clone()),
-        document: document.clone(),
-        hops: Vec::new(),
-        failed_node: None,
-    };
-
-    let mut reached: Vec<FlowOutputValue> = Vec::new();
-    for connection in definition.connections.as_deref().unwrap_or_default() {
-        if connection.source != input_node || connection.r#type != DATA_CONNECTION {
-            continue;
-        }
-        let Some(target) = node_named(&connection.target) else {
-            // The connection leaves for a node the flow does not hold, so NOTHING ran and no
-            // node of the flow is what the failure is about.
-            return Ok(Walked {
-                outcome: Err(format!(
-                    "the connection {} leaves {input_node} for the node {}, which the flow \
-                     does not hold",
-                    connection.name, connection.target
-                )),
-                trace,
-            });
-        };
-        if target.r#type != OUTPUT_NODE {
-            trace.failed_node = Some(connection.target.clone());
-            return Ok(Walked {
-                outcome: Err(unservable_node(&connection.target, &target.r#type)),
-                trace,
-            });
-        }
-        let carried_by = match connection.configuration.as_ref() {
-            Some(::service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::ops::types::FlowConnectionConfiguration::Data(data)) => {
-                Some(CarriedBy {
-                    source_output: data.source_output.clone(),
-                    target_input: data.target_input.clone(),
-                })
-            }
-            _ => None,
-        };
-        // The target's own declaration of the input the value arrived at: the expression it
-        // extracts data with and its declared type, both the flow's rather than invented.
-        let declared = carried_by.as_ref().and_then(|carried| {
-            target
-                .inputs
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .find(|input| input.name == carried.target_input)
-        });
-        trace.hops.push(FlowRunHop {
-            target_node: connection.target.clone(),
-            source_output: carried_by.as_ref().map(|carried| carried.source_output.clone()),
-            target_input: carried_by.as_ref().map(|carried| carried.target_input.clone()),
-            target_input_expression: declared.map(|input| input.expression.clone()),
-            target_input_type: declared.map(|input| input.r#type.clone()),
-            target_input_category: declared.and_then(|input| input.category.clone()),
-        });
-        reached.push(FlowOutputValue {
-            node_name: connection.target.clone(),
-            document: document.clone(),
-            carried_by,
-        });
-    }
-    if reached.is_empty() {
-        return Ok(Walked {
-            outcome: Err(format!(
-                "the flow's input node {input_node} is connected to no node of type \
-                 {OUTPUT_NODE}, so the input this invocation carries reaches no output"
-            )),
-            trace,
-        });
-    }
-    // One order for one flow: an invocation of the same flow always delivers its outputs
-    // the same way round, and the trace of the run follows the same order.
-    reached.sort_by(|left, right| left.node_name.cmp(&right.node_name));
-    trace
-        .hops
-        .sort_by(|left, right| left.target_node.cmp(&right.target_node));
-    Ok(Walked {
-        outcome: Ok(reached),
-        trace,
-    })
-}
-
-/// The sentence a node this service cannot run earns: what the node is, and that nothing
-/// in this process performs the work its kind does.
-fn unservable_node(name: &str, node_type: &str) -> String {
-    format!(
-        "the node {name} is of type {node_type}, whose work — a model, a function or \
-         another service answering — nothing in this emulator performs, so no value can be \
-         computed for it; a flow this service runs sends its input node straight to its \
-         output nodes"
-    )
-}
-
 /// The message this surface states when the flow, the alias or the version the alias routes
 /// to is one the Bedrock Agent plane does not hold — answered as the HTTP error of its
 /// modelled class by an operation that refuses the call, and delivered inside the stream by
@@ -598,13 +465,36 @@ pub fn not_found_message(resource: FlowResourceType) -> String {
     crate::state::flow_resource_not_found_message(resource.as_wire())
 }
 
-/// The message a flow invocation delivers inside its stream when the input it carries does
-/// not address the flow's own input node ([`FlowRefusal::InputNodeUnavailable`]).
+/// The message an invocation of an alias whose version nothing has prepared is refused with.
+///
+/// Fixed text for this class, as AWS words it: preparation is what turns a definition into
+/// something invocable, and the caller's move is to prepare the flow and call again. Neither
+/// the version the alias routes to nor the status it stands in is interpolated — the sentence
+/// is the whole message.
+pub fn alias_not_prepared_message() -> String {
+    "The flow alias is not in prepared state. Retry the request when the state is prepared."
+        .to_string()
+}
+
+/// The message a call whose `inputs[].nodeName` is not the flow's own input node is refused
+/// with.
+///
+/// Fixed text for this class, as AWS words it, with the two names that tell the caller what to
+/// change: the node the request submitted, and the input node of the flow version being
+/// executed, read from that version's own definition.
+pub fn not_the_input_node_message(submitted: &str, input_node: &str) -> String {
+    format!(
+        "Node '{submitted}' is not the flow input node of the flow version being executed. \
+         Provide '{input_node}'."
+    )
+}
+
+/// The message a flow invocation delivers when the input it carries addresses no input node
+/// of the flow AT ALL — a definition that declares none, so there is no node to name in the
+/// refusal above and nothing the run could depend on.
 ///
 /// Fixed text for this error class, as the model words `DependencyFailedException`
-/// (`smithy_query(query="shape",shape="DependencyFailedException")`): the run depended on
-/// the flow's input node receiving the invocation's input, and it did not, so the failure is
-/// the dependency's rather than a fault in a member of the request.
+/// (`smithy_query(query="shape",shape="DependencyFailedException")`).
 pub fn dependency_failed_message() -> String {
     DEPENDENCY_FAILED.to_string()
 }
