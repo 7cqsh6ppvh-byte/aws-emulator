@@ -677,17 +677,18 @@ struct SimulatedCase {
     /// that value.
     real_call_refused: bool,
     /// The context keys the policies in force require that this request supplies no value
-    /// for — what `MissingContextValues` names, whichever clause tests them and however the
-    /// absence settles that clause.
+    /// for — what `MissingContextValues` names: a key whose absence leaves the clause
+    /// testing it unsettled, and not one the absence itself decides.
     missing: &'static [&'static str],
 }
 
 /// Rows spanning the readings an absent key gets under a `Deny`'s clause and the two ways
 /// the request can settle it: a negated operator the absence itself satisfies (so the deny
-/// applies, and the key the policy tests is still one the request supplied no value for),
-/// the same clause with the value supplied, the positive operator the absence makes false
-/// (so the deny does not apply) — in its text and its ADDRESS spellings — and an operator
-/// this evaluation does not implement, which no value settles, so the deny stands.
+/// applies, and nothing was missing to decide it), the same clause with the value supplied,
+/// the positive operator the absence makes false (so the deny does not apply, and a value
+/// would have been needed to settle the clause) — in its text and its ADDRESS spellings —
+/// and an operator this evaluation does not implement, which no value settles, so the deny
+/// stands.
 const SIMULATED_CASES: &[SimulatedCase] = &[
     SimulatedCase {
         case: "a negated operator over a key the request leaves out",
@@ -695,7 +696,9 @@ const SIMULATED_CASES: &[SimulatedCase] = &[
         supplied: None,
         decision: EXPLICIT_DENY,
         real_call_refused: true,
-        missing: &["aws:SourceVpce"],
+        // The absence DECIDED the clause — it is true, which is why the deny applies — so
+        // no value was required to settle the simulation.
+        missing: &[],
     },
     SimulatedCase {
         case: "the same clause with the matching value supplied",
@@ -745,9 +748,10 @@ const SIMULATED_CASES: &[SimulatedCase] = &[
 ];
 
 /// RULE: `MissingContextValues` reports the keys the policies in force REQUIRE — a
-/// statement of a document the simulation includes tests them — and the request supplied no
-/// value for, by each resource's own result, and by the action's own result where the
-/// decision was not an allow; a key the request supplied a value for is named nowhere.
+/// statement of a document the simulation includes tests them in a clause their absence
+/// leaves unsettled — and the request supplied no value for, by each resource's own result,
+/// and by the action's own result where the decision was not an allow; a key the request
+/// supplied a value for, and one whose absence decided its clause, are named nowhere.
 #[tokio::test]
 async fn the_simulator_reports_the_keys_the_policies_require_and_the_request_left_out() {
     let router = router();

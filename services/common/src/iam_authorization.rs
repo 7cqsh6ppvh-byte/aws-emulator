@@ -97,12 +97,13 @@
 //! A caller that must report which keys the request should have carried — the IAM policy
 //! simulator's `MissingContextValues` — reads them off the documents
 //! ([`required_context_keys`]): a key is reported when a statement of a document included in
-//! the simulation TESTS it and the request carried no value for it, whether or not the
-//! decision reached that statement. A caller that needs only the keys ONE DECISION was left
-//! unable to settle reads those off the decision instead
-//! ([`Outcome::required_context_keys`]), where a clause the ABSENCE itself satisfies (a
-//! negated operator, an `IfExists` spelling, `Null` asking for absence) needs nothing and
-//! names no key.
+//! the simulation TESTS it in a clause its absence does not settle and the request carried no
+//! value for it, whether or not the decision reached that statement. A caller that needs only
+//! the keys ONE DECISION was left unable to settle reads those off the decision instead
+//! ([`Outcome::required_context_keys`]). Either way a clause the ABSENCE itself satisfies (a
+//! negated operator, an `IfExists` spelling, `ForAllValues:` over the empty set, `Null`
+//! asking for absence) needs nothing and names no key: what settles it is one rule
+//! ([`absent_key_satisfies`]), so the decision and the report agree.
 //!
 //! ## Policy variables
 //!
@@ -550,20 +551,28 @@ pub fn resource_outcome_prepared(document: &PreparedDocument, request: &Request<
     )
 }
 
-/// The condition keys the policy `documents` TEST and `request` carries no value for, over
-/// every statement of theirs — identity-based or resource-based alike.
+/// The condition keys the policy `documents` TEST, `request` carries no value for, and whose
+/// absence does not itself settle the clause testing them — over every statement of theirs,
+/// identity-based or resource-based alike.
 ///
 /// What the IAM policy simulator reports as missing context values: "a list of context keys
 /// that are required by the included input policies but that were not provided by one of
 /// the input parameters … to discover the context keys used by a set of policies, you can
 /// call GetContextKeysForCustomPolicy or GetContextKeysForPrincipalPolicy"
 /// (`EvaluationResult$MissingContextValues`). A key is REQUIRED because a statement of an
-/// included document tests it — the set those operations answer for the same documents —
-/// and PROVIDED because the request carries a value for it. So the answer is a fact about
-/// those documents and that request, and not about what the DECISION reached: a clause the
-/// absent value itself settles, one in a statement scoped to another resource and one in a
-/// statement about another action all still name a key the included policies require and
+/// included document tests it in a clause the missing value leaves unsettled — the request
+/// should have carried one — and PROVIDED because the request carries a value for it. So the
+/// answer is a fact about those documents and that request rather than about what the
+/// DECISION reached: a clause in a statement scoped to another resource and one in a
+/// statement about another action both still name a key the included policies require and
 /// the caller did not supply.
+///
+/// A clause the ABSENCE ITSELF settles ([`absent_key_satisfies`]) requires nothing, and so
+/// names no key here: a negated comparison, an `IfExists` spelling, `ForAllValues:` over the
+/// empty set and `Null` asking for absence each hold on a key the request carries no value
+/// for, so the statement carrying one of them applies — or does not — on what the documents
+/// and the request already say, and supplying the key could only change the answer, never
+/// complete it.
 ///
 /// The list is bounded exactly as a decision's own is ([`MAX_REQUIRED_CONTEXT_KEYS`]), and
 /// its names are folded by case the same way.
@@ -575,14 +584,29 @@ pub fn required_context_keys(documents: &[PreparedDocument], request: &Request<'
             let Some(clauses) = statement["Condition"].as_object() else {
                 continue;
             };
-            for keys in clauses.values().filter_map(|keys| keys.as_object()) {
-                for key in keys.keys() {
+            for (clause, keys) in clauses {
+                let Some(keys) = keys.as_object() else {
+                    continue;
+                };
+                let (qualifier, named) = split_set_qualifier(clause);
+                let (operator, absence_holds) = split_if_exists(named);
+                for (key, expected) in keys {
                     let actual: Vec<&str> = request
                         .context
                         .iter()
                         .filter(|(known, _)| known.eq_ignore_ascii_case(key))
                         .map(|(_, value)| value.as_str())
                         .collect();
+                    if actual.is_empty()
+                        && absent_key_satisfies(
+                            qualifier,
+                            operator,
+                            absence_holds,
+                            &clause_values(expected),
+                        ) == Some(true)
+                    {
+                        continue;
+                    }
                     required.note(key, &actual);
                 }
             }
@@ -1840,9 +1864,13 @@ fn conditions_hold(
             }
             if existence {
                 // `Null` asks about the key's PRESENCE, so a value is never compared: the
-                // clause holds when the request's answer agrees with what it asserts.
-                let asserted_absent = match (modelled, &expected[..]) {
-                    (true, [one]) => one.eq_ignore_ascii_case("true"),
+                // clause holds when the request's answer agrees with what it asserts —
+                // which is what an absent value satisfies it on ([`absent_key_satisfies`]).
+                let asserted_absent = match (
+                    modelled,
+                    absent_key_satisfies(qualifier, operator, absence_holds, &expected),
+                ) {
+                    (true, Some(satisfied)) => satisfied,
                     _ => {
                         required.note(key, &actual);
                         decidable = false;
@@ -1860,7 +1888,7 @@ fn conditions_hold(
             // context the way a `Resource` element's are. A value naming a variable the
             // request carries no value for cannot be compared at all, which leaves the
             // statement undecided.
-            let Some(expected) = expected
+            let Some(patterns) = expected
                 .iter()
                 .map(|value| expand(value, request))
                 .collect::<Option<Vec<Expanded>>>()
@@ -1869,40 +1897,42 @@ fn conditions_hold(
                 decidable = false;
                 continue;
             };
-            let decided = match qualifier {
-                // Unqualified: the key must carry exactly one value for the comparison
-                // to mean what IAM means by it.
-                None => match actual[..] {
-                    [one] => clause_holds(operator, &expected, one),
-                    // A key the request MODELS and carries no value for is one the request
-                    // really does not carry, which IAM compares nothing against: the
-                    // `IfExists` spelling holds on it, "if the key is not present … a
-                    // negated condition operator returns true", and a positive one without
-                    // the suffix does not hold.
-                    [] if modelled => absence_holds || is_negated(operator),
-                    _ => {
+            let decided = if actual.is_empty() {
+                // A key the request MODELS and carries no value for is one the request
+                // really does not carry, which IAM compares nothing against: what its
+                // absence settles is [`absent_key_satisfies`]. A key the request does NOT
+                // model is absent from this context because the emulator does not model it,
+                // which settles nothing.
+                match modelled
+                    .then(|| absent_key_satisfies(qualifier, operator, absence_holds, &expected))
+                    .flatten()
+                {
+                    Some(satisfied) => satisfied,
+                    None => {
                         required.note(key, &actual);
                         decidable = false;
                         continue;
                     }
-                },
-                // Under a qualifier, a key with no values is IAM's empty set — but only
-                // where the request DECLARES it models the key; otherwise its absence is
-                // this emulator not modelling it, which decides nothing.
-                Some(_) if actual.is_empty() && !modelled => {
-                    required.note(key, &actual);
-                    decidable = false;
-                    continue;
                 }
-                // The suffix answers absence before the set rule does, so a key the request
-                // carries no value for holds under either qualifier.
-                Some(_) if actual.is_empty() && absence_holds => true,
-                Some(SetQualifier::ForAllValues) => actual
-                    .iter()
-                    .all(|value| clause_holds(operator, &expected, value)),
-                Some(SetQualifier::ForAnyValue) => actual
-                    .iter()
-                    .any(|value| clause_holds(operator, &expected, value)),
+            } else {
+                match qualifier {
+                    // Unqualified: the key must carry exactly one value for the comparison
+                    // to mean what IAM means by it.
+                    None => match actual[..] {
+                        [one] => clause_holds(operator, &patterns, one),
+                        _ => {
+                            required.note(key, &actual);
+                            decidable = false;
+                            continue;
+                        }
+                    },
+                    Some(SetQualifier::ForAllValues) => actual
+                        .iter()
+                        .all(|value| clause_holds(operator, &patterns, value)),
+                    Some(SetQualifier::ForAnyValue) => actual
+                        .iter()
+                        .any(|value| clause_holds(operator, &patterns, value)),
+                }
             };
             if !decided {
                 required.note(key, &actual);
@@ -2003,6 +2033,61 @@ fn split_if_exists(operator: &str) -> (&str, bool) {
 /// request carries NO value for can still be decided on.
 fn is_negated(operator: &str) -> bool {
     operator.contains("Not")
+}
+
+/// Whether a request that carries NO value for a clause's key SATISFIES that clause —
+/// `None` when the absence decides it either way.
+///
+/// The ONE place the absence rule is stated, so the decision a clause is given and the
+/// report of which keys a caller should have supplied can never disagree about what an
+/// absent value settles. `operator` is the comparison the clause names with its set
+/// qualifier and its `IfExists` suffix already split off (`qualifier`, `absence_holds`), and
+/// `expected` are the values the clause states, which only the existence operator reads
+/// here.
+///
+/// IAM's rules for a key with no value, each of which the absence itself settles:
+///
+/// * "if the condition key is present in the request context, process the key as specified
+///   in the policy; if the key is not present, evaluate the condition element as true" —
+///   every `…IfExists` spelling holds ([`IF_EXISTS_SUFFIX`]);
+/// * "if the key is not present … a negated condition operator returns true" — the `…Not…`
+///   spellings hold, and their positive siblings do not ([`is_negated`]);
+/// * `ForAllValues:` "returns true if there are no request values" while `ForAnyValue:`
+///   returns false, which is IAM's rule for the empty set ([`SetQualifier`]);
+/// * `Null` asks about the key's PRESENCE rather than a value, so a clause asserting the key
+///   is absent holds and one asserting it is present does not ([`NULL_OPERATOR`]).
+///
+/// `None` is a clause the absence leaves UNDECIDED: an operator outside the catalogs, the
+/// `NullIfExists` spelling that names no operator at all, and a `Null` clause stating
+/// anything but one truth value.
+fn absent_key_satisfies(
+    qualifier: Option<SetQualifier>,
+    operator: &str,
+    absence_holds: bool,
+    expected: &[String],
+) -> Option<bool> {
+    if operator == NULL_OPERATOR {
+        // The suffix is defined for every operator BUT the existence one, so `NullIfExists`
+        // names no operator and decides nothing.
+        if absence_holds {
+            return None;
+        }
+        return match expected {
+            [one] => Some(one.eq_ignore_ascii_case("true")),
+            _ => None,
+        };
+    }
+    if !decides_comparison(operator) {
+        return None;
+    }
+    if absence_holds {
+        return Some(true);
+    }
+    Some(match qualifier {
+        None => is_negated(operator),
+        Some(SetQualifier::ForAllValues) => true,
+        Some(SetQualifier::ForAnyValue) => false,
+    })
 }
 
 /// Whether one decided clause holds: `expected` are the clause's values, with their policy

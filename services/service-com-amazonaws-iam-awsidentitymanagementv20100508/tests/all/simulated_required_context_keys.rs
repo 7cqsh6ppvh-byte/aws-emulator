@@ -10,9 +10,11 @@
 //! a statement of a document the simulation INCLUDES tests it, and PROVIDED because the
 //! request's `ContextEntries` carry a value for it. Both are facts about those documents and
 //! that request, so neither depends on what the decision reached: a statement about another
-//! action, a statement scoped to another resource and a clause the absent value itself
-//! settles each still name a key the included policies require and the caller did not
-//! supply, while a key the request supplies is named nowhere.
+//! action and one scoped to another resource each still name a key the included policies
+//! require and the caller did not supply. What the ABSENCE itself settles is required by
+//! nothing: a negated comparison, an `IfExists` spelling and a `Null` asking for absence all
+//! hold on a key no value was supplied for, so such a key — like one the request does supply
+//! — is named nowhere.
 //!
 //! Where the keys are reported follows the two members: each resource's own result reports
 //! them together with the ones only the resource-based policy requires — "each resource in
@@ -24,9 +26,10 @@
 //! statement tests the key (the one about the simulated pair, one about another action, one
 //! scoped to another resource, one that is neither), how many keys and documents state them,
 //! the operator the clause is written with — including the three spellings an ABSENT value
-//! satisfies — whether the request supplies a value, in which case spelling, and whether
-//! that value matches. Every row is asked of both operations that answer a simulation, since
-//! the report is theirs together. No single request is the specification.
+//! satisfies and the two it does not — whether the request supplies a value, in which case
+//! spelling, and whether that value matches. Every row is asked of both operations that
+//! answer a simulation, since the report is theirs together. No single request is the
+//! specification.
 //!
 //! The awsQuery harness is the one `tests/all/user_lifecycle.rs` owns, the decision values
 //! are `tests/all/policy_simulation.rs`'s, the principal fixture
@@ -114,6 +117,14 @@ const IF_EXISTS: &str = guarded!("StringEqualsIfExists", "vpce-0abc");
 /// value satisfies.
 const ASSERTS_ABSENT: &str = guarded!("Null", "true");
 
+/// A grant whose clause asserts the key is PRESENT (`Null` with `false`), which an absent
+/// value does NOT satisfy: the grant does not stand, and a value would have settled it.
+const ASSERTS_PRESENT: &str = guarded!("Null", "false");
+
+/// A grant of ANOTHER action whose clause is a negated comparison over [`VPCE_KEY`]: the
+/// absence settles that clause too, wherever the statement sits.
+const ANOTHER_ACTION_NEGATED: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::audit-reports/q1.csv","Condition":{"StringNotEquals":{"aws:SourceVpce":"vpce-0abc"}}}]}"#;
+
 /// A grant of ANOTHER action, scoped to the simulated resource, guarded over [`ACL_KEY`]:
 /// the statement is not about the simulated action at all.
 const ABOUT_ANOTHER_ACTION: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::audit-reports/q1.csv","Condition":{"StringEquals":{"s3:x-amz-acl":"private"}}}]}"#;
@@ -194,21 +205,42 @@ const REQUIRED: &[Required] = &[
         documents: &[NEGATED],
         supplied: None,
         decision: ALLOWED,
-        missing: &[VPCE_KEY],
+        missing: &[],
     },
     Required {
         case: "an IfExists clause the absent value satisfies",
         documents: &[IF_EXISTS],
         supplied: None,
         decision: ALLOWED,
-        missing: &[VPCE_KEY],
+        missing: &[],
     },
     Required {
         case: "a clause asserting the key is absent",
         documents: &[ASSERTS_ABSENT],
         supplied: None,
         decision: ALLOWED,
+        missing: &[],
+    },
+    Required {
+        case: "a clause asserting the key is present",
+        documents: &[ASSERTS_PRESENT],
+        supplied: None,
+        decision: IMPLICIT_DENY,
         missing: &[VPCE_KEY],
+    },
+    Required {
+        case: "a negated clause in a statement about another action",
+        documents: &[ANOTHER_ACTION_NEGATED],
+        supplied: None,
+        decision: IMPLICIT_DENY,
+        missing: &[],
+    },
+    Required {
+        case: "one key a negated clause settles and another a positive clause needs",
+        documents: &[NEGATED, ABOUT_ANOTHER_ACTION],
+        supplied: None,
+        decision: ALLOWED,
+        missing: &[ACL_KEY],
     },
     Required {
         case: "the key supplied with the value the clause states",
@@ -240,10 +272,10 @@ const REQUIRED: &[Required] = &[
     },
 ];
 
-/// RULE: the keys a result names are the ones the included documents TEST and the request
-/// supplied no value for, whichever statement tests them and however the absence settles the
-/// clause — reported by the resource's own result, and by the action's own result where its
-/// decision is not the allow.
+/// RULE: the keys a result names are the ones the included documents TEST in a clause the
+/// missing value leaves unsettled and the request supplied no value for, whichever statement
+/// tests them — reported by the resource's own result, and by the action's own result where
+/// its decision is not the allow.
 #[tokio::test]
 async fn the_report_names_the_keys_the_included_policies_require() {
     let router = router();
@@ -448,9 +480,13 @@ async fn simulate(
 
 /// The keys one part of a response names under `MissingContextValues`, in report order.
 ///
+/// Shared with the sibling suites that read a reported key list
+/// (`tests/all/simulated_absent_key_decided_clauses.rs`), so one reader answers what a
+/// response names.
+///
 /// The member carries a LIST, so the shared leaf reader is taken over each list's own text
 /// rather than over the element that carries it.
-fn missing_keys(part: &str) -> Vec<String> {
+pub(crate) fn missing_keys(part: &str) -> Vec<String> {
     const OPEN: &str = "<MissingContextValues>";
     const CLOSE: &str = "</MissingContextValues>";
     let mut found = Vec::new();
