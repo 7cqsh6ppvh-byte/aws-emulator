@@ -31,16 +31,20 @@ use crate::stack_lifecycle::{call, create_stack, member, router_with_engine, xml
 use service_com_amazonaws_cloudformation_cloudformation::state::status;
 
 /// The `ProtocolType` such an api is created with (`ProtocolType`: `HTTP | WEBSOCKET`).
-const WEBSOCKET: &str = "WEBSOCKET";
+///
+/// This and the four names below are `pub(crate)` because `sam_websocket_api_expansion.rs`
+/// asserts the MACRO's own output for the same declarations: what a WEBSOCKET api is spelled
+/// with is stated once, here.
+pub(crate) const WEBSOCKET: &str = "WEBSOCKET";
 
 /// The route key of the request that opens a connection, and the catch-all key a message with
 /// no route of its own takes: the two keys API Gateway v2 reserves on a WEBSOCKET api.
-const CONNECT: &str = "$connect";
-const DEFAULT_ROUTE: &str = "$default";
+pub(crate) const CONNECT: &str = "$connect";
+pub(crate) const DEFAULT_ROUTE: &str = "$default";
 
 /// The stage name an api that declares none is deployed to: the `$default` stage
 /// (`Stage$ApiGatewayManaged`: "the $default stage").
-const DEFAULT_STAGE: &str = "$default";
+pub(crate) const DEFAULT_STAGE: &str = "$default";
 
 /// The authorization types a route of a WEBSOCKET api can carry, of the values
 /// `Route$AuthorizationType` publishes ("NONE for open access, AWS_IAM for using AWS IAM
@@ -49,7 +53,7 @@ const AWS_IAM: &str = "AWS_IAM";
 const NONE: &str = "NONE";
 
 /// The capabilities a template carrying a macro and an IAM role is submitted with.
-fn capabilities() -> Vec<(String, String)> {
+pub(crate) fn capabilities() -> Vec<(String, String)> {
     vec![
         member("Capabilities.member.1", "CAPABILITY_IAM"),
         member("Capabilities.member.2", "CAPABILITY_AUTO_EXPAND"),
@@ -58,7 +62,7 @@ fn capabilities() -> Vec<(String, String)> {
 
 /// The function every row's routes are backed by, declared inline so nothing has to be staged
 /// in Amazon S3 for the stack to deploy.
-fn function() -> Value {
+pub(crate) fn function() -> Value {
     json!({
         "Type": "AWS::Serverless::Function",
         "Properties": {
@@ -87,12 +91,15 @@ fn template(properties: Value) -> String {
 fn routes(keys: &[&str]) -> Value {
     let mut declared = serde_json::Map::new();
     for key in keys {
-        declared.insert(
-            (*key).to_string(),
-            json!({ "FunctionArn": { "Fn::GetAtt": "Fn.Arn" } }),
-        );
+        declared.insert((*key).to_string(), backed_route());
     }
     Value::Object(declared)
+}
+
+/// ONE entry of that map: a route backed by the template's own function, which the entry names
+/// by the ARN the function publishes.
+pub(crate) fn backed_route() -> Value {
+    json!({ "FunctionArn": { "Fn::GetAtt": "Fn.Arn" } })
 }
 
 /// One row of the deployed table: a declaration and what API Gateway v2 must hold once the
@@ -482,7 +489,7 @@ async fn describe_stack(router: &MultiServiceRouter, case: &str, stack: &str) ->
 }
 
 /// The `PhysicalResourceId` the stack publishes for one of its logical resources.
-async fn published_id(
+pub(crate) async fn published_id(
     router: &MultiServiceRouter,
     case: &str,
     stack: &str,
@@ -507,7 +514,7 @@ async fn published_id(
 
 /// `GetApis` (`GET /v2/apis`): the apis the account holds, as that operation's `items` member
 /// carries them.
-async fn listed_apis(router: &MultiServiceRouter, case: &str) -> Vec<Value> {
+pub(crate) async fn listed_apis(router: &MultiServiceRouter, case: &str) -> Vec<Value> {
     let (code, document) = apigateway(router, "GET", "/v2/apis").await;
     assert_eq!(
         code, 200,
