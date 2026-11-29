@@ -227,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What this assistant can answer out of: the contents of every knowledge base one
         // of its associations names, taken as a list of ids while the lock is held so the
         // SCAN below runs without it.
-        let (page_size, start_at, candidates) = {
+        let (page_size, start_at, candidates, sequence) = {
             let store = state.lock();
 
             let Some(assistant) = store.assistant(&input.assistant_id) else {
@@ -257,15 +257,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
 
-            // A token this service did not mint names no position, so it is refused rather
-            // than silently read as "from the beginning".
+            // A cursor names a position in ONE sequence of ranked matches — this query, of
+            // this assistant, for this query text — so the token carries that sequence and
+            // one minted for any other is refused rather than silently read as "from the
+            // beginning": a token another operation of this endpoint handed back, or one
+            // this query handed back for a different query text, names no position here.
+            let sequence = crate::state::cursor_sequence(&[
+                Self::NAME,
+                &assistant.assistant_id,
+                &query_text(&input),
+            ]);
             let start_at = match input.next_token.as_deref() {
                 None => None,
-                Some(token) => Some(crate::state::decode_cursor(token).ok_or_else(|| {
-                    QueryAssistantErrorModeled::ValidationException(ValidationException {
-                        message: Some("nextToken: the specified token is not valid.".to_string()),
-                    })
-                })?),
+                Some(token) => Some(
+                    crate::state::decode_cursor_in(&sequence, token).ok_or_else(|| {
+                        QueryAssistantErrorModeled::ValidationException(ValidationException {
+                            message: Some(crate::state::MESSAGE_NEXT_TOKEN_INVALID.to_string()),
+                        })
+                    })?,
+                ),
             };
 
             // `maxResults` is modelled `range 1..100`, which the boundary validator has
@@ -295,7 +305,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 }));
             }
-            (page_size, start_at, candidates)
+            (page_size, start_at, candidates, sequence)
         };
 
         // The scan. The lock is taken for ONE content at a time and released between them,
@@ -387,7 +397,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let next_token = ranked
             .get(start + page_size)
-            .map(|hit| crate::state::encode_cursor(&hit.content_id));
+            .map(|hit| crate::state::encode_cursor_in(&sequence, &hit.content_id));
         let results: Vec<ResultData> = ranked
             .into_iter()
             .skip(start)

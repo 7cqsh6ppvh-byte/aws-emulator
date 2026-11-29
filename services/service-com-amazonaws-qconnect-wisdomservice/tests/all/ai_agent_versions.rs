@@ -63,7 +63,7 @@ const MESSAGE_MODIFIED_SINCE: &str =
     "The AI Agent has been modified after the specified modifiedTime, so no version was \
      created. Read the AI Agent again and retry with the modifiedTime that read reports.";
 const MESSAGE_IDEMPOTENCY_CONFLICT: &str = "Idempotency conflict";
-const MESSAGE_BAD_TOKEN: &str = "nextToken: the specified token is not valid.";
+const MESSAGE_BAD_TOKEN: &str = "Invalid parameter";
 
 /// The `AIAgentType` most rows use, paired with the one whose binding a fresh assistant
 /// pins floating — the one the binding rows configure.

@@ -187,15 +187,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let assistant_id = assistant.assistant_id.clone();
 
-        // A token this service did not mint names no position, so it is refused rather
-        // than silently read as "from the beginning".
+        // A token this service did not mint, or one it minted for another sequence — any
+        // other listing, or this listing of another assistant — names no position in THIS
+        // listing, so it is refused rather than silently read as "from the beginning".
+        let sequence = crate::state::cursor_sequence(&[Self::NAME, &assistant_id]);
         let start_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => Some(crate::state::decode_cursor(token).ok_or_else(|| {
-                ListAssistantAssociationsErrorModeled::ValidationException(ValidationException {
-                    message: Some("nextToken: the specified token is not valid.".to_string()),
-                })
-            })?),
+            Some(token) => Some(
+                crate::state::decode_cursor_in(&sequence, token).ok_or_else(|| {
+                    ListAssistantAssociationsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(crate::state::MESSAGE_NEXT_TOKEN_INVALID.to_string()),
+                        },
+                    )
+                })?,
+            ),
         };
 
         // `maxResults` is modelled `range 1..100`, so the boundary validator refuses
@@ -230,9 +236,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .take(page_size)
             .map(crate::state::AssistantAssociation::to_summary)
             .collect();
-        let next_token = remaining
-            .next()
-            .map(|association| crate::state::encode_cursor(&association.assistant_association_id));
+        let next_token = remaining.next().map(|association| {
+            crate::state::encode_cursor_in(&sequence, &association.assistant_association_id)
+        });
 
         Ok(ListAssistantAssociationsOutput {
             assistant_association_summaries,

@@ -171,15 +171,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A token this service did not mint names no position, so it is refused rather
-        // than silently read as "from the beginning".
+        // A token this service did not mint, or one it minted for another sequence — any
+        // other listing, or this listing of another knowledge base — names no position in
+        // THIS listing, so it is refused rather than silently read as "from the
+        // beginning".
+        let sequence = crate::state::cursor_sequence(&[Self::NAME, &knowledge_base_id]);
         let start_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => Some(crate::state::decode_cursor(token).ok_or_else(|| {
-                ListContentsErrorModeled::ValidationException(ValidationException {
-                    message: Some("nextToken: the specified token is not valid.".to_string()),
-                })
-            })?),
+            Some(token) => Some(
+                crate::state::decode_cursor_in(&sequence, token).ok_or_else(|| {
+                    ListContentsErrorModeled::ValidationException(ValidationException {
+                        message: Some(crate::state::MESSAGE_NEXT_TOKEN_INVALID.to_string()),
+                    })
+                })?,
+            ),
         };
         // `maxResults` is modelled `range 1..100`, so the boundary validator refuses
         // anything outside it before this handler runs; a call that names none gets the
@@ -209,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         let next_token = remaining
             .next()
-            .map(|content| crate::state::encode_cursor(&content.content_id));
+            .map(|content| crate::state::encode_cursor_in(&sequence, &content.content_id));
 
         Ok(ListContentsOutput {
             content_summaries,

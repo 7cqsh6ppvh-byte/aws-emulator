@@ -86,6 +86,10 @@ mod data_plane;
 /// the table of operations served behind it.
 pub mod body_door;
 
+/// How long a signature over a request to this endpoint stays usable, and how a request
+/// presented past that window is refused.
+mod signature_window;
+
 /// `refusal` with every enumerated type's value set listed in LEXICOGRAPHIC order, and any
 /// refusal that carries no violation returned as it came.
 ///
@@ -195,7 +199,12 @@ fn claims_endpoint_traffic(parts: &http::request::Parts) -> bool {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    entry: signature_window::SignatureExpiryDefinition<crate::ServiceDefinition<Eng>>,
+    /// The refusal of a request whose SIGNING WINDOW has passed, as the one author-written
+    /// operation that answers it — see [`Service::override_operation`] below and
+    /// `signature_window`. Held here for the same reason the two below are: that seam hands
+    /// back a borrowed operation, so the one it may name has to live as long as the service.
+    signature_expired: signature_window::SignatureExpired,
     /// `CreateSession`'s authorization decision, which is made BEFORE the framework
     /// walk validates the request — see [`Service::override_operation`] below and the
     /// type's own docs in `crate::ops::create_session`. Held here because
@@ -249,7 +258,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             protocol: ::service_common::date_time_json::DateTimeRestJson::for_members(
                 DATE_TIME_MEMBERS,
             ),
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: signature_window::SignatureExpiryDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+            ),
+            signature_expired: signature_window::SignatureExpired,
             body_door: body_door::table(&engine),
             engine,
         }
@@ -425,6 +437,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // router serves BEFORE it authenticates — is what puts those paths behind the
         // emulator's own signature verification. See `data_plane`.
         let path = request_path(req.uri());
+        // A request presented after its signature's window has passed is refused for that,
+        // whichever operation it addressed: the window is a property of the request's own
+        // signing instant and not of the operation, so it is judged here, ahead of
+        // everything else this seam decides. See `signature_window`.
+        if signature_window::SignatureExpired::refuses(req) {
+            return Some(&self.signature_expired as &dyn ErasedOperation);
+        }
         if data_plane::ContentDataPlane::<Eng>::serves(path) {
             return Some(&self.content_data_plane as &dyn ErasedOperation);
         }

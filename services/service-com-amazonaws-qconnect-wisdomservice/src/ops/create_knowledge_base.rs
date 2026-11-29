@@ -254,7 +254,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::Replay::Retry(created) => {
                 if let Some(knowledge_base) = store.knowledge_base(&created) {
                     return Ok(CreateKnowledgeBaseOutput {
-                        knowledge_base: Some(knowledge_base.to_knowledge_base_data()),
+                        knowledge_base: Some(
+                            store.knowledge_base_data(
+                                knowledge_base,
+                                ::std::time::SystemTime::now(),
+                            ),
+                        ),
                     });
                 }
             }
@@ -327,7 +332,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         // Render out of the INSERTED record rather than out of the request: what this
-        // call answers is what a later read of the knowledge base answers.
+        // call answers is what a later read of the knowledge base answers — including the
+        // ingestion status of the content it holds, which a knowledge base this create just
+        // minted holds none of.
         let Some(stored) = store.knowledge_base(&knowledge_base_id) else {
             // Unreachable: the insert above put this id in the map while the lock is
             // held.
@@ -336,7 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         Ok(CreateKnowledgeBaseOutput {
-            knowledge_base: Some(stored.to_knowledge_base_data()),
+            knowledge_base: Some(store.knowledge_base_data(stored, created_at)),
         })
     }
 }

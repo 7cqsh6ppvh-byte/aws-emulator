@@ -157,8 +157,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // Answered through the store, so the two members that are properties of the CONTENT
+        // this knowledge base holds — how far that content's ingestion has got, and when it
+        // was last written — are reported from the records that hold them rather than left
+        // absent. Both are computed at this instant and nothing is written: a read changes
+        // nothing a later caller sees.
         Ok(GetKnowledgeBaseOutput {
-            knowledge_base: Some(knowledge_base.to_knowledge_base_data()),
+            knowledge_base: Some(
+                store.knowledge_base_data(knowledge_base, ::std::time::SystemTime::now()),
+            ),
         })
     }
 }

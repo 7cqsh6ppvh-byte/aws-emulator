@@ -1005,6 +1005,46 @@ pub fn message_unsupported_content_type(knowledge_base_type: &str) -> String {
     )
 }
 
+/// The media type a quick-response IMPORT file is staged under: the comma-separated file
+/// the quick-response import flow takes.
+///
+/// `StartContentUpload`'s own `contentType` admits it
+/// (`smithy_query(query="operation",operation="StartContentUpload")`: the member's
+/// `@pattern` permits `text/csv` beside the document media types), and the import flow
+/// documented on `StartImportJob` — "uploadId: A pointer to the uploaded asset. This value
+/// is returned by StartContentUpload" for `importJobType` `QUICK_RESPONSES` — is staged
+/// through exactly this operation, so a knowledge base that holds quick responses takes an
+/// upload of this media type.
+pub const CONTENT_TYPE_CSV: &str = "text/csv";
+
+/// Whether a knowledge base of `knowledge_base_type` takes an upload of
+/// `content_type`.
+///
+/// What an upload may be started for follows from what the knowledge base HOLDS, which is
+/// what its type says:
+///
+/// * a [`KNOWLEDGE_BASE_TYPE_CUSTOM`] knowledge base holds documents a caller uploads —
+///   "You can only upload content to a knowledge base of type CUSTOM"
+///   (`StartContentUpload`'s own documentation) — so it takes every media type the
+///   member's `@pattern` admits;
+/// * a [`KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES`] knowledge base holds quick responses, which
+///   are imported from a file rather than uploaded as documents, so it takes the import
+///   file's media type ([`CONTENT_TYPE_CSV`]) and nothing else;
+/// * every other modelled type describes content this service does not take an upload for
+///   at all (an external or managed source is its own, and a message-template knowledge
+///   base holds templates created through their own operations), so none of them takes
+///   one.
+///
+/// A media type outside the member's `@pattern` never reaches here: the boundary refuses it
+/// before any handler runs.
+pub fn takes_content_upload(knowledge_base_type: &str, content_type: &str) -> bool {
+    match knowledge_base_type {
+        KNOWLEDGE_BASE_TYPE_CUSTOM => true,
+        KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES => content_type == CONTENT_TYPE_CSV,
+        _ => false,
+    }
+}
+
 /// The sentence every operation of the quick-response plane refuses a knowledge base that
 /// holds no quick responses with — one whose `knowledgeBaseType` is not
 /// [`KNOWLEDGE_BASE_TYPE_QUICK_RESPONSES`].
@@ -1103,6 +1143,48 @@ pub const CONTENT_STATUS_ACTIVE: &str = "ACTIVE";
 /// has to wait on it for long.
 pub const CONTENT_ACTIVATION_DELAY: ::std::time::Duration =
     ::std::time::Duration::from_millis(500);
+
+/// The `SyncStatus` a knowledge base that holds no content at all reports: nothing has
+/// been ingested into it yet (`smithy_query(query="shape",shape="SyncStatus")` declares
+/// `CREATE_IN_PROGRESS`, `SYNCING_IN_PROGRESS`, `SYNC_FAILED` and `SYNC_SUCCESS`).
+pub const SYNC_STATUS_CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
+
+/// The `SyncStatus` of a knowledge base whose content is still being ingested.
+pub const SYNC_STATUS_SYNCING_IN_PROGRESS: &str = "SYNCING_IN_PROGRESS";
+
+/// The `SyncStatus` of a knowledge base whose every content has been ingested — the
+/// terminal status a caller polls for before querying what it uploaded.
+pub const SYNC_STATUS_SYNC_SUCCESS: &str = "SYNC_SUCCESS";
+
+/// The `SyncStatus` a knowledge base holding `contents` reports at `now` —
+/// "Status of ingestion on data source"
+/// (`smithy_query(query="doc",shape="KnowledgeBaseData",member="ingestionStatus")`).
+///
+/// The data a knowledge base of this service ingests is the content it holds, so the
+/// status follows from where that content's own ingestion has got to
+/// ([`Content::status`], the transition the clock owes each content):
+///
+/// * nothing to ingest yet — the knowledge base holds no content — is
+///   [`SYNC_STATUS_CREATE_IN_PROGRESS`];
+/// * any content still being ingested is [`SYNC_STATUS_SYNCING_IN_PROGRESS`];
+/// * every content ingested is [`SYNC_STATUS_SYNC_SUCCESS`], which is what a caller waits
+///   for before reading the content back.
+///
+/// Nothing here fails an ingestion, so [`SyncStatus`](SYNC_STATUS_SYNC_SUCCESS)'s failure
+/// value is never reported and `ingestionFailureReasons` stays absent: a failure this
+/// emulator did not have is not invented.
+pub fn sync_status_of(contents: &[&Content], now: SystemTime) -> &'static str {
+    if contents.is_empty() {
+        return SYNC_STATUS_CREATE_IN_PROGRESS;
+    }
+    if contents
+        .iter()
+        .any(|content| content.status(now) == CONTENT_STATUS_CREATE_IN_PROGRESS)
+    {
+        return SYNC_STATUS_SYNCING_IN_PROGRESS;
+    }
+    SYNC_STATUS_SYNC_SUCCESS
+}
 
 /// The most contents one knowledge base holds at once.
 ///
@@ -2431,8 +2513,14 @@ pub struct KnowledgeBase {
 }
 
 impl KnowledgeBase {
-    /// The `KnowledgeBaseData` every operation that reports this knowledge base answers
-    /// with.
+    /// The `KnowledgeBaseData` shape over this RECORD's own members.
+    ///
+    /// The two members that are properties of the CONTENT this knowledge base holds rather
+    /// than of this record — `ingestionStatus` and `lastContentModificationTime` — are
+    /// filled by the store, which is what holds that content
+    /// ([`ComAmazonawsQconnectWisdomserviceState::knowledge_base_data`], the one reader
+    /// every operation that reports a knowledge base answers through), so a read of the
+    /// record alone states neither rather than stating one nothing computed.
     pub fn to_knowledge_base_data(&self) -> KnowledgeBaseData {
         KnowledgeBaseData {
             knowledge_base_id: self.knowledge_base_id.clone(),
@@ -2448,14 +2536,14 @@ impl KnowledgeBase {
             server_side_encryption_configuration: self
                 .server_side_encryption_configuration
                 .clone(),
-            // The model's own wording: "If no content exists in a knowledge base, this
-            // value is unset". No content operation is implemented yet, so no knowledge
-            // base this service holds has content to have modified.
+            // Both are properties of the CONTENT this knowledge base holds, which this
+            // record does not: the store fills them from the contents it holds, and a read
+            // of the record alone states neither. See
+            // [`ComAmazonawsQconnectWisdomserviceState::knowledge_base_data`].
             last_content_modification_time: None,
-            // Ingestion runs against a data source, and nothing in this emulator ingests
-            // one, so there is no sync status or failure to report rather than an
-            // invented one.
             ingestion_status: None,
+            // Nothing here fails an ingestion, so there is no failure to report rather
+            // than an invented one.
             ingestion_failure_reasons: None,
             // When and where this record was last written: the stored instant, and the
             // Region the knowledge base's own ARN names (see [`arn_region`]).
@@ -3357,6 +3445,38 @@ impl ComAmazonawsQconnectWisdomserviceState {
         contents
     }
 
+    /// The `KnowledgeBaseData` every operation that reports `knowledge_base` answers with,
+    /// including the two members that are properties of the CONTENT it holds rather than of
+    /// the knowledge-base record itself: how far the ingestion of that content has got
+    /// ([`sync_status_of`]) and when that content was last written.
+    ///
+    /// The model states the second one's rule on the member: `lastContentModificationTime`
+    /// is "The last time the knowledge base was last updated" with "If no content exists in
+    /// a knowledge base, this value is unset"
+    /// (`smithy_query(query="doc",shape="KnowledgeBaseData",member="lastContentModificationTime")`),
+    /// so it is the latest instant any content of this knowledge base was written at, and
+    /// absent while it holds none.
+    ///
+    /// Read from the stored contents at `now` and computed rather than stored, so nothing
+    /// has to be written for the transition the clock already made due and a read changes
+    /// nothing for a later caller.
+    pub fn knowledge_base_data(
+        &self,
+        knowledge_base: &KnowledgeBase,
+        now: SystemTime,
+    ) -> KnowledgeBaseData {
+        let contents = self.contents_of(&knowledge_base.knowledge_base_id);
+        KnowledgeBaseData {
+            ingestion_status: Some(sync_status_of(&contents, now).to_string()),
+            last_content_modification_time: contents
+                .iter()
+                .map(|content| content.modified_at)
+                .max()
+                .map(::aws_smithy_types::DateTime::from),
+            ..knowledge_base.to_knowledge_base_data()
+        }
+    }
+
     /// Persist a finalized content under the knowledge base it names. `false` — nothing
     /// stored — when that knowledge base already holds
     /// [`MAX_CONTENTS_PER_KNOWLEDGE_BASE`], or when the store already holds
@@ -4207,20 +4327,47 @@ pub fn idempotency_key(scope: &str, token: &str) -> String {
 /// refused rather than read as some position by accident.
 const CURSOR_SCOPE: &str = "qconnect-assistants\u{1f}";
 
-/// The pagination cursor for a page that starts at `id`.
+/// The sentence every paginated read of this endpoint refuses a `nextToken` it cannot
+/// resume with — one it did not issue, or one issued for another sequence.
+///
+/// It is the fixed text the recorded wire answer of this endpoint carries for that class:
+/// it names neither the member nor the token, so a caller learns only that the parameter
+/// it sent cannot be used.
+pub const MESSAGE_NEXT_TOKEN_INVALID: &str = "Invalid parameter";
+
+/// The identity of ONE paginated sequence, as a cursor of it carries it: the operation
+/// that issues the sequence, the parent resource it is taken under, and the filters and
+/// ordering in force.
+///
+/// A cursor names a position in one sequence, so two reads that walk different sequences
+/// must not accept each other's tokens — the position means nothing in the other
+/// sequence. The parts are joined by a separator no modelled id or filter value carries.
+pub fn cursor_sequence(parts: &[&str]) -> String {
+    parts.join("\u{1f}")
+}
+
+/// The pagination cursor for a page of `sequence` that starts at `id`.
 ///
 /// Hex of a scoped key rather than the key itself, so a caller cannot read structure
 /// into the token and has nothing to build one from: a `nextToken` is opaque and only
-/// ever travels back unchanged. Well inside the modelled `NextToken` length (1..2048).
-pub fn encode_cursor(id: &str) -> String {
-    ::hex::encode(format!("{CURSOR_SCOPE}{id}").as_bytes())
+/// ever travels back unchanged. The sequence travels as a fixed-width DIGEST of its
+/// identity (`service_common::page_tokens::scope_digest`), so the token a read hands out
+/// is one size whatever the request that asked for it carried — well inside the modelled
+/// `NextToken` length (1..2048) — and nothing reads a sequence back out of a cursor: a
+/// read only compares the digest a token carries with the digest of its own sequence.
+pub fn encode_cursor_in(sequence: &str, id: &str) -> String {
+    let digest = ::service_common::page_tokens::scope_digest(sequence);
+    ::hex::encode(format!("{CURSOR_SCOPE}{digest}\u{1f}{id}").as_bytes())
 }
 
-/// The inclusive start key a cursor minted by [`encode_cursor`] carries, or `None` when
-/// the token was not minted by this service.
-pub fn decode_cursor(token: &str) -> Option<String> {
+/// The inclusive start key a cursor minted by [`encode_cursor_in`] FOR `sequence`
+/// carries, or `None` for any other value: a token this service did not mint, and a
+/// token it minted for another sequence.
+pub fn decode_cursor_in(sequence: &str, token: &str) -> Option<String> {
     let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    decoded.strip_prefix(CURSOR_SCOPE).map(str::to_string)
+    let scoped = decoded.strip_prefix(CURSOR_SCOPE)?;
+    let (digest, id) = scoped.split_once('\u{1f}')?;
+    (digest == ::service_common::page_tokens::scope_digest(sequence)).then(|| id.to_string())
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

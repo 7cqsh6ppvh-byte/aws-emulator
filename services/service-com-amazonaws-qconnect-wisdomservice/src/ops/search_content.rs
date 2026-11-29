@@ -178,16 +178,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A token this service did not mint names no position, so it is refused rather
-        // than silently read as "from the beginning", exactly as the plain listing of the
-        // same collection refuses it.
+        // A cursor names a position in ONE sequence of matches — this search, of this
+        // knowledge base, under these filters — so the token carries that sequence and a
+        // token minted for any other is refused: a token another operation handed back
+        // for the same knowledge base (the plain listing's), one for a search under
+        // different filters, and one the caller assembled all name no position here.
+        let sequence = searched_sequence(Self::NAME, &knowledge_base_id, &input.search_expression);
         let start_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => Some(crate::state::decode_cursor(token).ok_or_else(|| {
-                SearchContentErrorModeled::ValidationException(ValidationException {
-                    message: Some("nextToken: the specified token is not valid.".to_string()),
-                })
-            })?),
+            Some(token) => Some(
+                crate::state::decode_cursor_in(&sequence, token).ok_or_else(|| {
+                    SearchContentErrorModeled::ValidationException(ValidationException {
+                        message: Some(crate::state::MESSAGE_NEXT_TOKEN_INVALID.to_string()),
+                    })
+                })?,
+            ),
         };
         // `maxResults` is modelled `range 1..100`, so the boundary validator refuses
         // anything outside it before this handler runs; a call that names none gets the
@@ -218,7 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         let next_token = remaining
             .next()
-            .map(|content| crate::state::encode_cursor(&content.content_id));
+            .map(|content| crate::state::encode_cursor_in(&sequence, &content.content_id));
 
         Ok(SearchContentOutput {
             content_summaries,
@@ -236,6 +241,29 @@ const FILTER_FIELD_NAME: &str = FILTER_FIELD_VALUES[0];
 /// `FilterOperator` catalog carries, equality
 /// (`smithy_query(query="shape",shape="FilterOperator")`).
 const FILTER_OPERATOR_EQUALS: &str = FILTER_OPERATOR_VALUES[0];
+
+/// The identity of the sequence of matches ONE search walks: the operation, the knowledge
+/// base searched and every filter in force, each filter stated as the field it selects on,
+/// the operator it compares under and the value it compares with.
+///
+/// A page token names a position in that sequence and in no other, so it carries this
+/// identity (`crate::state::encode_cursor_in`): a search resumed with a token issued for
+/// another knowledge base, for another set of filters, or by another operation of this
+/// endpoint is refused rather than answered with a page of some other sequence.
+fn searched_sequence(
+    operation: &str,
+    knowledge_base_id: &str,
+    expression: &SearchExpression,
+) -> String {
+    let mut parts: Vec<&str> = vec![operation, knowledge_base_id];
+    let filters: Vec<String> = expression
+        .filters
+        .iter()
+        .map(|filter| format!("{}\u{1e}{}\u{1e}{}", filter.field, filter.operator, filter.value))
+        .collect();
+    parts.extend(filters.iter().map(String::as_str));
+    crate::state::cursor_sequence(&parts)
+}
 
 /// Whether `content` satisfies EVERY filter of `expression`.
 ///

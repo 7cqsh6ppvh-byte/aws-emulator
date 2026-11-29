@@ -219,7 +219,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::Replay::Retry(registered_on) => {
                 if let Some(knowledge_base) = store.knowledge_base(&registered_on) {
                     return Ok(RegisterKnowledgeBaseReplicaKeyOutput {
-                        knowledge_base: knowledge_base.to_knowledge_base_data(),
+                        knowledge_base: store
+                            .knowledge_base_data(knowledge_base, ::std::time::SystemTime::now()),
                     });
                 }
             }
@@ -241,10 +242,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // This call wrote the knowledge base's own members, so it is the instant the
         // record's reported `lastModifiedTime` names.
-        knowledge_base.modified_at = ::std::time::SystemTime::now();
+        let now = ::std::time::SystemTime::now();
+        knowledge_base.modified_at = now;
         // Answer out of what was just persisted, so this response and a later
-        // `GetKnowledgeBase` cannot disagree.
-        let knowledge_base = knowledge_base.to_knowledge_base_data();
+        // `GetKnowledgeBase` cannot disagree — the ingestion status of the content this
+        // knowledge base holds included, which the store reports.
+        let Some(stored) = store.knowledge_base(&knowledge_base_id) else {
+            // Unreachable: the knowledge base was resolved above under the same lock.
+            return Err(not_found(&input.knowledge_base_id));
+        };
+        let knowledge_base = store.knowledge_base_data(stored, now);
         store.remember_create(
             Self::NAME,
             input.client_token.as_deref(),

@@ -222,7 +222,7 @@ fn validation(message: String) -> SearchQuickResponsesError {
 
 /// The sentence a page token that names no position in THIS search is refused with — the
 /// one this crate's other paged readers word that class with.
-const MESSAGE_NEXT_TOKEN_INVALID: &str = "nextToken: the specified token is not valid.";
+const MESSAGE_NEXT_TOKEN_INVALID: &str = crate::state::MESSAGE_NEXT_TOKEN_INVALID;
 
 /// The sentence a `maxResults` this service cannot page with is refused with, stating the
 /// modelled `range 1..100`.
@@ -233,10 +233,11 @@ fn message_unknown_field(member: &str, catalog: &[&str]) -> String {
     format!("{member}: name must be one of {}.", catalog.join(", "))
 }
 
-/// The ordering a page token is minted under, as the prefix that token carries: the
-/// ordering field (none at all is its own value) and the direction the hits were served
-/// in. A token is only a position in the order it was minted for, so this is what makes a
-/// token replayed against another ordering refusable rather than silently resumable.
+/// The ordering a page token is minted under, as part of the SEQUENCE that token names
+/// (`crate::state::cursor_sequence`): the ordering field (none at all is its own value)
+/// and the direction the hits were served in. A token is only a position in the order it
+/// was minted for, so this is what makes a token replayed against another ordering
+/// refusable rather than silently resumable.
 fn order_signature(order_on_field: Option<&QuickResponseOrderField>, descending: bool) -> String {
     let field = order_on_field
         .map(|field| field.name.as_str())
@@ -505,18 +506,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|field| field.order.as_deref())
             .is_some_and(|order| order == ORDER_DESCENDING);
 
-        // A page token names a position in ONE order, so it carries the ordering it was
-        // minted under: a token this service did not mint, or one replayed against a
-        // different ordering, names no position in THIS search and is refused rather
-        // than silently read as some position in another order.
+        // A page token names a position in ONE order, so it carries the sequence it was
+        // minted for — this search, of this knowledge base, under this ordering — and a
+        // token this service did not mint, one another operation of this endpoint minted,
+        // or one replayed against a different ordering names no position in THIS search
+        // and is refused rather than silently read as some position in another order.
         let ordering = order_signature(order_on_field, descending);
+        let sequence =
+            crate::state::cursor_sequence(&[Self::NAME, &knowledge_base_id, &ordering]);
         let start_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
-                crate::state::decode_cursor(token)
-                    .as_deref()
-                    .and_then(|cursor| cursor.strip_prefix(&ordering))
-                    .map(str::to_string)
+                crate::state::decode_cursor_in(&sequence, token)
                     .ok_or_else(|| validation(MESSAGE_NEXT_TOKEN_INVALID.to_string()))?,
             ),
         };
@@ -564,10 +565,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         // Only a selection that outruns the page has a position to continue from.
         let next_token = remaining.next().map(|quick_response| {
-            crate::state::encode_cursor(&format!(
-                "{ordering}{}",
-                order_key(order_on_field, quick_response)
-            ))
+            crate::state::encode_cursor_in(
+                &sequence,
+                &order_key(order_on_field, quick_response),
+            )
         });
 
         Ok(SearchQuickResponsesOutput {

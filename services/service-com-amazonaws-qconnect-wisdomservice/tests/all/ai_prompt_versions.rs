@@ -59,7 +59,7 @@ const MESSAGE_MODIFIED_SINCE: &str =
     "The AI Prompt has been modified after the specified modifiedTime, so no version was \
      created. Read the AI Prompt again and retry with the modifiedTime that read reports.";
 const MESSAGE_IDEMPOTENCY_CONFLICT: &str = "Idempotency conflict";
-const MESSAGE_BAD_TOKEN: &str = "nextToken: the specified token is not valid.";
+const MESSAGE_BAD_TOKEN: &str = "Invalid parameter";
 
 /// The low bound of the modelled `Version` shape
 /// (`smithy_query(query="operation",operation="CreateAIPromptVersion")`: `versionNumber` is

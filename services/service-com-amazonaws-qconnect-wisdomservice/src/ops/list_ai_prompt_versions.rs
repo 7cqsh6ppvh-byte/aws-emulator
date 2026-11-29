@@ -206,14 +206,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // A token this service did not mint, or one that carries no version number, names no
-        // position: it is refused rather than silently read as "from the beginning".
+        // A token this service did not mint, one it minted for another sequence (another
+        // listing, or this listing of another AI prompt), or one that carries no version
+        // number, names no position: it is refused rather than silently read as "from the
+        // beginning".
+        let sequence = crate::state::cursor_sequence(&[Self::NAME, &prompt.ai_prompt_id]);
         let start_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
-                crate::state::decode_cursor(token)
+                crate::state::decode_cursor_in(&sequence, token)
                     .and_then(|position| position.parse::<i64>().ok())
-                    .ok_or_else(|| validation("nextToken: the specified token is not valid."))?,
+                    .ok_or_else(|| validation(crate::state::MESSAGE_NEXT_TOKEN_INVALID))?,
             ),
         };
 
@@ -248,9 +251,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .take(page_size)
             .map(crate::state::AiPromptVersion::to_summary)
             .collect();
-        let next_token = remaining
-            .next()
-            .map(|version| crate::state::encode_cursor(&version.version_number.to_string()));
+        let next_token = remaining.next().map(|version| {
+            crate::state::encode_cursor_in(&sequence, &version.version_number.to_string())
+        });
 
         Ok(ListAIPromptVersionsOutput {
             ai_prompt_version_summaries,

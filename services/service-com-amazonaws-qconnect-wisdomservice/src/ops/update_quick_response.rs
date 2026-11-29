@@ -288,14 +288,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the same knowledge base is the modelled conflict (HTTP 409) rather than a second
         // record answering to one value — while a request restating this record's own
         // value changes nothing and conflicts with nothing.
+        //
+        // The two are worded apart, as this endpoint words them: a NAME already held is
+        // refused with the endpoint's own name-collision sentence
+        // ([`crate::state::MESSAGE_NAME_IN_USE`]), the one every resource family of this
+        // endpoint refuses a taken name with, and a shortcut key already held with the
+        // value-in-use sentence recorded for that member.
         if let Some(name) = input.name.as_deref() {
             if store
                 .quick_response_with_name(&knowledge_base_id, name)
                 .is_some_and(|held| held.quick_response_id != quick_response_id)
             {
-                return Err(conflict(&crate::state::message_value_in_use(
-                    crate::state::MEMBER_QUICK_RESPONSE_NAME,
-                )));
+                return Err(conflict(crate::state::MESSAGE_NAME_IN_USE));
             }
         }
         if let Some(shortcut_key) = input.shortcut_key.as_deref() {

@@ -48,6 +48,11 @@ const STATUS_CREATED: &str = "CREATED";
 pub(crate) const MESSAGE_QUICK_RESPONSE_NOT_FOUND: &str = "QuickResponse does not exist.";
 const MESSAGE_KNOWLEDGE_BASE_NOT_FOUND: &str = "Knowledge Base does not exist.";
 
+/// The fixed sentence this endpoint refuses a NAME another record of the same parent
+/// already holds with — the same sentence every resource family of this endpoint refuses a
+/// taken name with, written out here rather than imported from the implementation.
+const MESSAGE_NAME_IN_USE: &str = "Name is already in use";
+
 /// The ARN `lastModifiedBy` carries: "The Amazon Resource Name (ARN) of the user who last
 /// updated the quick response data" (`smithy_query(query="shape",shape="QuickResponseData")`
 /// — a `GenericArn`, pattern
@@ -626,7 +631,11 @@ async fn a_refused_update_writes_nothing() {
             json!({ "name": "update-sibling" }),
             409,
             "ConflictException",
-            "The value for name is already in use. Please update and try again.".to_string(),
+            // A NAME already held is refused with this endpoint's own name-collision
+            // sentence, the one every resource family of this endpoint refuses a taken name
+            // with; the shortcut-key row below keeps the value-in-use sentence recorded for
+            // that member.
+            MESSAGE_NAME_IN_USE.to_string(),
         ),
         (
             "a shortcut key a live sibling already holds",

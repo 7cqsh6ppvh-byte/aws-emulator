@@ -152,15 +152,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let store = state.lock();
 
-        // A token this service did not mint names no position, so it is refused rather
-        // than silently read as "from the beginning".
+        // A token this service did not mint, or one it minted for another sequence (any
+        // other listing of this endpoint), names no position in THIS listing, so it is
+        // refused rather than silently read as "from the beginning".
+        let sequence = crate::state::cursor_sequence(&[Self::NAME]);
         let start_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => Some(crate::state::decode_cursor(token).ok_or_else(|| {
-                ListKnowledgeBasesErrorModeled::ValidationException(ValidationException {
-                    message: Some("nextToken: the specified token is not valid.".to_string()),
-                })
-            })?),
+            Some(token) => Some(
+                crate::state::decode_cursor_in(&sequence, token).ok_or_else(|| {
+                    ListKnowledgeBasesErrorModeled::ValidationException(ValidationException {
+                        message: Some(crate::state::MESSAGE_NEXT_TOKEN_INVALID.to_string()),
+                    })
+                })?,
+            ),
         };
 
         // `maxResults` is modelled `range 1..100`, so the boundary validator refuses
@@ -185,7 +189,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .filter(|id| start_at.as_ref().is_none_or(|from| *id >= from));
         let page: Vec<&String> = remaining.by_ref().take(page_size).collect();
-        let next_token = remaining.next().map(|id| crate::state::encode_cursor(id));
+        let next_token = remaining
+            .next()
+            .map(|id| crate::state::encode_cursor_in(&sequence, id));
         let knowledge_base_summaries: Vec<KnowledgeBaseSummary> = page
             .into_iter()
             .filter_map(|id| {

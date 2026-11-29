@@ -3,15 +3,31 @@
 //! The layer ahead of this endpoint's handlers that validates a request's JSON BODY, and
 //! what it answers for a body it will not accept.
 //!
-//! This endpoint does not state every constraint refusal in its modelled wording. A value
-//! the request carries in its BODY that is outside a bound the operation's input schema
-//! carries — a string or collection `@length`, or an enumerated type's value set — is
-//! refused by the layer AHEAD of the service: HTTP 400 with the error code
-//! [`BAD_REQUEST_EXCEPTION`], a shape no operation of either model of this endpoint
-//! declares, and the fixed sentence [`INVALID_REQUEST_BODY`], which names neither the
-//! member nor the value nor the bound. That is the recorded answer to a create whose name
-//! is past its `@length` maximum and to a search whose nested filter field is outside its
-//! enumerated type.
+//! This endpoint does not state every constraint refusal in its modelled wording, and WHICH
+//! layer refuses one is a property of the OPERATION: each operation's recorded answer says
+//! whether its body is refused ahead of the service or by the service itself, so the table
+//! below names the operations served behind the door and the operations served in front of
+//! it.
+//!
+//! For an operation served behind the door, a value the request carries in its BODY that is
+//! outside a bound the operation's input schema carries — a string or collection `@length`,
+//! or an enumerated type's value set — is refused by the layer AHEAD of the service: HTTP
+//! 400 with the error code [`BAD_REQUEST_EXCEPTION`], a shape no operation of either model
+//! of this endpoint declares, and the fixed sentence [`INVALID_REQUEST_BODY`], which names
+//! neither the member nor the value nor the bound. That is the recorded answer to a create
+//! whose name is past its `@length` maximum and to a search whose nested filter field is
+//! outside its enumerated type.
+//!
+//! The CONTENT operations are recorded the other way: a `CreateContent` or `UpdateContent`
+//! whose body breaks a modelled `@length` — a `metadata` map past its ten entries, a `title`
+//! past its 255 characters — is refused by the operation's own modelled
+//! `ValidationException`, carrying AWS's constraint-violation sentence (the violation count,
+//! the member the offending value sat at, and the requirement it broke). They are therefore
+//! NOT served behind the door; they are served in front of it, through the wrapper that
+//! states the one half of that sentence the refusal seam cannot
+//! ([`::service_common::submitted_collections`]): the value a clause about a COLLECTION is
+//! about, which the framework's walk stores as a summary of the map's SIZE and AWS states as
+//! the entries themselves.
 //!
 //! Everything else stays with the service, which states it in the modelled
 //! `ValidationException` with AWS's constraint-violation sentence
@@ -36,14 +52,54 @@
 //! different code or sentence for the same body depending on which key it addressed.
 
 use ::service_common::front_door::{length_or_enum_body, FrontDoorTable};
-use ::smithy_server_runtime::OperationRoutingTable;
+use ::service_common::submitted_collections::{
+    in_hashed_entry_order, QuotingSubmittedCollections, StatedClause,
+};
+use ::smithy_server_runtime::{Operation, OperationRoutingTable};
 use ::std::sync::Arc;
 
-/// Every modelled operation of this service, each wrapped in the shared front door and
-/// keyed by its own modelled name (which [`FrontDoorTable`] reads off the operation), so the
-/// rule is applied by ONE code path rather than per operation.
+/// The error code every operation of this model declares for input it will not accept, and
+/// the only constraint-refusal code any of them declares
+/// (`smithy_query(query="operation",operation="CreateContent,UpdateContent")`).
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// What this endpoint states about a constraint clause of the operations served IN FRONT of
+/// the door: the modelled error code the refusal carries, and the order a quoted map's
+/// entries are stated in.
 ///
-/// The WORDING is the shared one too
+/// A map reaches the layer that refuses it as a TABLE keyed on each entry's own key, not as
+/// the list the request wrote, so the order the clause states its entries in is the order
+/// that table is walked ([`in_hashed_entry_order`], the tree's one derivation of it) rather
+/// than the order they were sent in: the recorded refusal of an eleven-entry `metadata` map
+/// states the entries in that order, and the order the request carried them in is not a
+/// property of the value that was refused.
+fn stated_clause() -> StatedClause {
+    StatedClause::under(VALIDATION_EXCEPTION).ordering_entries(in_hashed_entry_order)
+}
+
+/// Serve `operation` in FRONT of the door, so a clause about a bounded COLLECTION member of
+/// its input quotes the collection the request submitted rather than the walk's own summary
+/// of that collection's size.
+///
+/// A request this wrapper does not refuse is handed to the operation untouched, so every
+/// other refusal of it — a `@pattern`, a `@range`, an absent `@required` member, a value
+/// bound to the URI — is still the service's own
+/// (`crate::service::EmulatedService::override_refusal`).
+fn serve_quoting<O: Operation + ::smithy_server_runtime::ErasedOperation + 'static>(
+    table: &mut OperationRoutingTable,
+    operation: O,
+) {
+    table.add_operation(
+        O::NAME,
+        Box::new(QuotingSubmittedCollections::new(operation, stated_clause())),
+    );
+}
+
+/// Every modelled operation of this service, each served where its OWN recorded answer puts
+/// it and keyed by its own modelled name, so the rule is applied by ONE code path rather
+/// than per operation.
+///
+/// Behind the door: the WORDING is the shared one
 /// ([`::service_common::front_door::length_or_enum_body`]): it answers for the two classes
 /// the recorded body validator refuses — a `@length` bound and an enumerated type's value
 /// set — with the code and the sentence that layer states, and declines every other class
@@ -53,7 +109,12 @@ use ::std::sync::Arc;
 ///
 /// An operation that binds nothing to the body — a read whose only member is its path label
 /// — simply never has a body violation to find, which the door reads off its input schema,
-/// so it is served here too and nothing has to decide which operations to list.
+/// so it is served there too and nothing has to decide which of those to list.
+///
+/// In FRONT of the door ([`serve_quoting`]): the content operations, whose recorded answer
+/// to a body past a modelled `@length` is the operation's own modelled
+/// `ValidationException` with AWS's constraint-violation sentence. They are the only ones
+/// listed by hand, each beside the recording that puts it there.
 pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let mut door = FrontDoorTable::worded(length_or_enum_body);
     door.serve(crate::ops::activate_message_template::ActivateMessageTemplate::new(Arc::clone(
@@ -71,7 +132,6 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
     .serve(crate::ops::create_assistant_association::CreateAssistantAssociation::new(
         Arc::clone(engine),
     ))
-    .serve(crate::ops::create_content::CreateContent::new(Arc::clone(engine)))
     .serve(crate::ops::create_content_association::CreateContentAssociation::new(Arc::clone(
         engine,
     )))
@@ -191,7 +251,6 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
     .serve(crate::ops::update_assistant_ai_agent::UpdateAssistantAIAgent::new(Arc::clone(
         engine,
     )))
-    .serve(crate::ops::update_content::UpdateContent::new(Arc::clone(engine)))
     .serve(crate::ops::update_knowledge_base_template_uri::UpdateKnowledgeBaseTemplateUri::new(
         Arc::clone(engine),
     ))
@@ -202,5 +261,20 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
     .serve(crate::ops::update_quick_response::UpdateQuickResponse::new(Arc::clone(engine)))
     .serve(crate::ops::update_session::UpdateSession::new(Arc::clone(engine)))
     .serve(crate::ops::update_session_data::UpdateSessionData::new(Arc::clone(engine)));
-    door.finish()
+    let mut table = door.finish();
+    // The content operations, served in FRONT of the door: the recorded answer to a
+    // `CreateContent` with more `metadata` entries than the modelled maximum, and to an
+    // `UpdateContent` with such a map or with a `title` past its modelled maximum, is the
+    // operation's own modelled `ValidationException` carrying AWS's constraint-violation
+    // sentence — which names the member, the requirement and the offending value — rather
+    // than the door's fixed sentence.
+    serve_quoting(
+        &mut table,
+        crate::ops::create_content::CreateContent::new(Arc::clone(engine)),
+    );
+    serve_quoting(
+        &mut table,
+        crate::ops::update_content::UpdateContent::new(Arc::clone(engine)),
+    );
+    table
 }
