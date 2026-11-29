@@ -82,6 +82,25 @@ pub enum EcsNoAnalysis {
     NotAnalysed,
 }
 
+impl EcsNoAnalysis {
+    /// Why a request that NAMED this resource is answered with a `GetRecommendationError` for
+    /// it, or `None` when the resource is reported in neither channel of the answer.
+    ///
+    /// The ONE place this crate decides which no-analysis outcome reaches the error channel,
+    /// so no reader can state a rule its own code does not apply. `errors` carries the
+    /// resources an analysis REJECTED — "an error is returned if you request recommendations
+    /// for an unsupported resource" — and not the ones it has not reached, so
+    /// [`Self::NotAnalysed`] is reported nowhere, whether the request named the resource or
+    /// the sweep reached it; and an unsupported resource the request did NOT name (`named` is
+    /// false) is no failure of that request either, so it is left out of the answer as well.
+    pub fn rejection_reason(&self, named: bool) -> Option<&str> {
+        match self {
+            Self::Unsupported(reason) if named => Some(reason),
+            Self::Unsupported(_) | Self::NotAnalysed => None,
+        }
+    }
+}
+
 /// Every ACTIVE Amazon ECS service of `region` the inventory holds, in ARN order so a page
 /// boundary and a row order are stable across calls.
 ///

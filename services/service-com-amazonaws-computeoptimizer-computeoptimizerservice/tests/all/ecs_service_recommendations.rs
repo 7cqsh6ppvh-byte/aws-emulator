@@ -1318,6 +1318,150 @@ async fn only_the_services_of_the_requested_region_are_analysed() {
     }
 }
 
+/// A `serviceArns` entry this endpoint holds no analysed Amazon ECS service for is reported
+/// in NEITHER channel of the answer: `errors` describes "errors of the request" — the
+/// resources an analysis REJECTED, "an error is returned if you request recommendations for
+/// an unsupported resource" (`GetECSServiceRecommendationsResponse$errors`) — so an
+/// identifier the analysis never reached is absent from `ecsServiceRecommendations` and from
+/// `errors` alike, and the request still succeeds.
+///
+/// The rows span the ways a well-formed ARN of this account can name no analysed service of
+/// this endpoint — another Region, a cluster this endpoint does not hold, a service name no
+/// cluster holds, a name differing from a held one only in case (Amazon ECS names are
+/// case-sensitive), and a service that was DELETED — and the request that names them all
+/// beside a reported service and a rejected one shows which channel each kind lands in.
+#[tokio::test]
+async fn a_named_service_with_no_analysis_is_reported_in_neither_channel() {
+    let (router, engine) = enrolled_emulator().await;
+    let cluster = "unheld";
+    create_cluster(&router, cluster, "setup").await;
+    let family = "unheldfamily";
+    register_task_definition(&router, family, "512", "1024", "setup").await;
+    let observed_at = now_secs() - 3_600;
+
+    // One service this endpoint DOES hold an analysis for, and one Compute Optimizer REJECTS
+    // because it does not run on Fargate: the two channels an answer has, so what the rows
+    // below assert is not "the answer is always empty".
+    let analysed =
+        create_service(&router, cluster, "analysed", family, "FARGATE", 2, "setup").await;
+    let rejected = create_service(&router, cluster, "rejected", family, "EC2", 1, "setup").await;
+    // A service this endpoint held and no longer does: a delete leaves its record in a status
+    // that is no longer ACTIVE, which is as gone to an analysis as a service that never
+    // existed.
+    let deleted = create_service(&router, cluster, "deleted", family, "FARGATE", 1, "setup").await;
+    for service in ["analysed", "rejected", "deleted"] {
+        for metric in [CPU_METRIC, MEMORY_METRIC] {
+            publish(&engine, cluster, service, metric, &[30.0, 40.0], observed_at);
+        }
+    }
+    let drained = ecs_ok(
+        &router,
+        "DeleteService",
+        json!({ "cluster": cluster, "service": "deleted", "force": true }),
+        "setup",
+    )
+    .await;
+    assert_ne!(
+        drained["service"]["status"].as_str(),
+        Some("ACTIVE"),
+        "setup: expected the deleted service to leave the ACTIVE status, got {drained}"
+    );
+
+    let unheld = [
+        (
+            "an ARN naming another Region",
+            format!("arn:aws:ecs:eu-west-1:{ACCOUNT}:service/{cluster}/analysed"),
+        ),
+        (
+            "a cluster this endpoint does not hold",
+            service_arn("nosuchcluster", "analysed"),
+        ),
+        (
+            "a service name no cluster holds",
+            service_arn(cluster, "nosuchservice"),
+        ),
+        (
+            "a service name differing only in case",
+            service_arn(cluster, "Analysed"),
+        ),
+        ("a service that was deleted", deleted.clone()),
+    ];
+
+    for (case, arn) in &unheld {
+        let (status, body) = call(
+            &router,
+            "GetECSServiceRecommendations",
+            json!({ "serviceArns": [arn] }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 for {arn}, got {status}: {body}"
+        );
+        assert!(
+            list(&body, "ecsServiceRecommendations", case).is_empty(),
+            "case {case:?}: expected no recommendation to be invented for {arn}, got {body}"
+        );
+        assert!(
+            list(&body, "errors", case).is_empty(),
+            "case {case:?}: a named service the analysis never reached is no error of the \
+             request, so {arn} belongs in neither channel, got {body}"
+        );
+    }
+
+    // The same request names the reported service, the rejected one and every unheld ARN:
+    // one recommendation, one error entry for the service the analysis refused, and nothing
+    // at all for the ARNs this endpoint holds no analysed service for.
+    let case = "one request naming every kind at once";
+    let mut requested = vec![analysed.clone(), rejected.clone()];
+    requested.extend(unheld.iter().map(|(_, arn)| arn.clone()));
+    let (status, body) = call(
+        &router,
+        "GetECSServiceRecommendations",
+        json!({ "serviceArns": requested }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200, got {status}: {body}"
+    );
+    let reported: Vec<String> = list(&body, "ecsServiceRecommendations", case)
+        .iter()
+        .map(|found| {
+            found["serviceArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        vec![analysed.clone()],
+        "case {case:?}: expected only {analysed} to be reported, got {body}"
+    );
+    let errors = list(&body, "errors", case);
+    assert_eq!(
+        errors.len(),
+        1,
+        "case {case:?}: expected exactly the rejected service to be an error of the request, \
+         got {body}"
+    );
+    assert_eq!(
+        errors[0]["identifier"].as_str(),
+        Some(rejected.as_str()),
+        "case {case:?}: expected the error to name {rejected}, got {body}"
+    );
+    assert_eq!(
+        errors[0]["code"].as_str(),
+        Some("UnsupportedResource"),
+        "case {case:?}: expected the unsupported-resource code, got {body}"
+    );
+    assert!(
+        body["nextToken"].is_null(),
+        "case {case:?}: every named service was answered for, so no page remains, got {body}"
+    );
+}
+
 /// Well-formed 12-digit account ids that are NOT the account this emulator answers for: the
 /// id the report cites, the documentation's own example account, and the extremes of the
 /// 12-digit range ("a 12-digit Amazon Web Services account ID", `Scope$value`).

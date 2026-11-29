@@ -370,10 +370,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved.
         //
         // A requested ARN that names another region names no service of this regional
-        // endpoint: it is given no configuration here, which is what reports it in `errors`
-        // exactly as an ARN naming a service that does not exist is reported. The sweep
-        // likewise enumerates only this region's services, so a service created at one
-        // endpoint is never analysed at another.
+        // endpoint: it is given no configuration here, which is what reports it as UNANALYSED
+        // — absent from `ecsServiceRecommendations` and from `errors` alike, exactly as an ARN
+        // naming a service that does not exist is reported, because `errors` carries the
+        // services an analysis REJECTED and not the ones it never reached
+        // ([`crate::state::EcsNoAnalysis::rejection_reason`], the one rule the arms below
+        // report by). The sweep likewise enumerates only this region's services, so a service
+        // created at one endpoint is never analysed at another.
         let explicit = !requested.is_empty();
         let mut candidates: Vec<crate::state::EcsServiceCandidate> = {
             let inventory = inventory.lock();
@@ -444,22 +447,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     usize::from(reported)
                 }
-                // A service Compute Optimizer does not support is reported as an error of
-                // the REQUEST only when the request named it; when the request named no
-                // ARNs, such a service is simply not an analysed resource. A service the
-                // analysis has merely not reached — nothing is recorded for it, or no
-                // observation of it falls in the look-back period — is no failure of the
-                // request at all, so it is absent from the answer either way.
-                Err(crate::state::EcsNoAnalysis::Unsupported(reason)) if explicit => {
-                    errors.push(recommendation_error(
-                        &candidate.reference.arn,
-                        ERROR_CODE_UNSUPPORTED_RESOURCE,
-                        reason,
-                    ));
-                    1
-                }
-                Err(crate::state::EcsNoAnalysis::Unsupported(_)) => 0,
-                Err(crate::state::EcsNoAnalysis::NotAnalysed) => 0,
+                // Which service with no recommendation is an error OF THE REQUEST is the
+                // state module's one rule ([`crate::state::EcsNoAnalysis::rejection_reason`]):
+                // a service Compute Optimizer does not support is reported as one when the
+                // request named it, and a service the analysis has merely not reached —
+                // nothing is recorded for it, or no observation of it falls in the look-back
+                // period — is no failure of the request at all, so it is absent from the
+                // answer either way.
+                Err(no_analysis) => match no_analysis.rejection_reason(explicit) {
+                    Some(reason) => {
+                        errors.push(recommendation_error(
+                            &candidate.reference.arn,
+                            ERROR_CODE_UNSUPPORTED_RESOURCE,
+                            reason,
+                        ));
+                        1
+                    }
+                    None => 0,
+                },
             },
         );
         let Some(next_token) = walked else {
