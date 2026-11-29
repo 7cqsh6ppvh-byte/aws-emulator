@@ -214,7 +214,7 @@ pub(crate) async fn events(router: &MultiServiceRouter, operation: &str, body: V
 
 /// Put an ENABLED rule matching `pattern` on the default bus, point it at `targets`, and answer
 /// the rule's own ARN — the ARN a target's queue policy names as the source of the delivery.
-async fn given_rule(
+pub(crate) async fn given_rule(
     router: &MultiServiceRouter,
     name: &str,
     pattern: Value,
@@ -276,13 +276,36 @@ pub(crate) async fn grant_delivery_from(
     .await;
 }
 
+/// The read mode a consumer that waits for nothing uses: no long poll at all, asking for as
+/// many messages as one receive may carry (`ReceiveMessage` "valid values: 1 to 10").
+pub(crate) const NO_WAIT: i32 = 0;
+pub(crate) const PER_RECEIVE: i32 = 10;
+
 /// Every envelope the queue at `url` holds, drained and deleted, so nothing read here can come
 /// back when its visibility timeout lapses and be read as a second delivery.
 pub(crate) async fn drain(router: &MultiServiceRouter, url: &str) -> Vec<Value> {
+    drain_reading_with(router, url, NO_WAIT, PER_RECEIVE).await
+}
+
+/// The same drain, in the READ MODE the consumer asks for: `wait` is the `WaitTimeSeconds` the
+/// receive waits for a message to arrive, and `per_receive` the `MaxNumberOfMessages` it asks
+/// for — so a suite whose subject is the consumer's read mode
+/// ([`crate::job_run_event_long_poll_consumer`]) drives this one drain rather than a second copy
+/// of it.
+pub(crate) async fn drain_reading_with(
+    router: &MultiServiceRouter,
+    url: &str,
+    wait: i32,
+    per_receive: i32,
+) -> Vec<Value> {
     let received = sqs(
         router,
         "ReceiveMessage",
-        json!({ "QueueUrl": url, "MaxNumberOfMessages": 10 }),
+        json!({
+            "QueueUrl": url,
+            "MaxNumberOfMessages": per_receive,
+            "WaitTimeSeconds": wait,
+        }),
     )
     .await;
     let messages = received["Messages"].as_array().cloned().unwrap_or_default();
@@ -313,9 +336,21 @@ pub(crate) async fn delivered_envelope(
     case: &str,
     url: &str,
 ) -> Value {
+    delivered_envelope_reading_with(router, case, url, NO_WAIT, PER_RECEIVE).await
+}
+
+/// The same wait for that ONE envelope, in the READ MODE the consumer asks for — the receives it
+/// is waited for with are the consumer's own ([`drain_reading_with`]).
+pub(crate) async fn delivered_envelope_reading_with(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    wait: i32,
+    per_receive: i32,
+) -> Value {
     let deadline = Instant::now() + DELIVERY_DEADLINE;
     loop {
-        let envelopes = drain(router, url).await;
+        let envelopes = drain_reading_with(router, url, wait, per_receive).await;
         if let Some(first) = envelopes.first() {
             assert_eq!(
                 envelopes.len(),

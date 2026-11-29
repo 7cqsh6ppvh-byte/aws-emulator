@@ -41,3 +41,39 @@ Boot the emulator and replay emr__glue__s3.eventbridge-rule-missing-target-permi
 5. sqs.create_queue twice. On the "ok" queue, set_queue_attributes with a Policy allowing sqs:SendMessage to Service events.amazonaws.com conditioned on aws:SourceArn = <rule arn>; leave the "broken" queue with no policy. events.put_targets(Rule=<rule>, Targets=[{Id: "ok", Arn: <ok queue arn>}, {Id: "broken", Arn: <broken queue arn>}]).
 6. glue.start_job_run(JobName=<job>) and poll glue.get_job_run(JobName=<job>, RunId=<id>) for a terminal JobRunState. AWS: SUCCEEDED within the poll window. Emulator: no accepted terminal JobRunState is ever observed and the check's 60 s budget expires here.
 7. Then sqs.receive_message on both queues. AWS: exactly one matching event on the "ok" queue (body detail.jobName == <job>, detail.state == "SUCCEEDED") and nothing on the "broken" queue for the full absence window. Emulator: neither observation is reached.
+
+## Resolution
+
+The cause this issue names — the start-and-wait cycle over StartJobRun/GetJobRun making no
+progress, so no terminal JobRunState is ever observed — is DECLINED: it is not what the check
+stops on any more, and every call of the recorded sequence is served.
+
+* This issue's replay key binds the cycle itself (`run#38`, `time.sleep(5)`, the restart loop a
+  terminal run carrying an assume-role ErrorMessage drives). The replay now reports the unit
+  failing at `_receive_all#38`
+  (`resp = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=5, WaitTimeSeconds=2)`) —
+  the check's own SQS read window, past that cycle: the run settles in a terminal state the
+  client accepts, and the restart loop restarts nothing.
+* Measured on this emulator over Glue, IAM, Amazon S3, EventBridge and SQS on one engine, a run
+  of a `pythonshell` job whose script exits cleanly reaches SUCCEEDED with no `ErrorMessage`
+  within the two spans the lifecycle owes it, and the `Glue Job State Change` envelope is on
+  every target queue whose policy admits `events.amazonaws.com` — and on no other — by the time
+  it does. The whole sequence, start to both observations, runs in about nine seconds:
+  `services/service-com-amazonaws-glue-awsglue/tests/all/job_run_event_long_poll_consumer.rs`,
+  added with this resolution, drives it with the consumers reading as the check reads, with
+  `WaitTimeSeconds` set and their receives in flight when the deliveries land.
+* The same check was measured one observable at a time in
+  `issues/things-that-now-work/20261125T182525Z-emr-glue-s3-2-net-new-causes-a--r2.md`: with
+  every clock span of both services collapsed to 200 ms the cut did not move, and with the
+  publication suppressed it moved six calls EARLIER — so the delivery this check waits for does
+  happen, and the harness budget is not spent on this emulator. The remaining cut is inside the
+  check's own fixed-duration absence window on the unpermissioned queue, where no emulator
+  response is awaited.
+
+What the behaviour is pinned by, beside the suite above:
+`services/service-com-amazonaws-glue-awsglue/tests/all/job_run_event_target_permission.rs`
+(the per-target queue-policy boundary, driven on the service's own clock),
+`services/service-com-amazonaws-glue-awsglue/tests/all/job_run_state_change_events.rs` (the
+publication over four terminal states), and
+`core/router/tests/all/glue_job_state_change_delivery_per_queue_policy.rs` (the whole assembled
+router with request authentication on).
