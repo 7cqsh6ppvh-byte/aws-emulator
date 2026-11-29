@@ -99,7 +99,7 @@ fn denied_message(operation: &str, feature: &str) -> String {
 /// Put the stored view's `billingViewType` at `view_type`: no modelled operation
 /// mints a view of any type but `CUSTOM`, so this is how a managed view other
 /// than the account's `PRIMARY` one comes to exist in a test.
-fn set_view_type(engine: &Arc<engine::InMemoryEngine>, arn: &str, view_type: &str) {
+pub(crate) fn set_view_type(engine: &Arc<engine::InMemoryEngine>, arn: &str, view_type: &str) {
     let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
     let mut state = state.lock();
     state
@@ -110,7 +110,7 @@ fn set_view_type(engine: &Arc<engine::InMemoryEngine>, arn: &str, view_type: &st
 }
 
 /// The source views the STORE holds for `arn`.
-fn stored_source_views(engine: &Arc<engine::InMemoryEngine>, arn: &str) -> Vec<String> {
+pub(crate) fn stored_source_views(engine: &Arc<engine::InMemoryEngine>, arn: &str) -> Vec<String> {
     engine
         .state::<ComAmazonawsBillingAwsbillingState>()
         .lock()

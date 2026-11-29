@@ -7,8 +7,8 @@
 //! in the order that view stores them, sliced by `maxResults` and resumed by the
 //! `nextToken` the previous page returned — and it reports nothing else, so an
 //! ARN no view is stored under is refused with the modeled
-//! `ResourceNotFoundException` and a view holding no source views answers an
-//! empty list.
+//! `ResourceNotFoundException` and a view whose source list is the service's
+//! rather than the caller's with the modeled `ValidationException`.
 //!
 //! The table rows differ along what the rule generalises over: how many source
 //! views a view holds (1, the `BillingViewSourceViewsList` minimum, through 10,
@@ -236,29 +236,28 @@ async fn pagination_returns_every_source_view_exactly_once_for_every_page_size()
 }
 
 #[tokio::test]
-async fn a_view_holding_no_source_views_answers_an_empty_list() {
+async fn a_managed_view_is_refused_rather_than_answered_with_no_source_views() {
     let router = emulator();
 
-    // The account's PRIMARY view draws on no other view, so it holds no source
-    // views; every page size must agree that there are none.
+    // The account's PRIMARY view is one the service maintains, so it carries no
+    // source list of the caller's; every page size gets the same refusal, and
+    // `tests/all/managed_view_source_views.rs` spans every managed
+    // `BillingViewType`.
     for request in [
         json!({ "arn": PRIMARY_ARN }),
         json!({ "arn": PRIMARY_ARN, "maxResults": 1 }),
         json!({ "arn": PRIMARY_ARN, "maxResults": 100 }),
     ] {
         let case = request.to_string();
-        let (status, listed) = call(&router, "ListSourceViewsForBillingView", &request).await;
+        let (status, refused) = call(&router, "ListSourceViewsForBillingView", &request).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200 for a view with no source views, got {status} {listed:?}"
+            (status, error_code(&refused).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException for a managed view, got {status} {refused:?}"
         );
         assert!(
-            source_views(&listed).is_empty(),
-            "case {case:?}: expected no source views, got {listed:?}"
-        );
-        assert!(
-            listed.get("nextToken").is_none_or(Value::is_null),
-            "case {case:?}: an empty answer must carry no nextToken, got {listed:?}"
+            refused.get("sourceViews").is_none(),
+            "case {case:?}: a refusal carries no sourceViews, got {refused:?}"
         );
     }
 }

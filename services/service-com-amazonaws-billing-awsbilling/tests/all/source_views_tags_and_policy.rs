@@ -13,8 +13,9 @@
 //!   CUSTOM view, and refuses any request that would put a view in its own source
 //!   chain (400 `ValidationException`) without storing anything.
 //! * `ListSourceViewsForBillingView` reports that record, so an ARN no view is
-//!   stored under is 404 `ResourceNotFoundException` and an empty list means
-//!   "exists, draws from nothing".
+//!   stored under is 404 `ResourceNotFoundException` and one naming a view whose
+//!   sources the service owns rather than the caller is 400
+//!   `ValidationException`.
 //! * `TagResource`/`ListTagsForResource` read and write the view's tag set, refusing
 //!   a managed view with 400 `ValidationException` and an unknown ARN with 404
 //!   `ResourceNotFoundException`.
@@ -373,7 +374,7 @@ async fn associate_refuses_an_unknown_view_and_a_managed_target() {
     let (status, body) = call(
         &router,
         "AssociateSourceViews",
-        &json!({ "arn": PRIMARY_ARN, "sourceViews": [custom] }),
+        &json!({ "arn": PRIMARY_ARN, "sourceViews": [custom.clone()] }),
     )
     .await;
     assert_eq!(
@@ -385,10 +386,14 @@ async fn associate_refuses_an_unknown_view_and_a_managed_target() {
         "ValidationException",
         "case \"managed target\": expected ValidationException, got {body:?}"
     );
-    let primary_sources = list_source_views(&router, PRIMARY_ARN, None).await;
-    assert!(
-        primary_sources.is_empty(),
-        "case \"managed target\": the managed view must keep drawing from nothing, got {primary_sources:?}"
+    // The managed view's own source list is not a list this surface reports, so
+    // that the refused call stored nothing is read off the view it would have
+    // made a source: nothing draws from it.
+    let derived = derived_view_count(&router, &custom).await;
+    assert_eq!(
+        derived, 0,
+        "case \"managed target\": the managed view must keep drawing from nothing, got \
+         derivedViewCount {derived}"
     );
 }
 
@@ -445,7 +450,7 @@ async fn a_view_cannot_be_pushed_past_the_modeled_source_view_maximum() {
 }
 
 #[tokio::test]
-async fn list_source_views_tells_a_missing_view_from_one_with_no_sources() {
+async fn list_source_views_tells_a_missing_view_from_a_managed_one() {
     let router = emulator();
     let with_sources = create_view(&router, "with-sources", &[PRIMARY_ARN.to_string()]).await;
 
@@ -482,8 +487,10 @@ async fn list_source_views_tells_a_missing_view_from_one_with_no_sources() {
         );
     }
 
-    // A view that exists and draws from nothing: a 200 with an empty list, which
-    // is the answer the 404 above must stay distinguishable from.
+    // A view that EXISTS but holds no source list of the caller's — the account's
+    // managed PRIMARY view — is the modeled 400 instead, which is the answer the
+    // 404 above must stay distinguishable from: a client can tell "no such view"
+    // from "this view's sources are not yours to read".
     let (status, body) = call(
         &router,
         "ListSourceViewsForBillingView",
@@ -491,19 +498,9 @@ async fn list_source_views_tells_a_missing_view_from_one_with_no_sources() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "case \"a view with no sources\": expected HTTP 200, got {status} {body:?}"
-    );
-    assert_eq!(
-        body["sourceViews"],
-        json!([]),
-        "case \"a view with no sources\": expected an empty list, got {:?}",
-        body["sourceViews"]
-    );
-    assert!(
-        body["nextToken"].is_null(),
-        "case \"a view with no sources\": a single page carries no nextToken, got {:?}",
-        body["nextToken"]
+        (status, error_code(&body).as_str()),
+        (400, "ValidationException"),
+        "case \"a managed view\": expected 400 ValidationException, got {status} {body:?}"
     );
 
     let listed = list_source_views(&router, &with_sources, None).await;
