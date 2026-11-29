@@ -21,8 +21,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
-    non_websocket_integration_types, UNRESOLVED_AUTHORIZER_MESSAGE,
-    WEBSOCKET_ONLY_INTEGRATION_TYPES,
+    non_websocket_integration_types, unsupported_subtype_operation_message,
+    UNRESOLVED_AUTHORIZER_MESSAGE, WEBSOCKET_ONLY_INTEGRATION_TYPES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -291,12 +291,21 @@ struct PayloadRow {
     version: &'static str,
 }
 
-/// A `PayloadFormatVersion` the integration type does not support is refused with one
-/// template naming the member and the value the request sent for it, on the create AND on
-/// the update: the rows span the integration type, the protocol of the api that holds it,
-/// and the version asked for.
+impl PayloadRow {
+    /// The `IntegrationSubtype` this row's integration names, if any — the operation the
+    /// refusal is about when there is one.
+    fn subtype(&self) -> Option<&str> {
+        self.extra.get("integrationSubtype").and_then(Value::as_str)
+    }
+}
+
+/// A `PayloadFormatVersion` the integration type does not support is refused on the create
+/// AND on the update, with the sentence the refusal is ABOUT: the operation an integration
+/// naming an `IntegrationSubtype` asked for, and otherwise the member and the value the
+/// request sent for it. The rows span the integration type, the protocol of the api that
+/// holds it, and the version asked for.
 #[tokio::test]
-async fn an_unsupported_payload_format_version_is_refused_naming_the_version_and_the_type() {
+async fn an_unsupported_payload_format_version_is_refused_naming_the_operation_or_the_version() {
     let rows = [
         PayloadRow {
             case: "an HTTP proxy asking for the Lambda proxy's version",
@@ -365,7 +374,13 @@ async fn an_unsupported_payload_format_version_is_refused_naming_the_version_and
             row.protocol_type,
         )
         .await;
-        let expected = format!("Unsupported PayloadFormatVersion: {}", row.version);
+        let expected = match row.subtype() {
+            // An integration naming a subtype names the OPERATION to invoke, and none of
+            // those operations has behaviour for any payload but 1.0, so the refusal is
+            // about the operation rather than the version.
+            Some(subtype) => unsupported_subtype_operation_message(subtype),
+            None => format!("Unsupported PayloadFormatVersion: {}", row.version),
+        };
 
         // The create leg: the refused version never reaches the store.
         let mut request = row.extra.clone();

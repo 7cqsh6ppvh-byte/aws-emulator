@@ -175,6 +175,22 @@ pub fn unmapped_required_parameters_message(subtype: &str, required: &[&str]) ->
     )
 }
 
+/// How API Gateway words the refusal of a subtype integration declared with a payload format
+/// version the subtype's operation has no behaviour for.
+///
+/// "Supported values for Lambda proxy integrations are 1.0 and 2.0. For all other
+/// integrations, 1.0 is the only supported value"
+/// (`smithy_query(query="doc",shape="CreateIntegrationRequest",member="PayloadFormatVersion")`)
+/// — an integration naming a subtype invokes that service action rather than a function, so
+/// no version but 1.0 belongs to any of these operations. The refusal is therefore about the
+/// OPERATION the request named and not about the version value: every part of the sentence is
+/// fixed but the subtype, which is the one the request named, exactly as it spelled it. It is
+/// the same `Operation: <subtype> …` form the sibling subtype refusal
+/// ([`unmapped_required_parameters_message`]) is worded with.
+pub fn unsupported_subtype_operation_message(subtype: &str) -> String {
+    format!("Operation: {subtype} is not supported.")
+}
+
 /// `Ok(())`, or why this integration's `IntegrationSubtype` and `RequestParameters` do not
 /// configure a call the action could be made with — the message for the writing operation's
 /// `BadRequestException`.

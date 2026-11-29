@@ -2156,6 +2156,13 @@ pub use cors::{validate_cors_configuration, validate_cors_protocol, CORS_WILDCAR
 /// only supported value." A Lambda proxy integration is the `AWS_PROXY` type invoking a
 /// function, so an `AWS_PROXY` integration that names an AWS service action through an
 /// `IntegrationSubtype` instead is one of the "all other integrations".
+///
+/// The refusal is worded for what the request got wrong. An integration naming an
+/// `IntegrationSubtype` names the OPERATION to invoke, and no such operation has any
+/// behaviour for a payload other than 1.0, so API Gateway refuses the operation rather than
+/// the version ([`integration_subtype::unsupported_subtype_operation_message`]); for every
+/// other integration the version member itself is what is unsupported, and the sentence
+/// names it.
 pub fn validate_payload_format_version(
     integration_type: &str,
     integration_subtype: Option<&str>,
@@ -2170,9 +2177,14 @@ pub fn validate_payload_format_version(
         &[ONLY_PAYLOAD_FORMAT_VERSION]
     };
     if !supported.contains(&version) {
+        if let Some(subtype) = service_action_subtype(integration_type, integration_subtype) {
+            return Err(integration_subtype::unsupported_subtype_operation_message(
+                subtype,
+            ));
+        }
         // API Gateway's own sentence for this refusal: fixed text naming the member, and
         // the value the request sent for it. The TYPE it is unsupported for is not in the
-        // sentence, so the one wording serves every type.
+        // sentence, so the one wording serves every type that names no operation.
         return Err(format!("Unsupported PayloadFormatVersion: {version}"));
     }
     Ok(())
@@ -2293,10 +2305,13 @@ pub fn validate_integration(
     Ok(())
 }
 
-/// The rule a FIRST-CLASS SUBTYPE integration's own parameters are held to, re-exported so a
-/// handler reaches it the way it reaches everything else in this module — which subtypes are
+/// The rule a FIRST-CLASS SUBTYPE integration's own parameters are held to, and how a
+/// refusal that is about the operation a subtype names is worded, re-exported so a handler
+/// reaches both the way it reaches everything else in this module — which subtypes are
 /// first-class and which arguments each one requires live in [`integration_subtype`].
-pub use integration_subtype::validate_subtype_request_parameters;
+pub use integration_subtype::{
+    unsupported_subtype_operation_message, validate_subtype_request_parameters,
+};
 
 /// `Ok(())`, or why this `IntegrationUri` does not name what an integration of this
 /// `IntegrationType` invokes — the message for the operation's `BadRequestException`.
