@@ -31,10 +31,12 @@
 //! `MultiServiceRouter` the production router builds.
 //!
 //! Nothing here asserts on elapsed time: each wait is for the CONDITION the clock owes — an
-//! evaluation pass, a started run reaching its end — polled under a generous deadline.
+//! evaluation pass, a started run reaching its end — looked for again and again through
+//! [`poll_until`], which gives up after a number of LOOKS rather than after a span of the
+//! wall clock, so a loaded host only makes the same looks take longer.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -102,14 +104,41 @@ const OTHER_BUCKET: &str = "sim2real-audit-elsewhere";
 /// The trail each row that holds one creates.
 const TRAIL_NAME: &str = "account-trail";
 
-/// Generously long for the spans the clock owes here — an evaluation pass, a started
-/// automation being walked to its end. The suite polls for the condition and stops as soon as
-/// it holds, so this bounds only a failure.
-const CONVERGENCE_BUDGET: Duration = Duration::from_secs(60);
+/// How many times one wait of this suite LOOKS for its condition before giving up.
+///
+/// The bound is on LOOKS, not on elapsed time. Every span waited out here is one the
+/// emulator's own clock owes — an evaluation pass, a started automation being walked to its
+/// end — and each look sleeps [`POLL_INTERVAL`] before the next, so a handful of looks covers
+/// those spans on any host while a slow or loaded one simply takes longer over the same
+/// number of looks instead of failing a test. Generously past what those spans need, so this
+/// bounds only a condition that cannot arrive.
+const POLL_LOOKS: usize = 2_000;
 
 /// How long a poll waits between reads: short enough that the wait is the condition's own,
 /// long enough not to spin.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Look again until `look` answers the value the wait is for, or [`POLL_LOOKS`] looks have
+/// gone by — panicking with `case`, what was waited for and what the last look saw.
+///
+/// Every wait in this suite goes through here: what is waited for is a CONDITION the clock
+/// makes true, and a look that does not find it yet answers what it saw instead
+/// (`Err`), which is what the giving-up panic reports.
+async fn poll_until<T, F, Fut>(case: &str, waiting_for: &str, mut look: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut last = String::new();
+    for _ in 0..POLL_LOOKS {
+        match look().await {
+            Ok(found) => return found,
+            Err(seen) => last = seen,
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("case {case:?}: looked {POLL_LOOKS} times for {waiting_for}; last saw {last}");
+}
 
 /// Config, CloudTrail, IAM, S3 and Systems Manager over ONE engine.
 fn build_router() -> MultiServiceRouter {
@@ -433,46 +462,42 @@ fn account_key() -> Value {
 /// out a fixed span.
 async fn account_verdict(router: &MultiServiceRouter, case: &str, rule: &str) -> String {
     let account = engine::emulator_account_id();
-    let deadline = Instant::now() + CONVERGENCE_BUDGET;
-    loop {
-        let body = config_ok(
-            router,
-            case,
-            "GetComplianceDetailsByConfigRule",
-            &json!({ "ConfigRuleName": rule }),
-        )
-        .await;
-        let held: Vec<(String, String, String)> = body["EvaluationResults"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .map(|result| {
-                let qualifier =
-                    &result["EvaluationResultIdentifier"]["EvaluationResultQualifier"];
-                let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
-                (
-                    text(&qualifier["ResourceType"]),
-                    text(&qualifier["ResourceId"]),
-                    text(&result["ComplianceType"]),
-                )
-            })
-            .collect();
-        if let Some((_, _, compliance)) = held
-            .iter()
-            .find(|(resource_type, resource_id, _)| {
-                resource_type == ACCOUNT_RESOURCE_TYPE && resource_id == account
-            })
-            .cloned()
-        {
-            return compliance;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the rule {rule:?} must place the account at a verdict, got {held:?}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
+    poll_until(
+        case,
+        &format!("the rule {rule:?} to place the account at a verdict"),
+        || async {
+            let body = config_ok(
+                router,
+                case,
+                "GetComplianceDetailsByConfigRule",
+                &json!({ "ConfigRuleName": rule }),
+            )
+            .await;
+            let held: Vec<(String, String, String)> = body["EvaluationResults"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|result| {
+                    let qualifier =
+                        &result["EvaluationResultIdentifier"]["EvaluationResultQualifier"];
+                    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+                    (
+                        text(&qualifier["ResourceType"]),
+                        text(&qualifier["ResourceId"]),
+                        text(&result["ComplianceType"]),
+                    )
+                })
+                .collect();
+            held.iter()
+                .find(|(resource_type, resource_id, _)| {
+                    resource_type == ACCOUNT_RESOURCE_TYPE && resource_id == account
+                })
+                .map(|(_, _, compliance)| compliance.clone())
+                .ok_or_else(|| format!("the verdicts {held:?}"))
+        },
+    )
+    .await
 }
 
 /// What the owning service holds about the account for one row.
@@ -759,23 +784,23 @@ async fn the_remediation_of_an_account_a_rule_finds_non_compliant_settles_and_is
     // answers an EMPTY `FailedItems` — the answer a client looping on that member waits for.
     // The loop is bounded: a start that keeps reporting the key back is the defect.
     let request = json!({ "ConfigRuleName": remediated, "ResourceKeys": [account_key()] });
-    let deadline = Instant::now() + CONVERGENCE_BUDGET;
-    let accepted = loop {
-        let answered = config_ok(&router, case, "StartRemediationExecution", &request).await;
-        let failed = answered["FailedItems"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if failed.is_empty() {
-            break answered;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the start for the account key must be accepted with an empty \
-             FailedItems, last answer {answered}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    };
+    let accepted = poll_until(
+        case,
+        "the start for the account key to be accepted with an empty FailedItems",
+        || async {
+            let answered = config_ok(&router, case, "StartRemediationExecution", &request).await;
+            let failed = answered["FailedItems"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if failed.is_empty() {
+                Ok(answered)
+            } else {
+                Err(format!("the answer {answered}"))
+            }
+        },
+    )
+    .await;
     assert_eq!(
         accepted["FailureMessage"].as_str(),
         None,
@@ -784,38 +809,36 @@ async fn the_remediation_of_an_account_a_rule_finds_non_compliant_settles_and_is
 
     // And the execution it recorded SETTLES: the status read reports the account key and
     // reaches a terminal state — for a run Systems Manager performed, SUCCEEDED.
-    let deadline = Instant::now() + CONVERGENCE_BUDGET;
-    let settled = loop {
-        let body = config_ok(
-            &router,
-            case,
-            "DescribeRemediationExecutionStatus",
-            &json!({ "ConfigRuleName": remediated, "ResourceKeys": [account_key()] }),
-        )
-        .await;
-        let reported = body["RemediationExecutionStatuses"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let entry = reported
-            .iter()
-            .find(|entry| {
-                entry["ResourceKey"]["resourceId"].as_str()
-                    == Some(engine::emulator_account_id())
-            })
-            .cloned();
-        if let Some(entry) = entry.filter(|entry| {
-            matches!(entry["State"].as_str(), Some(state) if state == SUCCEEDED || state == FAILED)
-        }) {
-            break entry;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the execution for the account key must reach a terminal state, last \
-             read {body}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    };
+    let settled = poll_until(
+        case,
+        "the execution for the account key to reach a terminal state",
+        || async {
+            let body = config_ok(
+                &router,
+                case,
+                "DescribeRemediationExecutionStatus",
+                &json!({ "ConfigRuleName": remediated, "ResourceKeys": [account_key()] }),
+            )
+            .await;
+            let reported = body["RemediationExecutionStatuses"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let entry = reported
+                .iter()
+                .find(|entry| {
+                    entry["ResourceKey"]["resourceId"].as_str()
+                        == Some(engine::emulator_account_id())
+                })
+                .cloned();
+            entry
+                .filter(|entry| {
+                    matches!(entry["State"].as_str(), Some(state) if state == SUCCEEDED || state == FAILED)
+                })
+                .ok_or_else(|| format!("the read {body}"))
+        },
+    )
+    .await;
     assert_eq!(
         settled["State"].as_str(),
         Some(SUCCEEDED),
