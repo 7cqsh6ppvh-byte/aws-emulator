@@ -250,7 +250,7 @@ fn month_index(year: i32, month: i32) -> i32 {
 }
 
 /// The billing month `offset` whole months from the one the clock is in now.
-fn month_from_now(offset: i32) -> String {
+pub(crate) fn month_from_now(offset: i32) -> String {
     let (year, month) = billing_period(SystemTime::now()).expect("the clock names a month");
     let index = month_index(year, month) + offset;
     format!("{:04}-{:02}", index.div_euclid(12), index.rem_euclid(12) + 1)

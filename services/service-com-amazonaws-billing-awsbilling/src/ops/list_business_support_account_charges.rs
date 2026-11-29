@@ -514,9 +514,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state` every read of a modeled `BusinessSupportBillingMonth`
         // applies: the shape documents the current month (estimated charges)
         // and past months (finalized charges), so a month that has not begun is
-        // neither and is refused rather than answered with an empty one. The
-        // placement it hands back says which of the two the month is, and the
-        // current month is exactly the one whose charges are still estimated.
+        // neither and is refused rather than answered with an empty one.
         let requested = require_current_or_past_billing_month(
             &input.billing_month,
             ::std::time::SystemTime::now(),
@@ -534,7 +532,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into()
             }
         })?;
-        let is_estimated = requested == RequestedMonth::Current;
+        // `isEstimated` is "whether the Support charge amount is estimated.
+        // When false, the charge amount is finalized" — a claim about the
+        // charges THIS response reports, so it is false only when the month is
+        // closed AND every bill those charges are computed from is finalized.
+        // The month's calendar placement settles the first half: a month still
+        // in progress is still accruing spend, so its charges are estimates
+        // whatever its bills say. The stored per-bill flag settles the second
+        // half, and the walk below ORs it in — the rule the sibling read of the
+        // same store and the same modeled member applies.
+        let mut is_estimated = requested == RequestedMonth::Current;
 
         // The key the store's tokens are authenticated under, taken off the
         // store by value so the walk below can borrow the records it reports.
@@ -586,6 +593,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             total_support_eligible_spend_minor =
                 total_support_eligible_spend_minor.saturating_add(basis_minor);
             account_count = account_count.saturating_add(1);
+            // Read over every bill the month's totals are summed from, not
+            // just the entries this page carries, so neither the `accountId`
+            // filter nor the page can change whether the month's reported
+            // charge is finalized.
+            is_estimated |= spend.is_estimated_bill;
             if input
                 .account_id
                 .as_deref()
