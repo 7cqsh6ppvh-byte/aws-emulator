@@ -171,7 +171,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteMeetingErrorModeled::ServiceFailureException(crate::state::store_unavailable())
         })?;
@@ -206,6 +205,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // modelled `NotFoundException`, because each of those has a value to report or a
         // record to attach and there is no meeting to take it from.
         let removed = store.forget_meeting(&input.meeting_id);
+        // The meeting has ENDED, and with it every attendee it still held was deleted
+        // ("the operation deletes all attendees", `DeleteMeeting`; "attendees are
+        // automatically deleted when a Amazon Chime SDK meeting is deleted",
+        // `DeleteAttendee`): each of those is one of the "meeting and attendee events" the
+        // targets of this meeting's `NotificationsConfiguration` receive, reported in the
+        // order they happened. A delete that removed nothing — the idempotent no-op below —
+        // changed no lifecycle and owes no event.
+        let region = crate::state::request_region(ctx.parts());
+        let notifications = removed
+            .as_ref()
+            .map(|stored| {
+                let mut events: Vec<crate::state::MeetingEvent<'_>> = stored
+                    .attendees
+                    .values()
+                    .map(crate::state::MeetingEvent::AttendeeDeleted)
+                    .collect();
+                events.push(crate::state::MeetingEvent::MeetingEnded);
+                crate::state::meeting_notifications(stored, events, &region)
+            })
+            .unwrap_or_default();
         if let Some(arn) = removed
             .as_ref()
             .and_then(|stored| stored.meeting.meeting_arn.as_deref())
@@ -220,6 +239,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // after this call sees the meeting gone AND its ARN withdrawn.
         drop(tags);
         drop(store);
+
+        // With no guard held: the delivery reaches the service that owns each target, which
+        // takes that service's own lock.
+        crate::state::deliver_detached(notifications, ctx.callback());
         Ok(DeleteMeetingOutput)
     }
 }

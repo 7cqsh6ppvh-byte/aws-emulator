@@ -334,6 +334,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // while the answer to THIS call reports the items in the order they were asked
         // for, which is the only order the caller can line its request up against.
         let mut created: Vec<Attendee> = Vec::new();
+        // The `AttendeeId`s this call MINTED, which is what the meeting's notification
+        // targets are owed an attendee event for: an item that resolved to an attendee the
+        // meeting already held added nobody.
+        let mut minted: Vec<String> = Vec::new();
         let mut errors: Vec<CreateAttendeeError2> = Vec::new();
         for item in input.attendees {
             // The documented rules on `ExternalUserId` — its character pattern and the
@@ -430,6 +434,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
             created.push(stored_attendee.clone());
+            minted.push(attendee_id);
         }
 
         // The meeting, too, is projected from the STORED record, so what the caller sees
@@ -441,6 +446,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let meeting = stored.announced_meeting(ctx);
+
+        // The meeting has STARTED and every attendee this call minted has been ADDED, which
+        // are "meeting and attendee events" the targets of a `NotificationsConfiguration`
+        // receive, in the order they happened.
+        let mut events = vec![crate::state::MeetingEvent::MeetingStarted];
+        events.extend(
+            minted
+                .iter()
+                .filter_map(|attendee_id| stored.attendees.get(attendee_id))
+                .map(crate::state::MeetingEvent::AttendeeAdded),
+        );
+        let notifications = crate::state::meeting_notifications(stored, events, &endpoint_region);
 
         // The pairs go to the family's shared directory, which is the one place any
         // tagging call reads them from.
@@ -457,6 +474,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // after this call sees the meeting AND the tags it was created with.
         drop(tags);
         drop(store);
+
+        // With no guard held: the delivery reaches the service that owns each target, which
+        // takes that service's own lock.
+        crate::state::deliver_detached(notifications, ctx.callback());
 
         Ok(CreateMeetingWithAttendeesOutput {
             meeting: Some(meeting),

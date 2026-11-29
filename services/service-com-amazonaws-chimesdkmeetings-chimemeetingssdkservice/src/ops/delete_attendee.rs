@@ -185,12 +185,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `AttendeeId` can never delete another's attendee. The meeting EXISTS here, so
         // an `AttendeeId` it holds no attendee under — never created, or already deleted
         // — is the modelled `ForbiddenException`, not a 404.
-        if meeting.attendees.remove(&input.attendee_id).is_none() {
+        let Some(removed) = meeting.attendees.remove(&input.attendee_id) else {
             return Err(DeleteAttendeeErrorModeled::ForbiddenException(
                 crate::state::attendee_not_in_meeting(&input.attendee_id, &input.meeting_id),
             )
             .into());
-        }
+        };
+        // The attendee has been DELETED, which is one of the "meeting and attendee events"
+        // the targets of the meeting's `NotificationsConfiguration` receive: the record names
+        // the attendee as it was removed, rendered while the guard is held and delivered once
+        // it is released. A call that removed nobody returned above and owes no event.
+        let notifications = crate::state::meeting_notifications(
+            meeting,
+            [crate::state::MeetingEvent::AttendeeDeleted(&removed)],
+            &crate::state::request_region(ctx.parts()),
+        );
+        drop(store);
+
+        // With no guard held: the delivery reaches the service that owns each target, which
+        // takes that service's own lock.
+        crate::state::deliver_detached(notifications, ctx.callback());
         Ok(DeleteAttendeeOutput)
     }
 }

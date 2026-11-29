@@ -162,9 +162,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only: nothing about an attendee depends on it —
-        // the meeting this request names is what every rule below is read from.
-        let _ = ctx;
+        // `ctx` carries the Region this call was signed for, which is the Region a
+        // notification record names; nothing about an attendee depends on it — the meeting
+        // this request names is what every rule below is read from.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             BatchCreateAttendeeErrorModeled::ServiceFailureException(
                 crate::state::store_unavailable(),
@@ -193,6 +193,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // order they were asked for, the only order the caller can line its request up
         // against.
         let mut created: Vec<Attendee> = Vec::new();
+        // The `AttendeeId`s this call MINTED, which is what the meeting's notification
+        // targets are owed an attendee event for: an item that resolved to an attendee the
+        // meeting already held added nobody.
+        let mut minted: Vec<String> = Vec::new();
         let mut errors: Vec<CreateAttendeeError2> = Vec::new();
         for item in input.attendees {
             // The documented rules on `ExternalUserId` — its character pattern and the
@@ -295,7 +299,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
             created.push(stored_attendee.clone());
+            minted.push(attendee_id);
         }
+
+        // Every attendee this call minted has been ADDED, which is one of the "meeting and
+        // attendee events" the targets of the meeting's `NotificationsConfiguration`
+        // receive: the records are rendered from the STORED meeting while the guard is held
+        // and delivered once it is released.
+        let notifications = store
+            .meetings
+            .get(&input.meeting_id)
+            .map(|meeting| {
+                crate::state::meeting_notifications(
+                    meeting,
+                    minted
+                        .iter()
+                        .filter_map(|attendee_id| meeting.attendees.get(attendee_id))
+                        .map(crate::state::MeetingEvent::AttendeeAdded),
+                    &crate::state::request_region(ctx.parts()),
+                )
+            })
+            .unwrap_or_default();
+        drop(store);
+
+        // With no guard held: the delivery reaches the service that owns each target, which
+        // takes that service's own lock.
+        crate::state::deliver_detached(notifications, ctx.callback());
 
         Ok(BatchCreateAttendeeOutput {
             attendees: Some(created),

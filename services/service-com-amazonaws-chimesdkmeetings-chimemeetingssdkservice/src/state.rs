@@ -56,6 +56,11 @@ pub use media_endpoints::*;
 mod tagging;
 pub use tagging::*;
 
+/// The meeting and attendee events a meeting's `NotificationsConfiguration` is delivered,
+/// and the one place this crate delivers them.
+mod meeting_notifications;
+pub use meeting_notifications::*;
+
 /// The `arnNamespace` this service's ARNs carry (`OPERATIONS.md`, `## Wire protocol`).
 pub const ARN_NAMESPACE: &str = "chime";
 
@@ -476,9 +481,10 @@ pub struct StoredMeeting {
     pub meeting: Meeting,
     /// The attendees of this meeting, keyed by `AttendeeId`.
     pub attendees: BTreeMap<String, Attendee>,
-    /// `NotificationsConfiguration` as supplied: the targets AWS would publish meeting
-    /// and attendee events to. Kept because it belongs to the meeting, and reported by no
-    /// operation — the `Meeting` shape has no member for it.
+    /// `NotificationsConfiguration` as supplied: the resource targets this meeting's
+    /// meeting and attendee events are delivered to ([`meeting_notifications`]). Reported by
+    /// no operation — the `Meeting` shape has no member for it — so this is the one record
+    /// of them, and it is read on every call that changes this meeting's lifecycle.
     pub notifications_configuration: Option<NotificationsConfiguration>,
     /// The `MediaPlacementNetworkType` the meeting was created with. Kept for the same
     /// reason: it is part of the meeting, and the `Meeting` shape has no member for it.

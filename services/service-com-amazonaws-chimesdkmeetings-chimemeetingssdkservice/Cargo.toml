@@ -21,7 +21,9 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+# `sync`: the permit that bounds how many meeting-notification deliveries are in flight
+# (`state::meeting_notifications`).
+tokio = { workspace = true, features = ["sync"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -31,6 +33,9 @@ tracing = { workspace = true }
 sha2 = { workspace = true }
 # Hex codec for the minted ids, the join token and the opaque ListAttendees NextToken.
 hex = { workspace = true }
+# Invokes the Lambda function a meeting's `NotificationsConfiguration` names, over the
+# emulator's own in-process transport (`state::meeting_notifications`).
+aws-sdk-lambda = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

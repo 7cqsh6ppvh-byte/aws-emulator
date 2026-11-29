@@ -176,7 +176,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateAttendeeErrorModeled::ServiceFailureException(crate::state::store_unavailable())
         })?;
@@ -282,8 +281,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        let attendee = created.clone();
+
+        // The attendee has been ADDED, which is one of the "meeting and attendee events" the
+        // targets of the meeting's `NotificationsConfiguration` receive: the record is
+        // rendered from the STORED meeting while the guard is held and delivered once it is
+        // released. A create that answered with the attendee this identity already had
+        // returned above, having added nobody, so it owes no event.
+        let notifications = store
+            .meetings
+            .get(&input.meeting_id)
+            .map(|meeting| {
+                crate::state::meeting_notifications(
+                    meeting,
+                    [crate::state::MeetingEvent::AttendeeAdded(&attendee)],
+                    &crate::state::request_region(ctx.parts()),
+                )
+            })
+            .unwrap_or_default();
+        drop(store);
+
+        // With no guard held: the delivery reaches the service that owns each target, which
+        // takes that service's own lock.
+        crate::state::deliver_detached(notifications, ctx.callback());
+
         Ok(CreateAttendeeOutput {
-            attendee: Some(created.clone()),
+            attendee: Some(attendee),
         })
     }
 }

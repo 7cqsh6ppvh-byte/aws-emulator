@@ -301,6 +301,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let meeting = created.announced_meeting(ctx);
 
+        // The meeting has STARTED, which is one of the "meeting and attendee events" the
+        // targets of a `NotificationsConfiguration` receive: the records are rendered from
+        // the STORED meeting while the guard is held and delivered once it is released.
+        let notifications = crate::state::meeting_notifications(
+            created,
+            [crate::state::MeetingEvent::MeetingStarted],
+            &endpoint_region,
+        );
+
         // The pairs go to the family's shared directory, which is the one place any
         // tagging call reads them from. `Tag$Value` may be empty but a tag always has
         // both members, so the pairs are stored exactly as supplied.
@@ -317,6 +326,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // after this call sees the meeting AND the tags it was created with.
         drop(tags);
         drop(store);
+
+        // With no guard held: the delivery reaches the service that owns each target, which
+        // takes that service's own lock.
+        crate::state::deliver_detached(notifications, ctx.callback());
 
         Ok(CreateMeetingOutput {
             meeting: Some(meeting),
