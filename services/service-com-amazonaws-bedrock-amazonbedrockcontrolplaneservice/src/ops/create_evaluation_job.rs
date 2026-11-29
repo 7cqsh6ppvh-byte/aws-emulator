@@ -411,6 +411,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // performed the job ends in the status a run that was performed leads to; a run
             // that cannot be performed replaces that with the modelled failure.
             run_owed: true,
+            // Nothing has written back what that run established yet, and until something
+            // has, the work stays owed however the claim this create takes is lost.
+            run_recorded: false,
+            // No call has claimed that run yet; this create claims it below.
+            run_claimed_at: None,
             terminal_status: crate::state::EVALUATION_JOB_STATUS_COMPLETED,
             failure_messages: Vec::new(),
             completed_due_at: Some(now + crate::state::EVALUATION_JOB_COMPLETE_AFTER),
@@ -454,7 +459,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let due = store
             .evaluation_jobs
             .get_mut(&arn)
-            .and_then(crate::state::EvaluationJobRecord::due_run);
+            .and_then(|job| job.due_run(now));
         // Given up before the run is started: the task takes the same lock to write back
         // what it established.
         drop(store);

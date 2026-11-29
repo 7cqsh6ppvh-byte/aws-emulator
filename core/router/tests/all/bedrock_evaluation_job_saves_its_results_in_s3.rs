@@ -84,7 +84,12 @@ pub(crate) const POLL_STEP: Duration = Duration::from_millis(100);
 /// callback reaches this very object store and this very inference plane, and its pass-role
 /// step this very IAM.
 pub(crate) fn emulator() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    emulator_over(Arc::new(engine::InMemoryEngine::new()))
+}
+
+/// The same assembly over an engine the CALLER holds, for a suite that reads or ages the
+/// store the handlers share beside driving them over the wire.
+pub(crate) fn emulator_over(engine: Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(

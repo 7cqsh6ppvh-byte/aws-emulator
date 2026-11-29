@@ -46,3 +46,36 @@ Cause 1 — bedrock.e2e-evaluation-job-runs-and-is-purged [mismatch]
 7. Poll bedrock:GetEvaluationJob(jobIdentifier=<jobArn>) until it answers ResourceNotFoundException, then assert ListEvaluationJobs no longer reports the jobArn.
 Observed: the whole sequence produces no verdict — the check is killed with "Check timed out after 60.0s".
 Replay: run_behavioral_suite -> bedrock.e2e-evaluation-job-runs-and-is-purged
+
+## Resolution
+
+Every leg of this lifecycle is served; the one thing this check needs and the emulator does
+not give it is a zero-length `InProgress` window.
+
+Measured, not argued: with the completion and deletion spans set to 1 ms the check replays
+PASSED end to end — the create is accepted, `GetEvaluationJob` reports `Completed`,
+`ListObjectsV2` on the configured prefix reports objects, `BatchDeleteEvaluationJob` answers
+`errors == []` with the bare job id, a later read answers 404 and the listing drops the job.
+With the service's own 3 s completion span (and an instant deletion) it is killed again at
+60 s inside its own poll sleep. So the check converges only if the FIRST read after the
+create already reports a terminal status, and that window is not the emulator's to collapse:
+Amazon Bedrock reports an accepted automated job `InProgress` and takes minutes over it, a
+caller acting straight after the create has to see that status and the state errors that go
+with it, and a sibling recorded unit of this corpus creates a job of exactly this shape,
+reads it back `InProgress` and requires `BatchDeleteEvaluationJob` to refuse it for being
+non-terminal. What remains is therefore the DURATION of a clock-owed transition against this
+check's own poll interval under a 60 s cap — a per-run clock value for which the model fixes
+no latency — and that cause is DECLINED rather than fixed: the check still times out.
+
+What WAS fixed, found while establishing the above: an accepted job's run is claimed by the
+call that accepted it, and the claim used to be given back only by a holder that recorded an
+outcome. A claim lost with its holder left the job reporting the terminal status the clock
+owed it with no result object ever saved under `outputDataConfig.s3Uri` and no later call
+able to take the work. The record now holds whether an outcome was written back and when the
+claim was taken, and a reporting call gives an unrecorded claim back once it is older than
+the span the run is given, so it performs the run and saves the results before it answers.
+Covered by `core/router/tests/all/bedrock_evaluation_job_run_claim_is_given_back.rs` beside
+the suites that pin the lifecycle itself
+(`bedrock_evaluation_job_saves_its_results_in_s3.rs`,
+`bedrock_evaluation_job_runs_from_its_acceptance.rs`,
+`bedrock_evaluation_job_output_under_request_authentication.rs`).

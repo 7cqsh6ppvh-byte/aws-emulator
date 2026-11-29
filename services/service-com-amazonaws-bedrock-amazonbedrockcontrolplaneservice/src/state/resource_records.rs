@@ -212,6 +212,29 @@ pub struct EvaluationJobRecord {
     /// ([`Self::due_run`]): a run the object store did not take is given back, so a later
     /// call takes it again, and no later call runs a job whose results are already saved.
     pub run_owed: bool,
+    /// Whether what this job's run established has been WRITTEN BACK to this record
+    /// ([`Self::record_run`]) — or, for a job whose configuration names no work at all,
+    /// that there was never anything to write back.
+    ///
+    /// Read beside [`Self::run_claimed_at`], which says WHEN the claim this is about was
+    /// taken.
+    ///
+    /// It is what makes the lifecycle a client polls independent of the task the create
+    /// started: a run can be CLAIMED ([`Self::due_run`] clears [`Self::run_owed`]) by a
+    /// caller whose work never writes anything back, and a job whose results nothing
+    /// recorded still owes that work however the claim was lost — so the first reporting
+    /// call the clock has left the completion behind takes it again
+    /// ([`Self::overdue_run`]) rather than reporting results the job does not have.
+    pub run_recorded: bool,
+    /// When the run this job owes was last CLAIMED ([`Self::due_run`]), and `None` while no
+    /// claim has been taken.
+    ///
+    /// What bounds how long a claim nothing wrote back is waited for: the claim is given back
+    /// once it is older than the span the run itself is given
+    /// ([`EVALUATION_JOB_COMPLETE_AFTER`]), so a run still in flight is left alone while it
+    /// is inside that span however late the reporting call arrives, and one whose holder is
+    /// gone is taken again by that call ([`Self::overdue_run`]).
+    pub run_claimed_at: Option<SystemTime>,
     /// When [`Self::status`] is owed its move to [`EVALUATION_JOB_STATUS_COMPLETED`], or
     /// `None` once the run has ended or a caller has stopped or deleted the job.
     ///
@@ -259,8 +282,11 @@ impl EvaluationJobRecord {
         self.stopped_due_at = Some(now + EVALUATION_JOB_STOPPED_AFTER);
         self.last_modified_at = now;
         // The run it was accepted for is being wound down, so the records it would have
-        // evaluated are not evaluated and nothing is saved for them.
+        // evaluated are not evaluated and nothing is saved for them — and there is nothing
+        // left for any call to write back about it either.
         self.run_owed = false;
+        self.run_recorded = true;
+        self.run_claimed_at = None;
     }
 
     /// Whether this job is one a batch delete may accept: its status is terminal.
@@ -305,7 +331,7 @@ impl EvaluationJobRecord {
     /// A job whose configuration names nothing this service runs owes nothing: there is no
     /// dataset to evaluate, or no model to invoke ([`evaluation_run::due_datasets`],
     /// [`evaluation_run::due_model_ids`]).
-    pub fn due_run(&mut self) -> Option<evaluation_run::DueRun> {
+    pub fn due_run(&mut self, now: SystemTime) -> Option<evaluation_run::DueRun> {
         if !self.run_owed || !self.has_begun() {
             return None;
         }
@@ -313,8 +339,12 @@ impl EvaluationJobRecord {
         let model_ids = evaluation_run::due_model_ids(&self.inference_config);
         self.run_owed = false;
         if datasets.is_empty() || model_ids.is_empty() {
+            // There is no work to perform, so there is nothing for any call to establish or
+            // write back: the job owes no run rather than owing one nothing can take.
+            self.run_recorded = true;
             return None;
         }
+        self.run_claimed_at = Some(now);
         Some(evaluation_run::DueRun {
             arn: self.arn.clone(),
             job_name: self.name.clone(),
@@ -334,11 +364,28 @@ impl EvaluationJobRecord {
     /// the instant its completion was owed. The run is therefore claimed only once that
     /// instant has passed, and a read inside the span the job is still running in takes none
     /// and answers the stored record.
+    ///
+    /// A run CLAIMED by a caller that never wrote back what it established is owed again
+    /// here, which is what keeps a polling client's view of the lifecycle off any one task:
+    /// the claim is given back only by the call that records an outcome
+    /// ([`Self::record_run`]), so a claim nothing recorded establishes nothing and the
+    /// reporting call takes the work itself. It is given back on the AGE of the claim
+    /// ([`Self::run_claimed_at`]) rather than on the completion instant alone, so a run that
+    /// is still in flight inside the span the run is given is left alone however late the
+    /// reporting call arrives, and only a claim whose holder is gone is taken twice.
     pub fn overdue_run(&mut self, now: SystemTime) -> Option<evaluation_run::DueRun> {
         if self.completed_due_at.is_some_and(|due| now < due) {
             return None;
         }
-        self.due_run()
+        if !self.run_owed
+            && !self.run_recorded
+            && self
+                .run_claimed_at
+                .is_some_and(|claimed| now >= claimed + EVALUATION_JOB_COMPLETE_AFTER)
+        {
+            self.run_owed = true;
+        }
+        self.due_run(now)
     }
 
     /// Give a claimed run back, so a later call takes it again: what a run that could not be
@@ -346,6 +393,7 @@ impl EvaluationJobRecord {
     /// [`evaluation_run::RunOutcome::Deferred`] is what one that established nothing leaves.
     pub fn defer_run(&mut self) {
         self.run_owed = true;
+        self.run_claimed_at = None;
     }
 
     /// Whether the job is RUNNING or has run: the statuses a job whose run was started
@@ -369,6 +417,10 @@ impl EvaluationJobRecord {
     /// that established nothing at all leaves the job still owing it, so a later call takes
     /// it again rather than reporting a job that did nothing as having run.
     pub fn record_run(&mut self, outcome: evaluation_run::RunOutcome) {
+        // The claim this writes back is settled, however it ended: what the record holds from
+        // here on is an outcome, or a run owed again, rather than a claim being waited for.
+        self.run_claimed_at = None;
+        self.run_recorded = true;
         match outcome {
             evaluation_run::RunOutcome::Ran { .. } => {
                 self.terminal_status = EVALUATION_JOB_STATUS_COMPLETED;
@@ -382,7 +434,10 @@ impl EvaluationJobRecord {
                 self.failure_messages.truncate(MAX_EVALUATION_FAILURE_MESSAGES);
             }
             evaluation_run::RunOutcome::Deferred => {
+                // Nothing was established, so the run is owed again and this record still
+                // holds no outcome for it: a later call takes it through the same claim.
                 self.run_owed = true;
+                self.run_recorded = false;
                 return;
             }
         }
