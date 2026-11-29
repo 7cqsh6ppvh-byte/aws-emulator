@@ -661,21 +661,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let body = match input.copy_source_range.as_deref() {
             None => source_object.body.clone(),
             Some(range) => {
-                // "You can copy a range only if the source object is greater than 5 MB"
-                // (same member) — the published 5 MiB a part of a multipart upload has to
-                // carry ([`crate::state::MIN_MULTIPART_PART_BYTES`]), so a source that
-                // cannot supply one whole part is the source this operation's own special
-                // errors publish `InvalidRequest` for: "the specified copy source is not
-                // supported as a byte-range copy source" (HTTP 400). A source holding
-                // exactly that many bytes CAN supply one, so it is a byte-range copy source
-                // like any larger one, and only a SMALLER source is refused.
-                if source_object.body.len() < crate::state::MIN_MULTIPART_PART_BYTES {
-                    return Err(crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_REQUEST_CODE,
-                        crate::state::INVALID_REQUEST_STATUS,
-                        UNSUPPORTED_BYTE_RANGE_SOURCE_MESSAGE,
-                    ));
-                }
+                // The offsets are INTO the source object, and what bounds them is the SOURCE
+                // itself: "the range of bytes to copy from the source object … the zero-based
+                // byte offsets to copy" (`UploadPartCopyRequest$CopySourceRange`). The 5 MiB
+                // minimum a part carries ([`crate::state::MIN_MULTIPART_PART_BYTES`]) is a
+                // bound on the COMPLETION of the upload — every part but the last has to carry
+                // one — and not on what a ranged copy may read, which is why a source of any
+                // size is a byte-range copy source here: recorded behaviour is that a copy of
+                // a range of a small object is served.
                 let Some((first, last)) = parse_copy_source_range(range) else {
                     return Err(crate::scaffolded::Scaffolded::unmodeled(
                         crate::state::INVALID_ARGUMENT_CODE,
@@ -687,9 +680,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ),
                     ));
                 };
-                // The offsets are INTO the source object, and the range is inclusive of both,
-                // so a last offset the source does not have — and a first past the last —
-                // names bytes the source does not hold.
+                // A last offset the source does not have — and a first past the last — names
+                // bytes the source does not hold, the range being inclusive of both.
                 if first > last || last >= source_object.body.len() {
                     return Err(crate::scaffolded::Scaffolded::unmodeled(
                         crate::state::INVALID_ARGUMENT_CODE,
@@ -812,13 +804,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// The `<Message>` this operation's own special errors publish beside
-/// [`crate::state::INVALID_REQUEST_CODE`] for a ranged copy whose source holds fewer bytes
-/// than one whole part: "the specified copy source is not supported as a byte-range copy
-/// source", HTTP 400.
-const UNSUPPORTED_BYTE_RANGE_SOURCE_MESSAGE: &str =
-    "The specified copy source is not supported as a byte-range copy source.";
 
 /// The four copy-source conditional members this request carried, for the one rule every
 /// copy in this service judges them by

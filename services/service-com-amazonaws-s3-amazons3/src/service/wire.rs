@@ -2144,6 +2144,66 @@ pub(crate) fn selects_both_range_and_part_number(
         && parts.headers.contains_key(RANGE_HEADER)
 }
 
+/// The header `header` `parts` carried for an operation whose input binds NO member to it —
+/// the value as the request spelled it — or `None` for a request carrying none and for an
+/// operation that really does take that header as input.
+///
+/// WHICH operations those are is the MODEL's answer: an object read binds `Range`
+/// (`smithy_query(query="operation",operation="GetObject,HeadObject")` reports
+/// `Range: {httpHeader: "Range"}`) and a part copy binds `x-amz-copy-source-range`
+/// (`CopySourceRange` on `UploadPartCopy`), while a whole-object copy binds neither — so each
+/// of those headers asks a copy for a byte range it has no form for. Read here, over the
+/// request's own headers, because the codec drops a header no member binds — the copy would be
+/// performed WHOLE under a destination the caller believes holds a slice — and because the
+/// refusal echoes the value in its envelope (`crate::state::RANGE_IN_COPY_MESSAGE` and
+/// [`crate::state::ILLEGAL_COPY_HEADER_MESSAGE`] are the sentences S3 words them with).
+pub(crate) fn unbound_header(
+    parts: &::http::request::Parts,
+    input_schema: &Schema,
+    header: &str,
+) -> Option<String> {
+    if header_member(input_schema, header).is_some() {
+        return None;
+    }
+    parts
+        .headers
+        .get(header)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
+/// Whether `parts` states a `partNumber` an operation that binds no member for it must refuse
+/// — `false` for every operation whose input really does bind that query parameter, which are
+/// the reads a part number selects a span of.
+///
+/// WHICH operations those are is the MODEL's answer, exactly as it is for [`unbound_header`]:
+/// an object read binds `PartNumber` (`smithy_query(query="operation",operation="GetObject")`
+/// reports `PartNumber: {httpQuery: "partNumber"}`) and judges the value it carried
+/// ([`rejected_part_number`]), while `GetObjectAttributes` binds nothing to it.
+///
+/// For an operation that binds none, the parameter is read off the request's own QUERY TEXT: a
+/// parameter no member binds never reaches the codec, so this is the only place a request that
+/// states one can be told from one that does not. STATED is what counts, however its value is
+/// spelled — with a value, with an empty value, or as a bare flag with no `=` at all: the
+/// parameter is there, and no value of it is one such an operation can scope its answer to. The
+/// NAME is compared exactly, because a query parameter's name is signed and matched verbatim,
+/// so a differently-cased one is a parameter S3 knows nothing about.
+pub(crate) fn unaccepted_part_number(
+    parts: &::http::request::Parts,
+    input_schema: &Schema,
+) -> bool {
+    if query_member(input_schema, crate::state::PART_NUMBER_ARGUMENT).is_some() {
+        return false;
+    }
+    parts
+        .uri
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .map(|pair| pair.split('=').next().unwrap_or(pair))
+        .any(|name| super::sigv4::percent_decoded(name) == crate::state::PART_NUMBER_ARGUMENT)
+}
+
 /// The `response-`-prefixed query parameter `parts` carried that overrides no response header
 /// — the parameter name as the request spelled it — or `None` for a request whose overrides
 /// are all in the set.
@@ -2219,6 +2279,27 @@ pub(crate) fn response_expires_as_sent(parts: &::http::request::Parts) -> Option
     )
     .filter(|value| !value.is_empty())
 }
+
+/// The `If-Range` validator `parts` carried, or `None` for a read that carried none — and for
+/// one that carried it empty, which states no validator at all.
+///
+/// No operation of this model binds a member to that header
+/// (`smithy_query(query="operation",operation="GetObject")` lists `IfMatch`,
+/// `IfNoneMatch`, `IfModifiedSince` and `IfUnmodifiedSince` and no `If-Range`), so the one
+/// place it is read is here, off the request itself — and what it DECIDES is whether the
+/// request's `Range` applies to the version the read resolved
+/// ([`crate::state::range_applies`] carries that rule).
+pub(crate) fn if_range_as_sent(parts: &::http::request::Parts) -> Option<String> {
+    parts
+        .headers
+        .get(IF_RANGE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// The header a conditional ranged read states its validator in (RFC 9110 §13.1.5).
+const IF_RANGE_HEADER: &str = "if-range";
 
 /// The value `query` states for the parameter `name`, for an operation whose input really
 /// binds that parameter — `None` for one that binds nothing from it, so no reading is ever

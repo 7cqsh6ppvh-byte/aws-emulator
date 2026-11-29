@@ -1227,6 +1227,53 @@ pub fn withholds_part_number(value: &str) -> bool {
 pub const RANGE_AND_PART_NUMBER_MESSAGE: &str =
     "Cannot specify both Range header and partNumber query parameter";
 
+/// The request field a `Range` header refused on a COPY is reported against — the header as
+/// HTTP spells it, which is how S3's `InvalidArgument` document names it: no member of a copy
+/// binds it (`smithy_query(query="operation",operation="CopyObject")` binds no `Range`), so
+/// the header's own name is the whole of what the caller has to drop.
+pub const RANGE_ARGUMENT: &str = "Range";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a COPY that carries a `Range`
+/// header.
+///
+/// A whole-object copy has no ranged form at all — the only byte range a copy takes is the
+/// `x-amz-copy-source-range` of a PART copy, "the range of bytes to copy from the source
+/// object" (`UploadPartCopyRequest$CopySourceRange`) — so the header asks for something the
+/// operation does not do, and the copy is refused rather than performed whole under a
+/// destination the caller believes holds a slice. Fixed text, exclamation included; the header
+/// and the value it carried travel in the `<ArgumentName>` / `<ArgumentValue>` pair of the
+/// same document.
+pub const RANGE_IN_COPY_MESSAGE: &str = "RANGE is not supported in Copy!";
+
+/// The request field a refused `x-amz-copy-source-range` is reported against — the header a
+/// PART copy binds its range from
+/// (`smithy_query(query="operation",operation="UploadPartCopy")` reports
+/// `CopySourceRange: {httpHeader: "x-amz-copy-source-range"}`), which is how S3's
+/// `InvalidArgument` document names it when another copy carries it.
+pub const COPY_SOURCE_RANGE_ARGUMENT: &str = "x-amz-copy-source-range";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a copy carrying a COPY HEADER
+/// that operation does not take — the part copy's own `x-amz-copy-source-range` on a
+/// whole-object copy.
+///
+/// Fixed text naming no header: the header and the value it carried travel in the
+/// `<ArgumentName>` / `<ArgumentValue>` pair of the same document. It is the OTHER half of
+/// [`RANGE_IN_COPY_MESSAGE`]: a copy states a byte range either way, and S3 words the standard
+/// HTTP header's refusal for the range and its own copy header's refusal for the header.
+pub const ILLEGAL_COPY_HEADER_MESSAGE: &str = "Illegal copy header";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a request stating `partNumber`
+/// to an operation that takes no part selector at all.
+///
+/// A part number "effectively performs a 'ranged' GET request for the part specified"
+/// (`GetObjectRequest$PartNumber`) on the reads that bind it; an operation whose input binds
+/// no such member — `GetObjectAttributes`, which reports the whole object's attributes and
+/// pages its parts through `x-amz-max-parts` / `x-amz-part-number-marker`
+/// (`smithy_query(query="operation",operation="GetObjectAttributes")`) — cannot scope its
+/// answer to one part, so the parameter is refused rather than ignored and answered with the
+/// whole object's numbers. Fixed text naming the parameter.
+pub const PART_NUMBER_NOT_ACCEPTED_MESSAGE: &str = "This operation does not accept partNumber";
+
 /// The prefix the query parameters that OVERRIDE a response header are published under:
 /// every such member of an object read binds a `response-`-prefixed parameter
 /// (`smithy_query(query="operation",operation="GetObject")` reports `response-cache-control`,

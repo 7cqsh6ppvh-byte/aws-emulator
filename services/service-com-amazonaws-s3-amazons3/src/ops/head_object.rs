@@ -606,8 +606,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // return without carrying the bytes. Resolved FIRST of everything this read is judged
         // by, which is the order `GetObject` resolves its own in: the two cannot disagree
         // about which refusal a request earning several of them is answered with.
+        //
+        // The `If-Range` validator decides whether the request's `Range` is read at all,
+        // exactly as it decides `GetObject`'s ([`crate::state::range_applies`]), so a HEAD and
+        // a GET of one version cannot disagree about whether that range applies to it.
         let total = object.body.len();
-        let span = match (input.part_number, input.range.as_deref()) {
+        let applied_range = input.range.as_deref().filter(|_| {
+            crate::state::range_applies(
+                crate::service::wire::if_range_as_sent(ctx.parts()).as_deref(),
+                &object.etag,
+                object.last_modified,
+            )
+        });
+        let span = match (input.part_number, applied_range) {
             (Some(part_number), _) => match object.part_span(part_number) {
                 Some(span) => Some(span),
                 None => {
@@ -625,6 +636,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         i64::try_from(total).unwrap_or(i64::MAX),
                     ))
                 }
+                // A range selecting no single span of the object is ignored, so the whole
+                // object is described — the same answer `GetObject` gives it.
                 crate::state::RangeRequest::Ignored => None,
             },
             (None, None) => None,

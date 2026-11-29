@@ -435,6 +435,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             ));
         }
 
+        // A `Range` header asks this copy for a BYTE RANGE, which a whole-object copy has no
+        // form for: the only ranged copy S3 serves is a PART copy's
+        // `x-amz-copy-source-range`, so each of the two headers that states one is refused
+        // rather than dropped — the `Range` with the sentence that names the header
+        // ([`crate::state::RANGE_IN_COPY_MESSAGE`]) and the part copy's own header with the
+        // sentence S3 words for a copy header this operation does not take
+        // ([`crate::state::ILLEGAL_COPY_HEADER_MESSAGE`]).
+        // [`crate::service::wire::unbound_header`] reads each off the request against THIS
+        // operation's own members, so the two are refused exactly where the model binds no
+        // member for them. Refused BEFORE anything is read or written, so no destination
+        // object is created for a request S3 serves no copy for at all.
+        for (header, message) in [
+            (
+                crate::state::RANGE_ARGUMENT,
+                crate::state::RANGE_IN_COPY_MESSAGE,
+            ),
+            (
+                crate::state::COPY_SOURCE_RANGE_ARGUMENT,
+                crate::state::ILLEGAL_COPY_HEADER_MESSAGE,
+            ),
+        ] {
+            if let Some(value) = crate::service::wire::unbound_header(
+                ctx.parts(),
+                super::types::COPY_OBJECT_INPUT_SCHEMA,
+                header,
+            ) {
+                return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                    header,
+                    Some(&value),
+                    message,
+                ));
+            }
+        }
+
         // The CUSTOMER-PROVIDED key this copy presents for the SOURCE object, read off the
         // three `x-amz-copy-source-` members that carry it through the one rule every call of
         // this service reads such a key by ([`crate::state::requested_customer_key`]): "the

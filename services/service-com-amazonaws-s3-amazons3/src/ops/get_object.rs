@@ -602,6 +602,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusals HTTP has for a span that cannot be served. A request naming BOTH named no
         // one span and was refused above, before any of this.
         //
+        // A `Range` is read at all only while the `If-Range` validator this read presented
+        // MATCHES the version it resolved ([`crate::state::range_applies`] carries that rule):
+        // a stale validator leaves the `Range` out of the request entirely, so the WHOLE object
+        // is served under 200 — rather than a slice a resuming client would stitch onto a
+        // prefix it no longer holds, and rather than the 416 the same range would earn if it
+        // applied.
+        //
         // The SPAN is resolved against the version the address resolved to and BEFORE
         // everything else this read is judged by — the key it presents, the conditions it
         // states, the state of the bytes — because that is the order S3 answers in: recorded
@@ -609,7 +616,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // encryption parameters that do not apply to it is the 416 for the span, not the 400
         // for the parameters.
         let total = object.body.len();
-        let span = match (input.part_number, input.range.as_deref()) {
+        let applied_range = input.range.as_deref().filter(|_| {
+            crate::state::range_applies(
+                crate::service::wire::if_range_as_sent(ctx.parts()).as_deref(),
+                &object.etag,
+                object.last_modified,
+            )
+        });
+        let span = match (input.part_number, applied_range) {
             (Some(part_number), _) => match object.part_span(part_number) {
                 Some(span) => Some(span),
                 None => {

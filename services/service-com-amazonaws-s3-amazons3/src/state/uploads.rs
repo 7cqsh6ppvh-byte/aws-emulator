@@ -1392,6 +1392,66 @@ impl ObjectPartRecord {
 /// shared reading ignores, so the whole object is served for it.
 pub use ::service_common::byte_range::{requested_range, ByteSpan, RangeRequest};
 
+/// Whether the `Range` a read carries APPLIES to the version it resolved, judged by the
+/// `If-Range` validator that read presented — `true` for a read that presented none, which is
+/// every unconditional ranged read.
+///
+/// "If the validator given does not match the current validator for the selected
+/// representation of the target resource, then the server MUST ignore the Range header field"
+/// (RFC 9110 §13.1.5, *If-Range*) — so the validator decides whether the read is partial at
+/// all, and it decides it BEFORE the range is read against the object: a stale one leaves the
+/// `Range` out of the request entirely, so the whole representation is served under 200 and
+/// neither of the refusals a range that applies can earn is reached. That is what lets a
+/// resumed download tell "your prefix is still good, here is the rest" from "start again". A
+/// matching validator leaves the `Range` to be read as it stands ([`requested_range`]),
+/// refusals included.
+///
+/// What counts as matching, from the same section: `If-Range = entity-tag / HTTP-date`, so the
+/// validator is ONE value of one of those two forms, compared STRONGLY.
+///
+/// * An entity tag is `opaque-tag = DQUOTE *etagc DQUOTE` (RFC 9110 §8.8.3), so a validator is
+///   read as a tag only while it carries those quotes, and it matches only the object's own tag
+///   — never as the wildcard and never as a list, which that grammar does not admit here. A
+///   value that spells the tag WITHOUT its quotes is no entity tag at all, and a WEAK tag ("W/"
+///   prefixed) is no strong validator: neither matches anything, so the `Range` is ignored.
+/// * A date matches only the instant the object was last modified, compared at the one-second
+///   resolution an HTTP date carries (RFC 9110 §5.6.7), which is the resolution `Last-Modified`
+///   reports the object's own instant in.
+///
+/// A value of neither form states no validator this comparison can make, so it matches nothing
+/// either and the `Range` is ignored rather than applied against a validator nobody stated.
+///
+/// ONE place for the rule, so a GET and a HEAD of the same version cannot disagree about
+/// whether the request's `Range` applies to it.
+#[must_use]
+pub fn range_applies(if_range: Option<&str>, etag: &str, last_modified: SystemTime) -> bool {
+    let Some(validator) = if_range.map(str::trim).filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    if let Some(tag) = quoted_entity_tag(validator) {
+        return tag == etag_value(etag);
+    }
+    ::aws_smithy_types::DateTime::from_str(
+        validator,
+        ::aws_smithy_types::date_time::Format::HttpDate,
+    )
+    .ok()
+    .and_then(|stated| super::instant_of(&stated))
+    .and_then(whole_seconds)
+    .zip(whole_seconds(last_modified))
+    .is_some_and(|(stated, modified)| stated == modified)
+}
+
+/// The value of `validator` read as a STRONG entity tag — the text inside the double quotes
+/// `opaque-tag` requires — or `None` for a value that is no such tag: one spelled without them,
+/// one marked weak with the `W/` those quotes cannot follow, and anything that is not a tag at
+/// all. See [`range_applies`].
+fn quoted_entity_tag(validator: &str) -> Option<&str> {
+    validator
+        .strip_prefix('"')
+        .and_then(|tag| tag.strip_suffix('"'))
+}
+
 /// The code S3 answers a read whose `Range` asks for bytes the object does not have:
 /// `InvalidRange`, HTTP 416 — not a shape in this model, so it travels through the
 /// unmodelled channel.

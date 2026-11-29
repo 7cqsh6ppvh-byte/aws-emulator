@@ -18,12 +18,11 @@
 //!    an optional `?versionId=` naming one stored version.
 //! 2. "The range of bytes to copy from the source object. The range value must use the form
 //!    bytes=first-last, where the first and last are the zero-based byte offsets to copy"
-//!    (`UploadPartCopyRequest$CopySourceRange`), and "you can copy a range only if the source
-//!    object is greater than 5 MB" — the published fewest bytes a part may carry — so a
-//!    source holding at least one whole part serves EVERY range inside it, recording exactly
-//!    those bytes, and only a source too small to supply one whole part is the
-//!    `InvalidRequest` this operation's own special errors publish ("the specified copy
-//!    source is not supported as a byte-range copy source").
+//!    (`UploadPartCopyRequest$CopySourceRange`) — what bounds those offsets is the SOURCE's own
+//!    length, so a source of ANY size serves every range that lies inside it, recording exactly
+//!    those bytes, and a range reaching past its last byte is the `InvalidArgument` naming that
+//!    size. The published 5 MiB fewest bytes a part may carry bounds the COMPLETION of an
+//!    upload, not what a ranged copy may read.
 //! 3. A copy this emulator cannot carry out as asked records NOTHING: the upload holds
 //!    exactly the parts it held before, and the caller is told with the code and status S3
 //!    answers — an upload id the store never minted (or one named under another key) with 404
@@ -36,7 +35,7 @@
 //!    `GetObject`, and is reported by a batch delete of that key.
 
 use service_com_amazonaws_s3_amazons3::state::{
-    ACCESS_DENIED_CODE, INVALID_ARGUMENT_CODE, INVALID_REQUEST_CODE, MIN_MULTIPART_PART_BYTES,
+    ACCESS_DENIED_CODE, INVALID_ARGUMENT_CODE, MIN_MULTIPART_PART_BYTES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -207,10 +206,10 @@ async fn a_part_copy_records_the_source_bytes_it_names_as_that_part_of_the_uploa
     bucket(&router, target).await;
     enable_versioning(&router, origin).await;
 
-    // Two sources: a small object whose bytes a whole-object copy takes, and one past the
-    // published 5 MiB minimum, which is the only kind a RANGED copy may be taken from. The
-    // small key is written twice, so its first version is addressable by id while a copy
-    // naming no version takes the second.
+    // Two sources: a small object, and one past the published 5 MiB minimum a part of a
+    // completed upload must carry — a ranged copy is served from either, so the two differ in
+    // size and in nothing else. The small key is written twice, so its first version is
+    // addressable by id while a copy naming no version takes the second.
     let small_key = "sources/small.bin";
     let large_key = "sources/large.bin";
     let first = seeded_payload(0x1234_5678, 64);
@@ -285,6 +284,18 @@ async fn a_part_copy_records_the_source_bytes_it_names_as_that_part_of_the_uploa
             part_number: 10_000,
             large: true,
         },
+        Row {
+            case: "the first ten bytes of a source below the minimum part size",
+            source: Source::Range(0, 9),
+            part_number: 6,
+            large: false,
+        },
+        Row {
+            case: "the last byte of that small source",
+            source: Source::Range(second.len() - 1, second.len() - 1),
+            part_number: 7,
+            large: false,
+        },
     ];
 
     for row in &rows {
@@ -308,11 +319,18 @@ async fn a_part_copy_records_the_source_bytes_it_names_as_that_part_of_the_uploa
                 first.clone(),
                 Some(first_version.clone()),
             ),
-            Source::Range(from, to) => (
-                format!("{origin}/{source_key}"),
-                large[from..=to].to_vec(),
-                Some(large_version.clone()),
-            ),
+            Source::Range(from, to) => {
+                let (bytes, version) = if row.large {
+                    (large.clone(), large_version.clone())
+                } else {
+                    (second.clone(), second_version.clone())
+                };
+                (
+                    format!("{origin}/{source_key}"),
+                    bytes[from..=to].to_vec(),
+                    Some(version),
+                )
+            }
         };
         let range = match row.source {
             Source::Range(from, to) => format!("bytes={from}-{to}"),
@@ -494,15 +512,6 @@ async fn a_part_copy_this_emulator_cannot_serve_records_nothing_and_says_why() {
             )],
             status: 412,
             code: "PreconditionFailed",
-        },
-        RefusalRow {
-            case: "a range of a source too small to copy a range of",
-            upload_key: None,
-            copy_source: format!("{origin}/{source_key}"),
-            part_number: 1,
-            headers: vec![("x-amz-copy-source-range", "bytes=0-1")],
-            status: 400,
-            code: INVALID_REQUEST_CODE,
         },
         RefusalRow {
             case: "a range that is not of the published form",
@@ -761,12 +770,8 @@ struct SourceSizeRow {
     served: bool,
 }
 
-/// The `<Message>` S3 answers `InvalidRequest` with for a source that cannot be range-copied.
-const UNSUPPORTED_BYTE_RANGE_SOURCE: &str =
-    "The specified copy source is not supported as a byte-range copy source.";
-
 #[tokio::test]
-async fn a_source_holding_one_whole_part_or_more_serves_every_range_inside_it() {
+async fn a_source_of_any_size_serves_every_range_inside_it() {
     let router = router();
     let origin = "part-copy-range-bound-origin";
     let target = "part-copy-range-bound-target";
@@ -774,10 +779,12 @@ async fn a_source_holding_one_whole_part_or_more_serves_every_range_inside_it() 
     bucket(&router, target).await;
 
     // The rows differ along the one thing the rule generalises over: how many bytes the SOURCE
-    // holds. The bound is the published fewest a part of a multipart upload may carry
-    // ([`MIN_MULTIPART_PART_BYTES`], the 5 MiB of the Amazon S3 multipart upload limits) — a
-    // source holding that many can supply one whole part out of a range, a smaller one cannot
-    // — so the table takes the bound itself, one byte either side of it, and sizes far below.
+    // holds. What bounds a ranged copy is the SOURCE's own length, so the table spans sizes far
+    // below the published fewest bytes a part may carry ([`MIN_MULTIPART_PART_BYTES`], the 5 MiB
+    // of the Amazon S3 multipart upload limits), the bound itself and one byte either side of
+    // it: every one of them serves a range that lies inside it, because that minimum bounds the
+    // COMPLETION of an upload rather than what a copy may read. Only an EMPTY source holds no
+    // byte any range can name.
     let rows: Vec<SourceSizeRow> = vec![
         SourceSizeRow {
             case: "an empty source",
@@ -787,20 +794,20 @@ async fn a_source_holding_one_whole_part_or_more_serves_every_range_inside_it() 
         SourceSizeRow {
             case: "a source of a few bytes",
             source_bytes: 12,
-            served: false,
+            served: true,
         },
         SourceSizeRow {
-            case: "a source one byte below the bound",
+            case: "a source one byte below the minimum part size",
             source_bytes: MIN_MULTIPART_PART_BYTES - 1,
-            served: false,
+            served: true,
         },
         SourceSizeRow {
-            case: "a source of exactly the bound",
+            case: "a source of exactly the minimum part size",
             source_bytes: MIN_MULTIPART_PART_BYTES,
             served: true,
         },
         SourceSizeRow {
-            case: "a source one byte past the bound",
+            case: "a source one byte past the minimum part size",
             source_bytes: MIN_MULTIPART_PART_BYTES + 1,
             served: true,
         },
@@ -855,16 +862,19 @@ async fn a_source_holding_one_whole_part_or_more_serves_every_range_inside_it() 
                 );
                 assert_eq!(
                     copied.error_code(),
-                    INVALID_REQUEST_CODE,
-                    "case {case:?} range {range:?}: expected the {INVALID_REQUEST_CODE} code, \
+                    INVALID_ARGUMENT_CODE,
+                    "case {case:?} range {range:?}: expected the {INVALID_ARGUMENT_CODE} code, \
                      got {:?}",
                     copied.error_code()
                 );
                 assert_eq!(
                     copied.error_message(),
-                    UNSUPPORTED_BYTE_RANGE_SOURCE,
-                    "case {case:?} range {range:?}: expected the published sentence for a \
-                     source that cannot be range-copied, got {:?}",
+                    format!(
+                        "Range specified is not valid for source object of size: {}",
+                        row.source_bytes
+                    ),
+                    "case {case:?} range {range:?}: expected the sentence naming the source's \
+                     own size, got {:?}",
                     copied.error_message()
                 );
                 let listed = list_parts(&router, target, &key, &upload_id).await;
