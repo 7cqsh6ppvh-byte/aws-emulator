@@ -10,9 +10,10 @@
 //! * a commitment that covers EC2 is priced for every platform of each instance
 //!   type it covers, one rate each, with that platform's usage-operation code as
 //!   the rate's `operation`;
-//! * a rate's `usageType` names the usage alone (`BoxUsage:<instanceType>`): the
-//!   region it is billed in is one of the rate's dimensions, not a prefix on the
-//!   usage type, so the usage type joins against a usage record's own;
+//! * a rate's `usageType` names the usage alone (`<token>:<instanceType>`, one
+//!   row per usage type the catalog prices that instance type's hours under):
+//!   the region it is billed in is one of the rate's dimensions, not a prefix on
+//!   the usage type, so the usage type joins against a usage record's own;
 //! * a plan rate reports the dimensions of the usage it prices — region,
 //!   instance type, platform and tenancy — and not the instance FAMILY, which is
 //!   a dimension of the commitment's scope and is implied by the instance type;
@@ -173,41 +174,69 @@ async fn an_ec2_rate_card_prices_every_platform_of_an_instance_type() {
         )
         .await;
 
-        // One row per platform, keyed by the platform's own usage-operation
-        // code, and nothing else.
-        let by_operation: BTreeMap<String, Value> = rows
+        // One row per (usage type, platform) combination the catalog prices,
+        // keyed by the pair of them, and nothing else.
+        let by_combination: BTreeMap<(String, String), Value> = rows
             .iter()
-            .map(|rate| (text(rate, "operation"), rate.clone()))
+            .map(|rate| {
+                (
+                    (text(rate, "usageType"), text(rate, "operation")),
+                    rate.clone(),
+                )
+            })
             .collect();
         assert_eq!(
-            by_operation.len(),
+            by_combination.len(),
             rows.len(),
-            "case {case:?}: each platform is priced once, got {} rows for {} operation codes",
+            "case {case:?}: each combination is priced once, got {} rows for {} combinations",
             rows.len(),
-            by_operation.len()
+            by_combination.len()
         );
         assert_eq!(
-            by_operation.keys().cloned().collect::<BTreeSet<String>>(),
-            state::EC2_PLATFORMS
-                .iter()
-                .map(|(_, operation, _)| (*operation).to_string())
-                .collect::<BTreeSet<String>>(),
-            "case {case:?}: the card must price exactly the platforms the catalog carries"
+            by_combination
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<(String, String)>>(),
+            {
+                let instance = instance_type.as_str();
+                state::EC2_USAGE_TYPES
+                    .iter()
+                    .flat_map(|(usage_token, _)| {
+                        state::EC2_PLATFORMS.iter().map(move |(_, operation, _)| {
+                            (
+                                format!("{usage_token}:{instance}"),
+                                (*operation).to_string(),
+                            )
+                        })
+                    })
+                    .collect::<BTreeSet<(String, String)>>()
+            },
+            "case {case:?}: the card must price exactly the usage types and platforms the \
+             catalog carries"
         );
 
         let linux = state::EC2_PLATFORMS[0];
-        for (product_description, operation, licence_units) in state::EC2_PLATFORMS {
-            let row = format!("{case} / {product_description}");
-            let rate = by_operation.get(operation).unwrap_or_else(|| {
-                panic!("case {row:?}: expected a rate under operation {operation:?}")
-            });
-            // The usage type names the usage alone: no region prefix.
-            assert_eq!(
-                text(rate, "usageType"),
-                format!("BoxUsage:{instance_type}"),
-                "case {row:?}: expected the unprefixed usage type of {instance_type:?}, got {:?}",
-                text(rate, "usageType")
-            );
+        // Every (usage type, platform) combination the catalog prices, flattened
+        // into one walk so each row is checked under both usage types.
+        for (usage_token, billed, product_description, operation, licence_units) in
+            state::EC2_USAGE_TYPES.iter().flat_map(|(token, billed)| {
+                state::EC2_PLATFORMS
+                    .iter()
+                    .map(move |(description, operation, licence)| {
+                        (*token, *billed, *description, *operation, *licence)
+                    })
+            })
+        {
+            let usage_type = format!("{usage_token}:{instance_type}");
+            let row = format!("{case} / {billed} / {product_description}");
+            let rate = by_combination
+                .get(&(usage_type.clone(), operation.to_string()))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {row:?}: expected a rate for {usage_type:?} under operation \
+                         {operation:?}"
+                    )
+                });
             // Exactly the dimensions of the usage priced, the platform among
             // them and the instance family not.
             assert_eq!(
@@ -252,8 +281,8 @@ async fn an_ec2_rate_card_prices_every_platform_of_an_instance_type() {
                     panic!("case {row:?}: {rendered:?} must be a decimal amount")
                 })
             };
-            let unlicensed = by_operation
-                .get(linux.1)
+            let unlicensed = by_combination
+                .get(&(usage_type.clone(), linux.1.to_string()))
                 .map(units)
                 .unwrap_or_else(|| panic!("case {row:?}: the card prices unlicensed Linux"));
             let priced = units(rate);

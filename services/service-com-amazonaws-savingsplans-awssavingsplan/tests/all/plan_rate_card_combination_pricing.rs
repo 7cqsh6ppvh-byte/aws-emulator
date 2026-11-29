@@ -22,8 +22,8 @@
 //! * a row's `operation` is the usage-operation code the catalog pairs with the
 //!   row's own `productDescription` ([`state::EC2_PLATFORMS`], AWS's published
 //!   platform-details-to-usage-operation table), each code unique within the
-//!   (region, instance type, tenancy) group it prices, and spelled in the
-//!   published form: the bare operation name, or that name and `:` followed by
+//!   (region, instance type, tenancy, usage type) group it prices, and spelled in
+//!   the published form: the bare operation name, or that name and `:` followed by
 //!   the four-character suffix AWS assigns the platform, whose characters are
 //!   drawn from the digits and `a`-`g` that table uses (`RunInstances:00g0` for
 //!   Red Hat BYOL Linux, `RunInstances:000g` for SUSE Linux) — so a suffix
@@ -56,8 +56,8 @@ const SUFFIX_CHARACTERS: &str = "0123456789abcdefg";
 const SUFFIX_LENGTH: usize = 4;
 
 /// A plan's rate card as this suite reads it: the rate of each combination it
-/// prices, keyed by `(instanceType, productDescription)`.
-type PricedCombinations = BTreeMap<(String, String), i128>;
+/// prices, keyed by `(instanceType, usageType, productDescription)`.
+type PricedCombinations = BTreeMap<(String, String, String), i128>;
 
 /// The dimensions a rate is priced along, as `name -> value`.
 fn dimensions(rate: &Value) -> BTreeMap<String, String> {
@@ -125,7 +125,7 @@ async fn card(emulator: &Emulator, case: &str, request: &Value) -> Vec<Value> {
 }
 
 /// The rate card of one plan, keyed by the combination each row prices:
-/// `(instanceType, productDescription) -> rate`.
+/// `(instanceType, usageType, productDescription) -> rate`.
 async fn rates_by_combination(
     emulator: &Emulator,
     case: &str,
@@ -179,7 +179,14 @@ async fn rates_by_combination(
         );
         assert!(
             priced
-                .insert((instance_type, product_description), units(&row, rate))
+                .insert(
+                    (
+                        instance_type,
+                        text(rate, "usageType"),
+                        product_description
+                    ),
+                    units(&row, rate)
+                )
                 .is_none(),
             "case {row:?}: one combination is priced once, got it twice"
         );
@@ -238,67 +245,101 @@ async fn a_rate_card_prices_every_combination_from_its_own_catalog_entry() {
             .iter()
             .map(|(description, _, _)| (*description).to_string())
             .collect();
-        let instance_types: BTreeSet<String> =
-            priced.keys().map(|(instance, _)| instance.clone()).collect();
+        let instance_types: BTreeSet<String> = priced
+            .keys()
+            .map(|(instance, _, _)| instance.clone())
+            .collect();
         assert!(
             instance_types.len() > 1,
             "case {case:?}: the family is sold in more than one size, got {instance_types:?}"
         );
         for instance_type in &instance_types {
-            let in_type: BTreeMap<String, i128> = priced
-                .iter()
-                .filter(|((instance, _), _)| instance == instance_type)
-                .map(|((_, description), rate)| (description.clone(), *rate))
-                .collect();
-            assert_eq!(
-                in_type.keys().cloned().collect::<BTreeSet<String>>(),
-                platforms,
-                "case {case:?} / {instance_type}: the card prices exactly the platforms the \
-                 catalog carries"
-            );
+            // The licence rules below are about the PLATFORM, so they are
+            // checked within one usage type at a time; every usage type the
+            // catalog prices the instance type's hours under is walked.
+            for (usage_token, billed) in state::EC2_USAGE_TYPES {
+                let usage_type = format!("{usage_token}:{instance_type}");
+                let in_type: BTreeMap<String, i128> = priced
+                    .iter()
+                    .filter(|((instance, usage, _), _)| {
+                        instance == instance_type && *usage == usage_type
+                    })
+                    .map(|((_, _, description), rate)| (description.clone(), *rate))
+                    .collect();
+                assert_eq!(
+                    in_type.keys().cloned().collect::<BTreeSet<String>>(),
+                    platforms,
+                    "case {case:?} / {instance_type} / {billed}: the card prices exactly the \
+                     platforms the catalog carries"
+                );
 
-            // The rule: a row's rate is the rate of that row's dimensions, so
-            // the card holds one distinct rate per distinct licence cost — not
-            // one rate for the whole card, and not one rate for two platforms
-            // whose licences differ.
-            let licences: BTreeSet<i128> = state::EC2_PLATFORMS
-                .iter()
-                .map(|(_, _, licence)| *licence)
-                .collect();
-            let distinct: BTreeSet<i128> = in_type.values().copied().collect();
-            assert_eq!(
-                distinct.len(),
-                licences.len(),
-                "case {case:?} / {instance_type}: expected one rate per distinct licence cost \
-                 ({} of them), got {} distinct rates in {in_type:?}",
-                licences.len(),
-                distinct.len()
-            );
+                // The rule: a row's rate is the rate of that row's dimensions,
+                // so the card holds one distinct rate per distinct licence cost
+                // — not one rate for the whole card, and not one rate for two
+                // platforms whose licences differ.
+                let licences: BTreeSet<i128> = state::EC2_PLATFORMS
+                    .iter()
+                    .map(|(_, _, licence)| *licence)
+                    .collect();
+                let distinct: BTreeSet<i128> = in_type.values().copied().collect();
+                assert_eq!(
+                    distinct.len(),
+                    licences.len(),
+                    "case {case:?} / {instance_type} / {billed}: expected one rate per distinct \
+                     licence cost ({} of them), got {} distinct rates in {in_type:?}",
+                    licences.len(),
+                    distinct.len()
+                );
 
-            // And it is ORDERED by that licence cost, over every pair the
-            // catalog carries.
-            for (description, _, licence) in state::EC2_PLATFORMS {
-                for (other, _, other_licence) in state::EC2_PLATFORMS {
-                    let (Some(rate), Some(other_rate)) =
-                        (in_type.get(description), in_type.get(other))
-                    else {
-                        panic!("case {case:?} / {instance_type}: both platforms are priced");
-                    };
-                    let row = format!("{case} / {instance_type} / {description} vs {other}");
-                    if licence > other_licence {
-                        assert!(
-                            rate > other_rate,
-                            "case {row:?}: a costlier licence must price strictly higher, got \
-                             {rate} and {other_rate}"
-                        );
-                    } else if licence == other_licence {
-                        assert_eq!(
-                            rate, other_rate,
-                            "case {row:?}: platforms whose licences cost the same must price the \
-                             same, got {rate} and {other_rate}"
-                        );
+                // And it is ORDERED by that licence cost, over every pair the
+                // catalog carries.
+                for (description, _, licence) in state::EC2_PLATFORMS {
+                    for (other, _, other_licence) in state::EC2_PLATFORMS {
+                        let (Some(rate), Some(other_rate)) =
+                            (in_type.get(description), in_type.get(other))
+                        else {
+                            panic!("case {case:?} / {instance_type}: both platforms are priced");
+                        };
+                        let row =
+                            format!("{case} / {instance_type} / {description} vs {other}");
+                        if licence > other_licence {
+                            assert!(
+                                rate > other_rate,
+                                "case {row:?}: a costlier licence must price strictly higher, \
+                                 got {rate} and {other_rate}"
+                            );
+                        } else if licence == other_licence {
+                            assert_eq!(
+                                rate, other_rate,
+                                "case {row:?}: platforms whose licences cost the same must price \
+                                 the same, got {rate} and {other_rate}"
+                            );
+                        }
                     }
                 }
+            }
+
+            // The two usage types of one capacity are the same capacity billed
+            // under two line items, so a plan's commitment prices them alike.
+            for (description, _, _) in state::EC2_PLATFORMS {
+                let rates: BTreeSet<i128> = state::EC2_USAGE_TYPES
+                    .iter()
+                    .filter_map(|(usage_token, _)| {
+                        priced
+                            .get(&(
+                                instance_type.clone(),
+                                format!("{usage_token}:{instance_type}"),
+                                description.to_string(),
+                            ))
+                            .copied()
+                    })
+                    .collect();
+                assert_eq!(
+                    rates.len(),
+                    1,
+                    "case {case:?} / {instance_type} / {description}: every usage type of one \
+                     capacity is priced alike, got {rates:?}"
+                );
             }
         }
 
@@ -306,10 +347,17 @@ async fn a_rate_card_prices_every_combination_from_its_own_catalog_entry() {
         // family costs strictly more for the same usage. The order is read off
         // the unlicensed platform and then required of all the others.
         let unlicensed = state::EC2_PLATFORMS[0].0;
+        // The usage type those comparisons are made within: the first the
+        // catalog prices an instance type's hours under.
+        let usage_token = state::EC2_USAGE_TYPES[0].0;
         let mut by_size: Vec<(String, i128)> = instance_types
             .iter()
             .map(|instance_type| {
-                let key = (instance_type.clone(), unlicensed.to_string());
+                let key = (
+                    instance_type.clone(),
+                    format!("{usage_token}:{instance_type}"),
+                    unlicensed.to_string(),
+                );
                 let rate = *priced.get(&key).unwrap_or_else(|| {
                     panic!("case {case:?}: {unlicensed:?} is priced for {instance_type}")
                 });
@@ -328,11 +376,19 @@ async fn a_rate_card_prices_every_combination_from_its_own_catalog_entry() {
             for (description, _, _) in state::EC2_PLATFORMS {
                 let row = format!("{case} / {description} / {smaller} vs {bigger}");
                 let small = priced
-                    .get(&(smaller.clone(), description.to_string()))
+                    .get(&(
+                        smaller.clone(),
+                        format!("{usage_token}:{smaller}"),
+                        description.to_string(),
+                    ))
                     .copied()
                     .unwrap_or_default();
                 let big = priced
-                    .get(&(bigger.clone(), description.to_string()))
+                    .get(&(
+                        bigger.clone(),
+                        format!("{usage_token}:{bigger}"),
+                        description.to_string(),
+                    ))
                     .copied()
                     .unwrap_or_default();
                 assert!(
@@ -398,7 +454,7 @@ async fn a_rate_names_the_usage_operation_code_of_the_platform_it_prices() {
         .iter()
         .map(|(description, operation, _)| ((*description).to_string(), (*operation).to_string()))
         .collect();
-    // (region, instanceType, tenancy) -> the codes seen in that group.
+    // (region, instanceType, tenancy, usageType) -> the codes seen in that group.
     let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for rate in &rows {
@@ -439,7 +495,7 @@ async fn a_rate_names_the_usage_operation_code_of_the_platform_it_prices() {
             );
         }
 
-        let group = format!("{region}|{instance_type}|{tenancy}");
+        let group = format!("{region}|{instance_type}|{tenancy}|{}", text(rate, "usageType"));
         assert!(
             seen.entry(group.clone()).or_default().insert(operation.clone()),
             "case {row:?}: {operation:?} already priced another platform of {group}"

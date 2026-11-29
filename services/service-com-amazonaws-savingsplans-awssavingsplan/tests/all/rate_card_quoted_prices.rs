@@ -176,8 +176,9 @@ async fn a_rate_card_row_reports_the_catalogs_quoted_price_for_its_own_dimension
             .await;
             assert_eq!(
                 rows.len(),
-                state::EC2_PLATFORMS.len(),
-                "case {case:?}: the card prices every platform of the instance type, got {} rows",
+                state::EC2_PLATFORMS.len() * state::EC2_USAGE_TYPES.len(),
+                "case {case:?}: the card prices every platform of the instance type under every \
+                 usage type its hours are billed under, got {} rows",
                 rows.len()
             );
 
@@ -231,36 +232,37 @@ async fn a_rate_card_row_reports_the_catalogs_quoted_price_for_its_own_dimension
                 );
             }
 
-            // The catalog's row order: the dearest licence first, so every
-            // licensed platform precedes the unlicensed one.
-            let licences: Vec<i128> = rows
+            // The catalog's row order: the rows arrive as the stored catalog
+            // holds them — each platform in the platform catalog's order, and
+            // within a platform each usage type in the catalog's order — so the
+            // row at a position is the catalog's entry at that position and no
+            // row's place is computed from what it costs.
+            let served: Vec<(String, String)> = rows
                 .iter()
                 .map(|rate| {
-                    let description = dimension(rate, state::RATE_PROPERTY_PRODUCT_DESCRIPTION);
-                    state::EC2_PLATFORMS
-                        .iter()
-                        .find(|(published, _, _)| *published == description)
-                        .map(|(_, _, licence)| *licence)
-                        .unwrap_or_default()
+                    (
+                        text(rate, "usageType"),
+                        dimension(rate, state::RATE_PROPERTY_PRODUCT_DESCRIPTION),
+                    )
                 })
                 .collect();
-            for (index, window) in licences.windows(2).enumerate() {
-                assert!(
-                    window[0] >= window[1],
-                    "case {case:?}: the card lists the dearer platform first, got {} at row \
-                     {index} and {} after it",
-                    window[0],
-                    window[1]
-                );
-            }
-            let unlicensed = licences
-                .iter()
-                .position(|licence| *licence == 0)
-                .unwrap_or_default();
-            assert!(
-                licences[..unlicensed].iter().all(|licence| *licence > 0),
-                "case {case:?}: every licensed platform precedes the unlicensed row, got \
-                 {licences:?}"
+            let stored: Vec<(String, String)> = {
+                let instance = instance_type.as_str();
+                state::EC2_PLATFORMS
+                    .iter()
+                    .flat_map(|(description, _, _)| {
+                        state::EC2_USAGE_TYPES.iter().map(move |(usage_token, _)| {
+                            (
+                                format!("{usage_token}:{instance}"),
+                                (*description).to_string(),
+                            )
+                        })
+                    })
+                    .collect()
+            };
+            assert_eq!(
+                served, stored,
+                "case {case:?}: expected the stored catalog's own row order, got {served:?}"
             );
         }
     }
@@ -282,7 +284,7 @@ async fn a_published_price_is_reported_as_the_price_list_quotes_it() {
     let emulator = Emulator::new();
     let savings_plan_id = buy(&emulator, "Compute", state::PAYMENT_ALL_UPFRONT, ONE_YEAR).await;
 
-    for (case, filters, expected) in [
+    for (case, filters, expected, priced_rows) in [
         (
             "unlicensed Linux on m5.large",
             json!([
@@ -291,6 +293,7 @@ async fn a_published_price_is_reported_as_the_price_list_quotes_it() {
                 { "name": "productDescription", "values": [state::PRODUCT_DESCRIPTION_LINUX] },
             ]),
             "0.066",
+            state::EC2_USAGE_TYPES.len(),
         ),
         (
             "Linux with SQL Server Web on m5.large",
@@ -300,6 +303,7 @@ async fn a_published_price_is_reported_as_the_price_list_quotes_it() {
                 { "name": "productDescription", "values": ["Linux with SQL Server Web"] },
             ]),
             "0.133",
+            state::EC2_USAGE_TYPES.len(),
         ),
         (
             "Windows with SQL Server Standard on m5.large",
@@ -309,6 +313,7 @@ async fn a_published_price_is_reported_as_the_price_list_quotes_it() {
                 { "name": "productDescription", "values": ["Windows with SQL Server Standard"] },
             ]),
             "0.638",
+            state::EC2_USAGE_TYPES.len(),
         ),
         (
             "Windows on m5.large",
@@ -318,6 +323,7 @@ async fn a_published_price_is_reported_as_the_price_list_quotes_it() {
                 { "name": "productDescription", "values": ["Windows"] },
             ]),
             "0.129",
+            state::EC2_USAGE_TYPES.len(),
         ),
         (
             "unlicensed Linux on m5.2xlarge",
@@ -327,6 +333,7 @@ async fn a_published_price_is_reported_as_the_price_list_quotes_it() {
                 { "name": "productDescription", "values": [state::PRODUCT_DESCRIPTION_LINUX] },
             ]),
             "0.264",
+            state::EC2_USAGE_TYPES.len(),
         ),
         (
             "a Lambda GB-second",
@@ -335,6 +342,8 @@ async fn a_published_price_is_reported_as_the_price_list_quotes_it() {
                 { "name": "productType", "values": ["Lambda"] },
             ]),
             "0.00001146",
+            // Lambda is billed by one line item, so one row prices it.
+            1,
         ),
     ] {
         let rows = card(
@@ -345,15 +354,18 @@ async fn a_published_price_is_reported_as_the_price_list_quotes_it() {
         .await;
         assert_eq!(
             rows.len(),
-            1,
-            "case {case:?}: expected the one row this combination is priced by, got {rows:?}"
+            priced_rows,
+            "case {case:?}: expected the {priced_rows} row(s) this combination is priced by, got \
+             {rows:?}"
         );
-        assert_eq!(
-            text(&rows[0], "rate"),
-            expected,
-            "case {case:?}: expected the price list's own value, got {:?}",
-            text(&rows[0], "rate")
-        );
+        for row in &rows {
+            assert_eq!(
+                text(row, "rate"),
+                expected,
+                "case {case:?}: expected the price list's own value, got {:?}",
+                text(row, "rate")
+            );
+        }
     }
 }
 
@@ -407,10 +419,11 @@ async fn an_offering_rate_quotes_the_same_catalog_as_the_plan_bought_from_it() {
             answer.status, answer.body
         );
         let offering_rows = answer.list("searchResults");
+        let priced_rows = state::EC2_USAGE_TYPES.len();
         assert_eq!(
             (plan_rows.len(), offering_rows.len()),
-            (1, 1),
-            "case {case:?}: one line item is priced once by each, got {} and {}",
+            (priced_rows, priced_rows),
+            "case {case:?}: one combination is priced once per usage type by each, got {} and {}",
             plan_rows.len(),
             offering_rows.len()
         );

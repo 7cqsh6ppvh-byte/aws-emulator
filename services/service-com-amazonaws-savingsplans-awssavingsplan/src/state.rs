@@ -1409,10 +1409,12 @@ const LICENCE_SQL_ENTERPRISE: i128 = 140_000_000;
 ///
 /// The licence column is what the platform adds to the price of one vCPU-hour of
 /// the instance family ([`EC2_INSTANCE_FAMILIES`]), composed from the published
-/// per-vCPU uplifts above. This list is the platform CATALOG, in its reference
+/// per-vCPU uplifts above. This list is the platform CATALOG, in its stored
 /// order — the unlicensed row first, then the platforms by operating system —
-/// and a rate card lists an instance type's platforms in the catalog's own
-/// pricing order instead ([`ec2_platforms_in_card_order`]).
+/// and that is the order a rate card lists an instance type's platforms in:
+/// a card is a page of the stored catalog, so the row at a position is the
+/// catalog's entry at that position and nothing about a row is computed from
+/// what it costs.
 pub const EC2_PLATFORMS: [(&str, &str, i128); 19] = [
     (PRODUCT_DESCRIPTION_LINUX, "RunInstances", 0),
     ("Red Hat BYOL Linux", "RunInstances:00g0", 0),
@@ -1843,31 +1845,38 @@ impl RateLineItem {
     }
 }
 
-/// [`EC2_PLATFORMS`] in the order a rate card lists an instance type's platform
-/// rows: the dearest licence first, so every licensed platform precedes the
-/// unlicensed Linux row and the rows of one instance type read down from the
-/// most expensive platform to the cheapest.
+/// The usage types an EC2 instance-hour a Savings Plan covers is billed under,
+/// as `(usage-type token, what it bills)`, in the catalog's own order.
 ///
-/// A rate card is a page of a price list, and a price list lists the platforms of
-/// one instance type in its own order rather than in the order the
-/// platform-details table happens to document them.
-pub fn ec2_platforms_in_card_order() -> Vec<(&'static str, &'static str, i128)> {
-    let mut platforms = EC2_PLATFORMS.to_vec();
-    // Stable, so platforms carrying the same licence keep the catalog's
-    // reference order among themselves.
-    platforms.sort_by_key(|platform| std::cmp::Reverse(platform.2));
-    platforms
-}
+/// EC2 reports a covered instance-hour under more than one usage type, and the
+/// usage type is what a line item on the bill joins to a rate by:
+/// `BoxUsage:<instanceType>` is an hour an instance ran, and
+/// `UnusedBox:<instanceType>` is an hour an On-Demand Capacity Reservation held
+/// that capacity with no instance in it. A Savings Plan's commitment covers both
+/// — the reserved capacity is paid for whether an instance occupies it or not —
+/// so each one is priced by its own catalog entry at the rate of the capacity it
+/// bills, and a client holding either line item finds the rate that prices it.
+pub const EC2_USAGE_TYPES: [(&str, &str); 2] = [
+    ("BoxUsage", "an hour an instance ran"),
+    (
+        "UnusedBox",
+        "an hour a Capacity Reservation held the capacity unused",
+    ),
+];
 
-/// Every usage line item the catalog prices, in a stable order.
+/// Every usage line item the catalog prices, in the catalog's own stored order.
 ///
 /// One exists for each product type the model declares, in each region the
-/// catalog sells in, and for each dimension that product is priced along: an
-/// instance type and platform for EC2, an instance type for SageMaker, a single
-/// line item for every other product. The outer order is the model's own
-/// `SavingsPlanProductType` value set
+/// catalog sells in, and for each combination that product is priced along: an
+/// instance type, platform and usage type for EC2, an instance type for
+/// SageMaker, a single line item for every other product. The order is the
+/// model's own `SavingsPlanProductType` value set
 /// ([`crate::ops::types::SAVINGS_PLAN_PRODUCT_TYPE_VALUES`]), then region, then
-/// the dimensions, so page N of a search is the same rows on every call.
+/// the dimensions in the order the tables above spell them — so the entry at a
+/// position is fixed by the catalog alone and nothing about a row's position is
+/// computed from what it costs. Page N of a search is therefore the same rows on
+/// every call, and a client that pages the card or joins row N positionally
+/// lands on the line item the catalog put there.
 ///
 /// A line item's `usageType` names the usage alone and carries no region prefix:
 /// the region it is billed in is one of the dimensions the line item is priced
@@ -1878,19 +1887,17 @@ pub fn ec2_platforms_in_card_order() -> Vec<(&'static str, &'static str, i128)> 
 /// Derived from the model's value set rather than written out by hand, so a
 /// product type the model gains is a product type the catalog is asked to price.
 ///
-/// Built ONCE: it is a pure function of the tables above, so every request reads
-/// the same slice instead of rebuilding it.
-pub fn rate_line_items() -> &'static [RateLineItem] {
+/// Seeded ONCE: it is the service's catalog, identical for every store, so the
+/// one copy every store holds ([`ComAmazonawsSavingsplansAwssavingsplanState::rate_card`])
+/// is built here rather than rebuilt per store.
+pub fn seed_rate_catalog() -> &'static [RateLineItem] {
     static LINE_ITEMS: OnceLock<Vec<RateLineItem>> = OnceLock::new();
     LINE_ITEMS.get_or_init(build_rate_line_items)
 }
 
-/// Build the line items [`rate_line_items`] hands out.
+/// Build the catalog [`seed_rate_catalog`] seeds a store with.
 fn build_rate_line_items() -> Vec<RateLineItem> {
     let mut items = Vec::new();
-    // The platform order a card lists an instance type's rows in, resolved once
-    // for the whole catalog rather than per instance type.
-    let platforms = ec2_platforms_in_card_order();
     for product_type in crate::ops::types::SAVINGS_PLAN_PRODUCT_TYPE_VALUES {
         for (region, _) in REGIONS {
             match *product_type {
@@ -1898,24 +1905,32 @@ fn build_rate_line_items() -> Vec<RateLineItem> {
                     for (family, vcpu_units) in EC2_INSTANCE_FAMILIES {
                         for (size, vcpus) in EC2_SIZES {
                             let instance_type = format!("{family}.{size}");
-                            for (product_description, operation, licence_units) in &platforms {
-                                items.push(line_item(
-                                    product_type,
-                                    "AmazonEC2",
-                                    format!("BoxUsage:{instance_type}"),
-                                    operation,
-                                    "Hrs",
-                                    vcpu_units
-                                        .saturating_add(*licence_units)
-                                        .saturating_mul(vcpus),
-                                    vec![
-                                        (RATE_PROPERTY_TENANCY, TENANCY_SHARED),
-                                        (RATE_PROPERTY_INSTANCE_TYPE, &instance_type),
-                                        (PROPERTY_REGION, region),
-                                        (RATE_PROPERTY_PRODUCT_DESCRIPTION, product_description),
-                                        (PROPERTY_INSTANCE_FAMILY, family),
-                                    ],
-                                ));
+                            for (product_description, operation, licence_units) in EC2_PLATFORMS {
+                                // One entry per usage type the platform's hours
+                                // are billed under, so the two line items of one
+                                // platform sit together in the catalog.
+                                for (usage_token, _) in EC2_USAGE_TYPES {
+                                    items.push(line_item(
+                                        product_type,
+                                        "AmazonEC2",
+                                        format!("{usage_token}:{instance_type}"),
+                                        operation,
+                                        "Hrs",
+                                        vcpu_units
+                                            .saturating_add(licence_units)
+                                            .saturating_mul(vcpus),
+                                        vec![
+                                            (RATE_PROPERTY_TENANCY, TENANCY_SHARED),
+                                            (RATE_PROPERTY_INSTANCE_TYPE, &instance_type),
+                                            (PROPERTY_REGION, region),
+                                            (
+                                                RATE_PROPERTY_PRODUCT_DESCRIPTION,
+                                                product_description,
+                                            ),
+                                            (PROPERTY_INSTANCE_FAMILY, family),
+                                        ],
+                                    ));
+                                }
                             }
                         }
                     }
@@ -2316,6 +2331,13 @@ pub fn calendar_month(millis: i64) -> String {
 pub struct ComAmazonawsSavingsplansAwssavingsplanState {
     /// The seeded, read-only catalog.
     offerings: Vec<Offering>,
+    /// The seeded, read-only rate catalog: one entry per combination the
+    /// service prices — the product and the service that bills it, the usage
+    /// type and billing operation of the line item, and the dimensions it is
+    /// priced along — in the catalog's own order. Both rate searches serve their
+    /// rows FROM here, so a row's values and its position are the stored
+    /// entry's. See [`seed_rate_catalog`].
+    rate_card: &'static [RateLineItem],
     /// Every plan sold, in purchase order.
     plans: Vec<SavingsPlanRecord>,
     /// `savingsPlanId` -> index into `plans`.
@@ -2337,6 +2359,7 @@ impl Default for ComAmazonawsSavingsplansAwssavingsplanState {
         Self {
             minted_ids: offerings.len() as u64,
             offerings,
+            rate_card: seed_rate_catalog(),
             plans: Vec::new(),
             plan_index: HashMap::new(),
             arn_index: HashMap::new(),
@@ -2353,9 +2376,16 @@ impl ComAmazonawsSavingsplansAwssavingsplanState {
         mint_id(self.id_seed, self.minted_ids)
     }
 
-    /// The whole catalog, in catalog order.
+    /// The whole offering catalog, in catalog order.
     pub fn offerings(&self) -> &[Offering] {
         &self.offerings
+    }
+
+    /// The whole rate catalog, in the catalog's own stored order: every rate a
+    /// search of this store answers with is one of these entries, reported at
+    /// the position the catalog holds it.
+    pub fn rate_card(&self) -> &'static [RateLineItem] {
+        self.rate_card
     }
 
     /// The catalog entry with this offering id.

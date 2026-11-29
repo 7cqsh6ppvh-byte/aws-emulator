@@ -200,7 +200,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|offering| offering_admits(&input, offering))
                 .collect();
             let (window, next) = crate::state::search_page(
-                crate::state::rate_line_items()
+                store
+                    .rate_card()
                     .iter()
                     .filter(|item| item_admits(&input, item))
                     .flat_map(|item| {

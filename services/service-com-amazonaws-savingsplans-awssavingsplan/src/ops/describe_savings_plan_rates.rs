@@ -191,12 +191,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             match store.plan(&input.savings_plan_id) {
                 None => (Vec::new(), None),
                 Some(plan) => {
-                    // The card is walked LAZILY through the shared page window,
-                    // and only one page of it is priced: a line item past the
-                    // page is never projected, so the work and the allocation
-                    // one request can ask for are the page it asked for.
+                    // The card is walked LAZILY through the shared page window
+                    // over the STORED catalog, and only one page of it is
+                    // priced: a line item past the page is never projected, so
+                    // the work and the allocation one request can ask for are
+                    // the page it asked for.
                     let (window, more_remain) = crate::state::page_window(
-                        crate::state::rate_line_items()
+                        store
+                            .rate_card()
                             .iter()
                             .filter(|item| plan.prices(item) && admits(&input, item)),
                         offset,
