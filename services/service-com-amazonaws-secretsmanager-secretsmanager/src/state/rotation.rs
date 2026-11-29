@@ -124,27 +124,6 @@ const EVENT_CLIENT_REQUEST_TOKEN: &str = "ClientRequestToken";
 /// The member naming which step of the rotation this invocation is.
 const EVENT_STEP: &str = "Step";
 
-/// How long after the call that started it a rotation begins invoking the rotation function.
-///
-/// `RotateSecret` "configures and STARTS the asynchronous process of rotating the secret"
-/// (this service's Smithy model), so the first step is the next thing that happens: the
-/// rotation is driven straight through its four steps, and what a client waits for is the
-/// FUNCTION's own work rather than a span this service adds ahead of it. That matters to a
-/// client that watches a rotation by one of its side effects — a backup copy an early step
-/// writes, a credential a later step changes — because every span added here is added
-/// between that side effect and the rotation being finished.
-///
-/// The span is therefore the smallest one that still leaves the rotation IN FLIGHT for a
-/// caller acting immediately: the call answers with `AWSPENDING` staked on a version that
-/// does not exist yet, and this keeps that state readable — and a second `RotateSecret`
-/// refused for a rotation still in progress — for a caller whose next request follows at
-/// once. The band this tree gives a transition it owes a caller is not this sub-span's to
-/// meet: it is the ROTATION that is the transition, and it stays in flight for the whole of
-/// its four invocations, which is where that band is spent. This is only the lead-in, so it
-/// is this emulator's own figure (AWS states none), orders of magnitude below one invocation
-/// of a rotation function.
-const ROTATION_START_DELAY: Duration = Duration::from_millis(250);
-
 /// How long one step of a rotation may hold the task that drives it.
 ///
 /// The invocation itself is bounded by Lambda — the function's own configured timeout, and
@@ -426,8 +405,10 @@ impl Drop for TaskSlot {
 /// nothing about it, and is retried on the same terms a rotation's steps are
 /// ([`ROTATION_ATTEMPTS`]): an obstacle in front of the function that clears by itself, such as
 /// a function still inside the provisioning window its creation opened.
+///
+/// The first invocation is made as the call that asked for the test is served, with no lead-in
+/// span of this service's own ahead of it ([`run`]).
 async fn run_test(callback: &EmbeddedEmulator, rotation: &Rotation) {
-    ::tokio::time::sleep(ROTATION_START_DELAY).await;
     for attempt in 1..=ROTATION_ATTEMPTS {
         if invoke_step(callback, rotation, TEST_SECRET_STEP).await != Invoked::Unreached {
             return;
@@ -469,12 +450,22 @@ pub struct Rotation {
 /// `AWSPENDING` staked, `AWSCURRENT` where it was and `LastRotatedDate` unset — because the
 /// only writes to the secret are the ones the rotation function itself made through this
 /// service's operations.
+///
+/// The FIRST step is invoked as the call that started the rotation is served, with no lead-in
+/// span of this service's own ahead of it: `RotateSecret` "configures and STARTS the
+/// asynchronous process of rotating the secret" (this service's Smithy model), so starting the
+/// rotation IS that invocation. AWS states no such span, and one added here is a span in which
+/// what the rotation needs can be taken away by the client that asked for it — the function it
+/// hands over and then deletes, the secret it deletes — leaving no step invoked at all and so
+/// no side effect of the rotation anywhere: no version the function wrote, and no log of a run
+/// in the function's own log group. The span the rotation is IN FLIGHT for is therefore the
+/// function's own work over the four invocations, which is what a caller acting immediately
+/// finds: `AWSPENDING` is staked on a version that does not exist yet before the call answers.
 async fn run<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     callback: &EmbeddedEmulator,
     rotation: &Rotation,
 ) {
-    ::tokio::time::sleep(ROTATION_START_DELAY).await;
     for attempt in 1..=ROTATION_ATTEMPTS {
         // A rotation the secret is no longer waiting for is not driven: "if a rotation is
         // currently in progress, cancels the rotation" (`CancelRotateSecret`, this service's
