@@ -231,6 +231,14 @@ const WORD_GAP_PITCH: f32 = 0.4;
 /// between bearings and spaces.
 const MIN_SPACE_PITCH: f32 = 0.25;
 
+/// How much of the line's own character pitch the step from its widest BEARING to its
+/// narrowest SPACE must cover for the line's gaps to show where its words divide
+/// ([`Separators::clustered_gap`]): a space's own advance is a quarter of an em where a
+/// character's advance is half of one, so the step covers a good part of a pitch — while the
+/// steps between the bearings of one word are the difference between two letters' side
+/// bearings, which is a sliver of one.
+const SPACE_CLEAR: f32 = 0.12;
+
 /// How many passes a line's word gap is settled in ([`Separators::word_gap`]). NOT an AWS
 /// limit: each pass takes in more of the line's gaps than the last, so a few of them is
 /// where the boundary stops moving on any line a page sets.
@@ -393,17 +401,35 @@ const UNNAMED_MARK: f32 = -0.08;
 const MIN_PIECE_HEIGHT: f32 = 0.45;
 
 /// How much of what a run's own columns carry a column may carry and still be the
-/// narrowing BETWEEN two characters: no more than they do on average, since the inner
-/// strokes of an M or a W carry as much as its outer ones and a cut there would read one
-/// letter as two.
-const CUT_VALLEY: f32 = 1.0;
+/// narrowing BETWEEN two characters.
+///
+/// Half again what they carry on average, because what a narrowing measures depends on the
+/// letterforms either side of it: where two ROUND letters are set tight the ink narrows
+/// where their arcs meet, and that narrowing still carries more ink than the COUNTER of
+/// either of them does — so a ceiling at the average offers the counter of an `O` as the
+/// place to cut and never the arc it stands between, which reads a round letter as the two
+/// marks its halves are shaped like.
+///
+/// What keeps a letter whole is therefore not this ceiling but the NAMING: every narrowing
+/// is offered and a cut is taken only where the pieces account for the run's ink better
+/// than the whole of it did ([`cut_apart`]), so the inner strokes of an `M` or a `W` are
+/// offered and refused rather than never offered at all.
+const CUT_VALLEY: f32 = 2.0;
 
 /// What cutting a run of ink at a column costs, per unit of STROKE the cut crosses there
 /// over its line's own capital height: see the cut cost in [`cut_apart`]. A cut through the
 /// halo between two characters crosses next to no stroke and costs next to nothing; one
-/// through the middle of a character crosses all of it and costs about what naming that
-/// character is worth.
-const CUT_COST: f32 = 0.2;
+/// through the middle of a character crosses all of it and costs a fair part of what naming
+/// that character is worth.
+///
+/// A PART of it rather than the whole, because the column two characters really divide at is
+/// not always a halo: a face sets its round letters so that the arc of the one runs into the
+/// arc of the next, and a page rendered small and scaled up spreads every stroke into its
+/// neighbour, so the narrowing where two such letters divide carries real stroke. Charging
+/// that column what a character is worth leaves the pieces of such a run unable to pay for
+/// the cut however well each of them is named, which reads two round letters as whatever one
+/// mark their joined ink is shaped like.
+const CUT_COST: f32 = 0.05;
 
 /// How much better the pieces of a cut run must account for its ink than the whole run
 /// does, per unit of that ink, for the cut to be taken: the mean match of the pieces must
@@ -442,7 +468,14 @@ const SEVERED_STROKE_MARGIN: f32 = 0.05;
 /// How closely a mark of PUNCTUATION must be named for a division of a run that is itself
 /// named as a letter or a figure to leave it ([`LookInside::punctuation`]): the ink must be
 /// that mark rather than merely be shaped a little like it.
-const PUNCTUATION_PIECE_MATCH: f32 = 0.78;
+///
+/// Closely, because the pieces a vertical cut through a LETTER leaves are shaped like the
+/// marks of punctuation as exactly as anything on a page is: what is left of a round letter
+/// cut down its own counter is an arc, and an arc the height of a line IS a bracket — so a
+/// piece agreeing with one of those as well as a mark of a page's own text agrees with its
+/// character says nothing, and only ink that agrees with it more closely than that is really
+/// the mark it is named as.
+const PUNCTUATION_PIECE_MATCH: f32 = 0.9;
 
 /// How much better than the whole run's own name a mark of PUNCTUATION a division of it
 /// leaves must be named, beside [`PUNCTUATION_PIECE_MATCH`].
@@ -465,6 +498,22 @@ const PUNCTUATION_PIECE_GAIN: f32 = 0.12;
 /// as well as the whole matches its own letter, and reading a letter as two of those is a
 /// worse answer than leaving it whole.
 const CUT_PIECE_GAIN: f32 = 0.08;
+
+/// How much more closely the face a LINE is SET IN must draw a mark's ink as another letter or
+/// figure than as the character the whole bank named it, for that other character to be the
+/// reading ([`settle_faces`]).
+///
+/// Measured inside the ONE face, because that is where two characters can be weighed against
+/// each other at all: a hair between two cuts of DIFFERENT faces says which of the bank's
+/// faces is nearer the page, not which character the ink is. A margin rather than a hair, so
+/// that a character the line's own face draws about as well either way is left as the ink
+/// named it.
+const ANOTHER_FACE: f32 = 0.04;
+
+/// Marks a face of the bank must have named on one line for that face to be the face the line
+/// is SET IN ([`settle_faces`]): a word's worth of them, since one or two marks agree with any
+/// face by coincidence while a word's worth agree with the face they were really set in.
+const MIN_FACE_MARKS: usize = 3;
 
 /// A raster page's recognised text.
 #[derive(Debug, Clone, PartialEq)]
@@ -1958,6 +2007,22 @@ impl Ink {
             }
             kept.push(x);
         }
+        // Where the run is looked into for SEVERAL characters, the places it could be cut are
+        // not only its narrowings: two ROUND letters set tight share the columns where their
+        // arcs meet, and the run's profile then falls from the one letter to the other with no
+        // valley between them at all — the only valleys such a run has are the counters of its
+        // own letters. So the places left are filled with a sweep of the run, no two of them
+        // closer than a character of this line could be narrow, and the naming settles which
+        // of them hold its characters ([`cut_apart`]).
+        for x in (from..=to).step_by(apart.max(1)) {
+            if kept.len() >= most {
+                break;
+            }
+            if kept.iter().any(|held| held.abs_diff(x) < apart) {
+                continue;
+            }
+            kept.push(x);
+        }
         kept.sort_unstable();
         kept
     }
@@ -2898,6 +2963,95 @@ impl RenderedLine {
     }
 }
 
+/// Read the marks of one line whose character the ink left in doubt in the face that line is
+/// SET IN, where its own marks agree on one.
+///
+/// The recogniser's bank holds every character in a few dozen faces, and over that many cuts
+/// of a letterform SOME face of the wrong character fits a mark that was drawn small or
+/// blurred a hair better than the right character's own face does. Which of two characters a
+/// mark is cannot be settled by a hair measured across DIFFERENT faces — that says which of
+/// the bank's faces stands nearer the page, not which character the ink is — so where the two
+/// stand that close, the face the rest of the line was read from settles it: the marks of a
+/// line are cut by ONE face, so the face most of them were named from is the line's, and that
+/// face's own reading of the ink is the line's reading ([`ANOTHER_FACE`]).
+///
+/// WHICH marks are read again: the ones named from another face than the line's whose ink
+/// names a character a WORD is set with, since those are the marks the line's own text is made
+/// of and a letter or a figure is what the line's face has to say something about. A mark the
+/// ink names as a mark of punctuation is left as it stands — a page sets punctuation of its
+/// own, and what mark it is is its own ink's to say — and so is a mark the line's face draws as
+/// no character of a word. Only the one face is measured against those marks, which is a
+/// fraction of a comparison against the bank each, and at most one per mark the line was
+/// already named with — so what this costs is bounded by the naming the page has already
+/// spent ([`MAX_NAMINGS_PER_PAGE`]) rather than by anything a request can grow.
+fn settle_faces(ink: &Ink, marks: &mut [Settled], line: glyphs::Line) {
+    let Some(face) = line_face(marks) else {
+        return;
+    };
+    for mark in marks.iter_mut() {
+        let Some(found) = mark.named else {
+            continue;
+        };
+        if found.face == Some(face) || !names_a_character_of_a_word(mark) {
+            continue;
+        }
+        let Some(instead) = glyphs::recognise_in_face(ink, &mark.glyph, line, face, found.ch)
+        else {
+            continue;
+        };
+        // What the line's own face makes of the ink, against what the BANK made of it and
+        // against what the same face makes of the bank's own character. The line's face has to
+        // agree with the ink at least as closely as the character the bank named it does — the
+        // bank measures every cut of every character, so a single face of it agreeing better
+        // than that means the bank's reading was not the closest agreement at all but the one
+        // its sharp ink settled ACROSS faces — and a clear margin more closely than the same
+        // face's own cut of that character ([`ANOTHER_FACE`]), which is the one comparison of
+        // two characters that is made inside the face the line is set in.
+        if instead.named.ch.is_ascii_alphanumeric()
+            && instead.named.ch != found.ch
+            && instead.named.score >= found.score
+            && instead.named.score - instead.held >= ANOTHER_FACE
+        {
+            mark.named = Some(instead.named);
+        }
+    }
+}
+
+/// Which face of the bank the marks of one line were READ FROM, where enough of them agree on
+/// one: the face that named most of them, and of two faces that named as many the one its
+/// marks agreed with more closely.
+///
+/// `None` where no face named as many as a word's worth of the line's marks
+/// ([`MIN_FACE_MARKS`]): a line read from a face here and a face there is a line whose own
+/// face this bank does not hold, and nothing about it says what any of its marks should have
+/// been read as instead.
+fn line_face(marks: &[Settled]) -> Option<usize> {
+    let mut votes: Vec<(usize, usize, f32)> = Vec::new();
+    for found in marks.iter().filter_map(|mark| mark.named) {
+        let Some(face) = found.face else {
+            continue;
+        };
+        match votes.iter_mut().find(|(held, _, _)| *held == face) {
+            Some((_, count, weight)) => {
+                *count += 1;
+                *weight += found.score;
+            }
+            None => votes.push((face, 1, found.score)),
+        }
+    }
+    votes
+        .into_iter()
+        .filter(|(_, count, _)| *count >= MIN_FACE_MARKS)
+        .reduce(|held, found| {
+            if (found.1, found.2) > (held.1, held.2) {
+                found
+            } else {
+                held
+            }
+        })
+        .map(|(face, _, _)| face)
+}
+
 /// The characters of the named marks of one line, with the ones a BARE STEM could be
 /// resolved by the characters beside them.
 ///
@@ -2933,6 +3087,14 @@ fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(ch
         .iter()
         .filter_map(|(at, _)| marks[*at].named)
         .map(|found| found.open)
+        .collect();
+    // Which marks the ink left undecided between the two LETTER stems: the capital i and the
+    // small l are one bare stem in a face that gives neither a serif nor a tail, and nothing
+    // about such a mark's shape says which of them it is.
+    let undecided: Vec<bool> = separated
+        .iter()
+        .filter_map(|(at, _)| marks[*at].named)
+        .map(|found| found.stems.holds('I') && found.stems.holds('l'))
         .collect();
     // The words of the line: runs of marks nothing separates.
     let mut from = 0usize;
@@ -2980,11 +3142,12 @@ fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(ch
             } else if any(|ch| ch.is_lowercase()) {
                 // Among small letters the mark is a letter, but which of the two letters it
                 // is the shape may still have had an opinion about — a tail on the l, a
-                // serif on the I — so that opinion stands. Where it named neither letter,
-                // the position decides: a stem that BEGINS a word of small letters is the
+                // serif on the I — so that opinion stands. Where the ink did not separate
+                // those two at all ([`glyphs::StemSet`]), it had none to stand on and the
+                // POSITION decides: a stem that BEGINS a word of small letters is the
                 // capital that begins it, and one inside such a word is the small letter.
                 match named[at].0 {
-                    letter @ ('I' | 'l') => letter,
+                    letter @ ('I' | 'l') if !undecided[at] => letter,
                     _ if at == word.start => 'I',
                     _ => 'l',
                 }
@@ -3218,7 +3381,10 @@ impl InkLine {
         let line = glyphs::line_of(&self.glyphs, self.top, self.bottom);
         // What its marks ARE: a run of inked columns is one mark only until the naming
         // says otherwise (see [`settle`]).
-        let marks = settle(ink, self, line, budget)?;
+        let mut marks = settle(ink, self, line, budget)?;
+        // And what they are in the face the line is SET IN, which is what settles a mark some
+        // other face of the bank fits by a hair (see [`settle_faces`]).
+        settle_faces(ink, &mut marks, line);
         // Where this line's words are, and what each of its marks was read as.
         let Separated {
             separators,
@@ -3406,10 +3572,13 @@ impl Separators {
     }
 
     /// The gap at which a PROPORTIONAL line separates its words: the boundary its own gaps
-    /// cluster at ([`clustered_gap`](Self::clustered_gap)), or a fixed part of its pitch
-    /// where they show none ([`WORD_GAP_PITCH`]), held clear of the BEARINGS it separates.
+    /// cluster at ([`clustered_gap`](Self::clustered_gap)), or a fixed part of its pitch where
+    /// they show none ([`WORD_GAP_PITCH`]), held clear of the BEARINGS it separates.
     ///
-    /// A space's gap is a bearing AND a space's own advance, where a bearing is the bearing
+    /// A boundary the line's own gaps CLUSTER at already stands clear of its bearings: the
+    /// step it was read off IS the clear space between the widest bearing of the line and its
+    /// narrowest space. A FIXED boundary stands clear of nothing, so there it is raised: a
+    /// space's gap is a bearing AND a space's own advance, where a bearing is the bearing
     /// alone, so the boundary is never below the typical bearing of this line plus the
     /// narrowest space a face sets ([`MIN_SPACE_PITCH`]). Without that a line whose narrow
     /// letters leave wide bearings — an `l`, an `i`, a point, each inking a sliver of its own
@@ -3421,7 +3590,10 @@ impl Separators {
     /// ([`GAP_PASSES`]), since each one takes in more gaps than the last and a line has as
     /// many distinct gaps as it has marks.
     fn word_gap(gaps: &[usize], pitch: f32) -> f32 {
-        let mut word = Self::clustered_gap(gaps, pitch).unwrap_or(WORD_GAP_PITCH * pitch);
+        if let Some(clustered) = Self::clustered_gap(gaps, pitch) {
+            return clustered;
+        }
+        let mut word = WORD_GAP_PITCH * pitch;
         for _ in 0..GAP_PASSES {
             let bearings: Vec<f32> = gaps
                 .iter()
@@ -3443,12 +3615,19 @@ impl Separators {
     /// The gap at which a PROPORTIONAL line separates its words, read off the clusters its
     /// own gaps fall into: the bearings inside its words, and the spaces between them.
     ///
-    /// The boundary is the lowest jump in the line's sorted gaps that both doubles the gaps
-    /// below it and leaves a gap of at least [`MIN_SPACE_PITCH`] of the line's pitch above
-    /// it — a space takes a part of a character cell, while a bearing is the sliver a
-    /// letter's own shape leaves. Reading the boundary off the line rather than fixing it
-    /// is what separates the words of a line set TIGHT, whose spaces are narrow but still
-    /// stand clear of its bearings.
+    /// The boundary is the lowest STEP in the line's sorted gaps that both stands clear of
+    /// the gaps below it by a part of the line's pitch ([`SPACE_CLEAR`]) and leaves a gap of
+    /// at least [`MIN_SPACE_PITCH`] of that pitch above it — a space takes a part of a
+    /// character cell, while a bearing is the sliver a letter's own shape leaves. Reading the
+    /// boundary off the line rather than fixing it is what separates the words of a line set
+    /// TIGHT, whose spaces are narrow but still stand clear of its bearings.
+    ///
+    /// Measured as what the step COVERS rather than as what it multiplies: every gap of a page
+    /// rendered small and scaled up, or drawn with soft edges, is measured narrower than it was
+    /// set by the halo the ink spreads either side of itself — the same amount off every gap of
+    /// the line, which leaves the spaces and the bearings as far apart as they were drawn while
+    /// their RATIO falls towards one. A rule that asked a space to be twice a bearing would
+    /// read such a line as one word.
     ///
     /// `None` for a line whose gaps show no such boundary, which is what a line of one word
     /// looks like.
@@ -3459,8 +3638,8 @@ impl Separators {
         sorted
             .windows(2)
             .find(|pair| {
-                let (bearing, space) = (pair[0], pair[1]);
-                space >= 2 * bearing.max(1) && space as f32 >= MIN_SPACE_PITCH * pitch
+                let (bearing, space) = (pair[0] as f32, pair[1] as f32);
+                space - bearing >= SPACE_CLEAR * pitch && space >= MIN_SPACE_PITCH * pitch
             })
             .map(|pair| (pair[0] + pair[1]) as f32 / 2.0)
     }

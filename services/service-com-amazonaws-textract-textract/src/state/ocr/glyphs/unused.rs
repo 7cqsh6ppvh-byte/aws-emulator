@@ -24,14 +24,18 @@ pub(super) fn ranked(ink: &Ink, glyph: &GlyphBox, line: Line) -> Vec<(char, f32)
     let mut scored: Vec<Candidate> = bank()
         .iter()
         .enumerate()
-        .map(|(held, candidate)| Candidate {
-            ch: candidate.ch,
-            held,
-            score: score_against(&mark, candidate, 0.0, 0),
+        .map(|(held, candidate)| {
+            let (score, face) = agreed_against(&mark, candidate, 0.0, 0);
+            Candidate {
+                ch: candidate.ch,
+                held,
+                score,
+                face,
+            }
         })
         .collect();
     scored.sort_by(|one, other| other.score.total_cmp(&one.score));
-    if let Some(chosen) = settled(&mark, &scored) {
+    if let Some(chosen) = settled(&mark, &scored, None) {
         if let Some(at) = scored.iter().position(|held| held.ch == chosen.ch) {
             let chosen = scored.remove(at);
             scored.insert(0, chosen);

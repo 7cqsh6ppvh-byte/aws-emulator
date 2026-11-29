@@ -571,6 +571,48 @@ impl Mark {
     fn shape_apart(&self, other: &Self) -> f32 {
         self.shape.apart(&other.shape)
     }
+
+    /// Whether this mark's ink is nothing but a STEM: one upright stroke, no counter inside
+    /// it, narrow against its own height ([`STEM_WIDTH`]) and as wide in every row of the
+    /// grid as in every other ([`STEM_CELLS`]).
+    ///
+    /// WHICH character such ink is cannot be read off it at all: a face draws its capital i,
+    /// its small l, its figure one and its bar as the same bar but for a serif, a tail or a
+    /// flag, and at the size a page is set at — where a stem is a stroke or two across and
+    /// its edges are anti-aliased — the templates of all four meet such a mark about equally.
+    /// What settles it is the word the mark stands in ([`super::settle_stems`]), so the
+    /// reading is left OPEN for that.
+    ///
+    /// The ROWS are what tells a bar from the characters a face draws with a stem and one
+    /// stroke more: the serifs of a capital i, the foot of a small l, the flag of a figure
+    /// one, the bar of a `T`, the arm of an `L` and the hook of a `J` all ink a row or two of
+    /// the grid much wider than the rest, and each of those strokes is what says which
+    /// character the mark is. Measured on the grid rather than in pixels, so the same ink
+    /// drawn at any size is the same measurement.
+    fn is_bare_stem(&self) -> bool {
+        if self.shape.strokes != 1 || self.shape.holes != 0 || self.width > STEM_WIDTH * self.height
+        {
+            return false;
+        }
+        let peak = self.sharp.cells.iter().copied().fold(0.0f32, f32::max);
+        if peak <= 0.0 {
+            return false;
+        }
+        let floor = STEM_CELL_INK * peak;
+        let (mut widest, mut narrowest) = (0usize, usize::MAX);
+        for row in 0..FINE {
+            let inked = self.sharp.cells[row * FINE..(row + 1) * FINE]
+                .iter()
+                .filter(|ink| **ink >= floor)
+                .count();
+            if inked == 0 {
+                continue;
+            }
+            widest = widest.max(inked);
+            narrowest = narrowest.min(inked);
+        }
+        narrowest != usize::MAX && widest <= STEM_CELLS && widest <= narrowest + 1
+    }
 }
 
 /// Resample the ink `coverage` reports into a `grid` x `grid` measurement of the frame
@@ -788,7 +830,20 @@ fn blur(grid: usize, cells: &mut [f32]) {
 /// measured exactly as a mark of a page is.
 struct Glyph {
     ch: char,
-    faces: Vec<Mark>,
+    faces: Vec<Cut>,
+}
+
+/// One character as ONE FACE of the bank cuts it: the glyph, measured in the frame of its own
+/// font's line, and which face of the bank that is.
+///
+/// The face is carried because a page's text is set in ONE of them: a character's own closest
+/// face says what the ink of that character looks like, and the face the characters of a LINE
+/// agree on says what the line is set in ([`super::settle_faces`]). A character no face draws
+/// is simply absent from that character's list, so the number has to be recorded rather than
+/// taken from the position in it.
+struct Cut {
+    face: usize,
+    ink: Mark,
 }
 
 /// Every character the bank holds, with its faces, built once.
@@ -813,9 +868,10 @@ fn bank() -> &'static [Glyph] {
         (b'!'..=b'~')
             .filter_map(|code| {
                 let ch = code as char;
-                let faces: Vec<Mark> = std::iter::once(bitmap(ch))
+                let faces: Vec<Cut> = std::iter::once(bitmap(ch))
                     .chain(faces.iter().map(|face| face(ch)))
-                    .flatten()
+                    .enumerate()
+                    .filter_map(|(face, ink)| ink.map(|ink| Cut { face, ink }))
                     .collect();
                 (!faces.is_empty()).then_some(Glyph { ch, faces })
             })
@@ -1094,7 +1150,7 @@ pub(super) fn widest_glyph() -> f32 {
         bank()
             .iter()
             .flat_map(|held| held.faces.iter())
-            .map(|face| face.width)
+            .map(|cut| cut.ink.width)
             .fold(1.0, f32::max)
     })
 }
@@ -1126,6 +1182,49 @@ pub(super) fn recognise_region(
     line: Line,
     own: &dyn Fn(isize, isize) -> bool,
 ) -> Option<Named> {
+    measured(ink, glyph, line, own).as_ref().and_then(name_mark)
+}
+
+/// The character the mark `glyph` is drawn with IN ONE FACE of the bank, measured exactly as
+/// [`recognise`] measures it, together with how well that same face draws `named` — the
+/// character the whole bank named this mark.
+///
+/// The two are measured in the ONE face so that they can be weighed against each other at
+/// all: what the line this mark stands on is set in then decides the reading, rather than
+/// whichever face of the bank happens to fit the ink ([`super::settle_faces`]).
+pub(super) fn recognise_in_face(
+    ink: &Ink,
+    glyph: &GlyphBox,
+    line: Line,
+    face: usize,
+    named: char,
+) -> Option<InFace> {
+    let mark = measured(ink, *glyph, line, &|_, _| true)?;
+    let found = name_mark_in_face(&mark, face)?;
+    let held = bank()
+        .iter()
+        .find(|glyph| glyph.ch == named)
+        .map_or(0.0, |glyph| agreed_in_face(&mark, glyph, face, 0.0));
+    Some(InFace { named: found, held })
+}
+
+/// What ONE face of the bank makes of a mark: the character of that face its ink agrees with,
+/// and how well the same face's cut of the character the WHOLE bank named it agrees with it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct InFace {
+    pub(super) named: Named,
+    pub(super) held: f32,
+}
+
+/// The mark `glyph` of a page, measured in the frame of its line: `own` says which pixels of
+/// its rectangle its own strokes reach, so the ink of a mark whose box overlaps this one's is
+/// not measured as part of it.
+fn measured(
+    ink: &Ink,
+    glyph: GlyphBox,
+    line: Line,
+    own: &dyn Fn(isize, isize) -> bool,
+) -> Option<Mark> {
     if line.cap < 1.0 {
         return None;
     }
@@ -1136,8 +1235,11 @@ pub(super) fn recognise_region(
             0.0
         }
     };
-    let mark = Mark::measure(&page, (glyph.x0, glyph.x1, glyph.y0, glyph.y1), line);
-    name_mark(&mark)
+    Some(Mark::measure(
+        &page,
+        (glyph.x0, glyph.x1, glyph.y0, glyph.y1),
+        line,
+    ))
 }
 
 /// What a mark could be: one character of the bank, and how well the mark's ink agreed with
@@ -1152,10 +1254,15 @@ struct Candidate {
     /// marks' shapes stand apart — or the floor it was measured against, where the character
     /// agrees no better than that ([`score_against`]).
     score: f32,
+    /// Which FACE of the bank cuts the character the way the mark's ink agreed with: `None`
+    /// where no face of it agreed better than the floor it was measured against.
+    face: Option<usize>,
 }
 
 /// How well `mark`'s ink agrees with the character `glyph`, by the measure the answer is
-/// scored by: its closest face, or `floor` where no face of it agrees better than that.
+/// scored by: its closest face, or `floor` where no face of it agrees better than that, and
+/// the FACE of the character whose ink it agreed with that closely — `None` where no face of
+/// it beat `floor`, so there is no face to report.
 ///
 /// The measure takes the character's OWN best face, because a character is held in the bank
 /// at several sizes and weights and the face whose blurred grid a mark meets best is not
@@ -1168,25 +1275,37 @@ struct Candidate {
 /// `likeliest` — the face whose ink the mark shares most of as the grids stand — is measured
 /// before the rest, so the figure the others are held against is nearly the answer from the
 /// start (see [`Grid::best_shifted_above`]).
-fn score_against(mark: &Mark, glyph: &Glyph, floor: f32, likeliest: usize) -> f32 {
+///
+/// Which face that was is what says what the page is SET IN: the characters of one line are
+/// cut by one face, so the face most of a line's marks agreed with is the line's own, and a
+/// mark some other face of the bank happens to fit is read in the line's instead
+/// ([`super::settle_faces`]).
+fn agreed_against(
+    mark: &Mark,
+    glyph: &Glyph,
+    floor: f32,
+    likeliest: usize,
+) -> (f32, Option<usize>) {
     let mut best = floor;
-    for face in glyph
+    let mut found = None;
+    for cut in glyph
         .faces
         .get(likeliest)
         .into_iter()
         .chain(glyph.faces.iter())
     {
-        let apart = SHAPE_APART * mark.shape_apart(face);
+        let apart = SHAPE_APART * mark.shape_apart(&cut.ink);
         // What this face has to beat is the best found so far and the shapes' own distance
         // on top of it, and the answer is raised only where it really was beaten: a floor a
         // face failed to reach is reported as the floor itself rather than as what adding
         // and subtracting that distance rounded it to.
-        let agreed = mark.agreement_above(face, best + apart);
+        let agreed = mark.agreement_above(&cut.ink, best + apart);
         if agreed > best + apart {
             best = agreed - apart;
+            found = Some(cut.face);
         }
     }
-    best
+    (best, found)
 }
 
 /// The same on the grids BEFORE they were blurred: how much of the mark's ink and the
@@ -1194,10 +1313,22 @@ fn score_against(mark: &Mark, glyph: &Glyph, floor: f32, likeliest: usize) -> f3
 /// closest face, or `floor` where no face of it shares more than that.
 fn sharp_against(mark: &Mark, glyph: &Glyph, floor: f32) -> f32 {
     let mut best = floor;
-    for face in &glyph.faces {
-        best = best.max(mark.sharp_agreement_above(face, best));
+    for cut in &glyph.faces {
+        best = best.max(mark.sharp_agreement_above(&cut.ink, best));
     }
     best
+}
+
+/// The same over ONE face of the bank alone: how much of the mark's ink and the ink that face
+/// draws this character with is the same ink, or `floor` where it shares no more than that.
+///
+/// A character that face does not draw shares none of it.
+fn sharp_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
+    glyph
+        .faces
+        .iter()
+        .find(|cut| cut.face == face)
+        .map_or(floor, |cut| mark.sharp_agreement_above(&cut.ink, floor))
 }
 
 /// Which of `candidates` a mark is named as: the character its ink agrees with most, and
@@ -1214,7 +1345,7 @@ fn sharp_against(mark: &Mark, glyph: &Glyph, floor: f32) -> f32 {
 /// of those only while it can still beat the sharpest found: what the ink as drawn is asked
 /// is which of the tied characters it shares most of, and a character the blur already
 /// separated is not one of them.
-fn settled(mark: &Mark, candidates: &[Candidate]) -> Option<Candidate> {
+fn settled(mark: &Mark, candidates: &[Candidate], in_face: Option<usize>) -> Option<Candidate> {
     let best = candidates
         .iter()
         .copied()
@@ -1225,7 +1356,13 @@ fn settled(mark: &Mark, candidates: &[Candidate]) -> Option<Candidate> {
         .iter()
         .filter(|candidate| candidate.score >= best.score - TIED)
     {
-        let sharp = sharp_against(mark, &bank()[candidate.held], sharpest);
+        let held = &bank()[candidate.held];
+        // The ink as the character is really drawn: over the character's own faces, or over
+        // the one face the reading is held to, where it is held to one ([`name_mark_in_face`]).
+        let sharp = match in_face {
+            None => sharp_against(mark, held, sharpest),
+            Some(face) => sharp_in_face(mark, held, face, sharpest),
+        };
         if chosen.is_none() || sharp > sharpest {
             chosen = Some(*candidate);
             sharpest = sharp;
@@ -1236,18 +1373,110 @@ fn settled(mark: &Mark, candidates: &[Candidate]) -> Option<Candidate> {
 
 /// The character `mark` is drawn with, over the bank, by the three steps of [`recognise`].
 fn name_mark(mark: &Mark) -> Option<Named> {
+    named_from(mark, &candidates(mark), None)
+}
+
+/// The character `mark` is drawn with IN ONE FACE of the bank: the character that face cuts
+/// the way the mark's ink is laid down, whatever the rest of the bank holds.
+///
+/// What it is FOR: a page's text is set in one face, so the characters a LINE is read as are
+/// that face's. Only the ONE face is measured, which is a fraction of the comparison against
+/// the whole bank, and every character of it is: the shortlist [`candidates`] narrows to is
+/// what makes comparing the whole bank affordable, and there is nothing to narrow here.
+fn name_mark_in_face(mark: &Mark, face: usize) -> Option<Named> {
     if mark.fine.ink <= 0.0 {
         return None;
     }
-    let named = candidates(mark);
-    let best = settled(mark, &named)?;
+    let bank = bank();
+    let mut held = Ranking::<Candidate, CLOSE_LOOK>::new();
+    for (index, glyph) in bank.iter().enumerate() {
+        let Some(cut) = glyph.faces.iter().find(|cut| cut.face == face) else {
+            continue;
+        };
+        let floor = held.poorest().unwrap_or(NAMING_FLOOR);
+        let apart = SHAPE_APART * mark.shape_apart(&cut.ink);
+        let agreed = mark.agreement_above(&cut.ink, floor + apart);
+        if agreed <= floor + apart {
+            continue;
+        }
+        let score = agreed - apart;
+        held.offer(
+            score,
+            Candidate {
+                ch: glyph.ch,
+                held: index,
+                score,
+                face: Some(face),
+            },
+        );
+    }
+    named_from(mark, &held.taken(), Some(face))
+}
+
+/// Which of the [`STEMS`] the FACE that named a mark draws as the SAME BARE STEM its ink is:
+/// every stem that face cuts as nothing but a stem, where the mark's own ink is nothing but a
+/// stem too ([`Mark::is_bare_stem`]). Empty for a mark named as no stem at all, and for one
+/// whose ink carries a stroke of its own.
+///
+/// These are the characters the ink cannot tell apart, which is not the same as the characters
+/// that AGREE with it closely: a face that gives its capital i a serif, its small l a foot or
+/// its figure one a flag draws them apart, so a bar drawn in that face is the one of them that
+/// face draws as a bar, however closely the cuts of the others happen to meet a blurred mark.
+/// Where the face draws two of them alike, nothing about the ink says which it is, and the
+/// word the mark stands in settles it ([`super::settle_stems`]).
+fn stems_of(mark: &Mark, best: &Candidate) -> StemSet {
+    let Some(face) = best
+        .face
+        .filter(|_| STEMS.contains(&best.ch) && mark.is_bare_stem())
+    else {
+        return StemSet::default();
+    };
+    STEMS
+        .iter()
+        .filter(|stem| {
+            bank()
+                .iter()
+                .find(|glyph| glyph.ch == **stem)
+                .and_then(|glyph| glyph.faces.iter().find(|cut| cut.face == face))
+                .is_some_and(|cut| cut.ink.is_bare_stem())
+        })
+        .fold(StemSet::default(), |held, stem| held.with(*stem))
+}
+
+/// How well `mark`'s ink agrees with the character `glyph` AS ONE FACE of the bank cuts it, by
+/// the measure the naming is scored by, or `floor` where that face agrees no better than that
+/// — a face that does not draw the character included.
+fn agreed_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
+    glyph
+        .faces
+        .iter()
+        .find(|cut| cut.face == face)
+        .map_or(floor, |cut| {
+            let apart = SHAPE_APART * mark.shape_apart(&cut.ink);
+            let agreed = mark.agreement_above(&cut.ink, floor + apart);
+            if agreed > floor + apart {
+                agreed - apart
+            } else {
+                floor
+            }
+        })
+}
+
+/// Which of the characters `named` a mark is read as, and what that reading leaves open.
+fn named_from(mark: &Mark, named: &[Candidate], in_face: Option<usize>) -> Option<Named> {
+    let best = settled(mark, named, in_face)?;
     if best.score < MIN_MATCH {
         return None;
     }
-    // Whether the shape left the reading OPEN: a bar is not a character of a word at all,
-    // and where the mark is a stem the shape may not tell the stems apart — the best of the
-    // others it could be scores as well.
+    // Which of the [`STEMS`] the face that named this mark draws as the same bare stem its ink
+    // is ([`stems_of`]).
+    let stems = stems_of(mark, &best);
+    // Whether the shape left the reading OPEN: a bar is not a character of a word at all; and
+    // where the mark is a stem the shape may not tell the stems apart — the face draws two of
+    // them as the one bar the ink is, or the best of the others it could be agrees with the ink
+    // as closely.
     let open = best.ch == '|'
+        || stems.beside(best.ch)
         || (STEMS.contains(&best.ch)
             && named
                 .iter()
@@ -1267,6 +1496,8 @@ fn name_mark(mark: &Mark) -> Option<Named> {
         score: best.score,
         open,
         letter,
+        stems,
+        face: best.face,
     })
 }
 
@@ -1284,7 +1515,7 @@ fn candidates(mark: &Mark) -> Vec<Candidate> {
         let apart = candidate
             .faces
             .iter()
-            .map(|face| mark.proportion_distance(face))
+            .map(|cut| mark.proportion_distance(&cut.ink))
             .fold(f32::MAX, f32::min);
         shortlist.offer(-apart, index);
     }
@@ -1295,8 +1526,8 @@ fn candidates(mark: &Mark) -> Vec<Candidate> {
         // the face the close look below measures FIRST, so that what every other face of
         // that character has to beat is already nearly the answer when it is measured.
         let mut closest = 0usize;
-        for (at, face) in bank[index].faces.iter().enumerate() {
-            let agreed = mark.unshifted_agreement_above(face, scored);
+        for (at, cut) in bank[index].faces.iter().enumerate() {
+            let agreed = mark.unshifted_agreement_above(&cut.ink, scored);
             if agreed > scored {
                 scored = agreed;
                 closest = at;
@@ -1307,10 +1538,14 @@ fn candidates(mark: &Mark) -> Vec<Candidate> {
     close
         .taken()
         .into_iter()
-        .map(|(index, closest)| Candidate {
-            ch: bank[index].ch,
-            held: index,
-            score: score_against(mark, &bank[index], NAMING_FLOOR, closest),
+        .map(|(index, closest)| {
+            let (score, face) = agreed_against(mark, &bank[index], NAMING_FLOOR, closest);
+            Candidate {
+                ch: bank[index].ch,
+                held: index,
+                score,
+                face,
+            }
         })
         .collect()
 }
@@ -1329,6 +1564,49 @@ pub(super) struct Named {
     /// word, since the words of a page are set with letters and figures and a BAR is not one
     /// of them.
     pub(super) letter: Option<char>,
+    /// Which of the [`STEMS`] this mark's ink did not separate: see [`StemSet`].
+    pub(super) stems: StemSet,
+    /// Which FACE of the bank cuts the character this way, where one of them agreed with the
+    /// ink at all: what the face a LINE is set in is read off ([`super::settle_faces`]).
+    pub(super) face: Option<usize>,
+}
+
+/// Which of the [`STEMS`] a mark's ink did not separate from the character it was named as:
+/// the ones that agree with that ink within [`STEM_MARGIN`] of the best of them, the best
+/// itself included.
+///
+/// A face that gives its capital i a serif, its small l a tail or its figure one a flag draws
+/// those apart, and the ink then says which of them a mark is; a face that draws two of them
+/// as the same bare stem leaves a mark that is both at once, and which one it is is settled by
+/// the word it stands in ([`super::settle_stems`]) rather than by a hair of agreement either
+/// way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct StemSet(u8);
+
+impl StemSet {
+    /// This set with `ch` in it, where `ch` is one of the [`STEMS`] at all.
+    fn with(self, ch: char) -> Self {
+        match STEMS.iter().position(|stem| *stem == ch) {
+            Some(place) => Self(self.0 | 1 << place),
+            None => self,
+        }
+    }
+
+    /// Whether this set holds `ch`.
+    pub(super) fn holds(&self, ch: char) -> bool {
+        STEMS
+            .iter()
+            .position(|stem| *stem == ch)
+            .is_some_and(|place| self.0 & 1 << place != 0)
+    }
+
+    /// Whether it holds a stem OTHER than `ch`: the ink did not separate the mark's own
+    /// character from another the same face draws alike.
+    pub(super) fn beside(&self, ch: char) -> bool {
+        STEMS
+            .iter()
+            .any(|stem| *stem != ch && self.holds(*stem))
+    }
 }
 
 /// The characters a face may draw as nothing but a stem: the capital i, the small l, the
@@ -1340,6 +1618,24 @@ pub(super) const STEMS: &[char] = &['I', 'l', '1', '|'];
 /// which of them it is OPEN: a hair, since the four are the same ink only where the face
 /// draws them so.
 const STEM_MARGIN: f32 = 0.04;
+
+/// How wide ink that is nothing but a STEM stands, against its own height
+/// ([`Mark::is_bare_stem`]): a stem is an upright bar a stroke or two across, while the
+/// characters a face draws with a stem AND something else — the bar of a `T`, the arm of an
+/// `L`, the crossbar of an `f` — reach a good part of their own height across.
+const STEM_WIDTH: f32 = 0.45;
+
+/// The most CELLS of one row of the grid ink that is nothing but a stem may fill
+/// ([`Mark::is_bare_stem`]): a frame is [`FRAME_WIDE`] capital heights across its [`FINE`]
+/// cells, so a few of them is the stroke or two a stem is drawn with at any size, and more is
+/// a stroke that reaches across a character's own width.
+const STEM_CELLS: usize = 4;
+
+/// How much of the most a cell of the grid holds a cell must hold to be INKED when a mark's
+/// own rows are measured ([`Mark::is_bare_stem`]): enough to leave out the anti-aliased edge a
+/// stroke leaves in the cell beside it, and not so much as to leave out the cells of a thin
+/// stroke.
+const STEM_CELL_INK: f32 = 0.35;
 
 /// How close to the ninth decile of a line's mark heights a mark must stand to count as one
 /// of the line's own CAPITALS when its height is measured ([`line_of`]): within a tenth,
@@ -1516,6 +1812,7 @@ mod tests {
                 candidate.ch
             );
             for drawn in &candidate.faces {
+                let drawn = &drawn.ink;
                 let (mut best, mut best_ch) = (0.0f32, candidate.ch);
                 for other in &named {
                     if other.ch == candidate.ch {
@@ -1525,7 +1822,7 @@ mod tests {
                         // Measured only as far as it can still be the closest of the other
                         // characters, which is all this asks of it: `best` is what it has to
                         // beat ([`Grid::best_shifted_above`]).
-                        let scored = drawn.agreement_above(other_drawn, best);
+                        let scored = drawn.agreement_above(&other_drawn.ink, best);
                         if scored > best {
                             best = scored;
                             best_ch = other.ch;

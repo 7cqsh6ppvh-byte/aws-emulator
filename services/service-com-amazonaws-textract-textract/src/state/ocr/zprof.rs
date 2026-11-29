@@ -59,14 +59,14 @@ const FLOORS: &[f32] = &[0.0, NAMING_FLOOR, MIN_MATCH, 0.95];
 fn a_comparison_measured_against_a_floor_answers_as_an_unbounded_one() {
     for (case, mark) in marks() {
         for glyph in bank() {
-            let unbounded = score_against(&mark, glyph, 0.0, 0);
+            let unbounded = agreed_against(&mark, glyph, 0.0, 0).0;
             let faces = glyph.faces.len();
             // The face measured first is a HINT: the one the mark's ink is closest to as the
             // grids stand, a face at the far end of the character's own list, and an index
             // the character has no face at.
             for first in [0, faces - 1, faces] {
                 for floor in FLOORS {
-                    let bounded = score_against(&mark, glyph, *floor, first);
+                    let bounded = agreed_against(&mark, glyph, *floor, first).0;
                     if unbounded > *floor {
                         assert!(
                             (bounded - unbounded).abs() <= SLACK,
@@ -133,7 +133,8 @@ fn the_sharp_comparison_answers_as_an_unbounded_one_too() {
 fn the_search_reports_the_best_shift_of_the_two_grids() {
     for (case, mark) in marks() {
         for glyph in bank().iter().take(12) {
-            for face in &glyph.faces {
+            for cut in &glyph.faces {
+                let face = &cut.ink;
                 let mut best = 0f32;
                 for down in -1..=1isize {
                     for across in -1..=1isize {

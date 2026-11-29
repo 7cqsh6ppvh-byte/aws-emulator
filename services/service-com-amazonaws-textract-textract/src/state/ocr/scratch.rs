@@ -61,6 +61,8 @@ fn mark(x0: usize, width: usize, ch: char) -> Settled {
             score: 0.9,
             open: false,
             letter: Some(ch),
+            stems: glyphs::StemSet::default(),
+            face: None,
         }),
         piece: None,
     }
