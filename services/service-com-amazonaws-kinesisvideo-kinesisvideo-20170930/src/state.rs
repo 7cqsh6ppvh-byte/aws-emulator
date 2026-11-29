@@ -91,6 +91,36 @@ pub const EDGE_SYNC_SPAN: Duration = Duration::from_millis(500);
 /// [`crate::ops::types::CHANNEL_TYPE_VALUES`].
 pub const CHANNEL_TYPE_SINGLE_MASTER: &str = "SINGLE_MASTER";
 
+/// The `ChannelType` values this service SERVES, which is the subset of
+/// [`crate::ops::types::CHANNEL_TYPE_VALUES`] that member's own documentation names:
+/// "Currently, `SINGLE_MASTER` is the only supported channel type". The modelled enum is
+/// what a value has to be a member of to reach a handler at all; this is what the service
+/// supports of it, so a value the model declares and this list omits is a bad input value
+/// rather than a channel ([`channel_type_supported`]).
+pub const SUPPORTED_CHANNEL_TYPES: &[&str] = &[CHANNEL_TYPE_SINGLE_MASTER];
+
+/// Whether `channel_type` is one this service serves — see [`SUPPORTED_CHANNEL_TYPES`].
+#[must_use]
+pub fn channel_type_supported(channel_type: &str) -> bool {
+    SUPPORTED_CHANNEL_TYPES.contains(&channel_type)
+}
+
+/// How this service words a request naming a `ChannelType` it does not serve: the
+/// modelled shape's own sentence ("The value for this input parameter is invalid.") with
+/// the refused MEMBER named in place of "this input parameter", then the rule the member's
+/// documentation states, listing the supported type from [`SUPPORTED_CHANNEL_TYPES`]
+/// rather than spelling it here. The REQUIREMENT this failure carries is its code
+/// (`InvalidArgumentException`) and its HTTP 400; the sentence states the rule the value
+/// missed and no caller-supplied bytes, as every refusal of a value on this service does.
+#[must_use]
+pub fn unsupported_channel_type_message() -> String {
+    format!(
+        "The value for ChannelType is invalid. Currently, {} is the only supported \
+         channel type.",
+        SUPPORTED_CHANNEL_TYPES.join(", ")
+    )
+}
+
 /// `MediaStorageConfigurationStatus` values, from
 /// `smithy_query(query="shape", shape="MediaStorageConfigurationStatus")` via
 /// [`crate::ops::types::MEDIA_STORAGE_CONFIGURATION_STATUS_VALUES`].
@@ -460,8 +490,8 @@ pub enum LookupError {
 pub struct SignalingChannel {
     pub channel_name: String,
     pub channel_arn: String,
-    /// A `ChannelType` value; never `None`, since a create that names none gets
-    /// [`CHANNEL_TYPE_SINGLE_MASTER`].
+    /// A `ChannelType` value this service serves ([`channel_type_supported`]); never
+    /// `None`, since a create that names none gets [`CHANNEL_TYPE_SINGLE_MASTER`].
     pub channel_type: String,
     /// A `Status` value — [`STATUS_CREATING`] until the clock owes [`STATUS_ACTIVE`].
     pub status: String,

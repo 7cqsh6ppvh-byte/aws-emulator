@@ -651,7 +651,9 @@ async fn every_signaling_channel_failure_is_a_modeled_restjson1_error() {
 
 /// RULE: a create that names no `ChannelType` or `SingleMasterConfiguration` stores the
 /// values AWS documents as the defaults (`SINGLE_MASTER`, a 60-second message TTL), and
-/// one that names them stores what it was sent — read back through the describe.
+/// one that names them stores what it was sent — as long as the service serves the value,
+/// which for `ChannelType` is `SINGLE_MASTER` alone (see
+/// [`a_create_serves_only_the_channel_type_the_member_doc_supports`]).
 ///
 /// `MessageTtlSeconds` rows walk its modeled `range` (5..120, from
 /// `smithy_query(query="shape", shape="MessageTtlSeconds")`): each published bound, a
@@ -688,12 +690,12 @@ async fn a_create_stores_the_documented_defaults_and_every_value_it_is_sent() {
             60,
         ),
         (
-            "the other modeled ChannelType",
+            "the other modeled ChannelType, which the member doc says is unsupported",
             "full-mesh",
             serde_json::json!({ "ChannelType": "FULL_MESH" }),
-            200,
-            "FULL_MESH",
-            60,
+            400,
+            "",
+            0,
         ),
         (
             "the published minimum TTL",
@@ -776,6 +778,165 @@ async fn a_create_stores_the_documented_defaults_and_every_value_it_is_sent() {
         assert_eq!(
             info["SingleMasterConfiguration"]["MessageTtlSeconds"], expected_ttl,
             "case {case:?}: expected MessageTtlSeconds {expected_ttl}, got {info:?}"
+        );
+    }
+}
+
+/// RULE: where a member's own documentation names which of a modeled enum's values the
+/// service supports, a request naming one it does not is refused with the modeled
+/// `InvalidArgumentException` (HTTP 400) and persists nothing — so no read, and no later
+/// refusal quoting the stored record, ever reports a value the service does not serve.
+///
+/// For `CreateSignalingChannelInput$ChannelType` that documentation is "Currently,
+/// `SINGLE_MASTER` is the only supported channel type"
+/// (`smithy_query(query="doc", shape="CreateSignalingChannelInput", member="ChannelType")`),
+/// so the supported set is `kvs::state::SUPPORTED_CHANNEL_TYPES` and every other value of
+/// the modeled enum is refused. The rows are built FROM that enum
+/// (`kvs::ops::types::CHANNEL_TYPE_VALUES`, from `smithy_query(query="shape",
+/// shape="ChannelType")`), so a value the model gains is covered here rather than silently
+/// accepted, plus the two cases no enum value covers: a request naming no type at all,
+/// which takes the documented default, and one naming a string the enum does not hold,
+/// which the boundary refuses in the same code.
+#[tokio::test]
+async fn a_create_serves_only_the_channel_type_the_member_doc_supports() {
+    /// The sentence this service refuses a `ChannelType` it does not serve with: the
+    /// modeled shape's own wording with the member named, then the rule the member's
+    /// documentation states.
+    const UNSUPPORTED_SENTENCE: &str = "The value for ChannelType is invalid. Currently, \
+                                        SINGLE_MASTER is the only supported channel type.";
+
+    let router = harness();
+
+    let modeled: BTreeSet<&str> = kvs::ops::types::CHANNEL_TYPE_VALUES
+        .iter()
+        .copied()
+        .collect();
+    let supported: BTreeSet<&str> = kvs::state::SUPPORTED_CHANNEL_TYPES
+        .iter()
+        .copied()
+        .collect();
+    assert!(
+        !supported.is_empty() && supported.is_subset(&modeled),
+        "the supported channel types must be a non-empty subset of the modeled enum, got \
+         {supported:?} for {modeled:?}"
+    );
+    // The type a create the service DOES serve names, used to show a refused create left
+    // the channel name free.
+    let served_type = kvs::state::SUPPORTED_CHANNEL_TYPES
+        .first()
+        .copied()
+        .expect("the service serves at least one channel type");
+
+    // (case, the ChannelType the request names, whether the service serves it)
+    let mut rows: Vec<(String, Option<String>, bool)> = modeled
+        .iter()
+        .map(|value| {
+            (
+                format!("the modeled ChannelType {value}"),
+                Some((*value).to_string()),
+                supported.contains(value),
+            )
+        })
+        .collect();
+    rows.push(("no ChannelType at all".to_string(), None, true));
+    rows.push((
+        "a ChannelType outside the modeled enum".to_string(),
+        Some("MULTI_MASTER".to_string()),
+        false,
+    ));
+    rows.push((
+        "a supported ChannelType in the wrong case".to_string(),
+        Some("single_master".to_string()),
+        false,
+    ));
+
+    for (index, (case, requested, served)) in rows.iter().enumerate() {
+        let name = format!("channel-type-{index}");
+        let mut request = serde_json::json!({ "ChannelName": name.clone() });
+        if let (Some(target), Some(value)) = (request.as_object_mut(), requested.as_deref()) {
+            target.insert("ChannelType".to_string(), serde_json::json!(value));
+        }
+        let answer = call(&router, "/createSignalingChannel", request).await;
+
+        if *served {
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: a served ChannelType must create the channel, got {} with \
+                 {:?}",
+                answer.status, answer.body
+            );
+            let expected = requested
+                .clone()
+                .unwrap_or_else(|| kvs::state::CHANNEL_TYPE_SINGLE_MASTER.to_string());
+            let info = describe_channel(&router, &name).await;
+            assert_eq!(
+                info["ChannelType"],
+                serde_json::json!(expected),
+                "case {case:?}: expected the stored ChannelType {expected:?}, got {info:?}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, "InvalidArgumentException"),
+            "case {case:?}: expected HTTP 400 InvalidArgumentException, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        // The sentence is this service's own only for a value the modeled enum HOLDS: one
+        // outside it never reaches the handler, so it carries the boundary's own constraint
+        // wording instead (asserted by the boundary suite).
+        if requested
+            .as_deref()
+            .is_some_and(|value| modeled.contains(value))
+        {
+            let actual = answer.message();
+            assert_eq!(
+                actual, UNSUPPORTED_SENTENCE,
+                "case {case:?}: expected Message {UNSUPPORTED_SENTENCE:?}, got {actual:?}"
+            );
+        }
+
+        // The refused create persisted nothing: no record to read, nothing in the listing,
+        // and the name still free for a create the service does serve.
+        let answer = call(
+            &router,
+            "/describeSignalingChannel",
+            serde_json::json!({ "ChannelName": name.clone() }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 404,
+            "case {case:?}: a refused create must store no record, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let answer = call(&router, "/listSignalingChannels", serde_json::json!({})).await;
+        let listed = answer.body["ChannelInfoList"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !listed
+                .iter()
+                .any(|entry| entry["ChannelName"] == serde_json::json!(name.clone())),
+            "case {case:?}: a refused create must appear in no listing, got {listed:?}"
+        );
+        let arn = create_channel_with(
+            &router,
+            &name,
+            serde_json::json!({ "ChannelType": served_type }),
+        )
+        .await;
+        assert!(
+            arn.contains(&name),
+            "case {case:?}: the refused name must still be free, got {arn:?}"
+        );
+        let info = describe_channel(&router, &name).await;
+        assert_eq!(
+            info["ChannelType"],
+            serde_json::json!(served_type),
+            "case {case:?}: expected the stored ChannelType {served_type:?}, got {info:?}"
         );
     }
 }
@@ -1837,10 +1998,11 @@ async fn a_guarded_channel_mutation_refuses_a_stale_version_with_the_channel_sen
 async fn an_endpoint_request_missing_a_member_names_it_and_the_channel_type() {
     let router = harness();
 
-    // Both modeled `ChannelType` values (`smithy_query(query="shape",
-    // shape="ChannelType")`), so the sentence's channel type is shown to come from the
-    // addressed record rather than being fixed.
-    for channel_type in ["SINGLE_MASTER", "FULL_MESH"] {
+    // The channel types a stored record can carry — the subset of the modeled
+    // `ChannelType` values this service serves (`kvs::state::SUPPORTED_CHANNEL_TYPES`),
+    // since a create naming any other is refused — so the sentence's channel type is shown
+    // to come from the addressed record rather than being fixed.
+    for channel_type in kvs::state::SUPPORTED_CHANNEL_TYPES {
         let name = format!("endpoint-members-{channel_type}");
         let arn = create_channel_with(
             &router,

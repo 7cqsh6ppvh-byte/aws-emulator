@@ -4,7 +4,9 @@
 //! Mints a signaling-channel record and persists it in [`crate::state`]. The channel is
 //! returned in the non-terminal `CREATING` status — the model calls
 //! `CreateSignalingChannel` "an asynchronous operation" — and the clock owes it `ACTIVE`
-//! after [`crate::state::CHANNEL_ACTIVATION_SPAN`]. A create under a name the store
+//! after [`crate::state::CHANNEL_ACTIVATION_SPAN`]. A create naming a `ChannelType` this
+//! service does not serve ([`crate::state::SUPPORTED_CHANNEL_TYPES`]) is the modeled
+//! `InvalidArgumentException`, a create under a name the store
 //! already holds is the modeled `ResourceInUseException`, and one past
 //! [`crate::state::MAX_SIGNALING_CHANNELS`] the modeled
 //! `AccountChannelLimitExceededException`.
@@ -181,6 +183,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx.parts());
 
+        // "Currently, SINGLE_MASTER is the only supported channel type": the modelled enum
+        // says which values reach a handler, the member's own docs say which of them this
+        // service serves, so a create naming one it does not serve names no channel this
+        // service can create. That is a bad input VALUE — the error the model declares for
+        // exactly this case — and it is refused before any record, index entry or data-plane
+        // registration exists, so an unsupported type never becomes state a later read, or a
+        // later refusal's wording, reports back.
+        let channel_type = input
+            .channel_type
+            .unwrap_or_else(|| crate::state::CHANNEL_TYPE_SINGLE_MASTER.to_string());
+        if !crate::state::channel_type_supported(&channel_type) {
+            return Err(
+                CreateSignalingChannelErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(crate::state::unsupported_channel_type_message()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let mut store = state.lock();
         store.settle_clock();
 
@@ -230,11 +253,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = crate::state::SignalingChannel {
             channel_name: input.channel_name.clone(),
             channel_arn: channel_arn.clone(),
-            // "Currently, SINGLE_MASTER is the only supported channel type", so that is
-            // what a create naming none gets; a named type is stored as sent.
-            channel_type: input
-                .channel_type
-                .unwrap_or_else(|| crate::state::CHANNEL_TYPE_SINGLE_MASTER.to_string()),
+            channel_type,
             status: crate::state::STATUS_CREATING.to_string(),
             creation_time_millis,
             message_ttl_seconds,
