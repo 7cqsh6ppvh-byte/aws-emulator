@@ -2810,6 +2810,24 @@ pub fn usage_profile_not_found(name: &str) -> String {
     format!("UsageProfile {name} does not exists")
 }
 
+/// A request whose value for a job parameter falls outside the range the usage profile its
+/// caller is bound to configures for that parameter
+/// ([`super::job_run_profile_refusal`]).
+///
+/// RECORDED template: the fixed text `Provided ` … ` is not within the range [` … `] in ` …
+/// ` profile.`, with FOUR variable parts — the parameter as the profile keys it, the two bounds
+/// taken from that parameter's `MinValue`/`MaxValue` exactly as the profile states them, and the
+/// name of the profile the caller is bound to. A side the profile configures no bound on is
+/// stated empty, because the sentence states the range the profile configures and nothing else.
+pub fn value_outside_profile_range(
+    parameter: &str,
+    minimum: &str,
+    maximum: &str,
+    profile: &str,
+) -> String {
+    format!("Provided {parameter} is not within the range [{minimum},{maximum}] in {profile} profile.")
+}
+
 /// The same miss as [`usage_profile_not_found`], as `UpdateUsageProfile` words it: RECORDED
 /// template, the same sentence closed with a period. The variable part is the requested `Name`.
 pub fn usage_profile_not_found_on_update(name: &str) -> String {

@@ -324,6 +324,7 @@ mod statement_execution;
 mod table_rows;
 mod tagged_resources;
 mod triggers;
+mod usage_profile_limits;
 mod workflow_runs;
 mod workflows;
 
@@ -389,6 +390,7 @@ pub use statement_execution::*;
 pub use table_rows::*;
 pub use tagged_resources::*;
 pub use triggers::*;
+pub use usage_profile_limits::*;
 pub use workflow_runs::*;
 pub use workflows::*;
 

@@ -35,7 +35,12 @@ const REGION: &str = "us-east-1";
 
 /// The account every ARN of this suite names: the one canonical account id this emulator
 /// presents.
-fn account_id() -> String {
+///
+/// `pub(crate)` with the harness below it: the suite that holds a Glue caller to its usage
+/// profile (`tests/all/job_run_usage_profile_limits.rs`) drives the same three services over one
+/// engine and signs as a session of a role, so it speaks through THIS harness rather than
+/// standing up a second copy of it.
+pub(crate) fn account_id() -> String {
     engine::emulator_account_id().to_string()
 }
 
@@ -52,7 +57,7 @@ const OTHER_DATABASE: &str = "unlisted_lake";
 /// One emulator carrying this service, IAM and STS over ONE shared engine: the policies in
 /// force on a principal are IAM's records, and the principal a request speaks for is the
 /// session STS minted.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -72,11 +77,11 @@ fn emulator() -> MultiServiceRouter {
 
 /// The access key id a request that speaks for the ACCOUNT presents: one STS never minted, so
 /// the request resolves to the account's own published identity.
-const ACCOUNT_KEY: &str = "AKIDEXAMPLE";
+pub(crate) const ACCOUNT_KEY: &str = "AKIDEXAMPLE";
 
 /// One Glue call (`awsJson1_1`, `AWSGlue.<Operation>`) signed with `access_key_id` in its
 /// credential scope, so a row speaks as the principal that key belongs to.
-async fn glue_as(
+pub(crate) async fn glue_as(
     router: &MultiServiceRouter,
     access_key_id: &str,
     operation: &str,
@@ -107,7 +112,7 @@ async fn glue_as(
 }
 
 /// One awsQuery call (IAM, STS), answering its body text; it must be served.
-async fn query(
+pub(crate) async fn query(
     router: &MultiServiceRouter,
     signing_name: &str,
     version: &str,
@@ -159,7 +164,7 @@ fn form_encode(value: &str) -> String {
 }
 
 /// The text of the first `<name>…</name>` element of an awsQuery response.
-fn xml_element(body: &str, name: &str) -> Option<String> {
+pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body.find(&open)? + open.len();

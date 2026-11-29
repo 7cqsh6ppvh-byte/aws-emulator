@@ -12,6 +12,12 @@
 //! call still sees the run starting, and a second start of a job already at its
 //! `MaxConcurrentRuns` is refused.
 //!
+//! What the run may ask for is bounded by the USAGE PROFILE the calling identity is bound to:
+//! a profile states each job parameter's `MinValue`/`MaxValue`, and a start whose value for a
+//! bounded parameter falls outside that range is refused with `InvalidInputException` naming
+//! the range and the profile, before any run is recorded
+//! ([`crate::state::job_run_profile_refusal`]).
+//!
 //! The job's SCRIPT is then handed off ([`crate::state::perform_owed_job_runs`]): a run of a
 //! job is one execution of the script its `JobCommand$ScriptLocation` names, with this
 //! request's `Arguments` on its command line, so the state the run comes to rest in is
@@ -298,6 +304,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_input(
                 crate::state::messages::MAX_CAPACITY_EXCLUDES_WORKERS.to_string(),
             ));
+        }
+
+        // A usage profile is an admin's statement of what the identities bound to it may ask a
+        // job for — "the values that an admin sets for each job or session parameter configured
+        // in a Glue usage profile" (`ConfigurationObject`) — so a start whose value for a
+        // parameter that profile BOUNDS falls outside its `MinValue`/`MaxValue` is refused
+        // before any run is recorded, and the sentence states the range the profile configures
+        // and the profile the caller is bound to
+        // ([`crate::state::job_run_profile_refusal`]). Which profile that is comes from the
+        // CALLER's own identity rather than from this request, so the same start is admitted
+        // for one caller and refused for another.
+        if let Some(message) =
+            crate::state::job_run_profile_refusal(&*self.engine, ctx, &input)
+        {
+            return Err(invalid_input(message));
         }
 
         let now = ::std::time::SystemTime::now();
