@@ -15,7 +15,8 @@
 use serde_json::{json, Value};
 
 use crate::places_catalog::{
-    assert_success, distance, items, text, Emulator, Place, PRICING_BUCKET_HEADER,
+    assert_success, distance, items, text, with_world_search_area, Emulator, Place,
+    PRICING_BUCKET_HEADER,
 };
 /// The pricing tier every Places response is charged in by default: a tier token
 /// shared by the operations, never the name of the operation that served the call.
@@ -874,7 +875,9 @@ async fn a_free_form_query_past_the_published_ceiling_is_refused() {
         ] {
             let case = format!("{path}-{case}");
             let query = "w ".repeat(length / 2 + 1)[..length].to_string();
-            let call = emulator.post(path, &json!({"QueryText": query})).await;
+            let call = emulator
+                .post(path, &with_world_search_area(path, json!({"QueryText": query})))
+                .await;
             if answered {
                 assert_eq!(
                     call.status, 200,
@@ -948,7 +951,9 @@ async fn the_pricing_bucket_is_a_tier_and_not_the_operation_name() {
                 members.insert("IntendedUse".to_string(), json!(intended_use));
             }
             let case = format!("{operation}-{case}");
-            let call = emulator.post(path, &request).await;
+            let call = emulator
+                .post(path, &with_world_search_area(path, request))
+                .await;
             assert_success(&case, &call);
             let bucket = call.header(PRICING_BUCKET_HEADER);
             assert_eq!(

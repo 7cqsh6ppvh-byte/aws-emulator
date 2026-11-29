@@ -216,6 +216,13 @@ pub const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 /// See [`REASON_MISSING`].
 pub const REASON_OTHER: &str = "Other";
 
+/// The alternative ways a request says WHERE results should be: the group
+/// Autocomplete, SearchText and Suggest each declare on their `BiasPosition`
+/// member, in the order the request shape declares them. The names are the
+/// MODEL's spellings of the members, which is how a message and a `FieldList`
+/// entry name them.
+pub const AREA_GROUP: [&str; 3] = ["BiasPosition", "Filter.BoundingBox", "Filter.Circle"];
+
 /// The inclusive maximum of the modeled `DistanceMeters` range used by the result
 /// items' `Distance` member (`range 0..4294967295`).
 const DISTANCE_MAX: i64 = 4_294_967_295;
@@ -2410,14 +2417,22 @@ pub fn must_be_valid_token(member: &str) -> String {
     member_rule(member, "must be a valid token.")
 }
 
-/// A `@required` member the request left out.
-pub fn must_not_be_null(member: &str) -> String {
-    member_rule(member, "must not be null.")
+/// A `@required` member the request left out. An absent required member is
+/// stated as the member BEING required rather than as a bound on a value: there
+/// is no value to describe.
+pub fn is_required_field(member: &str) -> String {
+    member_rule(member, "is a required field")
 }
 
-/// A value outside an enumerated type's value set.
-pub fn must_be_one_of(member: &str, allowed: &[String]) -> String {
-    member_rule(member, &format!("must be one of: {}", allowed.join(", ")))
+/// A value outside an enumerated type's value set, naming the ENUM SHAPE the
+/// member targets rather than listing its values: the shape is the contract a
+/// caller looks the permitted values up in, and a long value list would make the
+/// sentence grow with the model.
+pub fn must_contain_enumerated_value(member: &str, enumeration: &str) -> String {
+    member_rule(
+        member,
+        &format!("must contain an enumerated value from {enumeration}"),
+    )
 }
 
 /// Members quoted the way a message naming several of them quotes each.
@@ -2438,12 +2453,58 @@ pub fn at_least_one_of(members: &[&str]) -> String {
     )
 }
 
-/// Alternative members, more than one of which the request set.
+/// Alternative members an operation does NOT require one of, more than one of
+/// which the request set: setting one is permitted, setting two is not.
 pub fn only_one_of(members: &[&str]) -> String {
     format!(
-        "Only one of the following fields must be set: {}.",
+        "Only one of the following fields may be set: {}.",
         quoted(members)
     )
+}
+
+/// Alternative members an operation requires EXACTLY one of, which the request
+/// satisfied through none of them or through more than one.
+pub fn exactly_one_of(members: &[&str]) -> String {
+    format!(
+        "Exactly one of the following fields must be set: {}.",
+        quoted(members)
+    )
+}
+
+/// The members of `group` a request set, in the group's own order.
+///
+/// `set` carries one flag per member of `group`, in the same order. The members
+/// present are what a group refusal's `FieldList` names: the entries point at the
+/// fields the caller actually filled in, not at every field the rule spans.
+pub fn members_present<'a>(group: &[&'a str], set: &[bool]) -> Vec<&'a str> {
+    group
+        .iter()
+        .zip(set)
+        .filter(|(_, present)| **present)
+        .map(|(member, _)| *member)
+        .collect()
+}
+
+/// The refusal of a group rule: the top-level message names the whole group, and
+/// the `FieldList` names the members the failure implicates — the ones the request
+/// SET when it set too many, and every member of the group when it set none,
+/// because any one of them could have satisfied the rule.
+///
+/// A group rule is a field-level failure, so its reason is
+/// [`REASON_FIELD_VALIDATION_FAILED`] like every other one.
+pub fn group_exception(message: String, group: &[&str], present: &[&str]) -> ValidationException {
+    let fields = if present.is_empty() { group } else { present };
+    validation_exception_for(REASON_FIELD_VALIDATION_FAILED, fields, message)
+}
+
+/// [`group_exception`] for a group an operation does not require one of.
+pub fn only_one_of_exception(group: &[&str], present: &[&str]) -> ValidationException {
+    group_exception(only_one_of(group), group, present)
+}
+
+/// [`group_exception`] for a group an operation requires exactly one of.
+pub fn exactly_one_of_exception(group: &[&str], present: &[&str]) -> ValidationException {
+    group_exception(exactly_one_of(group), group, present)
 }
 
 /// The member name a dotted request path names, spelled as the MODEL spells it.
@@ -2481,18 +2542,30 @@ pub fn member_of_path(path: &str) -> String {
 
 /// This service's wording for ONE constraint the framework found violated before
 /// any handler ran: the member it names, and the modeled rule it broke.
-pub fn violation_message(violation: &::smithy_server_runtime::Violation) -> String {
+///
+/// `enumeration` is the name of the enum shape the member targets, for a value
+/// outside an enumerated type; the model's member-to-target mapping is not
+/// carried by a runtime schema, so the caller resolves it (see
+/// `crate::service::validation::enumerated_shape`) and `None` falls back to the
+/// generic constraint sentence.
+pub fn violation_message(
+    violation: &::smithy_server_runtime::Violation,
+    enumeration: Option<&str>,
+) -> String {
     use ::smithy_server_runtime::ViolationKind;
 
     let member = member_of_path(&violation.path);
     match &violation.kind {
-        ViolationKind::MissingRequiredMember => must_not_be_null(&member),
+        ViolationKind::MissingRequiredMember => is_required_field(&member),
         ViolationKind::MinLength(minimum) => must_be_at_least_long(&member, *minimum),
         ViolationKind::MaxLength(maximum) => must_be_at_most_long(&member, *maximum),
         ViolationKind::MinValue(minimum) => must_not_be_less_than(&member, minimum),
         ViolationKind::MaxValue(maximum) => must_not_be_greater_than(&member, maximum),
         ViolationKind::Pattern(pattern) => must_match_regex(&member, pattern),
-        ViolationKind::EnumValue(allowed) => must_be_one_of(&member, allowed),
+        ViolationKind::EnumValue(_) => match enumeration {
+            Some(enumeration) => must_contain_enumerated_value(&member, enumeration),
+            None => member_rule(&member, "must satisfy the constraints the model declares"),
+        },
         ViolationKind::UniqueItems => member_rule(&member, "must not contain duplicate values"),
         // `ViolationKind` is `#[non_exhaustive]`: a kind this service does not
         // word yet still names its member rather than falling back to the
@@ -2501,19 +2574,17 @@ pub fn violation_message(violation: &::smithy_server_runtime::Violation) -> Stri
     }
 }
 
-/// This service's wording for every constraint one refused request violated.
+/// The `ValidationExceptionReason` one violation is reported under.
 ///
-/// Each violation is stated in full and the sentences are joined, rather than
-/// summarised behind a count: the recorded wording states the member and the rule
-/// for the one violation it carries, and a request that broke two rules has broken
-/// both of them — a caller fixing its request needs each member named, and no
-/// recorded geo-places message introduces a count envelope.
-pub fn violations_message(violations: &[::smithy_server_runtime::Violation]) -> String {
-    violations
-        .iter()
-        .map(violation_message)
-        .collect::<Vec<_>>()
-        .join("; ")
+/// An absent `@required` member is the reason the model documents as "the
+/// required input is missing"; every other violation is a value the service
+/// read and found outside its declared rule, which is a field validation
+/// failure.
+pub fn violation_reason(violation: &::smithy_server_runtime::Violation) -> &'static str {
+    match &violation.kind {
+        ::smithy_server_runtime::ViolationKind::MissingRequiredMember => REASON_MISSING,
+        _ => REASON_FIELD_VALIDATION_FAILED,
+    }
 }
 
 /// A filter list the caller set and left non-empty, or `None` — an absent filter

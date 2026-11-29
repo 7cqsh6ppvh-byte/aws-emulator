@@ -258,21 +258,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // mutually exclusive" (`AutocompleteRequest$BiasPosition`): they are
         // alternative ways to say WHERE, so two of them cannot hold at once. Unlike
         // SearchText, Autocomplete does not require one of them, so a request that
-        // sets none is answered over the whole catalog.
-        let areas = usize::from(input.bias_position.is_some())
-            + usize::from(bounding_box.is_some())
-            + usize::from(circle.is_some());
-        if areas > 1 {
+        // sets none is answered over the whole catalog — which is why the refusal is
+        // worded as a permission on the group rather than as a requirement.
+        let present = crate::state::members_present(
+            &crate::state::AREA_GROUP,
+            &[
+                input.bias_position.is_some(),
+                bounding_box.is_some(),
+                circle.is_some(),
+            ],
+        );
+        if present.len() > 1 {
             return Err(AutocompleteErrorModeled::ValidationException(
-                crate::state::validation_exception_for(
-                    crate::state::REASON_OTHER,
-                    &["BiasPosition", "Filter.BoundingBox", "Filter.Circle"],
-                    crate::state::only_one_of(&[
-                        "BiasPosition",
-                        "Filter.BoundingBox",
-                        "Filter.Circle",
-                    ]),
-                ),
+                crate::state::only_one_of_exception(&crate::state::AREA_GROUP, &present),
             )
             .into());
         }

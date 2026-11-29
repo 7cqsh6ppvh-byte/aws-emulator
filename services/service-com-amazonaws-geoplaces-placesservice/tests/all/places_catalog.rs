@@ -169,8 +169,14 @@ impl Emulator {
     }
 
     /// POST and require a success: HTTP 200 plus the required pricing-bucket header.
+    ///
+    /// The body passes through [`with_world_search_area`] first: SearchText requires
+    /// a search area, so a SearchText request that is here to prove something else
+    /// is given one that excludes nothing.
     pub(crate) async fn post_ok(&self, case: &str, path: &str, body: &Value) -> Value {
-        let call = self.post(path, body).await;
+        let call = self
+            .post(path, &with_world_search_area(path, body.clone()))
+            .await;
         assert_success(case, &call);
         call.json()
     }
@@ -237,6 +243,42 @@ pub(crate) fn place_ids(body: &Value) -> Vec<String> {
         .iter()
         .map(|item| text(item, "PlaceId"))
         .collect()
+}
+
+/// A `Filter.BoundingBox` spanning the whole WGS 84 range, so it names a search
+/// area without excluding any place the catalog holds.
+pub(crate) const WORLD_BOX: [f64; 4] = [-180.0, -90.0, 180.0, 90.0];
+
+/// `body` with a whole-world search area added when `path` is SearchText's and the
+/// body names no area of its own.
+///
+/// SearchText requires exactly one of `BiasPosition`, `Filter.BoundingBox` and
+/// `Filter.Circle` ("Exactly one of the following fields must be set",
+/// `SearchTextRequest$BiasPosition`), so a SearchText request in a test about
+/// something ELSE still has to name one; [`WORLD_BOX`] names one that changes
+/// nothing about which places answer. A body that already names an area, or that
+/// resumes a `QueryId` (which may carry no area at all), is left alone, as is every
+/// other operation — their filters declare no such member.
+pub(crate) fn with_world_search_area(path: &str, body: Value) -> Value {
+    let mut body = body;
+    if !path.ends_with("/search-text") {
+        return body;
+    }
+    let object = body
+        .as_object_mut()
+        .expect("a JSON object as the request body");
+    let already_placed = object.contains_key("BiasPosition")
+        || object.contains_key("QueryId")
+        || object.get("Filter").is_some_and(|filter| {
+            filter.get("BoundingBox").is_some() || filter.get("Circle").is_some()
+        });
+    if !already_placed {
+        let filter = object.entry("Filter").or_insert_with(|| json!({}));
+        if let Some(filter) = filter.as_object_mut() {
+            filter.insert("BoundingBox".to_string(), json!(WORLD_BOX));
+        }
+    }
+    body
 }
 
 /// The category ids of one result item.
@@ -848,7 +890,9 @@ async fn a_next_token_only_resumes_its_own_query() {
     ];
 
     for (case, path, body) in replays {
-        let call = emulator.post(path, &body).await;
+        let call = emulator
+            .post(path, &with_world_search_area(path, body))
+            .await;
         if case == "same-query" {
             assert_success(case, &call);
             let returned = place_ids(&call.json());
@@ -1203,7 +1247,9 @@ async fn pricing_bucket_is_a_response_header_that_tracks_intended_use() {
             (format!("{operation}-single-use"), single_use),
             (format!("{operation}-storage"), storage),
         ] {
-            let call = emulator.post(path, &request).await;
+            let call = emulator
+                .post(path, &with_world_search_area(path, request))
+                .await;
             assert_success(&case, &call);
             assert!(
                 call.json().get("PricingBucket").is_none(),
@@ -1295,7 +1341,13 @@ async fn requests_outside_the_contract_are_refused_with_validation_exception() {
             case: "search-text-garbage-next-token",
             method: "POST",
             path: "/v2/search-text".to_string(),
-            body: Some(json!({"QueryText": "Seattle", "NextToken": "not-a-token"})),
+            body: Some(json!({
+                "QueryText": "Seattle",
+                "NextToken": "not-a-token",
+                // SearchText requires a search area, so the row names one that
+                // excludes nothing and the cursor is what it is refused on.
+                "Filter": {"BoundingBox": WORLD_BOX},
+            })),
         },
         RefusalRow {
             case: "search-nearby-garbage-next-token",
@@ -1530,7 +1582,9 @@ async fn every_operation_this_service_binds_answers_rather_than_501() {
         ),
         ("Suggest", "/v2/suggest", json!({"QueryText": "Space Needle"})),
     ] {
-        let call = emulator.post(path, &body).await;
+        let call = emulator
+            .post(path, &with_world_search_area(path, body))
+            .await;
         assert_eq!(
             call.status,
             200,

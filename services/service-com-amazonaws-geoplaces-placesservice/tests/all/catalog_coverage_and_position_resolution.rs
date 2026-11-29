@@ -1083,8 +1083,8 @@ async fn a_refusal_names_the_member_at_fault_and_the_rule_it_broke() {
             method: "POST",
             path: "/v2/search-text",
             body: Some(json!({"MaxResults": 5})),
-            expected: "At least one of the following fields must be set: 'QueryText', \
-                       'QueryId'.",
+            expected: "Exactly one of the following fields must be set: 'QueryId', \
+                       'QueryText'.",
         },
         MessageRow {
             case: "get-place-unknown-id",
@@ -1107,7 +1107,13 @@ async fn a_refusal_names_the_member_at_fault_and_the_rule_it_broke() {
             case: "search-text-garbage-next-token",
             method: "POST",
             path: "/v2/search-text",
-            body: Some(json!({"QueryText": "Seattle", "NextToken": "not-a-real-next-token"})),
+            body: Some(json!({
+                "QueryText": "Seattle",
+                "NextToken": "not-a-real-next-token",
+                // SearchText requires a search area, so the row names one that
+                // excludes nothing and the cursor is what it is refused on.
+                "Filter": {"BoundingBox": [-180.0, -90.0, 180.0, 90.0]},
+            })),
             expected: "'NextToken' must be a valid token.",
         },
         MessageRow {
@@ -1183,7 +1189,7 @@ async fn a_refusal_names_the_member_at_fault_and_the_rule_it_broke() {
             method: "POST",
             path: "/v2/search-nearby",
             body: Some(json!({"QueryRadius": 100})),
-            expected: "'QueryPosition' must not be null.",
+            expected: "'QueryPosition' is a required field",
         },
         MessageRow {
             // Well formed against the pattern, but not a country ISO 3166-1
@@ -1238,4 +1244,858 @@ async fn a_refusal_names_the_member_at_fault_and_the_rule_it_broke() {
         )
         .await;
     assert_success("control-inside-the-contract", &call);
+}
+
+// ---------------------------------------------------------------------------
+// 6. The `ValidationException` envelope every refusal carries
+// ---------------------------------------------------------------------------
+
+/// The error code every refusal this service serves is named by, in the body's
+/// `__type` and in the `x-amzn-errortype` header restJson1 resolves the error
+/// shape from: its own modeled `ValidationException` (`@httpError 400`).
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// `ValidationExceptionReason` values, from the model's enum of the same name
+/// (its value set is the crate's generated `VALIDATION_EXCEPTION_REASON_VALUES`).
+const REASON_MISSING: &str = "Missing";
+/// See [`REASON_MISSING`].
+const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
+
+/// A whole-world `Filter.BoundingBox`: a search area that excludes nothing.
+const WORLD_BOX: [f64; 4] = [-180.0, -90.0, 180.0, 90.0];
+
+/// A `Filter.Circle` big enough to exclude nothing, for a row that only has to
+/// SET the member.
+fn any_circle() -> Value {
+    json!({"Center": [0.0, 0.0], "Radius": 21_000_000_i64})
+}
+
+/// `ValidationException$Reason`, bound to the JSON member `reason` (`jsonName`).
+fn reason(call: &Call) -> String {
+    text(&call.json(), "reason")
+}
+
+/// `ValidationException$FieldList` as `(name, message)` pairs, in the order the
+/// response serves them. Bound to the JSON member `fieldList` (`jsonName`).
+fn field_list(call: &Call) -> Vec<(String, String)> {
+    call.json()
+        .get("fieldList")
+        .and_then(Value::as_array)
+        .map(|fields| {
+            fields
+                .iter()
+                .map(|field| (text(field, "name"), text(field, "message")))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Assert the whole refusal envelope of one case: status, error code (header and
+/// body), message, reason, and the `FieldList` as `(name, message)` pairs.
+fn assert_refusal(
+    case: &str,
+    call: &Call,
+    expected_reason: &str,
+    expected_message: &str,
+    expected_fields: &[(String, String)],
+) {
+    assert_eq!(
+        call.status,
+        400,
+        "case {case}: expected HTTP 400, got {} with {}",
+        call.status,
+        String::from_utf8_lossy(&call.body)
+    );
+    assert_eq!(
+        call.header("x-amzn-errortype"),
+        VALIDATION_EXCEPTION,
+        "case {case}: expected the x-amzn-errortype header to name the error shape, \
+         got {:?}",
+        call.header("x-amzn-errortype")
+    );
+    assert_eq!(
+        call.error_code(),
+        VALIDATION_EXCEPTION,
+        "case {case}: expected the modeled ValidationException, got {:?}",
+        call.error_code()
+    );
+    assert_eq!(
+        message(call),
+        expected_message,
+        "case {case}: expected the message {expected_message:?}, got {:?}",
+        message(call)
+    );
+    assert_eq!(
+        reason(call),
+        expected_reason,
+        "case {case}: expected reason {expected_reason:?}, got {:?}",
+        reason(call)
+    );
+    assert_eq!(
+        field_list(call),
+        expected_fields,
+        "case {case}: expected the field list {expected_fields:?}, got {:?}",
+        field_list(call)
+    );
+}
+
+/// A row of the envelope table: a request outside the contract, and the whole
+/// `ValidationException` it must answer with. Every entry of the `FieldList`
+/// repeats the top-level message, so a row names only the members it lists.
+struct EnvelopeRow {
+    case: &'static str,
+    method: &'static str,
+    path: &'static str,
+    body: Option<Value>,
+    reason: &'static str,
+    expected: &'static str,
+    fields: &'static [&'static str],
+}
+
+/// EVERY refusal carries all three `ValidationException` members: the `Message`,
+/// the `Reason` the model marks `@required`, and the `FieldList` it also marks
+/// `@required` — naming the member at fault once per violated rule — whether the
+/// violation was found at the framework boundary or inside a handler.
+///
+/// The rows span the constraint KINDS the model declares (an absent `@required`
+/// member, both ends of a `@range`, a `@length`, a `@pattern`, a value outside an
+/// enumerated type, an enumerated type reached through a list) across every
+/// operation that declares one, so a refusal stated for one member cannot be a
+/// per-call-site special case. An absent required member is the one row class
+/// reported under `Missing`; every other kind is a field validation failure.
+#[tokio::test]
+async fn every_refusal_carries_the_reason_and_the_field_list_the_model_requires() {
+    let emulator = Emulator::new();
+    let rows = vec![
+        EnvelopeRow {
+            // `SuggestRequest$QueryText` is `@required`.
+            case: "suggest-without-query-text",
+            method: "POST",
+            path: "/v2/suggest",
+            body: Some(json!({"MaxResults": 5})),
+            reason: REASON_MISSING,
+            expected: "'QueryText' is a required field",
+            fields: &["QueryText"],
+        },
+        EnvelopeRow {
+            // `SearchNearbyRequest$QueryPosition` is `@required`: the same rule on
+            // another operation and another member.
+            case: "search-nearby-without-query-position",
+            method: "POST",
+            path: "/v2/search-nearby",
+            body: Some(json!({"QueryRadius": 100})),
+            reason: REASON_MISSING,
+            expected: "'QueryPosition' is a required field",
+            fields: &["QueryPosition"],
+        },
+        EnvelopeRow {
+            // `AutocompleteRequest$MaxResults` is `@range 1..20` — its own ceiling,
+            // lower than its siblings'.
+            case: "autocomplete-max-results-above-range",
+            method: "POST",
+            path: "/v2/autocomplete",
+            body: Some(json!({"QueryText": "Space", "MaxResults": 21})),
+            reason: REASON_FIELD_VALIDATION_FAILED,
+            expected: "'MaxResults' must not be greater than 20",
+            fields: &["MaxResults"],
+        },
+        EnvelopeRow {
+            // `SearchTextRequest$MaxResults` is `@range 1..100`.
+            case: "search-text-max-results-below-range",
+            method: "POST",
+            path: "/v2/search-text",
+            body: Some(json!({"QueryText": "Space", "MaxResults": 0})),
+            reason: REASON_FIELD_VALIDATION_FAILED,
+            expected: "'MaxResults' must not be less than 1",
+            fields: &["MaxResults"],
+        },
+        EnvelopeRow {
+            // `SuggestRequest$MaxQueryRefinements` is `@range 1..10`.
+            case: "suggest-max-query-refinements-above-range",
+            method: "POST",
+            path: "/v2/suggest",
+            body: Some(json!({"QueryText": "Space", "MaxQueryRefinements": 11})),
+            reason: REASON_FIELD_VALIDATION_FAILED,
+            expected: "'MaxQueryRefinements' must not be greater than 10",
+            fields: &["MaxQueryRefinements"],
+        },
+        EnvelopeRow {
+            // `AutocompleteRequest$IntendedUse` targets `AutocompleteIntendedUse`,
+            // whose only value is `SingleUse`: `Storage` is a value a SIBLING
+            // operation's enum accepts, so the refusal has to name the enum this
+            // operation's member targets rather than the value.
+            case: "autocomplete-intended-use-outside-its-enum",
+            method: "POST",
+            path: "/v2/autocomplete",
+            body: Some(json!({"QueryText": "Space", "IntendedUse": "Storage"})),
+            reason: REASON_FIELD_VALIDATION_FAILED,
+            expected: "'IntendedUse' must contain an enumerated value from \
+                       AutocompleteIntendedUse",
+            fields: &["IntendedUse"],
+        },
+        EnvelopeRow {
+            // `SuggestRequest$TravelMode` targets `SuggestTravelMode`.
+            case: "suggest-travel-mode-outside-its-enum",
+            method: "POST",
+            path: "/v2/suggest",
+            body: Some(json!({"QueryText": "Space", "TravelMode": "Hovercraft"})),
+            reason: REASON_FIELD_VALIDATION_FAILED,
+            expected: "'TravelMode' must contain an enumerated value from SuggestTravelMode",
+            fields: &["TravelMode"],
+        },
+        EnvelopeRow {
+            // `GeocodeRequest$AddressNamesMode` targets `GeocodeAddressNamesMode`.
+            case: "geocode-address-names-mode-outside-its-enum",
+            method: "POST",
+            path: "/v2/geocode",
+            body: Some(json!({"QueryText": "Seattle", "AddressNamesMode": "Preferred"})),
+            reason: REASON_FIELD_VALIDATION_FAILED,
+            expected: "'AddressNamesMode' must contain an enumerated value from \
+                       GeocodeAddressNamesMode",
+            fields: &["AddressNamesMode"],
+        },
+        EnvelopeRow {
+            // An enum reached through a LIST member:
+            // `AutocompleteFilter$IncludePlaceTypes` is a list of
+            // `AutocompleteFilterPlaceType`. The collection steps the path takes to
+            // reach the element are not part of the member's name.
+            case: "autocomplete-include-place-type-outside-its-enum",
+            method: "POST",
+            path: "/v2/autocomplete",
+            body: Some(json!({
+                "QueryText": "Space",
+                "Filter": {"IncludePlaceTypes": ["Continent"]},
+            })),
+            reason: REASON_FIELD_VALIDATION_FAILED,
+            expected: "'Filter.IncludePlaceTypes' must contain an enumerated value from \
+                       AutocompleteFilterPlaceType",
+            fields: &["Filter.IncludePlaceTypes"],
+        },
+        EnvelopeRow {
+            // `CountryCode` is `@pattern ^([A-Z]{2}|[A-Z]{3})$`.
+            case: "suggest-political-view-outside-its-pattern",
+            method: "POST",
+            path: "/v2/suggest",
+            body: Some(json!({"QueryText": "Space", "PoliticalView": "us"})),
+            reason: REASON_FIELD_VALIDATION_FAILED,
+            expected: "'PoliticalView' must match regex ^([A-Z]{2}|[A-Z]{3})$",
+            fields: &["PoliticalView"],
+        },
+        EnvelopeRow {
+            // `LanguageTag` is `@length 2..35`.
+            case: "autocomplete-language-too-short",
+            method: "POST",
+            path: "/v2/autocomplete",
+            body: Some(json!({"QueryText": "Space", "Language": "e"})),
+            reason: REASON_FIELD_VALIDATION_FAILED,
+            expected: "'Language' must have a length of at least 2",
+            fields: &["Language"],
+        },
+        EnvelopeRow {
+            // `ReverseGeocodeRequest$QueryRadius` is `@range 1..21000000`.
+            case: "reverse-geocode-radius-below-range",
+            method: "POST",
+            path: "/v2/reverse-geocode",
+            body: Some(json!({
+                "QueryPosition": [-122.3493, 47.6205],
+                "QueryRadius": 0,
+            })),
+            reason: REASON_FIELD_VALIDATION_FAILED,
+            expected: "'QueryRadius' must not be less than 1",
+            fields: &["QueryRadius"],
+        },
+        EnvelopeRow {
+            // Found INSIDE a handler rather than at the boundary: an id this
+            // service never issued carries the modeled shape just the same.
+            case: "get-place-unknown-id",
+            method: "GET",
+            path: "/v2/place/NOTAPLACEIDTHISSERVICEEVERISSUED00000000",
+            body: None,
+            reason: "CannotParse",
+            expected: "'PlaceId' must be a valid ID.",
+            fields: &["PlaceId"],
+        },
+    ];
+
+    for row in rows {
+        let call = match row.method {
+            "GET" => emulator.get(row.path).await,
+            _ => {
+                emulator
+                    .post(row.path, row.body.as_ref().unwrap_or(&Value::Null))
+                    .await
+            }
+        };
+        let expected_fields: Vec<(String, String)> = row
+            .fields
+            .iter()
+            .map(|name| ((*name).to_string(), row.expected.to_string()))
+            .collect();
+        assert_refusal(row.case, &call, row.reason, row.expected, &expected_fields);
+    }
+}
+
+/// A row of the search-area table: which members of the group the request set, and
+/// what the operation answers.
+struct AreaRow {
+    case: &'static str,
+    path: &'static str,
+    /// `BiasPosition`, `Filter.BoundingBox`, `Filter.Circle`, in the group's order.
+    set: [bool; 3],
+    /// `None` when the operation answers the request rather than refusing it.
+    expected: Option<&'static str>,
+}
+
+/// The `BiasPosition` / `Filter.BoundingBox` / `Filter.Circle` group is refused
+/// with a message naming the WHOLE group and a `FieldList` naming only the members
+/// the request actually set — and with the sentence the operation's own arity calls
+/// for: SearchText and Suggest word it as a requirement, Autocomplete, which does
+/// not require a search area, as a permission.
+///
+/// The rows are every combination of the group an operation can be sent (none, each
+/// pair, all three) on each of the three operations that declare it, so no row's
+/// outcome can come from matching one recorded request's shape.
+#[tokio::test]
+async fn an_area_refusal_names_the_group_and_only_the_members_the_request_set() {
+    const ONLY_ONE: &str = "Only one of the following fields may be set: 'BiasPosition', \
+                            'Filter.BoundingBox', 'Filter.Circle'.";
+    const EXACTLY_ONE: &str = "Exactly one of the following fields must be set: \
+                               'BiasPosition', 'Filter.BoundingBox', 'Filter.Circle'.";
+
+    let emulator = Emulator::new();
+    let rows = [
+        // Autocomplete: the group is exclusive but not required.
+        AreaRow {
+            case: "autocomplete-none",
+            path: "/v2/autocomplete",
+            set: [false, false, false],
+            expected: None,
+        },
+        AreaRow {
+            case: "autocomplete-bias-and-box",
+            path: "/v2/autocomplete",
+            set: [true, true, false],
+            expected: Some(ONLY_ONE),
+        },
+        AreaRow {
+            case: "autocomplete-bias-and-circle",
+            path: "/v2/autocomplete",
+            set: [true, false, true],
+            expected: Some(ONLY_ONE),
+        },
+        AreaRow {
+            case: "autocomplete-box-and-circle",
+            path: "/v2/autocomplete",
+            set: [false, true, true],
+            expected: Some(ONLY_ONE),
+        },
+        AreaRow {
+            case: "autocomplete-all-three",
+            path: "/v2/autocomplete",
+            set: [true, true, true],
+            expected: Some(ONLY_ONE),
+        },
+        // SearchText: "Exactly one of the following fields must be set"
+        // (`SearchTextRequest$BiasPosition`), so none is as wrong as two.
+        AreaRow {
+            case: "search-text-none",
+            path: "/v2/search-text",
+            set: [false, false, false],
+            expected: Some(EXACTLY_ONE),
+        },
+        AreaRow {
+            case: "search-text-bias-only",
+            path: "/v2/search-text",
+            set: [true, false, false],
+            expected: None,
+        },
+        AreaRow {
+            case: "search-text-box-only",
+            path: "/v2/search-text",
+            set: [false, true, false],
+            expected: None,
+        },
+        AreaRow {
+            case: "search-text-circle-only",
+            path: "/v2/search-text",
+            set: [false, false, true],
+            expected: None,
+        },
+        AreaRow {
+            case: "search-text-bias-and-box",
+            path: "/v2/search-text",
+            set: [true, true, false],
+            expected: Some(EXACTLY_ONE),
+        },
+        AreaRow {
+            case: "search-text-box-and-circle",
+            path: "/v2/search-text",
+            set: [false, true, true],
+            expected: Some(EXACTLY_ONE),
+        },
+        AreaRow {
+            case: "search-text-all-three",
+            path: "/v2/search-text",
+            set: [true, true, true],
+            expected: Some(EXACTLY_ONE),
+        },
+        // Suggest: the recorded refusal for this group is worded as SearchText's.
+        AreaRow {
+            case: "suggest-none",
+            path: "/v2/suggest",
+            set: [false, false, false],
+            expected: None,
+        },
+        AreaRow {
+            case: "suggest-bias-and-circle",
+            path: "/v2/suggest",
+            set: [true, false, true],
+            expected: Some(EXACTLY_ONE),
+        },
+        AreaRow {
+            case: "suggest-bias-and-box",
+            path: "/v2/suggest",
+            set: [true, true, false],
+            expected: Some(EXACTLY_ONE),
+        },
+        AreaRow {
+            case: "suggest-all-three",
+            path: "/v2/suggest",
+            set: [true, true, true],
+            expected: Some(EXACTLY_ONE),
+        },
+    ];
+
+    for row in rows {
+        let mut body = json!({"QueryText": "Space Needle"});
+        let members = body.as_object_mut().expect("an object body");
+        if row.set[0] {
+            members.insert("BiasPosition".to_string(), json!([-122.3493, 47.6205]));
+        }
+        let mut filter = json!({});
+        let filter_members = filter.as_object_mut().expect("an object filter");
+        if row.set[1] {
+            filter_members.insert("BoundingBox".to_string(), json!(WORLD_BOX));
+        }
+        if row.set[2] {
+            filter_members.insert("Circle".to_string(), any_circle());
+        }
+        if !filter_members.is_empty() {
+            members.insert("Filter".to_string(), filter);
+        }
+
+        let call = emulator.post(row.path, &body).await;
+        let Some(expected) = row.expected else {
+            assert_success(row.case, &call);
+            continue;
+        };
+        // Only the members the request set, in the group's own order.
+        let group = ["BiasPosition", "Filter.BoundingBox", "Filter.Circle"];
+        let present: Vec<&str> = group
+            .iter()
+            .zip(row.set)
+            .filter(|(_, set)| *set)
+            .map(|(member, _)| *member)
+            .collect();
+        // A request that set NONE of them could have satisfied the rule through any
+        // one of them, so all three are named.
+        let named = if present.is_empty() {
+            group.to_vec()
+        } else {
+            present
+        };
+        let expected_fields: Vec<(String, String)> = named
+            .iter()
+            .map(|name| ((*name).to_string(), expected.to_string()))
+            .collect();
+        assert_refusal(
+            row.case,
+            &call,
+            REASON_FIELD_VALIDATION_FAILED,
+            expected,
+            &expected_fields,
+        );
+    }
+}
+
+/// A row of the enumerated-member table: a request that sets one enum-typed member
+/// to a value its target enum does not declare, and the enum shape the refusal must
+/// name.
+struct EnumRow {
+    method: &'static str,
+    path: &'static str,
+    body: Option<Value>,
+    /// The member as the MODEL spells it, which is how the refusal names it.
+    member: &'static str,
+    /// The shape the member targets — for a list member, its element shape.
+    enumeration: &'static str,
+}
+
+/// EVERY enum-typed request member this service declares names the enum SHAPE it
+/// targets when a value outside that enumeration is refused — never the permitted
+/// value list, and never a generic constraint sentence.
+///
+/// The rows are one per (operation, member) pair the model declares an enum target
+/// for, taken from `smithy_query(query="operation")` for all seven operations plus
+/// their `*Filter` shapes: four operations spell `IntendedUse` against FOUR
+/// different enums, two spell `TravelMode` against two, and four reach an enum only
+/// through a list, so a member-to-enum mapping with a missing or wrong row fails
+/// here rather than silently falling back.
+#[tokio::test]
+async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
+    /// A value no enum in this model declares, so every row is outside its own.
+    const OUTSIDE: &str = "NotAValueThisModelDeclares";
+
+    let emulator = Emulator::new();
+    let position = json!([-122.3493, 47.6205]);
+    let rows = vec![
+        // Autocomplete
+        EnumRow {
+            method: "POST",
+            path: "/v2/autocomplete",
+            body: Some(json!({"QueryText": "Space", "IntendedUse": OUTSIDE})),
+            member: "IntendedUse",
+            enumeration: "AutocompleteIntendedUse",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/autocomplete",
+            body: Some(json!({"QueryText": "Space", "PostalCodeMode": OUTSIDE})),
+            member: "PostalCodeMode",
+            enumeration: "PostalCodeMode",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/autocomplete",
+            body: Some(json!({"QueryText": "Space", "AdditionalFeatures": [OUTSIDE]})),
+            member: "AdditionalFeatures",
+            enumeration: "AutocompleteAdditionalFeature",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/autocomplete",
+            body: Some(json!({
+                "QueryText": "Space",
+                "Filter": {"IncludePlaceTypes": [OUTSIDE]},
+            })),
+            member: "Filter.IncludePlaceTypes",
+            enumeration: "AutocompleteFilterPlaceType",
+        },
+        // Geocode
+        EnumRow {
+            method: "POST",
+            path: "/v2/geocode",
+            body: Some(json!({"QueryText": "Seattle", "IntendedUse": OUTSIDE})),
+            member: "IntendedUse",
+            enumeration: "GeocodeIntendedUse",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/geocode",
+            body: Some(json!({"QueryText": "Seattle", "PostalCodeMode": OUTSIDE})),
+            member: "PostalCodeMode",
+            enumeration: "PostalCodeMode",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/geocode",
+            body: Some(json!({"QueryText": "Seattle", "AddressNamesMode": OUTSIDE})),
+            member: "AddressNamesMode",
+            enumeration: "GeocodeAddressNamesMode",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/geocode",
+            body: Some(json!({"QueryText": "Seattle", "AdditionalFeatures": [OUTSIDE]})),
+            member: "AdditionalFeatures",
+            enumeration: "GeocodeAdditionalFeature",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/geocode",
+            body: Some(json!({"QueryText": "Seattle", "AddressTranslations": [OUTSIDE]})),
+            member: "AddressTranslations",
+            enumeration: "AddressTranslationComponent",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/geocode",
+            body: Some(json!({
+                "QueryText": "Seattle",
+                "Filter": {"IncludePlaceTypes": [OUTSIDE]},
+            })),
+            member: "Filter.IncludePlaceTypes",
+            enumeration: "GeocodeFilterPlaceType",
+        },
+        // GetPlace, whose enum members are bound to the query string.
+        EnumRow {
+            method: "GET",
+            path: "/v2/place/NOTAPLACEID?intended-use=NotAValueThisModelDeclares",
+            body: None,
+            member: "IntendedUse",
+            enumeration: "GetPlaceIntendedUse",
+        },
+        EnumRow {
+            method: "GET",
+            path: "/v2/place/NOTAPLACEID?address-names-mode=NotAValueThisModelDeclares",
+            body: None,
+            member: "AddressNamesMode",
+            enumeration: "GetPlaceAddressNamesMode",
+        },
+        EnumRow {
+            method: "GET",
+            path: "/v2/place/NOTAPLACEID?additional-features=NotAValueThisModelDeclares",
+            body: None,
+            member: "AdditionalFeatures",
+            enumeration: "GetPlaceAdditionalFeature",
+        },
+        // ReverseGeocode
+        EnumRow {
+            method: "POST",
+            path: "/v2/reverse-geocode",
+            body: Some(json!({"QueryPosition": position, "IntendedUse": OUTSIDE})),
+            member: "IntendedUse",
+            enumeration: "ReverseGeocodeIntendedUse",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/reverse-geocode",
+            body: Some(json!({"QueryPosition": position, "AddressNamesMode": OUTSIDE})),
+            member: "AddressNamesMode",
+            enumeration: "ReverseGeocodeAddressNamesMode",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/reverse-geocode",
+            body: Some(json!({"QueryPosition": position, "AdditionalFeatures": [OUTSIDE]})),
+            member: "AdditionalFeatures",
+            enumeration: "ReverseGeocodeAdditionalFeature",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/reverse-geocode",
+            body: Some(json!({
+                "QueryPosition": position,
+                "Filter": {"IncludePlaceTypes": [OUTSIDE]},
+            })),
+            member: "Filter.IncludePlaceTypes",
+            enumeration: "ReverseGeocodeFilterPlaceType",
+        },
+        // SearchNearby
+        EnumRow {
+            method: "POST",
+            path: "/v2/search-nearby",
+            body: Some(json!({"QueryPosition": position, "IntendedUse": OUTSIDE})),
+            member: "IntendedUse",
+            enumeration: "SearchNearbyIntendedUse",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/search-nearby",
+            body: Some(json!({"QueryPosition": position, "AdditionalFeatures": [OUTSIDE]})),
+            member: "AdditionalFeatures",
+            enumeration: "SearchNearbyAdditionalFeature",
+        },
+        // SearchText
+        EnumRow {
+            method: "POST",
+            path: "/v2/search-text",
+            body: Some(json!({"QueryText": "Space", "IntendedUse": OUTSIDE})),
+            member: "IntendedUse",
+            enumeration: "SearchTextIntendedUse",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/search-text",
+            body: Some(json!({"QueryText": "Space", "TravelMode": OUTSIDE})),
+            member: "TravelMode",
+            enumeration: "SearchTextTravelMode",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/search-text",
+            body: Some(json!({"QueryText": "Space", "AdditionalFeatures": [OUTSIDE]})),
+            member: "AdditionalFeatures",
+            enumeration: "SearchTextAdditionalFeature",
+        },
+        // Suggest
+        EnumRow {
+            method: "POST",
+            path: "/v2/suggest",
+            body: Some(json!({"QueryText": "Space", "IntendedUse": OUTSIDE})),
+            member: "IntendedUse",
+            enumeration: "SuggestIntendedUse",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/suggest",
+            body: Some(json!({"QueryText": "Space", "TravelMode": OUTSIDE})),
+            member: "TravelMode",
+            enumeration: "SuggestTravelMode",
+        },
+        EnumRow {
+            method: "POST",
+            path: "/v2/suggest",
+            body: Some(json!({"QueryText": "Space", "AdditionalFeatures": [OUTSIDE]})),
+            member: "AdditionalFeatures",
+            enumeration: "SuggestAdditionalFeature",
+        },
+    ];
+
+    for row in rows {
+        let case = format!("{}-{}", row.path, row.member);
+        let call = match row.method {
+            "GET" => emulator.get(row.path).await,
+            _ => {
+                emulator
+                    .post(row.path, row.body.as_ref().unwrap_or(&Value::Null))
+                    .await
+            }
+        };
+        let expected = format!(
+            "'{}' must contain an enumerated value from {}",
+            row.member, row.enumeration
+        );
+        assert_refusal(
+            &case,
+            &call,
+            REASON_FIELD_VALIDATION_FAILED,
+            &expected,
+            &[(row.member.to_string(), expected.clone())],
+        );
+    }
+}
+
+/// A row of the `QueryId` table: the request, and the `FieldList` it must answer
+/// with as `(name, message)` pairs, in the order the response serves them.
+struct QueryIdRow {
+    case: &'static str,
+    body: Value,
+    fields: Vec<(String, String)>,
+}
+
+/// A `QueryId` resumes a query Suggest already shaped, so a request that sets one
+/// may carry no member that would re-shape it: each such member is reported as its
+/// OWN pair with `QueryId`, so a caller learns about every field it has to drop —
+/// and the id itself is reported beside them when this service never issued it.
+///
+/// The rows differ along WHICH members accompany the id (one, several, each kind of
+/// search area), along whether the id is one this service minted, and along the
+/// request that sets neither member of the `QueryId`/`QueryText` group.
+#[tokio::test]
+async fn a_query_id_is_refused_pairwise_with_every_member_a_resumed_query_cannot_carry() {
+    let emulator = Emulator::new();
+
+    // A `QueryId` the service really issued, so the rows below are refused on the
+    // members beside it rather than on the id.
+    let suggested = emulator
+        .post_ok("mint", "/v2/suggest", &json!({"QueryText": "coffee shop"}))
+        .await;
+    let minted = items(&suggested)
+        .iter()
+        .filter_map(|item| item.get("Query").map(|query| text(query, "QueryId")))
+        .find(|id| !id.is_empty())
+        .expect("Suggest mints a QueryId for a query suggestion");
+
+    // The resumed query on its own is answered, and needs no search area: the
+    // query it resumes already carries one.
+    let resumed = emulator
+        .post_ok("query-id-alone", "/v2/search-text", &json!({"QueryId": minted}))
+        .await;
+    assert!(
+        !items(&resumed).is_empty(),
+        "case query-id-alone: expected the resumed query to answer with places"
+    );
+
+    let pair = |member: &str| {
+        format!("Only one of the following fields may be set: 'QueryId', '{member}'.")
+    };
+    let invalid_id = "'QueryId' must be a valid ID.".to_string();
+    let rows: Vec<QueryIdRow> = vec![
+        QueryIdRow {
+            case: "query-id-with-query-text",
+            body: json!({"QueryId": minted, "QueryText": "coffee"}),
+            fields: vec![("QueryText".to_string(), pair("QueryText"))],
+        },
+        QueryIdRow {
+            case: "query-id-with-max-results",
+            body: json!({"QueryId": minted, "MaxResults": 5}),
+            fields: vec![("MaxResults".to_string(), pair("MaxResults"))],
+        },
+        QueryIdRow {
+            case: "query-id-with-bias-position",
+            body: json!({"QueryId": minted, "BiasPosition": [-122.3493, 47.6205]}),
+            fields: vec![("BiasPosition".to_string(), pair("BiasPosition"))],
+        },
+        QueryIdRow {
+            case: "query-id-with-bounding-box",
+            body: json!({"QueryId": minted, "Filter": {"BoundingBox": WORLD_BOX}}),
+            fields: vec![("Filter.BoundingBox".to_string(), pair("Filter.BoundingBox"))],
+        },
+        QueryIdRow {
+            case: "query-id-with-circle",
+            body: json!({"QueryId": minted, "Filter": {"Circle": any_circle()}}),
+            fields: vec![("Filter.Circle".to_string(), pair("Filter.Circle"))],
+        },
+        QueryIdRow {
+            // Every member at once: one entry each, in the order
+            // `SearchTextRequest` declares them.
+            case: "query-id-with-query-text-max-results-and-bias",
+            body: json!({
+                "QueryId": minted,
+                "QueryText": "coffee",
+                "MaxResults": 5,
+                "BiasPosition": [-122.3493, 47.6205],
+            }),
+            fields: vec![
+                ("QueryText".to_string(), pair("QueryText")),
+                ("MaxResults".to_string(), pair("MaxResults")),
+                ("BiasPosition".to_string(), pair("BiasPosition")),
+            ],
+        },
+        QueryIdRow {
+            // An id this service never issued, reported BESIDE the conflict: the
+            // request is wrong on both counts and is told both.
+            case: "unissued-query-id-with-max-results",
+            body: json!({"QueryId": "NOTANIDTHISSERVICEEVERISSUED", "MaxResults": 5}),
+            fields: vec![
+                ("QueryId".to_string(), invalid_id.clone()),
+                ("MaxResults".to_string(), pair("MaxResults")),
+            ],
+        },
+    ];
+
+    for row in rows {
+        let call = emulator.post("/v2/search-text", &row.body).await;
+        // The top-level message is the first of the pairs, in the order
+        // `SearchTextRequest` declares the members.
+        let first_conflict = row
+            .fields
+            .iter()
+            .find(|(name, _)| name != "QueryId")
+            .map(|(_, message)| message.clone())
+            .expect("every row conflicts on at least one member");
+        assert_refusal(
+            row.case,
+            &call,
+            REASON_FIELD_VALIDATION_FAILED,
+            &first_conflict,
+            &row.fields,
+        );
+    }
+
+    // Neither member of the group: the model requires exactly one of them, so the
+    // refusal names both as places the request could have satisfied it.
+    let call = emulator.post("/v2/search-text", &json!({"MaxResults": 5})).await;
+    let expected = "Exactly one of the following fields must be set: 'QueryId', 'QueryText'.";
+    assert_refusal(
+        "neither-query-id-nor-query-text",
+        &call,
+        REASON_FIELD_VALIDATION_FAILED,
+        expected,
+        &[
+            ("QueryId".to_string(), expected.to_string()),
+            ("QueryText".to_string(), expected.to_string()),
+        ],
+    );
 }
