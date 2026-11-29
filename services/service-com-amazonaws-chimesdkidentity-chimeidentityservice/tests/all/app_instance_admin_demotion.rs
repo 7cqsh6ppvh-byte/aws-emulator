@@ -10,8 +10,8 @@
 //! that was DELETED as a request the caller may no longer make.
 //!
 //! The table spans what the rule generalises over: whether a promotion exists at all, the
-//! kind of identity named (a stored `AppInstanceUser`, an `AppInstanceBot` whose record
-//! this service does not keep, an ARN that is no identity of the app instance), the number
+//! kind of identity named (a stored `AppInstanceUser`, a stored `AppInstanceBot`, an ARN
+//! that is no identity of the app instance), the number
 //! of times the demotion is requested, and an app instance that does not exist; the tail of
 //! the test covers the deleted app instance, which only a delete can reach.
 //!
@@ -53,8 +53,9 @@ const FORBIDDEN_MESSAGE: &str = "You are not allowed to make this request.";
 #[derive(Debug)]
 struct DemotionCase {
     label: &'static str,
-    /// How the admin ARN is built from the app instance ARN and the stored user's ARN.
-    admin_arn: fn(&str, &str) -> String,
+    /// How the admin ARN is built from the app instance ARN, the stored user's ARN and
+    /// the stored bot's ARN.
+    admin_arn: fn(&str, &str, &str) -> String,
     /// How the app instance ARN the request is scoped to is built from the stored one.
     app_instance_arn: fn(&str) -> String,
     /// Whether the identity is promoted before it is demoted.
@@ -184,8 +185,9 @@ fn recorded_admins(emulator: &Emulator, app_instance_arn: &str) -> Vec<String> {
 struct CascadeCase {
     label: &'static str,
     /// The identity children promoted over the app instance before it is deleted, as
-    /// `(segment, id)` pairs — `user` for an `AppInstanceUser` this service stores, `bot`
-    /// for an `AppInstanceBot` whose record it does not keep.
+    /// `(segment, id)` pairs — `user` for an `AppInstanceUser`, `bot` for an
+    /// `AppInstanceBot`, each of which this service stores and so has to hold for the
+    /// promotion to be served.
     promoted: &'static [(&'static str, &'static str)],
 }
 
@@ -235,12 +237,21 @@ async fn deleting_an_app_instance_drops_every_promotion_it_scoped() {
         let mut admins: Vec<String> = Vec::new();
         for (segment, id) in case.promoted {
             let admin_arn = match *segment {
-                // A user has to exist to be promoted; a bot's record this service does not
-                // keep, so its ARN is built from the instance's.
+                // Either identity kind has to EXIST to be promoted, so each row's
+                // identities are created under the instance before the promotion.
                 "user" => {
                     emulator
                         .user(&instance, id, &format!("cascade-token-{row}-{id}"))
                         .await
+                }
+                "bot" => {
+                    bot(
+                        &emulator,
+                        &instance,
+                        &format!("cascade-token-{row}-{id}"),
+                        id,
+                    )
+                    .await
                 }
                 other => format!("{instance}/{other}/{id}"),
             };
@@ -471,15 +482,15 @@ async fn demoting_an_app_instance_admin_drops_only_its_promotion() {
     let cases = [
         DemotionCase {
             label: "a promoted AppInstanceUser of the app instance",
-            admin_arn: |_instance, user| user.to_string(),
+            admin_arn: |_instance, user, _bot| user.to_string(),
             app_instance_arn: |instance| instance.to_string(),
             promote_first: true,
             expected_status: 204,
             expected_code: None,
         },
         DemotionCase {
-            label: "a promoted AppInstanceBot, whose record this service does not keep",
-            admin_arn: |instance, _user| format!("{instance}/bot/helper"),
+            label: "a promoted AppInstanceBot of the app instance",
+            admin_arn: |_instance, _user, bot| bot.to_string(),
             app_instance_arn: |instance| instance.to_string(),
             promote_first: true,
             expected_status: 204,
@@ -487,7 +498,15 @@ async fn demoting_an_app_instance_admin_drops_only_its_promotion() {
         },
         DemotionCase {
             label: "an AppInstanceUser of the app instance that was never promoted",
-            admin_arn: |_instance, user| user.to_string(),
+            admin_arn: |_instance, user, _bot| user.to_string(),
+            app_instance_arn: |instance| instance.to_string(),
+            promote_first: false,
+            expected_status: 204,
+            expected_code: None,
+        },
+        DemotionCase {
+            label: "an AppInstanceBot the service does not hold, and that was never promoted",
+            admin_arn: |instance, _user, _bot| format!("{instance}/bot/never-created"),
             app_instance_arn: |instance| instance.to_string(),
             promote_first: false,
             expected_status: 204,
@@ -495,7 +514,7 @@ async fn demoting_an_app_instance_admin_drops_only_its_promotion() {
         },
         DemotionCase {
             label: "an ARN that is no identity of the app instance, and was never promoted",
-            admin_arn: |_instance, _user| {
+            admin_arn: |_instance, _user, _bot| {
                 "arn:aws:chime:us-west-2:111122223333:app-instance/other/user/alice".to_string()
             },
             app_instance_arn: |instance| instance.to_string(),
@@ -505,7 +524,7 @@ async fn demoting_an_app_instance_admin_drops_only_its_promotion() {
         },
         DemotionCase {
             label: "an app instance that does not exist",
-            admin_arn: |instance, _user| format!("{instance}/user/alice"),
+            admin_arn: |instance, _user, _bot| format!("{instance}/user/alice"),
             app_instance_arn: |_instance| {
                 "arn:aws:chime:us-west-2:111122223333:app-instance/absent".to_string()
             },
@@ -518,6 +537,8 @@ async fn demoting_an_app_instance_admin_drops_only_its_promotion() {
     let emulator = Emulator::new();
     let instance = emulator.app_instance("demotions", "demotions-token").await;
     let alice = emulator.user(&instance, "alice", "alice-token").await;
+    // A stored bot, so the bot row demotes a promotion the service actually recorded.
+    let helper = bot(&emulator, &instance, "demotions-bot-token", "helper").await;
     // A SECOND administrator nothing in the table touches: demoting one promotion must
     // leave every other promotion of the same app instance standing.
     let bob = emulator.user(&instance, "bob", "bob-token").await;
@@ -529,7 +550,7 @@ async fn demoting_an_app_instance_admin_drops_only_its_promotion() {
 
     for case in &cases {
         let app_instance_arn = (case.app_instance_arn)(&instance);
-        let admin_arn = (case.admin_arn)(&instance, &alice);
+        let admin_arn = (case.admin_arn)(&instance, &alice, &helper);
 
         if case.promote_first {
             let (status, body) = promote(&emulator, &app_instance_arn, &admin_arn).await;

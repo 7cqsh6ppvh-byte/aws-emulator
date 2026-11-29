@@ -510,6 +510,21 @@ impl ComAmazonawsChimesdkidentityChimeidentityserviceState {
         self.bot(identity_arn)?.name.clone()
     }
 
+    /// The identity `identity_arn` names when this store HOLDS a record of it: which of
+    /// the two identity kinds it is, and the name that record carries.
+    ///
+    /// This is the EXISTENCE question [`identity_name`](Self::identity_name) cannot
+    /// answer — a bot may be created without a name, so a missing name is not a missing
+    /// record — and it is the one an operation that acts ON an identity has to ask, as
+    /// opposed to one merely projecting a name onto a record it already resolved.
+    pub fn held_identity(&self, identity_arn: &str) -> Option<(IdentityKind, Option<String>)> {
+        if let Some(user) = self.user(identity_arn) {
+            return Some((IdentityKind::AppInstanceUser, Some(user.name.clone())));
+        }
+        let bot = self.bot(identity_arn)?;
+        Some((IdentityKind::AppInstanceBot, bot.name.clone()))
+    }
+
     /// Store a bot under its parent instance and index it.
     ///
     /// As with [`insert_user`](Self::insert_user) the parent lookup here is the ONLY one
@@ -846,10 +861,54 @@ pub fn names_identity_resource(arn: &str) -> bool {
     let tokens: Vec<&str> = resource.split('/').collect();
     match tokens.as_slice() {
         ["app-instance", id] => !id.is_empty(),
-        ["app-instance", id, child, child_id] => {
-            !id.is_empty() && !child_id.is_empty() && matches!(*child, "user" | "bot")
+        // Every other shape this service mints is one of an app instance's two IDENTITY
+        // children, so the one parser that tells those apart answers for them here too.
+        _ => identity_kind(arn).is_some(),
+    }
+}
+
+/// One of the two IDENTITY kinds an `AppInstance` owns.
+///
+/// An operation keyed by an identity ARN names the kind that ARN names when it refuses
+/// the request, so the refusal names the resource the caller addressed rather than both
+/// kinds it could have been.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityKind {
+    /// `…:app-instance/<id>/user/<id>`.
+    AppInstanceUser,
+    /// `…:app-instance/<id>/bot/<id>`.
+    AppInstanceBot,
+}
+
+impl IdentityKind {
+    /// The modelled resource name of this kind, as a message naming an absent one spells
+    /// it (`AppInstanceUser`, `AppInstanceBot`).
+    pub fn resource_name(self) -> &'static str {
+        match self {
+            Self::AppInstanceUser => "AppInstanceUser",
+            Self::AppInstanceBot => "AppInstanceBot",
         }
-        _ => false,
+    }
+}
+
+/// Which identity kind `arn` names, or `None` when it names no identity of an app
+/// instance at all.
+///
+/// The kind is the ARN's child SEGMENT: an identity hangs off its app instance as
+/// `…/user/<id>` or `…/bot/<id>`, so a sibling service's child segment, a deeper path
+/// under an identity and an app instance's own ARN all name no identity.
+pub fn identity_kind(arn: &str) -> Option<IdentityKind> {
+    let resource = arn.splitn(6, ':').nth(5)?;
+    let tokens: Vec<&str> = resource.split('/').collect();
+    match tokens.as_slice() {
+        ["app-instance", id, child, child_id] if !id.is_empty() && !child_id.is_empty() => {
+            match *child {
+                "user" => Some(IdentityKind::AppInstanceUser),
+                "bot" => Some(IdentityKind::AppInstanceBot),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

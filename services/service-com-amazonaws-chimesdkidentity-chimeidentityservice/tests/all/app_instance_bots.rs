@@ -120,6 +120,36 @@ pub(crate) async fn bot(
         .to_string()
 }
 
+/// Create a bot that carries NO `Name` and return its ARN, failing the test if it was
+/// refused.
+///
+/// `Name` is optional on `CreateAppInstanceBot`, so a stored bot may legitimately have no
+/// name to report — `pub(crate)` so the suites beside this one reach that case through the
+/// same create path as [`bot`].
+pub(crate) async fn unnamed_bot(
+    emulator: &Emulator,
+    app_instance_arn: &str,
+    token: &str,
+) -> String {
+    let (status, body) = create_bot(
+        emulator,
+        app_instance_arn,
+        token,
+        None,
+        None,
+        responds_to_configuration(&lex_bot_alias_arn("BOTIDAAAAA", "ALIASAAAAA"), "en_US"),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {token:?}: expected CreateAppInstanceBot to answer 201, got {status} {body:?}"
+    );
+    body["AppInstanceBotArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {token:?}: CreateAppInstanceBot returned no ARN: {body:?}"))
+        .to_string()
+}
+
 /// `DELETE /app-instance-bots/{AppInstanceBotArn}`.
 async fn delete_bot(emulator: &Emulator, app_instance_bot_arn: &str) -> (u16, Value) {
     emulator

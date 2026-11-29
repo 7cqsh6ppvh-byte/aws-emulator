@@ -10,8 +10,8 @@
 //! promotion a demotion removed.
 //!
 //! The tables span what the rule generalises over: the kind of identity promoted (a
-//! stored `AppInstanceUser`, a stored `AppInstanceBot`, an identity this service does not
-//! hold), the number of administrators against the page size (both ends of the model's
+//! stored `AppInstanceUser`, a stored `AppInstanceBot`, a stored bot carrying no name at
+//! all), the number of administrators against the page size (both ends of the model's
 //! `MaxResults` range), how many instances hold administrators at once, and each way a
 //! page request can be one the listing cannot honour.
 //!
@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use crate::app_instance_bots::bot;
+use crate::app_instance_bots::{bot, unnamed_bot};
 use crate::app_instance_lifecycle::{uri_encode, Emulator};
 use crate::token_reuse_and_deleted_refusals::FORBIDDEN_MESSAGE;
 
@@ -99,7 +99,7 @@ struct AdminCase {
     label: &'static str,
     /// Which identity of the app instance is promoted, built from the instance ARN and
     /// the identities the test created under it.
-    admin_arn: fn(&str, &str, &str) -> String,
+    admin_arn: fn(&str, &str, &str, &str) -> String,
     /// The `Identity$Name` the listing must carry for the promoted identity, or `None`
     /// for an identity this service holds no record of.
     expected_name: Option<&'static str>,
@@ -113,22 +113,22 @@ async fn listing_reports_every_recorded_promotion() {
     let cases = [
         AdminCase {
             label: "a stored AppInstanceUser",
-            admin_arn: |_instance, user, _bot| user.to_string(),
+            admin_arn: |_instance, user, _bot, _unnamed| user.to_string(),
             expected_name: Some("alice"),
         },
         AdminCase {
             label: "a second stored AppInstanceUser",
-            admin_arn: |instance, _user, _bot| format!("{instance}/user/bob"),
+            admin_arn: |instance, _user, _bot, _unnamed| format!("{instance}/user/bob"),
             expected_name: Some("bob"),
         },
         AdminCase {
             label: "a stored AppInstanceBot",
-            admin_arn: |_instance, _user, bot| bot.to_string(),
+            admin_arn: |_instance, _user, bot, _unnamed| bot.to_string(),
             expected_name: Some("greeter"),
         },
         AdminCase {
-            label: "an AppInstanceBot this service holds no record of",
-            admin_arn: |instance, _user, _bot| format!("{instance}/bot/unstored"),
+            label: "a stored AppInstanceBot created with no Name",
+            admin_arn: |_instance, _user, _bot, unnamed| unnamed.to_string(),
             expected_name: None,
         },
     ];
@@ -138,6 +138,7 @@ async fn listing_reports_every_recorded_promotion() {
     let alice = emulator.user(&instance, "alice", "tok-al-alice").await;
     let _bob = emulator.user(&instance, "bob", "tok-al-bob").await;
     let greeter = bot(&emulator, &instance, "tok-al-bot", "greeter").await;
+    let nameless = unnamed_bot(&emulator, &instance, "tok-al-unnamed").await;
 
     // An instance with no promotion at all reports an empty list, not another
     // instance's administrators.
@@ -150,7 +151,7 @@ async fn listing_reports_every_recorded_promotion() {
 
     let mut expected: BTreeMap<String, Option<String>> = BTreeMap::new();
     for case in &cases {
-        let admin_arn = (case.admin_arn)(&instance, &alice, &greeter);
+        let admin_arn = (case.admin_arn)(&instance, &alice, &greeter, &nameless);
         let (status, body) = promote(&emulator, &instance, &admin_arn).await;
         assert_eq!(
             status, 201,
@@ -225,6 +226,10 @@ async fn a_refused_promotion_is_never_listed() {
         RefusalCase {
             label: "an AppInstanceUser the service does not hold",
             admin_arn: |instance| format!("{instance}/user/nobody"),
+        },
+        RefusalCase {
+            label: "an AppInstanceBot the service does not hold",
+            admin_arn: |instance| format!("{instance}/bot/never-created"),
         },
         RefusalCase {
             label: "an identity of another app instance",

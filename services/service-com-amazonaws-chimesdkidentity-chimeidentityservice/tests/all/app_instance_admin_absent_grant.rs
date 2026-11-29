@@ -11,10 +11,11 @@
 //!
 //! The table spans what the rule generalises over — every way the grant can be missing:
 //! an identity never promoted, one promoted and then demoted, one demoted after a
-//! repeated demotion, an identity of another app instance, an app instance that never
-//! existed, an app instance that was deleted after the grant was recorded, and the
-//! app-instance ARN named as its own administrator. A promoted pair is the control: it
-//! still reads 200, so the refusal is a resolution and not a blanket answer.
+//! repeated demotion, an identity of either kind the service does not hold, an identity of
+//! another app instance, an app instance that never existed, an app instance that was
+//! deleted after the grant was recorded, and the app-instance ARN named as its own
+//! administrator. A promoted pair is the control: it still reads 200, so the refusal is a
+//! resolution and not a blanket answer.
 
 use serde_json::{json, Value};
 
@@ -41,9 +42,9 @@ enum Setup {
 struct AbsentGrantCase {
     label: &'static str,
     setup: Setup,
-    /// How the admin ARN the read names is built from the app instance ARN and the
-    /// stored user's ARN.
-    admin_arn: fn(&str, &str) -> String,
+    /// How the admin ARN the read names is built from the app instance ARN, the stored
+    /// user's ARN and the stored bot's ARN.
+    admin_arn: fn(&str, &str, &str) -> String,
     /// How the app instance ARN the read names is built from the stored one.
     app_instance_arn: fn(&str) -> String,
 }
@@ -96,37 +97,43 @@ async fn reading_an_admin_grant_this_service_holds_no_record_of_is_forbidden() {
         AbsentGrantCase {
             label: "an AppInstanceUser of the app instance that was never promoted",
             setup: Setup::NeverPromoted,
-            admin_arn: |_instance, user| user.to_string(),
+            admin_arn: |_instance, user, _bot| user.to_string(),
             app_instance_arn: |instance| instance.to_string(),
         },
         AbsentGrantCase {
             label: "an AppInstanceUser promoted and then demoted",
             setup: Setup::DemotedTimes(1),
-            admin_arn: |_instance, user| user.to_string(),
+            admin_arn: |_instance, user, _bot| user.to_string(),
             app_instance_arn: |instance| instance.to_string(),
         },
         AbsentGrantCase {
             label: "an AppInstanceUser demoted three times over",
             setup: Setup::DemotedTimes(3),
-            admin_arn: |_instance, user| user.to_string(),
+            admin_arn: |_instance, user, _bot| user.to_string(),
             app_instance_arn: |instance| instance.to_string(),
         },
         AbsentGrantCase {
-            label: "an AppInstanceBot of the app instance, promoted and then demoted",
+            label: "a stored AppInstanceBot of the app instance, promoted and then demoted",
             setup: Setup::DemotedTimes(1),
-            admin_arn: |instance, _user| format!("{instance}/bot/helper"),
+            admin_arn: |_instance, _user, bot| bot.to_string(),
             app_instance_arn: |instance| instance.to_string(),
         },
         AbsentGrantCase {
             label: "an AppInstanceUser the service does not hold, never promoted",
             setup: Setup::NeverPromoted,
-            admin_arn: |instance, _user| format!("{instance}/user/nobody"),
+            admin_arn: |instance, _user, _bot| format!("{instance}/user/nobody"),
+            app_instance_arn: |instance| instance.to_string(),
+        },
+        AbsentGrantCase {
+            label: "an AppInstanceBot the service does not hold, never promoted",
+            setup: Setup::NeverPromoted,
+            admin_arn: |instance, _user, _bot| format!("{instance}/bot/nobody"),
             app_instance_arn: |instance| instance.to_string(),
         },
         AbsentGrantCase {
             label: "an identity of another app instance",
             setup: Setup::NeverPromoted,
-            admin_arn: |_instance, _user| {
+            admin_arn: |_instance, _user, _bot| {
                 "arn:aws:chime:us-west-2:111122223333:app-instance/other/user/alice".to_string()
             },
             app_instance_arn: |instance| instance.to_string(),
@@ -134,7 +141,7 @@ async fn reading_an_admin_grant_this_service_holds_no_record_of_is_forbidden() {
         AbsentGrantCase {
             label: "an app instance that never existed",
             setup: Setup::NeverPromoted,
-            admin_arn: |_instance, _user| {
+            admin_arn: |_instance, _user, _bot| {
                 "arn:aws:chime:us-west-2:111122223333:app-instance/absent/user/alice".to_string()
             },
             app_instance_arn: |_instance| {
@@ -144,13 +151,13 @@ async fn reading_an_admin_grant_this_service_holds_no_record_of_is_forbidden() {
         AbsentGrantCase {
             label: "the app instance ARN named as its own administrator",
             setup: Setup::NeverPromoted,
-            admin_arn: |instance, _user| instance.to_string(),
+            admin_arn: |instance, _user, _bot| instance.to_string(),
             app_instance_arn: |instance| instance.to_string(),
         },
         AbsentGrantCase {
             label: "a promoted identity whose app instance was then deleted",
             setup: Setup::PromotedThenInstanceDeleted,
-            admin_arn: |_instance, user| user.to_string(),
+            admin_arn: |_instance, user, _bot| user.to_string(),
             app_instance_arn: |instance| instance.to_string(),
         },
     ];
@@ -165,9 +172,18 @@ async fn reading_an_admin_grant_this_service_holds_no_record_of_is_forbidden() {
         let alice = emulator
             .user(&instance, &format!("alice-{row}"), &format!("tok-user-{row}"))
             .await;
+        // A STORED bot beside the user: only an identity this service holds can be
+        // promoted, so the bot row's setup promotion needs a bot record.
+        let helper = crate::app_instance_bots::bot(
+            &emulator,
+            &instance,
+            &format!("tok-bot-{row}"),
+            "helper",
+        )
+        .await;
 
         let app_instance_arn = (case.app_instance_arn)(&instance);
-        let admin_arn = (case.admin_arn)(&instance, &alice);
+        let admin_arn = (case.admin_arn)(&instance, &alice, &helper);
 
         match case.setup {
             Setup::NeverPromoted => {}

@@ -2,7 +2,8 @@
 
 //! @op CreateAppInstanceAdmin
 //!
-//! Promotes an identity of the named `AppInstance` to an administrator of it, and
+//! Promotes an identity of the named `AppInstance` that this service HOLDS a record of to
+//! an administrator of it, and
 //! PERSISTS the promotion in the shared app-instance admin directory
 //! ([`crate::state::app_instance_admins`]) — so `DescribeAppInstanceAdmin` reads it back,
 //! and so the Chime SDK Messaging service, which reserves an app instance's
@@ -191,15 +192,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused rather than recorded, including an ARN that hangs under the same app
         // instance beneath a segment of its own (a sibling service's resource), which names
         // no identity and so can administer nothing. The predicate is the crate's one
-        // answer to "does this ARN name an identity of this service".
+        // answer to "does this ARN name an identity of this service", and the kind it
+        // resolves to is what the absent-identity refusal below names.
         if !store.app_instances.contains_key(&input.app_instance_arn) {
             return Err(unresolved(
                 store.unresolved_arn(&input.app_instance_arn),
                 format!("AppInstance {} does not exist", input.app_instance_arn),
             ));
         }
-        if !crate::state::names_identity_of(&input.app_instance_arn, &input.app_instance_admin_arn)
-        {
+        let Some(kind) =
+            crate::state::identity_kind(&input.app_instance_admin_arn).filter(|_| {
+                crate::state::names_identity_of(
+                    &input.app_instance_arn,
+                    &input.app_instance_admin_arn,
+                )
+            })
+        else {
             return Err(CreateAppInstanceAdminErrorModeled::BadRequestException(
                 BadRequestException {
                     code: Some("BadRequest".to_string()),
@@ -210,25 +218,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        }
-        let name = match store.user(&input.app_instance_admin_arn) {
-            Some(user) => Some(user.name.clone()),
-            // An `AppInstanceUser` has to exist to be promoted; an `AppInstanceBot` this
-            // service holds reports the name on its own record, and one it does not hold is
-            // recorded without a name rather than refused.
-            None if input
-                .app_instance_admin_arn
-                .starts_with(&format!("{}/user/", input.app_instance_arn)) =>
-            {
-                return Err(unresolved(
-                    store.unresolved_arn(&input.app_instance_admin_arn),
-                    format!(
-                        "AppInstanceUser {} does not exist",
-                        input.app_instance_admin_arn
-                    ),
-                ));
-            }
-            None => store.identity_name(&input.app_instance_admin_arn),
+        };
+
+        // An identity has to EXIST to be promoted, whichever of the two kinds the ARN
+        // names: the promotion is a grant TO a record, so an ARN this service holds no
+        // live identity for — one never created, or one a delete has taken away — names
+        // nothing to promote and is refused rather than recorded. The name this promotion
+        // reports comes off that same record, which for a bot may carry none.
+        let Some((_, name)) = store.held_identity(&input.app_instance_admin_arn) else {
+            return Err(unresolved(
+                store.unresolved_arn(&input.app_instance_admin_arn),
+                format!(
+                    "{} {} does not exist",
+                    kind.resource_name(),
+                    input.app_instance_admin_arn
+                ),
+            ));
         };
 
         // Recording the promotion is idempotent: an identity already promoted keeps the
