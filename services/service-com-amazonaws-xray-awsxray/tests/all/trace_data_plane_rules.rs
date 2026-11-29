@@ -16,7 +16,7 @@
 //! * a subsegment that names a downstream service (a `namespace` of `remote` or
 //!   `aws`) is answered for by an extra, service-synthesised top-level segment
 //!   carrying `"inferred": true` whose `parent_id` is that subsegment's id, and
-//!   every submitted document comes back byte for byte;
+//!   every uploaded entity comes back with the members and values it carried;
 //! * each entity of a trace is classified EXCLUSIVELY as a fault, a throttle, an
 //!   error or none of them — so a document setting both `throttle` and `error`
 //!   is a throttle and not also an error — and each flag is then read in the
@@ -42,18 +42,18 @@
 //!   kind, with the trace's `Revision` counting the documents it took in, its
 //!   `MatchedEventTime` the latest instant they reached, and each annotation
 //!   reported as the value it was annotated with;
-//! * a reader answers with the DOCUMENT that was submitted: its members, with
-//!   their values, in the order it named them — including the instants the
-//!   caller recorded, in the spelling it recorded them in and however far from
-//!   the service's own clock they sit — the one document written again
-//!   is a document that adopted another, and each entity of it still carries its
-//!   own members in its own order.
+//! * a reader renders the ENTITY a document uploaded: every member it carried,
+//!   with the value it carried — including the instants the caller recorded,
+//!   however far from the service's own clock they sit — framed as a reader
+//!   frames it, so one entity uploaded in several framings is answered with one
+//!   rendering, and a document that adopted another carries each entity
+//!   rendered that same way.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::xray_wire::{array, close, root_document, trace_id, Answer, Xray};
+use crate::xray_wire::{array, close, root_document, same_entity, trace_id, Answer, Xray};
 
 /// The window every seeded trace below falls inside.
 const WINDOW: (f64, f64) = (1_000.0, 2_000.0);
@@ -531,14 +531,17 @@ async fn a_remote_subsegment_infers_a_segment_for_the_service_it_called() {
             case.segments
         );
 
-        // The submitted document comes back byte for byte, subsegments and all.
+        // The submitted document comes back as the entity it carried,
+        // subsegments and all, framed as a reader frames it.
         let documents: Vec<&str> = segments
             .iter()
             .filter_map(|segment| segment.get("Document").and_then(Value::as_str))
             .collect();
         assert!(
-            documents.contains(&submitted.as_str()),
-            "case {label:?}: Segment.Document must be the submitted string byte for byte, got {documents:?}"
+            documents
+                .iter()
+                .any(|document| same_entity(document, &submitted)),
+            "case {label:?}: Segment.Document must report the submitted entity, got {documents:?}"
         );
 
         // And each inferred segment is a top-level segment of the same trace
@@ -2421,7 +2424,7 @@ async fn an_annotation_is_reported_as_the_value_it_was_annotated_with() {
 }
 
 // =============================================================================
-// 10. A reader answers with the document that was submitted
+// 10. A reader renders the entity a document uploaded
 // =============================================================================
 
 /// The `Segment$Document` texts `BatchGetTraces` answers for `trace`, as the
@@ -2445,77 +2448,93 @@ async fn documents_of(xray: &Xray, case: &str, trace: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_document_that_adopted_nothing_is_answered_as_it_was_submitted() {
-    // A reader answers with the document that was submitted: every member it
-    // carried, with the value it carried, in the order it carried them — never
-    // a document rebuilt from the members the service parsed out, and never the
-    // service's own clock in place of a time the caller recorded. The rows
-    // differ along what a client is free to choose and the service is not: the
-    // order the members are named in, how a number is spelled, which optional
-    // members are there, and how deep the document nests.
-    let rows: Vec<(&str, String)> = vec![
+async fn a_reader_renders_the_entity_a_document_uploaded() {
+    // A `Segment` is "a segment from a trace that has been ingested by the
+    // X-Ray service" and its document "can be compiled from documents uploaded
+    // with PutTraceSegments", so a reader answers with this service's own
+    // rendering of the entity it took in: every member the upload carried, with
+    // the value it carried — never a member the service invented, a value it
+    // computed, or its own clock in place of an instant the caller recorded —
+    // framed the way a reader frames it. The rows differ along what a producer
+    // is free to choose and a reader does not keep: the order the members are
+    // named in, how a number is spelled, the whitespace between the tokens,
+    // which optional members are there, and how deep the document nests.
+    //
+    // Each row is seeded into an emulator of its own, so the first five — one
+    // entity, framed and spelled five ways — can be shown to be answered with
+    // ONE rendering.
+    let trace = trace_id(50);
+    let answered_from = format!(
+        r#"{{"id":"1111111111111111","name":"svc","start_time":1000.0,"trace_id":"{trace}","end_time":1002.0}}"#
+    );
+    let rows: Vec<(&str, String, String)> = vec![
         (
             "the member order the segment documentation shows",
             format!(
-                r#"{{"trace_id":"{trace}","id":"1111111111111111","start_time":1000.0,"end_time":1002.0,"name":"svc"}}"#,
-                trace = trace_id(50)
+                r#"{{"trace_id":"{trace}","id":"1111111111111111","start_time":1000.0,"end_time":1002.0,"name":"svc"}}"#
             ),
+            answered_from.clone(),
         ),
         (
             "the same members, named in another order",
             format!(
-                r#"{{"name":"svc","id":"1111111111111111","trace_id":"{trace}","start_time":1000.0,"end_time":1002.0}}"#,
-                trace = trace_id(51)
+                r#"{{"name":"svc","id":"1111111111111111","trace_id":"{trace}","start_time":1000.0,"end_time":1002.0}}"#
             ),
+            answered_from.clone(),
         ),
         (
             "a whole second written without a fraction",
             format!(
-                r#"{{"id":"1111111111111111","name":"svc","start_time":1000,"trace_id":"{trace}","end_time":1002}}"#,
-                trace = trace_id(52)
+                r#"{{"id":"1111111111111111","name":"svc","start_time":1000,"trace_id":"{trace}","end_time":1002}}"#
             ),
+            answered_from.clone(),
         ),
         (
             "an instant written as a power of ten",
             format!(
-                r#"{{"id":"1111111111111111","name":"svc","start_time":1.0E3,"trace_id":"{trace}","end_time":1.002E3}}"#,
-                trace = trace_id(53)
+                r#"{{"id":"1111111111111111","name":"svc","start_time":1.0E3,"trace_id":"{trace}","end_time":1.002E3}}"#
+            ),
+            answered_from.clone(),
+        ),
+        (
+            "the spaces a client framed its document with",
+            format!(
+                r#"{{ "id": "1111111111111111", "name": "svc", "start_time": 1000.0, "trace_id": "{trace}", "end_time": 1002.0 }}"#
+            ),
+            answered_from.clone(),
+        ),
+        (
+            "instants in epoch seconds, which a reader spells exponentially",
+            format!(
+                r#"{{"id":"1111111111111111","name":"svc","start_time":1700000123,"trace_id":"{trace}","end_time":1700000125.5}}"#
+            ),
+            format!(
+                r#"{{"id":"1111111111111111","name":"svc","start_time":1.700000123E9,"trace_id":"{trace}","end_time":1.7000001255E9}}"#
             ),
         ),
         (
             "an http block, an annotation and a user",
             format!(
-                r#"{{"id":"1111111111111111","name":"svc","start_time":1000.0,"trace_id":"{trace}","end_time":1002.0,"http":{{"request":{{"method":"GET","url":"http://localhost/orders"}},"response":{{"status":200}}}},"annotations":{{"order_id":"o-1001"}},"user":"sam"}}"#,
-                trace = trace_id(54)
+                r#"{{"id":"1111111111111111","name":"svc","start_time":1000.0,"trace_id":"{trace}","end_time":1002.0,"http":{{"request":{{"method":"GET","url":"http://localhost/orders"}},"response":{{"status":200}}}},"annotations":{{"order_id":"o-1001"}},"user":"sam"}}"#
+            ),
+            format!(
+                r#"{{"id":"1111111111111111","name":"svc","start_time":1000.0,"trace_id":"{trace}","end_time":1002.0,"http":{{"request":{{"url":"http://localhost/orders","method":"GET"}},"response":{{"status":200}}}},"annotations":{{"order_id":"o-1001"}},"user":"sam"}}"#
             ),
         ),
         (
             "subsegments carried inline, with their own member order",
             format!(
-                r#"{{"id":"1111111111111111","name":"svc","start_time":1000.0,"trace_id":"{trace}","end_time":1002.0,"subsegments":[{{"name":"inner","id":"2222222222222222","start_time":1000.1,"end_time":1000.2}}]}}"#,
-                trace = trace_id(55)
+                r#"{{"id":"1111111111111111","name":"svc","start_time":1000.0,"trace_id":"{trace}","end_time":1002.0,"subsegments":[{{"name":"inner","id":"2222222222222222","start_time":1000.1,"end_time":1000.2}}]}}"#
             ),
-        ),
-        (
-            "the spaces a client framed its document with",
             format!(
-                r#"{{ "id": "1111111111111111", "name": "svc", "start_time": 1000.0, "trace_id": "{trace}", "end_time": 1002.0 }}"#,
-                trace = trace_id(56)
+                r#"{{"id":"1111111111111111","name":"svc","start_time":1000.0,"trace_id":"{trace}","end_time":1002.0,"subsegments":[{{"id":"2222222222222222","name":"inner","start_time":1000.1,"end_time":1000.2}}]}}"#
             ),
         ),
     ];
 
-    for (case, submitted) in rows {
+    let mut answers: Vec<String> = Vec::new();
+    for (case, submitted, expected) in rows {
         let xray = Xray::new();
-        let trace = serde_json::from_str::<Value>(&submitted)
-            .ok()
-            .and_then(|document| {
-                document
-                    .get("trace_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .expect("each row names the trace it belongs to");
         let put = xray.put_segments(std::slice::from_ref(&submitted)).await;
         assert_eq!(put.status, 200, "case {case:?}: seeding must succeed, got {put:?}");
         assert!(
@@ -2526,10 +2545,27 @@ async fn a_document_that_adopted_nothing_is_answered_as_it_was_submitted() {
         let answered = documents_of(&xray, case, &trace).await;
         assert_eq!(
             answered,
-            vec![submitted.clone()],
-            "case {case:?}: the document must come back as it was submitted, got {answered:?}"
+            vec![expected.clone()],
+            "case {case:?}: expected {expected}, got {answered:?}"
         );
+        // Whatever the framing, the entity a reader reports is the entity that
+        // was uploaded: the same members, carrying the same values.
+        assert!(
+            answered
+                .iter()
+                .all(|document| same_entity(document, &submitted)),
+            "case {case:?}: the answer must report the uploaded entity, got {answered:?}"
+        );
+        answers.extend(answered);
     }
+
+    // The first five rows uploaded ONE entity, each framing and spelling it its
+    // own way: a reader answers every one of them with the same rendering.
+    let framings = &answers[..5];
+    assert!(
+        framings.iter().all(|answer| *answer == answered_from),
+        "one entity, however framed, must be answered with one rendering of it, got {framings:?}"
+    );
 }
 
 /// One completed segment document of the shape the segment documentation shows
@@ -2549,27 +2585,28 @@ async fn a_reader_answers_the_instants_the_caller_recorded_not_the_service_clock
     // created, in floating point seconds in epoch time" and `end_time` as the
     // "time the segment or subsegment was closed" — the CALLER's record of when
     // the traced work happened, which is not when the service took the document
-    // in. So the document a reader answers with is the one that was submitted,
-    // byte for byte: the instants it carried, spelled as it spelled them,
-    // however far from the service's own clock they sit, and whatever else of
-    // the document a client chose. Nothing of it is the service's.
+    // in. So the instants a reader answers with are the VALUES the upload
+    // carried, however far from the service's own clock they sit; what the
+    // reader chooses is only how they are spelled, and it spells an instant as
+    // the double it is.
     //
-    // The rows differ along what the caller is free to choose and the service
-    // is not: how the pair of instants is SPELLED — both forms the
-    // documentation gives for one instant, the decimal `1480615200.010` and
-    // the exponential `1.480615200010E9`, with ONE pair of instants here
-    // written each way — and WHERE the pair sits relative to any clock the
-    // service could read (the first decade of the epoch, and decades ahead of
-    // it). Each row is seeded into an emulator of its own, under the same trace
-    // id, so the only thing that differs between two answers is the text that
-    // was submitted.
-    let rows: [(&str, &str, &str, f64, f64); 5] = [
+    // The rows differ along what the caller is free to choose: how the pair of
+    // instants is SPELLED — both forms the documentation gives for one instant,
+    // the decimal `1480615200.010` and the exponential `1.480615200010E9`, with
+    // ONE pair of instants here written each way — and WHERE the pair sits
+    // relative to any clock the service could read (the first decade of the
+    // epoch, and decades ahead of it). Each row is seeded into an emulator of
+    // its own, under the same trace id, so the only thing that differs between
+    // two answers is the upload.
+    let rows: [(&str, &str, &str, f64, f64, &str, &str); 5] = [
         (
             "the exponential form the segment documentation shows",
             "1.700000123E9",
             "1.700000125E9",
             1_700_000_123.0,
             1_700_000_125.0,
+            "1.700000123E9",
+            "1.700000125E9",
         ),
         (
             "the same two instants spelled in full",
@@ -2577,6 +2614,8 @@ async fn a_reader_answers_the_instants_the_caller_recorded_not_the_service_clock
             "1700000125.0",
             1_700_000_123.0,
             1_700_000_125.0,
+            "1.700000123E9",
+            "1.700000125E9",
         ),
         (
             "the decimal form the segment documentation shows, to the millisecond",
@@ -2584,6 +2623,8 @@ async fn a_reader_answers_the_instants_the_caller_recorded_not_the_service_clock
             "1480615200.090",
             1_480_615_200.010,
             1_480_615_200.090,
+            "1.48061520001E9",
+            "1.48061520009E9",
         ),
         (
             "instants from the first decade of the epoch",
@@ -2591,6 +2632,8 @@ async fn a_reader_answers_the_instants_the_caller_recorded_not_the_service_clock
             "100.75",
             100.5,
             100.75,
+            "100.5",
+            "100.75",
         ),
         (
             "instants decades ahead of any clock this service runs on",
@@ -2598,14 +2641,16 @@ async fn a_reader_answers_the_instants_the_caller_recorded_not_the_service_clock
             "4.1024448025E9",
             4_102_444_800.0,
             4_102_444_802.5,
+            "4.1024448E9",
+            "4.1024448025E9",
         ),
     ];
 
-    // Every answered document, so the rows that differ only in how they SPELL
-    // one pair of instants can be shown to answer differently: what a reader
-    // answers follows from the text that was submitted and from nothing else.
-    let mut answered_documents: BTreeSet<String> = BTreeSet::new();
-    for (case, start, end, start_value, end_value) in &rows {
+    // Every answered document, so the two rows that spell ONE pair of instants
+    // differently can be shown to be answered alike, and the rows that recorded
+    // different instants to be answered differently.
+    let mut answers: Vec<String> = Vec::new();
+    for (case, start, end, start_value, end_value, spelled_start, spelled_end) in &rows {
         let xray = Xray::new();
         let trace = trace_id(58);
         let submitted = client_timed_document(&trace, start, end);
@@ -2623,9 +2668,10 @@ async fn a_reader_answers_the_instants_the_caller_recorded_not_the_service_clock
         let [answered] = <[String; 1]>::try_from(answered).unwrap_or_else(|got| {
             panic!("case {case:?}: expected one answered document, got {got:?}")
         });
+        let expected = client_timed_document(&trace, spelled_start, spelled_end);
         assert_eq!(
-            answered, submitted,
-            "case {case:?}: expected the submitted document {submitted}, got {answered}"
+            answered, expected,
+            "case {case:?}: expected {expected}, got {answered}"
         );
 
         // And the instants it carries are the ones the caller recorded, which
@@ -2640,30 +2686,39 @@ async fn a_reader_answers_the_instants_the_caller_recorded_not_the_service_clock
             );
         }
 
-        answered_documents.insert(answered);
+        answers.push(answered);
     }
 
     assert_eq!(
-        answered_documents.len(),
-        rows.len(),
-        "two documents differing only in how they spell one instant must be answered as they \
-         were each submitted, got {answered_documents:?}"
+        answers.first(),
+        answers.get(1),
+        "one pair of instants, spelled two ways, must be answered with one rendering, got \
+         {answers:?}"
+    );
+    let differing: BTreeSet<&String> = [0, 2, 3, 4].iter().filter_map(|at| answers.get(*at)).collect();
+    assert_eq!(
+        differing.len(),
+        4,
+        "rows that recorded different instants must be answered differently, got {differing:?}"
     );
 }
 
 #[tokio::test]
-async fn an_adopted_document_keeps_each_entitys_members_where_its_document_put_them() {
-    // The one document a reader WRITES is a document that adopted another: a
-    // trace is one tree, so a subsegment submitted on its own is answered for
-    // inside the entity it named. Written again, each entity still carries its
-    // own members in its own order, with its own values — the parent's first
-    // and the adopted child inside the parent's `subsegments`.
+async fn an_adopted_document_carries_each_entity_as_a_reader_renders_it() {
+    // A trace is one tree, so a subsegment submitted on its own is answered for
+    // inside the entity it named. Rendered, each entity still carries its own
+    // members with its own values — the adopting entity's first, and the adopted
+    // child inside that entity's `subsegments` — and each is framed as a reader
+    // frames any entity.
     let trace = trace_id(57);
     let parent = format!(
         r#"{{"trace_id":"{trace}","id":"1111111111111111","name":"frontend","start_time":1000.0,"end_time":1002.0,"http":{{"request":{{"method":"GET","url":"http://localhost/orders"}}}}}}"#
     );
     let child = format!(
         r#"{{"name":"backend","id":"2222222222222222","trace_id":"{trace}","type":"subsegment","parent_id":"1111111111111111","start_time":1000.1,"end_time":1000.2}}"#
+    );
+    let expected = format!(
+        r#"{{"id":"1111111111111111","name":"frontend","start_time":1000.0,"trace_id":"{trace}","end_time":1002.0,"http":{{"request":{{"url":"http://localhost/orders","method":"GET"}}}},"subsegments":[{{"id":"2222222222222222","name":"backend","start_time":1000.1,"trace_id":"{trace}","end_time":1000.2,"type":"subsegment","parent_id":"1111111111111111"}}]}}"#
     );
 
     // Rows differ in the order the two documents arrive in: the child may reach
@@ -2678,13 +2733,6 @@ async fn an_adopted_document_keeps_each_entitys_members_where_its_document_put_t
             assert_eq!(put.status, 200, "case {case:?}: seeding must succeed, got {put:?}");
         }
 
-        let expected = format!(
-            "{},\"subsegments\":[{}]}}",
-            parent
-                .strip_suffix('}')
-                .expect("the parent document is an object"),
-            child
-        );
         let answered = documents_of(&xray, case, &trace).await;
         assert_eq!(
             answered,

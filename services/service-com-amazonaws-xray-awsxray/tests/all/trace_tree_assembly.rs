@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 // one the service states rather than one this suite picked.
 use service_com_amazonaws_xray_awsxray::state::MAX_ASSEMBLED_DEPTH;
 
-use crate::xray_wire::{array, root_document, trace_id, Xray};
+use crate::xray_wire::{array, root_document, same_entity, trace_id, Xray};
 
 /// The ids every row below uses: the caller's segment, a subsegment carried
 /// inline inside it, and the two standalone documents.
@@ -244,7 +244,7 @@ async fn a_submitted_subsegment_is_answered_for_inside_the_entity_it_named() {
 }
 
 #[tokio::test]
-async fn a_document_that_adopted_nothing_is_answered_with_the_bytes_it_carried() {
+async fn a_document_that_adopted_nothing_is_answered_with_the_entity_it_carried() {
     let xray = Xray::new();
     let trace = trace_id(64);
     // One document adopts the standalone subsegment and the other adopts
@@ -272,8 +272,10 @@ async fn a_document_that_adopted_nothing_is_answered_with_the_bytes_it_carried()
         })
         .collect();
     assert!(
-        texts.contains(&other.to_string()),
-        "case \"a document that adopted nothing\": expected the submitted bytes back, got \
+        texts
+            .iter()
+            .any(|text| same_entity(text, &other.to_string())),
+        "case \"a document that adopted nothing\": expected the uploaded entity back, got \
          {texts:?}"
     );
     let adopting: Vec<&String> = texts
@@ -286,9 +288,8 @@ async fn a_document_that_adopted_nothing_is_answered_with_the_bytes_it_carried()
         "case \"a document that adopted the entity\": expected one document carrying it, got \
          {texts:?}"
     );
-    assert_ne!(
-        adopting[0],
-        &segment(&trace).to_string(),
+    assert!(
+        !same_entity(adopting[0], &segment(&trace).to_string()),
         "case \"a document that adopted the entity\": expected the adopted entity inside it, \
          got {:?}",
         adopting[0]

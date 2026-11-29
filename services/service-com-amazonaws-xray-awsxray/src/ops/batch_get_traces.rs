@@ -2,12 +2,14 @@
 
 //! @op BatchGetTraces
 //!
-//! Rebuilds each requested trace from the segment documents
-//! `PutTraceSegments` stored: `Segment$Document` is the exact string that was
-//! submitted, beside the documents of the segments this service inferred from
-//! them. A well-formed id with no stored segments is a MISS and is simply not
-//! answered for; `UnprocessedTraceIds` reports ids the service failed to
-//! process, which a miss is not.
+//! Rebuilds each requested trace from the segment documents `PutTraceSegments`
+//! stored: a `Segment`'s document "can be compiled from documents uploaded with
+//! PutTraceSegments", so `Segment$Document` is this service's rendering of the
+//! entity it took in (`crate::state::rendered_document`) — every member the
+//! upload carried with the value it carried — beside the documents of the
+//! segments this service inferred from them. A well-formed id with no stored
+//! segments is a MISS and is simply not answered for; `UnprocessedTraceIds`
+//! reports ids the service failed to process, which a miss is not.
 //!
 //! The `TraceIds` list is read through the one reading every read of one makes
 //! ([`crate::state::trace_ids_fault`]) \u2014 except that a list naming NO id is

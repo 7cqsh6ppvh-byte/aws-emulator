@@ -48,7 +48,9 @@ use service_com_amazonaws_xray_awsxray::state::{
     TRACE_RETRIEVAL_SCHEDULED_SPAN_SECONDS, TRACE_RETRIEVAL_TIMEOUT_SECONDS,
 };
 
-use crate::trace_ingest_and_groups::{array, close, root_document, trace_id, Answer, Xray};
+use crate::trace_ingest_and_groups::{
+    array, close, root_document, same_entity, trace_id, Answer, Xray,
+};
 
 /// Now, in the epoch seconds every timestamp on this wire travels as.
 fn now() -> f64 {
@@ -61,6 +63,37 @@ fn completion_wait() -> Duration {
     Duration::from_secs_f64(
         TRACE_RETRIEVAL_SCHEDULED_SPAN_SECONDS + TRACE_RETRIEVAL_RUNNING_SPAN_SECONDS + 0.4,
     )
+}
+
+/// `ListRetrievedTraces` for `token`, looked at again until the retrieval
+/// reports `COMPLETE` — the CONDITION the reader of a completed retrieval waits
+/// on, rather than a wait as long as the spans the clock owes it.
+///
+/// The number of looks is generous on purpose: it is not what any case asserts,
+/// only what makes a retrieval that never completes fail the case instead of
+/// hanging the suite.
+async fn listed_once_complete(xray: &Xray, token: &str) -> Answer {
+    /// How long a look that found the retrieval still running waits before the
+    /// next one.
+    const BETWEEN_LOOKS: Duration = Duration::from_millis(50);
+    /// How many looks a case takes before it gives up — far more than the spans
+    /// a retrieval spends before its `COMPLETE` is owed, with room for a loaded
+    /// machine.
+    const LOOKS: usize = 600;
+
+    let mut listed = list_retrieved(xray, token, None, None).await;
+    for _ in 0..LOOKS {
+        assert_eq!(
+            listed.status, 200,
+            "reading a retrieval must succeed, got {listed:?}"
+        );
+        if status_of(&listed) == RETRIEVAL_STATUS_COMPLETE {
+            return listed;
+        }
+        tokio::time::sleep(BETWEEN_LOOKS).await;
+        listed = list_retrieved(xray, token, None, None).await;
+    }
+    panic!("a started retrieval must reach {RETRIEVAL_STATUS_COMPLETE}, got {listed:?}")
 }
 
 /// A window start ten minutes ago, on a WHOLE second.
@@ -357,9 +390,10 @@ async fn a_retrieval_answers_nothing_until_it_completes_and_then_reads_back() {
         );
     }
 
-    tokio::time::sleep(completion_wait()).await;
-
-    let listed = list_retrieved(&xray, &token, None, None).await;
+    // Read once the retrieval is COMPLETE, which is the condition this half of
+    // the rule is about — looked for again until it holds rather than waited out
+    // on the clock.
+    let listed = listed_once_complete(&xray, &token).await;
     assert_eq!(
         (listed.status, status_of(&listed).as_str()),
         (200, RETRIEVAL_STATUS_COMPLETE),
@@ -378,15 +412,23 @@ async fn a_retrieval_answers_nothing_until_it_completes_and_then_reads_back() {
 
     let traces = array(&listed.body, "Traces");
     let spans = array(&traces[0], "Spans");
-    let documents: BTreeSet<String> = spans
+    let documents: Vec<&str> = spans
         .iter()
         .filter_map(|span| span.get("Document").and_then(Value::as_str))
-        .map(str::to_string)
         .collect();
-    let submitted: BTreeSet<String> = [root.to_string(), child.to_string()].into_iter().collect();
+    for uploaded in [&root, &child] {
+        let uploaded = uploaded.to_string();
+        assert!(
+            documents
+                .iter()
+                .any(|answered| same_entity(answered, &uploaded)),
+            "every span must report the entity that was uploaded ({uploaded}), got {listed:?}"
+        );
+    }
     assert_eq!(
-        documents, submitted,
-        "every span must carry the stored document byte for byte, got {listed:?}"
+        documents.len(),
+        2,
+        "the retrieval must answer for each uploaded document once, got {listed:?}"
     );
     let span_ids: BTreeSet<&str> = spans
         .iter()

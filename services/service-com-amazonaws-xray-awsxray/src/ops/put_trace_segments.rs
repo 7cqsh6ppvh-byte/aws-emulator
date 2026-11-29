@@ -2,10 +2,11 @@
 
 //! @op PutTraceSegments
 //!
-//! Stores each submitted segment document VERBATIM under its trace, so
-//! `BatchGetTraces` can return it byte-for-byte and `GetTraceSummaries` can
-//! recompute a summary from it, together with the segments the service infers
-//! from it for the downstream services it only called
+//! Stores each submitted segment document as it arrived, so a reader of the
+//! segment can render the entity it carries
+//! (`crate::state::rendered_document`) and `GetTraceSummaries` can recompute a
+//! summary from it, together with the segments the service infers from it for
+//! the downstream services it only called
 //! (`crate::state::inferred_segments`). A document this handler cannot read —
 //! unparseable, missing a documented required member, or naming a `trace_id`
 //! that is not of the documented form — is reported as one

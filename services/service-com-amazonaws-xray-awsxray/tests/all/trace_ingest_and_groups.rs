@@ -14,7 +14,7 @@
 //! resources relative to a page — because the rules are:
 //!
 //! * a reader's answer is recomputed from the stored segment documents, and
-//!   `Segment$Document` is the byte-for-byte string that was submitted;
+//!   `Segment$Document` reports the entity that was uploaded;
 //! * a document the service cannot read is reported as one
 //!   `UnprocessedTraceSegment` and does not fail the rest of the batch;
 //! * `GetTraceSummaries` selects on the half-open interval
@@ -44,7 +44,7 @@ use serde_json::{json, Value};
 // module keeps finding that one definition instead of standing up a second copy
 // of the front door.
 pub(crate) use crate::xray_wire::{
-    array, close, root_document, trace_id, Answer, Xray, DEFAULT_REGION,
+    array, close, root_document, same_entity, trace_id, Answer, Xray, DEFAULT_REGION,
 };
 
 // =============================================================================
@@ -468,9 +468,17 @@ async fn trace_summaries_and_traces_are_recomputed_from_the_stored_segment_docum
             .collect();
         let submitted: Vec<&str> = case.documents.iter().map(String::as_str).collect();
         assert_eq!(
-            documents, submitted,
-            "case {label:?}: Segment.Document must be the submitted string byte for byte, got {documents:?}"
+            documents.len(),
+            submitted.len(),
+            "case {label:?}: every uploaded document must be answered for once, got {documents:?}"
         );
+        for (answered, uploaded) in documents.iter().zip(&submitted) {
+            assert!(
+                same_entity(answered, uploaded),
+                "case {label:?}: Segment.Document must report the uploaded entity {uploaded}, got \
+                 {answered}"
+            );
+        }
     }
 }
 
@@ -1731,9 +1739,11 @@ async fn a_completed_segment_overwrites_the_in_progress_one_it_replaces() {
         1,
         "the completed document replaces the in-progress one under the same id, got {segments:?}"
     );
-    assert_eq!(
-        segments[0].get("Document").and_then(Value::as_str),
-        Some(complete.as_str()),
+    assert!(
+        segments[0]
+            .get("Document")
+            .and_then(Value::as_str)
+            .is_some_and(|answered| same_entity(answered, &complete)),
         "the stored document must be the completing submission, got {segments:?}"
     );
 

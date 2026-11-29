@@ -22,11 +22,11 @@
 //! hold at all — which is kept as it came rather than dropped, because the
 //! parent may still arrive.
 //!
-//! Assembly is a READ: nothing here is stored, and a document that adopted
-//! nothing is answered with the bytes it was submitted as. One that DID adopt is
-//! read and written again through [`super::segment_document`], which is where
-//! what that round trip keeps is written down — every member of every entity,
-//! its value and the order its own document named it in.
+//! Assembly is a READ: nothing here is stored. Every document it answers — the
+//! one that adopted another and the one that adopted nothing alike — is read and
+//! rendered through [`super::segment_document`], which is where what a reader's
+//! document keeps is written down: every member of every entity and the value it
+//! carried, framed as a reader frames it.
 //!
 //! The work is bounded by what the store already bounds — a trace holds at most
 //! [`MAX_SEGMENTS_PER_TRACE`] documents — and the nesting it builds by
@@ -53,9 +53,9 @@ pub const MAX_ASSEMBLED_DEPTH: usize = MAX_SUBSEGMENT_DEPTH;
 /// [`MAX_SEGMENTS_PER_TRACE`] documents and a document at most
 /// [`MAX_SUBSEGMENTS_PER_SEGMENT`] entities, so capping each factor still leaves
 /// their product to grow, and this caps the product. Past it the trace is
-/// answered with the documents still unassembled, each as it was submitted:
-/// every entity is still there to read, and nothing a client submits can make
-/// one read walk more than this.
+/// answered with the documents still unassembled, each reporting the entity it
+/// carries: every entity is still there to read, and nothing a client submits
+/// can make one read walk more than this.
 pub const MAX_ASSEMBLY_VISITS: usize = MAX_GRAPH_SUBSEGMENT_VISITS;
 
 /// One document of an assembled trace: the entity's id, and the document a
@@ -64,8 +64,8 @@ pub const MAX_ASSEMBLY_VISITS: usize = MAX_GRAPH_SUBSEGMENT_VISITS;
 pub struct AssembledSegment {
     /// The entity's `id`, which `Segment$Id` reports.
     pub id: String,
-    /// `Segment$Document` — the submitted bytes where this entity adopted
-    /// nothing, and the entity with its adopted children inside it where it did.
+    /// `Segment$Document` — this service's rendering of the entity, carrying the
+    /// children it adopted where it adopted any.
     pub document: String,
 }
 
@@ -82,7 +82,7 @@ struct Holder<'a> {
     /// How many levels of adopted nesting this document sits under.
     depth: usize,
     /// The document once it adopted its children; `None` for one that adopted
-    /// none, which is answered with the bytes it was submitted as.
+    /// none, which is rendered from the document it was submitted as.
     assembled: Option<String>,
 }
 
@@ -219,18 +219,7 @@ pub fn assembled_documents(trace: &TraceRecord) -> Vec<AssembledSegment> {
                 holders[child].attach = None;
             }
         }
-        match written_document(&value) {
-            Some(document) => holders[index].assembled = Some(document),
-            // A document read from JSON is always written again, so this is
-            // unreachable; one that somehow was not keeps the bytes it was
-            // submitted as, and the children it took in are answered for at the
-            // top of the trace rather than lost inside it.
-            None => {
-                for child in holders[index].children.clone() {
-                    holders[child].attach = None;
-                }
-            }
-        }
+        holders[index].assembled = Some(rendered_document(&value));
     }
 
     holders
@@ -241,9 +230,19 @@ pub fn assembled_documents(trace: &TraceRecord) -> Vec<AssembledSegment> {
             document: holder
                 .assembled
                 .clone()
-                .unwrap_or_else(|| holder.record.document.clone()),
+                .unwrap_or_else(|| answered_document(&holder.record.document)),
         })
         .collect()
+}
+
+/// The stored document `text` as a reader answers it: rendered
+/// ([`rendered_document`]), or the bytes themselves for text that is no JSON
+/// document — which a stored one never is, every one of them having parsed at
+/// ingest.
+fn answered_document(text: &str) -> String {
+    read_document(text)
+        .as_ref()
+        .map_or_else(|| text.to_string(), rendered_document)
 }
 
 /// Put `child` inside the entity of `host` whose id is `parent_id`, answering

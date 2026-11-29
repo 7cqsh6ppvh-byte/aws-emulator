@@ -435,6 +435,56 @@ pub fn close(actual: f64, expected: f64) -> bool {
     (actual - expected).abs() < 1e-6
 }
 
+/// Whether the document `answered` reports the same ENTITY as the document
+/// `uploaded`: the same members, at every nesting level, each carrying the same
+/// value.
+///
+/// What a reader's document has to satisfy when the case is not about how it is
+/// FRAMED: a reader renders the entity this service took in, so the text it
+/// answers is framed as a reader frames it — member order, separators and the
+/// spelling of a number are the reader's — while every member and every value
+/// is the upload's. Two numbers are the same value when they are numerically
+/// equal, so a whole second uploaded as an integer is the same instant as the
+/// double a reader reports it as.
+pub fn same_entity(answered: &str, uploaded: &str) -> bool {
+    match (
+        serde_json::from_str::<Value>(answered),
+        serde_json::from_str::<Value>(uploaded),
+    ) {
+        (Ok(answered), Ok(uploaded)) => same_value(&answered, &uploaded),
+        // One of them is no document at all, so they are the same only as text.
+        _ => answered == uploaded,
+    }
+}
+
+/// Whether two parsed documents carry the same members and values.
+fn same_value(answered: &Value, uploaded: &Value) -> bool {
+    match (answered, uploaded) {
+        (Value::Object(answered), Value::Object(uploaded)) => {
+            answered.len() == uploaded.len()
+                && answered.iter().all(|(member, value)| {
+                    uploaded
+                        .get(member)
+                        .is_some_and(|expected| same_value(value, expected))
+                })
+        }
+        (Value::Array(answered), Value::Array(uploaded)) => {
+            answered.len() == uploaded.len()
+                && answered
+                    .iter()
+                    .zip(uploaded)
+                    .all(|(answered, uploaded)| same_value(answered, uploaded))
+        }
+        (Value::Number(answered), Value::Number(uploaded)) => {
+            match (answered.as_f64(), uploaded.as_f64()) {
+                (Some(answered), Some(uploaded)) => close(answered, uploaded),
+                _ => answered == uploaded,
+            }
+        }
+        (answered, uploaded) => answered == uploaded,
+    }
+}
+
 /// A 35-character X-Ray trace id (version, 8 hex, 24 hex), distinct per `n`.
 ///
 /// The widths are fixed, so the id stays inside `TraceId`'s modelled `@length`

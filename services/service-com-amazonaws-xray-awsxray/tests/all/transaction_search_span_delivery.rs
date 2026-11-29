@@ -47,6 +47,8 @@ use service_com_amazonaws_xray_awsxray::state::{
     CLOUD_WATCH_LOGS_DESTINATION, DEFAULT_TRACE_SEGMENT_DESTINATION, DESTINATION_STATUS_ACTIVE,
 };
 
+use crate::xray_wire::same_entity;
+
 /// The Region every call below lands in.
 const REGION: &str = "us-east-1";
 
@@ -419,8 +421,8 @@ async fn an_accepted_span_is_delivered_to_the_spans_log_group_for_the_cloud_watc
 
 #[tokio::test]
 async fn a_delivered_span_is_still_readable_through_the_trace_store() {
-    // Delivering a span to CloudWatch Logs does not move it: the same document
-    // is still what `BatchGetTraces` returns.
+    // Delivering a span to CloudWatch Logs does not move it: the same entity is
+    // still what `BatchGetTraces` answers for.
     let at = now();
     let trace = trace_id(31);
     let document = span_document(
@@ -473,8 +475,10 @@ async fn a_delivered_span_is_still_readable_through_the_trace_store() {
         })
         .collect();
     assert!(
-        documents.contains(&document),
-        "the delivered span must still be stored verbatim, got {documents:?}"
+        documents
+            .iter()
+            .any(|answered| same_entity(answered, &document)),
+        "the delivered span must still be readable as the entity it was, got {documents:?}"
     );
 }
 

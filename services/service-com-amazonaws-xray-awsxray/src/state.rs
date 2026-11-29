@@ -3,10 +3,12 @@
 //! Engine state for the com-amazonaws-xray-awsxray service.
 //!
 //! X-Ray's ingest -> query -> read loop is entirely state-derived:
-//! `PutTraceSegments` stores each accepted segment document VERBATIM under its
-//! trace, and every reader (`BatchGetTraces`, `GetTraceSummaries`) recomputes
-//! its answer from those stored documents — nothing is echoed from the request
-//! that stored them. Groups are a keyed map plus an ARN index, so `GetGroup`
+//! `PutTraceSegments` stores each accepted segment document under its trace as
+//! it arrived, and every reader (`BatchGetTraces`, `GetTraceSummaries`)
+//! recomputes its answer from those stored documents — nothing is echoed from
+//! the request that stored them, and a reader of a segment renders the entity
+//! the document carried ([`segment_document`]) rather than handing back the
+//! bytes it arrived as. Groups are a keyed map plus an ARN index, so `GetGroup`
 //! resolves a group by either selector; the account-level `Default` group is
 //! DERIVED rather than stored ([`default_group`]), because it exists in every
 //! region without being created and cannot be created or deleted. Sampling
@@ -1126,7 +1128,7 @@ pub struct TraceRecord {
 }
 
 /// One segment document, with the fields a reader needs lifted out of it and the
-/// document itself kept byte-for-byte as submitted.
+/// document itself kept as it was uploaded.
 #[derive(Debug, Clone, Default)]
 pub struct SegmentRecord {
     /// The segment's `id`.
@@ -1135,7 +1137,9 @@ pub struct SegmentRecord {
     pub parent_id: Option<String>,
     /// The segment's `name` — the service that handled the request.
     pub name: String,
-    /// The submitted document, verbatim. `BatchGetTraces` returns exactly this.
+    /// The uploaded document, as it arrived. Every reader of this segment
+    /// answers with the entity it carries, rendered as
+    /// [`segment_document::rendered_document`] renders one.
     pub document: String,
     /// `start_time`, in floating point seconds of epoch time.
     pub start_time: f64,
@@ -1775,7 +1779,8 @@ fn flag(object: &JsonObject, member: &str) -> bool {
 }
 
 /// Parse one submitted segment document into the trace it belongs to and the
-/// record stored under it. `document` is kept verbatim on the record.
+/// record stored under it. `document` is kept on the record as it arrived, which
+/// is what every reader of the segment renders its answer from.
 pub fn parse_segment_document(document: &str) -> Result<(String, SegmentRecord), SegmentRejection> {
     let value: serde_json::Value =
         serde_json::from_str(document).map_err(|_| SegmentRejection::unparseable())?;
