@@ -64,12 +64,14 @@ pub mod authorization;
 pub mod just_in_time_node_access;
 
 /// The Region a request addresses this service's resources in: the one its SigV4
-/// credential scope names, defaulting to [`authorization::DEFAULT_REGION`] for a request
-/// that carries none.
+/// credential scope names when that text could be the name of a Region, and
+/// [`authorization::DEFAULT_REGION`] for a request that carries no scope or one whose
+/// region field could not name a Region.
 ///
 /// Re-exported from [`authorization`], which reads it to scope the resource an
-/// authorization decision is taken against, so the Region a record is STORED under and
-/// the Region a call is DECIDED for are read from the request in exactly one way.
+/// authorization decision is taken against, so the Region a record is STORED under, the
+/// Region a call is DECIDED for and the Region its just-in-time node access enrollment is
+/// looked up in are read from the request in exactly one way.
 pub use authorization::request_region;
 
 /// Most idempotency outcomes retained at once, after which the OLDEST is evicted.

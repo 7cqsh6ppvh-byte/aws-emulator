@@ -90,6 +90,7 @@
 use std::time::SystemTime;
 
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
+use ::service_com_amazonaws_ssm_amazonssm::state as ssm_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
 
@@ -113,9 +114,11 @@ const INSTANCE_SERVICE: &str = "ec2";
 const ANY_INSTANCE: &str = "instance/*";
 
 /// The region every ARN this gate decides against is scoped to when the request carries no
-/// SigV4 credential scope to read one from. It is the region the emulator's own shared AWS
-/// config names, so an unsigned call and a default-configured client agree.
-pub const DEFAULT_REGION: &str = "us-east-1";
+/// SigV4 credential scope to read one from, or carries one whose region field could not name
+/// a Region at all. It is the region the emulator's own shared AWS config names, so an
+/// unsigned call and a default-configured client agree — named through the reading below's
+/// own fallback rather than spelled a second time, so the two cannot drift apart.
+pub const DEFAULT_REGION: &str = ssm_store::DEFAULT_REGION;
 
 /// The IAM action `operation` is performed under: `ssm-guiconnect:<OperationName>`.
 #[must_use]
@@ -126,11 +129,26 @@ pub fn action_for(operation: &str) -> String {
 /// The region this request was signed for, defaulting to [`DEFAULT_REGION`].
 ///
 /// The only region a request carries is the one in its SigV4 credential scope, so that is
-/// what the region-scoped resource ARN below is built from.
+/// what the region-scoped resource ARN below is built from — but the field is
+/// caller-controlled text that the scope parser only requires to be non-empty and free of
+/// the separators it splits on, so it can hold characters no Region name does. The value
+/// lands inside that resource ARN and in the store key a record is held under, and an ARN
+/// may hold neither a wildcard this emulator would then match literally nor an ARN field
+/// separator, so text that could not name a Region is not honoured: the default is used
+/// instead.
+///
+/// It is THE ONE reading of a request's Region in this service: the resource an
+/// authorization decision is taken against, the Region a record is stored under and the
+/// account-level just-in-time node access gate ([`super::just_in_time_node_access`]) all ask
+/// it, so one request is decided, keyed and enrollment-checked for exactly one Region rather
+/// than for two that a second reading of the same field could disagree on. The reading it
+/// answers with is Systems Manager's own, because the enrollment that gate reads is a
+/// document THAT service holds: the Region a policy was filed under and the Region it is
+/// looked up under are then the same function of the request, not two functions that could
+/// drift.
 #[must_use]
 pub fn request_region(parts: &::http::request::Parts) -> String {
-    ::emulator_server::sigv4_credential_scope(&parts.headers)
-        .map_or_else(|| DEFAULT_REGION.to_string(), |scope| scope.region)
+    ssm_store::request_region(parts)
 }
 
 /// The resource an authorization decision for this service is taken against: every EC2
@@ -330,7 +348,87 @@ fn caller<Eng: Send + Sync + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{action_for, iam, recorded_instances_resource, Decision, ACTION_PREFIX};
+    use super::{
+        action_for, iam, recorded_instances_resource, request_region, Decision, ACTION_PREFIX,
+        DEFAULT_REGION,
+    };
+
+    /// The parts of a request whose SigV4 credential scope names `region`, written the way
+    /// every signed AWS SDK request carries one.
+    fn parts_signed_for(region: &str) -> ::http::request::Parts {
+        ::http::Request::builder()
+            .method("POST")
+            .uri("/UpdateConnectionRecordingPreferences")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/\
+                     {ACTION_PREFIX}/aws4_request, SignedHeaders=host, Signature=0"
+                ),
+            )
+            .body(())
+            .expect("a well-formed request")
+            .into_parts()
+            .0
+    }
+
+    /// RULE: the Region a request is read for is the one its credential scope names when
+    /// that text could be the name of a Region — non-empty, no longer than the 64 characters
+    /// a Region name is modelled at, and carrying nothing outside the letters, digits and
+    /// hyphens a Region name is written with — and the default Region for any other scope,
+    /// so no text an ARN cannot hold reaches the resource a decision is taken against.
+    ///
+    /// The character set and the length bound are the ones Systems Manager's own reading of
+    /// a credential scope applies, from its modelled `NodeRegion`
+    /// (`smithy_query(query="shape",shape="NodeRegion",
+    /// model_path="services/service-com-amazonaws-ssm-amazonssm/smithy-model/com-amazonaws-ssm-amazonssm.json")`:
+    /// `length 1..64`), which is where this reading comes from; both bounds are asserted
+    /// here, and one character past the upper one.
+    #[test]
+    fn a_scope_region_that_could_not_name_a_region_is_read_as_the_default() {
+        let at_the_length_bound = "a".repeat(64);
+        let past_the_length_bound = "a".repeat(65);
+        // (case, the region field of the request's credential scope, the Region it is read as)
+        let rows: &[(&str, &str, &str)] = &[
+            ("the Region the scope names", "us-east-1", "us-east-1"),
+            ("another Region", "eu-west-3", "eu-west-3"),
+            ("a Region of a third partition-wide form", "cn-north-1", "cn-north-1"),
+            ("the shortest name the length bound admits", "a", "a"),
+            (
+                "a name at the length bound",
+                &at_the_length_bound,
+                &at_the_length_bound,
+            ),
+            ("one character past the length bound", &past_the_length_bound, DEFAULT_REGION),
+            ("IAM's any-run wildcard", "*", DEFAULT_REGION),
+            ("IAM's single-character wildcard", "?", DEFAULT_REGION),
+            ("a name holding a space", "us east 1", DEFAULT_REGION),
+            ("a name holding an underscore", "us_east_1", DEFAULT_REGION),
+            ("a name holding an ARN field separator", "us-east-1:0", DEFAULT_REGION),
+            ("a name holding a dot", "us-east-1.", DEFAULT_REGION),
+            ("an empty region field, which carries no scope at all", "", DEFAULT_REGION),
+        ];
+        for (case, scope, expected) in rows {
+            let read = request_region(&parts_signed_for(scope));
+            assert_eq!(
+                &read, expected,
+                "case {case:?}: expected the request to be read for {expected:?}, got {read:?}"
+            );
+            // The read value is what the decision's resource ARN is built from, so it has to
+            // leave that ARN with the fields an ARN has and no wildcard of its own.
+            let resource = recorded_instances_resource(&read);
+            assert_eq!(
+                resource.split(':').count(),
+                6,
+                "case {case:?}: expected the six fields of an ARN, got {resource:?}"
+            );
+            assert!(
+                !resource.trim_end_matches("instance/*").contains(['*', '?']),
+                "case {case:?}: expected no wildcard in the resource the decision is taken \
+                 against, got {resource:?}"
+            );
+        }
+    }
 
     /// What one stored document says about `action` on `resource`, through the shared
     /// evaluator this gate consults.

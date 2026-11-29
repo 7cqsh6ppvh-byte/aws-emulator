@@ -23,9 +23,11 @@
 //!
 //! The decision is taken per REGION, because an approval policy is a regional document and
 //! the recording preferences are themselves a per-account/per-Region singleton: the Region
-//! is the one the request's SigV4 credential scope names, read through Systems Manager's own
-//! reading of it so the Region a policy is looked up under is exactly the one a
-//! `CreateDocument` signed for the same scope stored it under.
+//! is the one the request's SigV4 credential scope names, read through this crate's ONE
+//! reading of that scope ([`super::request_region`]) so this gate and the IAM decision that
+//! precedes it answer for the SAME Region, and so the Region a policy is looked up under is
+//! exactly the one a `CreateDocument` signed for the same scope stored it under — that
+//! reading is Systems Manager's own for precisely this reason.
 //!
 //! Nothing here writes to either store, and the question is asked with no guard of this
 //! service's own state held.
@@ -43,7 +45,7 @@ pub fn account_is_enrolled<Eng: Send + Sync + 'static>(
     engine: &Eng,
     parts: &::http::request::Parts,
 ) -> bool {
-    let region = ssm_store::request_region(parts);
+    let region = super::request_region(parts);
     ssm_store::service_state(engine)
         .is_some_and(|ssm| ssm.lock().has_access_request_approval_policy(&region))
 }
