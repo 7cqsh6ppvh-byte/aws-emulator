@@ -1354,24 +1354,35 @@ pub fn range_length(from: i64, to: i64) -> usize {
     usize::try_from(from.abs_diff(to)).unwrap_or(usize::MAX).saturating_add(1)
 }
 
+/// The element at `index` of that range, counting from the end it was WRITTEN from: upwards
+/// where the first end is the lower one, and downwards where it is the higher, as Velocity's
+/// range operator counts one.
+///
+/// `None` past the last element. A caller that COUNTS THROUGH a range rather than holding it —
+/// a loop, which performs its passes one at a time — asks this per pass, so a range longer than
+/// it will ever reach the end of is never built.
+#[must_use]
+pub fn range_element(from: i64, to: i64, index: usize) -> Option<Json> {
+    let step = i64::try_from(index).ok()?;
+    if step >= i64::try_from(range_length(from, to)).unwrap_or(i64::MAX) {
+        return None;
+    }
+    let at = if from <= to {
+        from.saturating_add(step)
+    } else {
+        from.saturating_sub(step)
+    };
+    Some(Json::Number(at.into()))
+}
+
 /// The ELEMENTS of that range, in the order the ends were written: upwards where the first end
 /// is the lower one, and downwards where it is the higher, as Velocity's range operator builds
 /// one.
 #[must_use]
 pub fn range_elements(from: i64, to: i64) -> Vec<Json> {
-    let mut elements = Vec::with_capacity(range_length(from, to));
-    let mut at = from;
-    loop {
-        elements.push(Json::Number(at.into()));
-        if at == to {
-            return elements;
-        }
-        at = if from <= to {
-            at.saturating_add(1)
-        } else {
-            at.saturating_sub(1)
-        };
-    }
+    (0..range_length(from, to))
+        .filter_map(|index| range_element(from, to, index))
+        .collect()
 }
 
 /// An empty object, as the value a template that builds one starts from.
@@ -1961,6 +1972,63 @@ mod tests {
             range_endpoints(&json!(2), &json!(5)),
             Some((2, 5)),
             "case \"two whole ends\": expected the ends as written"
+        );
+    }
+
+    /// RULE: a range is COUNTED THROUGH as readily as it is built — the element at a position of
+    /// one is the number the built list holds there — so a caller performing one pass at a time
+    /// reads the same numbers in the same order without holding the list.
+    ///
+    /// The rows differ along what the rule generalises over: which direction the range counts,
+    /// how many elements it has, whether its ends are negative or cross zero, and how long it is
+    /// — the last row longer than any caller would hold, which is the case the counting exists
+    /// for.
+    #[test]
+    fn a_range_counted_through_one_element_at_a_time_reads_as_the_list_of_it() {
+        // (case, the ends as written)
+        let ranges: &[(&str, i64, i64)] = &[
+            ("counted upwards", 1, 4),
+            ("a single element", 3, 3),
+            ("counted downwards", 3, 1),
+            ("crossing zero", -2, 1),
+            ("between two negative ends", -1, -3),
+            ("longer than a caller would hold", 1, 100_000),
+        ];
+        for (case, from, to) in ranges {
+            let length = range_length(*from, *to);
+            // The first and last elements, and one of each third, rather than the whole list:
+            // the point of counting through a range is that it is never all held at once.
+            let positions = [0, length / 3, (length * 2) / 3, length - 1];
+            for index in positions {
+                let counted = range_element(*from, *to, index).and_then(|element| element.as_i64());
+                let expected = if from <= to {
+                    from.saturating_add(i64::try_from(index).expect("a position of a range"))
+                } else {
+                    from.saturating_sub(i64::try_from(index).expect("a position of a range"))
+                };
+                assert_eq!(
+                    counted,
+                    Some(expected),
+                    "case {case:?}: expected the element at {index} to be {expected}, got \
+                     {counted:?}"
+                );
+            }
+            assert_eq!(
+                range_element(*from, *to, length),
+                None,
+                "case {case:?}: expected nothing past the last of {length} element(s), got {:?}",
+                range_element(*from, *to, length)
+            );
+        }
+
+        // Over a range short enough to hold, the two readings agree element for element.
+        let built: Vec<i64> = range_elements(2, 9).iter().filter_map(Json::as_i64).collect();
+        let counted: Vec<i64> = (0..range_length(2, 9))
+            .filter_map(|index| range_element(2, 9, index).and_then(|element| element.as_i64()))
+            .collect();
+        assert_eq!(
+            counted, built,
+            "case \"a built range beside a counted one\": expected {built:?}, got {counted:?}"
         );
     }
 }

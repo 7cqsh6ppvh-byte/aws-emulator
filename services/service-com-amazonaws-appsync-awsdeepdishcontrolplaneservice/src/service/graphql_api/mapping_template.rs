@@ -272,6 +272,36 @@ enum Flow {
     Return,
 }
 
+/// What one `#foreach` iterates: the elements of a value, or a RANGE counted through.
+enum Iterated {
+    /// The elements the value the loop is written over came to, which this evaluation holds.
+    Values(Vec<Json>),
+    /// The whole numbers a literal range counts through, in the order its ends were written:
+    /// held as the two ENDS rather than as the list of them, so the passes a loop never
+    /// performs cost nothing and the elements it never reaches are never computed.
+    Counted { first: i64, last: i64 },
+}
+
+impl Iterated {
+    /// How many passes a loop over this performs.
+    fn len(&self) -> usize {
+        match self {
+            Self::Values(values) => values.len(),
+            Self::Counted { first, last } => values::range_length(*first, *last),
+        }
+    }
+
+    /// The element one pass binds the loop's variable to.
+    fn element(&self, index: usize) -> Json {
+        match self {
+            Self::Values(values) => values.get(index).cloned().unwrap_or(Json::Null),
+            Self::Counted { first, last } => {
+                values::range_element(*first, *last, index).unwrap_or(Json::Null)
+            }
+        }
+    }
+}
+
 /// One evaluation: the variables it holds, the text it has produced, and the bounds it is
 /// held to.
 struct Run {
@@ -441,27 +471,23 @@ impl Run {
     /// One `#foreach`: each element of the value, under the loop's own variable and beside
     /// the `$foreach` and `$velocityCount` the body reads.
     fn iterate(&mut self, name: &str, over: &Expr, body: &[Node]) -> Result<Flow, Fault> {
-        let elements = match self.expr(over)? {
-            Json::Array(list) => list,
-            Json::Object(map) => map.values().cloned().collect(),
-            Json::Null => Vec::new(),
-            single => vec![single],
-        };
+        let iterated = self.iterated(over)?;
+        let total = iterated.len();
         let held = self.env.get(name).cloned();
         let held_loop = self.env.get(FOREACH_VARIABLE).cloned();
         let held_count = self.env.get(COUNT_VARIABLE).cloned();
         let mut flow = Flow::Continue;
-        for (index, element) in elements.iter().enumerate() {
+        for index in 0..total {
             self.iteration()?;
             self.charge()?;
-            self.env.insert(name.to_string(), element.clone());
+            self.env.insert(name.to_string(), iterated.element(index));
             let count = index.saturating_add(1);
             self.env.insert(
                 FOREACH_VARIABLE.to_string(),
                 ::serde_json::json!({
                     "index": index,
                     "count": count,
-                    "hasNext": count < elements.len(),
+                    "hasNext": count < total,
                 }),
             );
             self.env
@@ -488,6 +514,33 @@ impl Run {
             };
         }
         Ok(flow)
+    }
+
+    /// What one `#foreach` iterates: the elements the value it is written over came to, or the
+    /// whole numbers a literal RANGE counts through.
+    ///
+    /// A range is COUNTED THROUGH rather than built, because the passes of a loop are charged
+    /// against the service's processing limit as they run ([`Run::iteration`]): a loop written
+    /// over a range longer than that limit allows performs the passes up to it and is then
+    /// reported as the evaluation that exceeded it, so the elements past the pass that stops it
+    /// are never computed and the list of them is never held.
+    fn iterated(&mut self, over: &Expr) -> Result<Iterated, Fault> {
+        if let Expr::Range(from, to) = over {
+            let from = self.expr(from)?;
+            let to = self.expr(to)?;
+            // A range is a list of WHOLE numbers, so a range written over ends that are not
+            // whole numbers names no list at all — and a loop over it iterates nothing.
+            return Ok(match values::range_endpoints(&from, &to) {
+                Some((first, last)) => Iterated::Counted { first, last },
+                None => Iterated::Values(Vec::new()),
+            });
+        }
+        Ok(match self.expr(over)? {
+            Json::Array(list) => Iterated::Values(list),
+            Json::Object(map) => Iterated::Values(map.values().cloned().collect()),
+            Json::Null => Iterated::Values(Vec::new()),
+            single => Iterated::Values(vec![single]),
+        })
     }
 
     /// What one expression comes to. An absent value is `null`, which is what a condition

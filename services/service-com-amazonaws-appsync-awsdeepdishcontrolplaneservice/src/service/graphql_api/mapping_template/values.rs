@@ -88,6 +88,13 @@ pub fn range_elements(from: i64, to: i64) -> Vec<Json> {
     ::service_common::velocity_template::range_elements(from, to)
 }
 
+/// The element at `index` of that range, counting from the end it was written from — `None` past
+/// the last one. What a caller that COUNTS THROUGH a range rather than holding it reads per pass.
+#[must_use]
+pub fn range_element(from: i64, to: i64, index: usize) -> Option<Json> {
+    ::service_common::velocity_template::range_element(from, to, index)
+}
+
 /// Call `name` on `target` with `args`, and answer what it returned — `None` for a method
 /// that returns nothing.
 ///
