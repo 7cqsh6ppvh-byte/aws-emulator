@@ -146,28 +146,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `ResourceArn` is judged here rather than at the boundary
-        // (`skip_validation` on this input), the way `ListTagsForResource`
-        // judges it: a value outside the syntax the member publishes is no
-        // resource ARN at all, so it is refused with the modelled
-        // `ValidationException` and its 422, quoting that syntax.
-        if !crate::state::is_resource_arn(&input.resource_arn) {
-            return Err(DeleteResourcePolicyErrorModeled::ValidationException(
-                crate::state::invalid_resource_arn(&input.resource_arn),
-            )
-            .into());
-        }
-
-        // Authorization is evaluated on the ARN BEFORE anything is looked up: an
-        // ARN that names no resource of this catalog in this account is one no
-        // identity or resource policy of this catalog can grant an action on, so
-        // the caller is not authorized to act on it rather than it being absent.
-        let Some(resource) = crate::state::parse_resource_arn(&input.resource_arn) else {
-            return Err(DeleteResourcePolicyErrorModeled::AccessDeniedException(
-                crate::state::access_denied(Self::NAME, &input.resource_arn),
-            )
-            .into());
-        };
+        // The shared `ResourceArn` rule — syntax, then authorization on the ARN
+        // before any lookup — lives in `crate::state::check_resource_arn`.
+        let resource = crate::state::check_resource_arn(Self::NAME, &input.resource_arn)
+            .map_err(|fault| {
+                fault.lift(
+                    DeleteResourcePolicyErrorModeled::ValidationException,
+                    DeleteResourcePolicyErrorModeled::AccessDeniedException,
+                )
+            })?;
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();

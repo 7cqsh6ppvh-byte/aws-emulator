@@ -154,28 +154,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `ResourceArn` is judged here rather than at the boundary
-        // (`skip_validation` on this input): a value outside the syntax the
-        // member publishes is no resource ARN at all, so it is refused with the
-        // modelled `ValidationException` and its 422, quoting that syntax, before
-        // the ARN is read for the resource it names.
-        if !crate::state::is_resource_arn(&input.resource_arn) {
-            return Err(ListTagsForResourceErrorModeled::ValidationException(
-                crate::state::invalid_resource_arn(&input.resource_arn),
-            )
-            .into());
-        }
-
-        // Authorization is evaluated on the ARN BEFORE anything is looked up: an
-        // ARN that names no resource of this catalog in this account is one no
-        // identity or resource policy of this catalog can grant an action on, so
-        // the caller is not authorized to read it rather than it being absent.
-        let Some(resource) = crate::state::parse_resource_arn(&input.resource_arn) else {
-            return Err(ListTagsForResourceErrorModeled::AccessDeniedException(
-                crate::state::access_denied(Self::NAME, &input.resource_arn),
-            )
-            .into());
-        };
+        // The `ResourceArn` rule every operation addressed by one shares — its
+        // syntax, then authorization on the ARN before any lookup — is
+        // `crate::state::check_resource_arn`; this operation only names the two
+        // modelled errors of its OWN error enum that its two faults are.
+        let resource = crate::state::check_resource_arn(Self::NAME, &input.resource_arn)
+            .map_err(|fault| {
+                fault.lift(
+                    ListTagsForResourceErrorModeled::ValidationException,
+                    ListTagsForResourceErrorModeled::AccessDeniedException,
+                )
+            })?;
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();

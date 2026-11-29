@@ -427,6 +427,80 @@ pub fn parse_resource_arn(arn: &str) -> Option<CatalogResource> {
     })
 }
 
+/// The one fault a resource ARN outside contract raises, as the two modelled
+/// payloads [`check_resource_arn`] can answer with.
+///
+/// It carries the payload rather than a code so that the caller only has to put
+/// it in the matching variant of its OWN modelled error enum ([`ResourceArnFault::lift`]):
+/// which of the two faults a value raises, and in which order the two are
+/// decided, is settled once in [`check_resource_arn`].
+#[derive(Debug, Clone)]
+pub enum ResourceArnFault {
+    /// The value is outside [`RESOURCE_ARN_PATTERN`], so it is no resource ARN
+    /// at all: the modelled `ValidationException` and its 422.
+    Validation(ValidationException),
+    /// The value is a well-formed resource ARN naming no resource of this
+    /// catalog in this account: the modelled `AccessDeniedException` and its 403.
+    AccessDenied(AccessDeniedException),
+}
+
+impl ResourceArnFault {
+    /// This fault as the caller's own modelled error, built by the variant
+    /// constructor the caller names for each of the two payloads.
+    pub fn lift<E>(
+        self,
+        validation: impl FnOnce(ValidationException) -> E,
+        access_denied: impl FnOnce(AccessDeniedException) -> E,
+    ) -> E {
+        match self {
+            Self::Validation(fault) => validation(fault),
+            Self::AccessDenied(fault) => access_denied(fault),
+        }
+    }
+}
+
+/// The `ResourceArn` check every operation addressed by one runs before it reads
+/// or writes anything: the resource the ARN names, or the one fault to raise for
+/// it.
+///
+/// `ResourceArn` is judged here rather than at the boundary (`skip_validation`
+/// on each of those inputs), so each refusal carries its modelled error and that
+/// error's own status rather than the protocol's.
+///
+/// The two faults are decided in this order, and this is the one place either
+/// decision is made, so every operation addressed by a resource ARN classifies
+/// the same value the same way:
+///
+/// 1. a value outside the syntax the member publishes ([`is_resource_arn`]) is
+///    no resource ARN at all, so it is refused for its SYNTAX, quoting that
+///    syntax ([`invalid_resource_arn`]), before the ARN is read for the resource
+///    it names;
+/// 2. authorization is then evaluated on the ARN BEFORE anything is looked up:
+///    an ARN naming no resource of this catalog in this account
+///    ([`parse_resource_arn`]) is one no identity or resource policy of this
+///    catalog can grant `operation` on, so the caller is not authorized to act
+///    on it ([`access_denied`]) rather than it being absent.
+///
+/// `operation` is the operation's own name, which the authorization refusal
+/// names as the IAM action it denied.
+///
+/// Whether the resource the ARN names EXISTS, and whether this operation acts on
+/// resources of that KIND at all, stay with the operation: they are answered
+/// from the store, which this check does not read.
+pub fn check_resource_arn(
+    operation: &str,
+    resource_arn: &str,
+) -> Result<CatalogResource, ResourceArnFault> {
+    if !is_resource_arn(resource_arn) {
+        return Err(ResourceArnFault::Validation(invalid_resource_arn(
+            resource_arn,
+        )));
+    }
+    parse_resource_arn(resource_arn).ok_or_else(|| {
+        ResourceArnFault::AccessDenied(access_denied(operation, resource_arn))
+    })
+}
+
 /// The region this request was signed for — what the ARNs it mints name.
 ///
 /// A request's credential scope is the CALLER's own, and the region field in it
