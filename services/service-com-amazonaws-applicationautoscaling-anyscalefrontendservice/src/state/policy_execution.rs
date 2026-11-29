@@ -1311,7 +1311,13 @@ fn plan_breach(
     // is consulted: the capacity the policy's own configuration asks for of the capacity the
     // target holds right now, against that capacity. It is what says whether the waits below
     // are waits this action is held by at all ([`scale_in_wait_broken_by`]).
-    let adding = capacity_asked_for(policy, breach, current).is_some_and(|wanted| wanted > current);
+    let adding = capacity_asked_for(
+        policy,
+        breach,
+        current,
+        measured_capacity(store, &policy.key.target, breach, current),
+    )
+    .is_some_and(|wanted| wanted > current);
     // "The amount of time, in seconds, to wait for a previous scaling activity to take
     // effect": the movement this policy made last is still in flight for that span, so an
     // action RAISED inside it is decided against that movement rather than against the
@@ -1374,12 +1380,39 @@ fn plan_breach(
     };
 
     // The capacity the policy asks for, as its OWN configuration states it.
-    let Some(wanted) = capacity_asked_for(policy, breach, base) else {
+    let wanted = capacity_asked_for(
+        policy,
+        breach,
+        base,
+        // The capacity the MEASUREMENT describes, for a control loop that computes its answer
+        // from both. A measurement of a resource measures the capacity that resource was
+        // serving the load with while it was taken, so the two have to be of one instant:
+        // answering an older measurement from a newer capacity reads a load the resource never
+        // carried, and a loop doing that on every invocation runs the capacity up until a bound
+        // stops it. What makes an older measurement answerable is the capacity it was taken at
+        // ([`measured_capacity`]) — the same measurement then goes on asking for the capacity
+        // the movement that answered it provided.
+        measured_capacity(store, &policy.key.target, breach, base),
+    );
+    let Some(wanted) = wanted else {
         // The configuration names no capacity for this breach, so the transition is
         // evaluated and done with.
         return Disposition::Consume;
     };
     let capacity = wanted.max(min_capacity).min(max_capacity);
+    // A target-tracking policy is executed by the PAIR it minted, one alarm per DIRECTION:
+    // the alarm on the target utilisation adds capacity and the one below it removes capacity,
+    // so a breach of either moves the capacity only the way that alarm drives it, whatever
+    // capacity the measurement it graded asks for.
+    if tracked_kind.is_some_and(|kind| {
+        if kind.scales_out() {
+            capacity < current
+        } else {
+            capacity > current
+        }
+    }) {
+        return Disposition::Consume;
+    }
     // Inside the wait for a movement of this policy's own, only an action that provides MORE
     // capacity than the target already holds is performed. A larger scale out is performed for
     // the REMAINDER the in-flight movement has not already delivered — which is what netting
@@ -1449,6 +1482,30 @@ fn plan_breach(
     })
 }
 
+/// The capacity the measurement `breach` carries was taken at, which is the capacity a
+/// proportional control loop computes its answer against — `base` for a measurement nothing
+/// has moved the target since.
+///
+/// "An explanation for the alarm state, in JSON format" (`MetricAlarm$StateReasonData`) is the
+/// record of the evaluation that PUT the alarm in the state it reports, so an alarm standing in
+/// `ALARM` goes on naming the datapoints its last state CHANGE graded: every invocation that
+/// state raises while it stands there answers that ONE measurement, taken at the capacity the
+/// resource held then. A movement of the target recorded since has changed that capacity, so
+/// the capacity the measurement describes is the one the first such movement started FROM
+/// ([`super::ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState::capacity_when_measured`])
+/// rather than the capacity the target holds now — which is what makes one measurement ask for
+/// one capacity however often it is read, instead of a multiple of it per invocation.
+fn measured_capacity(
+    store: &ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState,
+    target: &TargetKey,
+    breach: &Breach,
+    base: i32,
+) -> i32 {
+    store
+        .capacity_when_measured(target, super::instant_of_epoch_secs(breach.transitioned_secs))
+        .unwrap_or(base)
+}
+
 /// Perform one movement: consume the transition, set the capacity, record the activity — which
 /// is what queues the capacity the resource is owed — record the scaling decision it settles for
 /// the target's policies, and start this policy's cooldown, or CONTINUE the one this movement
@@ -1491,7 +1548,15 @@ fn perform_movement(
     if capacity > base {
         end_scale_in_waits(store, &policy.key);
     }
-    store.record_capacity_change(&policy.key.target, capacity, cause, moved_at);
+    // The capacity the target held going into this movement, which is the capacity every
+    // measurement taken before it describes. Read from the target rather than taken from the
+    // decision's own `base`, which for a movement netted against one still in flight is the
+    // capacity that EARLIER movement started from.
+    let held = store
+        .targets
+        .get(&policy.key.target)
+        .map_or(base, |target| target.current_capacity);
+    store.record_capacity_change(&policy.key.target, held, capacity, cause, moved_at);
     if let Some(target) = store.targets.get_mut(&policy.key.target) {
         target.current_capacity = capacity;
         // The scaling decision this target's policies have now settled: recorded AFTER the
@@ -1567,12 +1632,27 @@ fn scale_in_wait_broken_by(adding: bool, previous: super::InFlightMovement) -> b
 /// configuration states it — the step adjustment its `AdjustmentType` interprets, or the control
 /// loop over the value its own alarm graded — and `None` where the configuration names no
 /// capacity for this breach at all.
-fn capacity_asked_for(policy: &FiringPolicy, breach: &Breach, base: i32) -> Option<i32> {
+///
+/// A control loop's answer is computed from the value the alarm graded AND the capacity that
+/// value was MEASURED at, which is `measured_at_capacity` and not necessarily `base`: the two
+/// have to be of one instant, so a reading a movement of the target has already answered goes on
+/// asking for the capacity that movement provided ([`measured_capacity`]). A step adjustment is
+/// an increment the policy itself states rather than a capacity computed from a reading, so it is
+/// computed from `base` alone.
+fn capacity_asked_for(
+    policy: &FiringPolicy,
+    breach: &Breach,
+    base: i32,
+    measured_at_capacity: i32,
+) -> Option<i32> {
     match &policy.config {
         FiringConfig::Step(config) => adjusted_capacity(config, breach, base),
-        FiringConfig::TargetTracking(config) => {
-            super::target_tracking_capacity(&policy.key, config, breach.measured(), base)
-        }
+        FiringConfig::TargetTracking(config) => super::target_tracking_capacity(
+            &policy.key,
+            config,
+            breach.measured(),
+            measured_at_capacity,
+        ),
     }
 }
 

@@ -272,6 +272,15 @@ pub struct ScalingActivityRecord {
     /// the owning service ([`awaiting_fulfilment_status_message`]) and once it has taken
     /// effect ([`fulfilled_status_message`]).
     pub capacity: i32,
+    /// The capacity the target held when this movement was recorded, which is the capacity
+    /// every measurement taken before it describes.
+    ///
+    /// A measurement of a resource measures the capacity that resource was serving the load
+    /// with while it was taken, so this is what makes an older measurement answerable at all:
+    /// [`ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState::capacity_when_measured`]
+    /// reads it for a control loop re-reading a measurement this movement has already
+    /// answered. Equal to `capacity` for an activity that moved nothing.
+    pub moved_from: i32,
     pub start_time: SystemTime,
     /// When the activity reaches [`ScalingActivityRecord::terminal_status_code`], or
     /// `None` for one that was already terminal when it was recorded (an activity that
@@ -470,9 +479,15 @@ impl ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState {
     /// otherwise as soon as the span has elapsed. Unless a LATER movement of the same scalable
     /// target takes its capacity over first, which is what
     /// [`Self::override_unfulfilled_activities`] resolves.
+    ///
+    /// `moved_from` is the capacity the target held before this movement — the caller has it
+    /// in hand, since it is the capacity it decided this movement against — and the record
+    /// keeps it as the capacity every earlier measurement of the resource describes
+    /// ([`ScalingActivityRecord::moved_from`]).
     pub fn record_capacity_change(
         &mut self,
         target: &TargetKey,
+        moved_from: i32,
         capacity: i32,
         cause: impl Into<String>,
         at: SystemTime,
@@ -512,6 +527,7 @@ impl ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState {
             description: movement_description(target, capacity),
             cause: cause.into(),
             capacity,
+            moved_from,
             start_time: at,
             fulfilled_at: Some(at + ACTIVITY_FULFILMENT),
             terminal_status_code: ACTIVITY_SUCCESSFUL.to_string(),
@@ -624,6 +640,8 @@ impl ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState {
             description: entry.description,
             cause: entry.cause,
             capacity: entry.capacity,
+            // This activity moved no capacity, so the capacity before it is the one it reports.
+            moved_from: entry.capacity,
             start_time: at,
             // "Not scaled activities are activities that aren't completed or started": one
             // that was not scaled never started, so it has no `EndTime`, while one that did
@@ -656,6 +674,29 @@ impl ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState {
             .find(|activity| &activity.target == target)?
             .not_scaled_reasons
             .first()
+    }
+
+    /// The capacity `target` held when a measurement of its resource taken at `measured_at`
+    /// was taken, for a target this service has MOVED the capacity of since — and `None` for
+    /// one it has not, whose capacity now is the capacity then.
+    ///
+    /// A measurement of a resource measures the capacity that resource was serving the load
+    /// with while it was taken, so this is the capacity such a measurement describes: the one
+    /// the FIRST movement recorded at or after that instant started from, since none of the
+    /// movements since had happened when the measurement was taken. What reads it is a control
+    /// loop answering a measurement a movement has already been made for
+    /// ([`policy_execution`]).
+    pub fn capacity_when_measured(
+        &self,
+        target: &TargetKey,
+        measured_at: SystemTime,
+    ) -> Option<i32> {
+        // The log is oldest first, so the first match is the oldest movement since.
+        self.activities
+            .iter()
+            .filter(|activity| &activity.target == target && activity.movement)
+            .find(|activity| activity.start_time >= measured_at)
+            .map(|activity| activity.moved_from)
     }
 
     /// Drop the oldest entries past the emulator's own ceiling on the log, exactly as
@@ -3932,6 +3973,7 @@ pub fn apply_managed_target<Eng: Send + Sync + 'static>(
                     Some(existing) => {
                         existing.min_capacity = min_capacity;
                         existing.max_capacity = max_capacity;
+                        let held = existing.current_capacity;
                         let moved = existing.current_capacity.clamp(min_capacity, max_capacity);
                         let cause = (moved != existing.current_capacity).then(|| {
                             if moved > existing.current_capacity {
@@ -3947,7 +3989,7 @@ pub fn apply_managed_target<Eng: Send + Sync + 'static>(
                             }
                         });
                         existing.current_capacity = moved;
-                        cause.map(|cause| (moved, cause))
+                        cause.map(|cause| (held, moved, cause))
                     }
                     // Past the store bound the owning service's resource simply carries no
                     // scalable target.
@@ -3974,8 +4016,8 @@ pub fn apply_managed_target<Eng: Send + Sync + 'static>(
                         None
                     }
                 };
-                if let Some((capacity, cause)) = moved {
-                    store.record_capacity_change(key, capacity, cause, now);
+                if let Some((held, capacity, cause)) = moved {
+                    store.record_capacity_change(key, held, capacity, cause, now);
                 }
                 // The policy exists only against a registered target, so it is written
                 // only where one is.
@@ -4378,6 +4420,7 @@ fn initiate_scheduled_action(
         };
         state.record_capacity_change(
             &key.target,
+            current_capacity,
             moved,
             capacity_bound_enforcement_cause(bound, moved),
             occurrence,

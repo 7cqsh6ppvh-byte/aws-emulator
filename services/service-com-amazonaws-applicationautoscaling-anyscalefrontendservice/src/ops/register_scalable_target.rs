@@ -595,7 +595,7 @@ fn enforce_capacity_window(
                 max_capacity,
             )
         };
-        state.record_capacity_change(key, moved, cause, now);
+        state.record_capacity_change(key, current, moved, cause, now);
     }
     resolved_capacity.map(|_| i64::from(moved))
 }

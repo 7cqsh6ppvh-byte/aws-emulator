@@ -1468,3 +1468,428 @@ async fn a_reading_past_the_target_moves_once_to_the_capacity_it_asks_for() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// A measurement is answered at the capacity it was taken at
+// ---------------------------------------------------------------------------
+//
+// A measurement of a resource measures the capacity that resource was serving the load with
+// while it was taken, so a proportional control loop — whose answer is computed from the
+// reading AND the capacity under it — has to take both of one instant. Answering a reading
+// from a capacity the resource has since been moved to reads a load the resource never
+// carried: the same reading then asks for a larger capacity every time it is read, and a loop
+// doing that walks the capacity up to whatever bound stops it instead of coming to rest at
+// what the reading asked for.
+//
+// Which reading an invocation answers is the alarm's own: "An explanation for the alarm state,
+// in JSON format" (`MetricAlarm$StateReasonData`) records the evaluation that PUT the alarm in
+// the state it reports, so an alarm standing in `ALARM` goes on naming the datapoints its last
+// state change graded, and every invocation that state raises answers that one reading. The
+// rows below drive exactly that: the reading is graded while the registered window WITHHOLDS
+// the movement it asks for — "Application Auto Scaling will not scale capacity to values that
+// are outside of the minimum and maximum range", so a reading asking past a bound the target
+// already sits at is the not-scaled decision `NotScaledReason$Code` names and the alarm goes on
+// breaching — and the window is then re-registered both to admit that capacity and to move the
+// resource to a different one. What the delivered decision asks for is the capacity the reading
+// asked for all along: the part the registration has already provided is not asked for twice,
+// and the part it has not is still delivered in full.
+//
+// Every row tracks a CUSTOMISED metric specification — "the metric and target value for a
+// predefined or customized metric" is what a target-tracking configuration carries, and a
+// customised one "describes a CloudWatch metric of your choosing" — over a customer-namespace
+// series the rows PUBLISH themselves. So the load each row reads is the load it published and
+// nothing else: a service-authored series (`AWS/ECS` `CPUUtilization`) is also written by the
+// service that owns the resource, whose own datapoints would land in the same windows.
+
+/// The series every row of this suite tracks and publishes: a customer namespace, so it is one
+/// a client could publish itself and one nothing else writes.
+const ANSWERED_NAMESPACE: &str = "Emulator/AnsweredReadings";
+/// The metric inside it. See [`ANSWERED_NAMESPACE`].
+const ANSWERED_METRIC: &str = "Load";
+/// The statistic its alarms fold each window by, which the specification names.
+const ANSWERED_STATISTIC: &str = "Average";
+
+/// One reading answered after a movement of its own target: what the reading asks for at the
+/// capacity it was taken at, the windows that withhold and then deliver the decision, and where
+/// the delivered decision leaves the resource.
+struct AnsweredRow {
+    /// The resource, the target value, the reading and the capacity that reading asks for AT
+    /// `starting` — the capacity it was taken at. Its `min`/`max` are the window the decision is
+    /// DELIVERED under; the one that withholds it is [`AnsweredRow::withheld_window`].
+    row: ExecutionRow,
+    /// The window registered FIRST, which leaves the resource at the capacity it already holds
+    /// and so withholds the movement the reading asks for.
+    withheld_window: (i64, i64),
+    /// The `NotScaledReason$Code` the withheld decision is reported under: the bound the
+    /// reading asked past, which the target already sits at.
+    withheld_code: &'static str,
+    /// The capacity the second registration moves the resource to as it admits the asked-for
+    /// capacity, or `None` for a row where that registration moves nothing.
+    moved_to: Option<i64>,
+    /// The capacity the delivered decision leaves the resource at: the reading's own answer
+    /// where the second registration has not already provided it, and the capacity that
+    /// registration provided where it has.
+    settles_on: i64,
+    /// Whether the row tracks the PREDEFINED metric of its dimension rather than a customised
+    /// series of its own.
+    ///
+    /// One row does, for the metric shape only a predefined specification has: a series that
+    /// counts the capacity units CONSUMED over the alarm's period measures the load in absolute
+    /// units, so the capacity it asks for is the same whatever capacity was serving it — which
+    /// is the arm of the rule where the capacity a reading was taken at does not come into the
+    /// answer at all.
+    predefined: bool,
+}
+
+/// The `NotScaledReason$Code` of a reading asking PAST the ceiling the target sits at.
+const ALREADY_AT_MAX: &str = "AlreadyAtMaxCapacity";
+/// The mirror of it, for a reading asking below the floor. See [`ALREADY_AT_MAX`].
+const ALREADY_AT_MIN: &str = "AlreadyAtMinCapacity";
+
+/// The rows differ along what the rule generalises over: whether a movement intervened between
+/// the reading and the invocation that answers it, which direction that movement and the
+/// reading's own answer are in, whether the reading asks for more than the movement provided or
+/// no more, the magnitude of both, which service owns the scaled resource, and whether the
+/// tracked series is relative to the capacity serving it or counts the load in absolute units.
+const ANSWERED_CATALOG: &[AnsweredRow] = &[
+    // A reading of 75 at 4 tasks against a target of 50 asks for 4 * 75 / 50 = 6 tasks. The
+    // floor raised to 8 has already provided more than that, so the delivered decision moves
+    // nothing — where answering the same reading from 8 tasks would ask for 12 and go on
+    // climbing.
+    AnsweredRow {
+        row: ExecutionRow {
+            case: "a reading the raised floor has already provided",
+            tracked: Tracked::EcsCpu,
+            starting: 4,
+            min: 8,
+            max: 20,
+            target_value: 50.0,
+            measured: 75.0,
+            direction: Direction::Out,
+            capacity: 6,
+        },
+        withheld_window: (1, 4),
+        withheld_code: ALREADY_AT_MAX,
+        moved_to: Some(8),
+        settles_on: 8,
+        predefined: false,
+    },
+    // The same movement under a reading that asks for MORE than it provided: 4 * 150 / 50 = 12
+    // tasks, which is still what the decision delivers — not the 8 * 150 / 50 = 24 that
+    // answering it from the capacity the floor provided would ask for, which this window holds
+    // at its ceiling of 20.
+    AnsweredRow {
+        row: ExecutionRow {
+            case: "a reading that asks for more than the raised floor provided",
+            tracked: Tracked::EcsCpu,
+            starting: 4,
+            min: 8,
+            max: 20,
+            target_value: 50.0,
+            measured: 150.0,
+            direction: Direction::Out,
+            capacity: 12,
+        },
+        withheld_window: (1, 4),
+        withheld_code: ALREADY_AT_MAX,
+        moved_to: Some(8),
+        settles_on: 12,
+        predefined: false,
+    },
+    // The arm of the rule where the capacity the reading was taken at does not come into the
+    // answer: a DynamoDB table's `DynamoDBReadCapacityUtilization` counts the units CONSUMED
+    // over the alarm's period, so the capacity it asks for — 300 / (0.5 * 60) = 10 units — is
+    // the same whatever capacity was serving that load, and the floor raised to 6 changes
+    // nothing about it.
+    AnsweredRow {
+        row: ExecutionRow {
+            case: "a consumed-units reading, measured in absolute units",
+            tracked: Tracked::DynamodbRead,
+            starting: 2,
+            min: 6,
+            max: 50,
+            target_value: 50.0,
+            measured: 300.0,
+            direction: Direction::Out,
+            capacity: 10,
+        },
+        withheld_window: (1, 2),
+        withheld_code: ALREADY_AT_MAX,
+        moved_to: Some(6),
+        settles_on: 10,
+        predefined: true,
+    },
+    // The other direction: a reading of 20 at 8 tasks is below the scale-in alarm's threshold
+    // (a tenth under the target, 45) and asks for 8 * 20 / 50 = 3.2, taken up to 4. The ceiling
+    // lowered to 6 has delivered part of that scale in, and the decision still asks for the 4
+    // tasks the reading asked for — not the 6 * 20 / 50 = 2.4, taken up to 3, that answering it
+    // from 6 would ask for.
+    AnsweredRow {
+        row: ExecutionRow {
+            case: "a scale-in reading the lowered ceiling has part-provided",
+            tracked: Tracked::EcsCpu,
+            starting: 8,
+            min: 1,
+            max: 6,
+            target_value: 50.0,
+            measured: 20.0,
+            direction: Direction::In,
+            capacity: 4,
+        },
+        withheld_window: (8, 20),
+        withheld_code: ALREADY_AT_MIN,
+        moved_to: Some(6),
+        settles_on: 4,
+        predefined: false,
+    },
+    // The control: the same reading as the first row, delivered under a window that moves
+    // NOTHING, where the capacity it was taken at is the capacity the resource still holds.
+    AnsweredRow {
+        row: ExecutionRow {
+            case: "a reading nothing has moved the capacity since",
+            tracked: Tracked::EcsCpu,
+            starting: 4,
+            min: 1,
+            max: 20,
+            target_value: 50.0,
+            measured: 75.0,
+            direction: Direction::Out,
+            capacity: 6,
+        },
+        withheld_window: (1, 4),
+        withheld_code: ALREADY_AT_MAX,
+        moved_to: None,
+        settles_on: 6,
+        predefined: false,
+    },
+];
+
+/// Register `target` again with the window `min`..`max`: the members the request leaves out are
+/// the ones the registered target keeps.
+async fn register_window(emulator: &Emulator, target: &Value, (min, max): (i64, i64), case: &str) {
+    let mut request = target.clone();
+    request["MinCapacity"] = json!(min);
+    request["MaxCapacity"] = json!(max);
+    let (status, body) = emulator.call("RegisterScalableTarget", request).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected RegisterScalableTarget {min}..{max} to answer 200, \
+         got {status} {body:?}"
+    );
+}
+
+/// The `NotScaledReason$Code` values the activities of one target report, newest first.
+async fn not_scaled_codes(emulator: &Emulator, target: &Value, case: &str) -> Vec<String> {
+    let mut request = target.clone();
+    request["IncludeNotScaledActivities"] = json!(true);
+    activities(emulator, &request, case)
+        .await
+        .iter()
+        .filter_map(|activity| activity["NotScaledReasons"].as_array())
+        .flatten()
+        .filter_map(|reason| reason["Code"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The capacity of a row's resource for the whole of `within`, answered as it was last read —
+/// returning as soon as it LEAVES `expected`, which is what a case expecting it to hold fails
+/// on.
+async fn watched_capacity(
+    emulator: &Emulator,
+    row: &ExecutionRow,
+    resource: &str,
+    expected: i64,
+    within: Duration,
+) -> i64 {
+    let deadline = Instant::now() + within;
+    loop {
+        let last = capacity_of(emulator, row, resource).await;
+        if last != expected || Instant::now() >= deadline {
+            return last;
+        }
+        tokio::time::sleep(CLOCK_POLL).await;
+    }
+}
+
+/// Publish a row's reading into every window its alarms grade AND into the window the clock is
+/// still in, the way a client publishes it.
+///
+/// The extra window is what makes a case that spans a period boundary mid-flight read the same
+/// breach throughout: the window that was open when the series was published is the newest
+/// CLOSED one once the boundary is crossed, so it carries the reading too — exactly as the
+/// series of a client publishing continuously does.
+async fn publish_answered_load(emulator: &Emulator, row: &ExecutionRow, resource: &str) {
+    let data: Vec<Value> = (0..=SEEDED_WINDOWS)
+        .map(|index| {
+            json!({
+                "MetricName": ANSWERED_METRIC,
+                "Dimensions": [{"Name": "Resource", "Value": resource}],
+                "Timestamp": graded_window_stamp(60.0, index),
+                "Value": row.measured,
+            })
+        })
+        .collect();
+    let (status, body) = emulator
+        .call_cloudwatch(
+            "PutMetricData",
+            json!({"Namespace": ANSWERED_NAMESPACE, "MetricData": data}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {:?}: expected PutMetricData to answer 200, got {status} {body:?}",
+        row.case
+    );
+}
+
+/// Put the target-tracking policy a row describes over the series it publishes, with both
+/// cooldowns at zero so no row waits for a previous activity.
+async fn put_answered_policy(
+    emulator: &Emulator,
+    row: &ExecutionRow,
+    target: &Value,
+    resource: &str,
+) {
+    let mut request = target.clone();
+    request["PolicyName"] = json!("tracker");
+    request["PolicyType"] = json!("TargetTrackingScaling");
+    request["TargetTrackingScalingPolicyConfiguration"] = json!({
+        "TargetValue": row.target_value,
+        "ScaleOutCooldown": 0,
+        "ScaleInCooldown": 0,
+        "CustomizedMetricSpecification": {
+            "Namespace": ANSWERED_NAMESPACE,
+            "MetricName": ANSWERED_METRIC,
+            "Dimensions": [{"Name": "Resource", "Value": resource}],
+            "Statistic": ANSWERED_STATISTIC,
+        },
+    });
+    let (status, body) = emulator.call("PutScalingPolicy", request).await;
+    assert_eq!(
+        status, 200,
+        "case {:?}: expected PutScalingPolicy to answer 200, got {status} {body:?}",
+        row.case
+    );
+}
+
+/// Seed the PREDEFINED series a row tracks in every window its alarms grade and in the window
+/// the clock is still in, the way the service that owns the resource writes it.
+///
+/// Seeded rather than published because `PutMetricData` refuses an `AWS/` namespace, which is
+/// where a predefined metric lives ([`crate::emulator::Emulator::seed_metric_data`]). One
+/// datapoint per window, because a consumed-units series is SUMMED over its period and a second
+/// datapoint in one window would be a second reading.
+fn seed_predefined_load(emulator: &Emulator, row: &ExecutionRow, resource: &str) {
+    let (namespace, metric, dimensions) = tracked_series_of(row, resource);
+    for index in 0..=SEEDED_WINDOWS {
+        emulator.seed_metric_data(
+            namespace,
+            metric,
+            &dimensions,
+            graded_window_stamp(60.0, index),
+            &[row.measured],
+        );
+    }
+}
+
+/// The activities of one target once one of them carries `description`, or once the deadline is
+/// up — so a case whose movement is never recorded fails on what it last read.
+async fn awaited_activity(emulator: &Emulator, target: &Value, description: &str, case: &str) -> Vec<Value> {
+    let deadline = Instant::now() + CLOCK_WAIT;
+    loop {
+        let listed = activities(emulator, target, case).await;
+        let recorded = listed
+            .iter()
+            .any(|activity| activity["Description"] == json!(description));
+        if recorded || Instant::now() >= deadline {
+            return listed;
+        }
+        tokio::time::sleep(CLOCK_POLL).await;
+    }
+}
+
+#[tokio::test]
+async fn a_withheld_reading_is_answered_at_the_capacity_it_was_measured_at() {
+    for answered in ANSWERED_CATALOG {
+        let row = &answered.row;
+        let case = row.case;
+        let emulator = Emulator::empty();
+        let resource = "tracked";
+        let resource_id = given_resource(&emulator, row, resource).await;
+        let target = target_of(row, &resource_id);
+
+        // Registered with a window the resource already sits at the bound of, so the movement
+        // the reading asks for is WITHHELD when the alarm grades it: the capacity it asks for is
+        // past a bound the target is already at, and the registered window may not be left.
+        register_window(&emulator, &target, answered.withheld_window, case).await;
+        if answered.predefined {
+            put_policy(&emulator, row, &target, "tracker").await;
+            seed_predefined_load(&emulator, row, resource);
+        } else {
+            put_answered_policy(&emulator, row, &target, resource).await;
+            publish_answered_load(&emulator, row, resource).await;
+        }
+        await_alarm(&emulator, row.direction.alarm_kind(), case).await;
+        let withheld = watched_capacity(&emulator, row, resource, row.starting, REST_WATCH).await;
+        assert_eq!(
+            withheld, row.starting,
+            "case {case:?}: expected the registered bound to leave the capacity at {}, \
+             got {withheld} (activities {:?})",
+            row.starting,
+            activities(&emulator, &target, case).await,
+        );
+        let codes = not_scaled_codes(&emulator, &target, case).await;
+        assert!(
+            codes.iter().any(|code| code == answered.withheld_code),
+            "case {case:?}: expected the withheld decision to be reported as {}, got {codes:?}",
+            answered.withheld_code
+        );
+
+        // The window is then re-registered to admit the capacity the reading asks for, which for
+        // every row but the control also moves the resource to a capacity of its own. That
+        // movement is read back from the LEDGER rather than from the resource, because the
+        // withheld decision is delivered as soon as the bound admits it — so the capacity the
+        // registration left behind is not a reading the resource is guaranteed to still hold.
+        register_window(&emulator, &target, (row.min, row.max), case).await;
+        if let Some(moved_to) = answered.moved_to {
+            let enforced = format!("Setting {} to {moved_to}.", capacity_noun(row.tracked));
+            let listed = awaited_activity(&emulator, &target, &enforced, case).await;
+            assert!(
+                listed
+                    .iter()
+                    .any(|activity| activity["Description"] == json!(enforced)),
+                "case {case:?}: expected the re-registered window to move the capacity to \
+                 {moved_to}, got {listed:?}"
+            );
+        }
+
+        // The withheld decision is then delivered, and it answers the reading the alarm graded
+        // at the capacity that reading was taken at.
+        let delivered = await_capacity(&emulator, row, resource, answered.settles_on).await;
+        let mut with_not_scaled = target.clone();
+        with_not_scaled["IncludeNotScaledActivities"] = json!(true);
+        assert_eq!(
+            delivered, answered.settles_on,
+            "case {case:?}: expected a reading of {} taken at {} to leave the capacity at {}, \
+             got {delivered} (alarms {:?}, activities {:?})",
+            row.measured,
+            row.starting,
+            answered.settles_on,
+            alarm_states(&emulator).await,
+            activities(&emulator, &with_not_scaled, case).await,
+        );
+
+        // And it comes to REST there: the same reading goes on being the one the alarm reports,
+        // so a loop that answered it again would be caught moving the capacity inside this
+        // window.
+        let held =
+            watched_capacity(&emulator, row, resource, answered.settles_on, REST_WATCH).await;
+        assert_eq!(
+            held, answered.settles_on,
+            "case {case:?}: expected the capacity to stay at {} while the same reading went on \
+             being reported, got {held} (activities {:?})",
+            answered.settles_on,
+            activities(&emulator, &target, case).await,
+        );
+    }
+}

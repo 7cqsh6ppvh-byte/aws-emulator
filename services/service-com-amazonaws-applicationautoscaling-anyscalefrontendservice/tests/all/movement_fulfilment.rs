@@ -43,10 +43,12 @@
 //!   the ALARM state from any other state", which is what wires the alarm of the second suite
 //!   to the step scaling policy it executes.
 //!
-//! Both suites drive the production router through the shared harness in
+//! Every suite drives the production router through the shared harness in
 //! `tests/all/emulator.rs`: the first over a table of movement paths, directions, magnitudes
 //! and namespaces, the second over the alarm-driven step scaling topology on both kinds of
-//! estate.
+//! estate, the third over the movements a TARGET-TRACKING policy's own control loop performs —
+//! the path a client drives when it asks Application Auto Scaling to hold a metric at a value
+//! and then asks the activity ledger whether the scaling succeeded.
 
 use std::time::{Duration, Instant};
 
@@ -678,6 +680,227 @@ async fn an_alarm_driven_step_scaling_movement_settles_on_the_count_the_ecs_serv
         assert_eq!(
             running, expected,
             "case {case:?}: expected the ECS runningCount to be {expected}, got {running}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A target-tracking movement settles on the count the ECS service holds
+// ---------------------------------------------------------------------------
+//
+// The same ledger rule over the OTHER policy type: a target-tracking policy's control loop
+// decides the capacity itself — "Application Auto Scaling […] scales the capacity to keep the
+// metric at, or close to, the specified target value" — so the activity it records is a
+// movement like any other and reaches `Successful`, with an `EndTime` and the settled message,
+// once Amazon ECS holds the task count it set. It is the path a client that drives scaling from
+// Application Auto Scaling and verifies it through `DescribeScalingActivities` takes, and
+// nothing about the deciding policy changes what the ledger owes.
+
+/// The target value every row of the third suite holds its metric at.
+///
+/// `TargetTrackingScalingPolicyConfiguration$TargetValue` is "The target value for the metric",
+/// and the series the rows track varies inversely with the capacity serving it, so the capacity
+/// the loop asks for is `starting * measured / TargetValue`, taken up.
+const TRACKED_TARGET_VALUE: f64 = 50.0;
+
+/// The metric the rows' policies track, inside the same customer namespace the second suite's
+/// alarm watches ([`METRIC_NAMESPACE`]).
+///
+/// A CUSTOMISED metric specification "describes a CloudWatch metric of your choosing", so the
+/// load each row reads is the load it published and nothing else — where a service-authored
+/// series is also written by the service that owns the resource, whose own datapoints would
+/// land in the same windows.
+const TRACKED_METRIC_NAME: &str = "TrackedLoad";
+
+/// The statistic the policy's alarms fold each window of it by.
+const TRACKED_STATISTIC: &str = "Average";
+
+/// How many closed period windows a row publishes its series into: enough for the fifteen
+/// periods the scale-in alarm of a tracked metric is evaluated over, and so for the three the
+/// scale-out alarm grades. The window the clock is still in is published too, so a case that
+/// spans a period boundary reads the same breach throughout.
+const TRACKED_PUBLISHED_WINDOWS: i64 = 18;
+
+/// One target-tracking movement: where the count starts, the window registered for it, the
+/// average CPU the seeded series reports, and the count the control loop lands on.
+struct TrackingRow {
+    case: &'static str,
+    /// Whether the cluster has a container instance to place the tasks on. See
+    /// [`MovementRow::runs_tasks`].
+    runs_tasks: bool,
+    starting: i64,
+    window: (i64, i64),
+    /// The value of the tracked series in every window the policy's alarms grade.
+    measured: f64,
+    /// `starting * measured / TRACKED_TARGET_VALUE`, taken up.
+    capacity: i64,
+}
+
+/// The rows differ in the direction the control loop moves the count, in the magnitude it moves
+/// it by, and in whether the estate can run the tasks the new count asks for.
+const TRACKING_CATALOG: &[TrackingRow] = &[
+    // A scale out of three tasks: a reading of 90 at 3 tasks against a target of 50 asks for
+    // 3 * 90 / 50 = 5.4, taken up to 6.
+    TrackingRow {
+        case: "a target-tracking scale out on a cluster with capacity",
+        runs_tasks: true,
+        starting: 3,
+        window: (1, 20),
+        measured: 90.0,
+        capacity: 6,
+    },
+    // The estate of the recorded scenario — a cluster with no container instance — scaling out
+    // by a larger factor: 2 * 150 / 50 = 6.
+    TrackingRow {
+        case: "a target-tracking scale out on a cluster with no container instance",
+        runs_tasks: false,
+        starting: 2,
+        window: (1, 20),
+        measured: 150.0,
+        capacity: 6,
+    },
+    // The other direction, which the scale-in alarm of the pair drives: a reading of 20 at 8
+    // tasks sits below that alarm's threshold (a tenth under the target, 45), and
+    // 8 * 20 / 50 = 3.2, taken up to 4.
+    TrackingRow {
+        case: "a target-tracking scale in on a cluster with capacity",
+        runs_tasks: true,
+        starting: 8,
+        window: (1, 20),
+        measured: 20.0,
+        capacity: 4,
+    },
+];
+
+/// The middle of the `index`-th most recent period window that has already CLOSED.
+///
+/// A metric is aggregated into periods anchored at multiples of the period and an alarm grades
+/// the periods that are complete, so a datapoint meant to decide an alarm now is stamped in a
+/// closed window rather than in the one the clock is still in.
+fn closed_window_stamp(period: f64, index: i64) -> f64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_secs_f64();
+    ((now / period).floor() - index as f64) * period + period / 2.0
+}
+
+/// Publish the series the rows' policies track, in every window their alarms grade and in the
+/// window the clock is still in, the way a client publishes it.
+async fn publish_tracked_load(emulator: &Emulator, measured: f64, case: &str) {
+    let data: Vec<Value> = (0..=TRACKED_PUBLISHED_WINDOWS)
+        .map(|index| {
+            json!({
+                "MetricName": TRACKED_METRIC_NAME,
+                "Dimensions": [{"Name": "ServiceName", "Value": SERVICE}],
+                "Timestamp": closed_window_stamp(60.0, index),
+                "Value": measured,
+            })
+        })
+        .collect();
+    let (status, body) = emulator
+        .call_cloudwatch(
+            "PutMetricData",
+            json!({"Namespace": METRIC_NAMESPACE, "MetricData": data}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected PutMetricData to answer 200, got {status} {body:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_holds() {
+    for row in TRACKING_CATALOG {
+        let case = row.case;
+        let emulator = Emulator::empty();
+        let resource_id = if row.runs_tasks {
+            emulator
+                .given_ecs_service(CLUSTER, SERVICE, row.starting)
+                .await
+        } else {
+            emulator
+                .given_ecs_service_without_capacity(CLUSTER, SERVICE, row.starting)
+                .await
+        };
+        let target = target_of(ECS_DIMENSION, &resource_id);
+        register(&emulator, ECS_DIMENSION, &resource_id, row.window, case).await;
+
+        let mut request = target.clone();
+        request["PolicyName"] = json!("tracker");
+        request["PolicyType"] = json!("TargetTrackingScaling");
+        request["TargetTrackingScalingPolicyConfiguration"] = json!({
+            "TargetValue": TRACKED_TARGET_VALUE,
+            // Nothing here is decided twice, so the wait a previous activity is given is named
+            // rather than left to its default.
+            "ScaleOutCooldown": 0,
+            "ScaleInCooldown": 0,
+            "CustomizedMetricSpecification": {
+                "Namespace": METRIC_NAMESPACE,
+                "MetricName": TRACKED_METRIC_NAME,
+                "Dimensions": [{"Name": "ServiceName", "Value": SERVICE}],
+                "Statistic": TRACKED_STATISTIC,
+            },
+        });
+        let (status, body) = emulator.call("PutScalingPolicy", request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected PutScalingPolicy to answer 200, got {status} {body:?}"
+        );
+
+        publish_tracked_load(&emulator, row.measured, case).await;
+
+        let moved = await_desired_count(&emulator, row.capacity, BREACH_WAIT).await;
+        assert_eq!(
+            moved, row.capacity,
+            "case {case:?}: expected the control loop to move the ECS desiredCount to {}, \
+             got {moved} (activities {:?})",
+            row.capacity,
+            activities(&emulator, &target, case).await,
+        );
+
+        // The movement the loop performed, as the ledger describes it.
+        let activity = newest(&emulator, &target, case).await;
+        let expected_description = format!("Setting {ECS_NOUN} to {}.", row.capacity);
+        assert_eq!(
+            activity["Description"],
+            json!(expected_description),
+            "case {case:?}: expected Description {expected_description:?}, got {activity:?}"
+        );
+        let cause = field(&activity, "Cause");
+        assert!(
+            cause.contains("TargetTracking") && cause.contains("tracker"),
+            "case {case:?}: expected the Cause to name the policy's own alarm and the policy \
+             tracker, got {cause:?}"
+        );
+
+        // Amazon ECS HOLDS the count the loop set, so the change took effect and this same
+        // activity reaches its terminal status with the instant it ended.
+        let settled = awaited_status(&emulator, &target, SUCCESSFUL, settling_wait(), case).await;
+        assert_fulfilled(&settled, ECS_NOUN, row.capacity, "ecs", case);
+        assert_eq!(
+            settled["ActivityId"], activity["ActivityId"],
+            "case {case:?}: expected the same activity to settle, not a second one, \
+             got {settled:?}"
+        );
+        // And a terminal status is terminal: it is still what the ledger reports for the whole
+        // of the watch, which is the answer a client filtering on it polls for.
+        let held = watched_status(&emulator, &target, SUCCESSFUL, settled_watch(), case).await;
+        assert_fulfilled(&held, ECS_NOUN, row.capacity, "ecs", case);
+
+        // Read as a client reads it: the default view of the ledger holds this one movement,
+        // and it is reported as having succeeded.
+        let listed = activities(&emulator, &target, case).await;
+        let successful: Vec<&Value> = listed
+            .iter()
+            .filter(|entry| field(entry, "StatusCode") == SUCCESSFUL)
+            .collect();
+        assert_eq!(
+            successful.len(),
+            1,
+            "case {case:?}: expected exactly one {SUCCESSFUL} activity in the ledger, \
+             got {listed:?}"
         );
     }
 }
