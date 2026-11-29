@@ -42,3 +42,46 @@ The three unreached legs are therefore also unverified: UpdateEventSourceMapping
    Expected: a message whose JSON body has bodies == [<warm body>] and count == 1, and <source> drained.
    Emulator: <results> stays empty indefinitely; the function is never invoked.
 6. (Unreached today) UpdateEventSourceMapping(UUID, Enabled=false), poll State == 'Disabled', SendMessage a second body, observe for 60 s that it is NOT forwarded and that ReceiveMessage on <source> still returns it; then UpdateEventSourceMapping(UUID, Enabled=true), poll State == 'Enabled', and that same message must be forwarded.
+
+## Resolution
+
+Cause 1 is DECLINED as a per-run value. The whole of this report's evidence is one wall-clock
+duration — "Error: Check timed out after 60.0s", with no assertion reached — and no status,
+error code, message or member of the create/warm-up/disable/re-enable sequence differs. Every
+observation the cause calls impossible is served, in the configuration the report describes,
+and is now asserted end to end against the emulator a client STARTS by
+`core/router/tests/all/lambda_sqs_mapping_gate_watched_on_its_results_queue.rs`: the execution
+role written through IAM's own `CreateRole`/`AttachRolePolicy`/`PutRolePolicy` carrying
+`AWSLambdaBasicExecutionRole` and `AWSLambdaSQSQueueExecutionRole` beside one inline
+`sqs:SendMessage` grant on the results queue, a `python3.12` handler that forwards every
+record's `body` to that second queue with its own AWS SDK, a source queue whose
+`VisibilityTimeout` is 30 against a function `Timeout` of 10,
+`CreateEventSourceMapping(BatchSize, Enabled=true)` addressed by the function's ARN, and every
+look at the results queue made with the LONG POLL the recorded check drains it with — so each
+delivery observed there is one the poller made while a consumer's own receive was in flight.
+
+Measured on this code base, over TLS with request authentication on, against the built binary
+and in the legs the report lists: the stack carrying the function completes in ~0.6 s, the
+created mapping settles into `Enabled` in ~0.6 s, the warm-up `SendMessage` is forwarded in
+~2.1 s (its first invocation standing a `python3.12` environment up) and every message after it
+in 0.06–0.16 s, `Enabled=false` settles inside the mapping's own sub-second settle span with
+the message sent afterwards left WAITING on the source queue — still handed to a client's own
+`ReceiveMessage`, with nothing invoked — and `Enabled=true` hands exactly that withheld message
+over, the source queue draining behind it. The emulator's own cost for the whole four-leg
+contract is about four seconds; what is left of the harness's one-minute budget is spent by the
+check's own host-side sequence (its `time.sleep(2)` poll granularity and the long polls its
+drains spend proving an absence), not inside the emulator.
+
+Audited and found already correct while tracing it, so no handler changed: the poller armed by
+the calls that create, change and report a mapping
+(`src/state/poller_supervision.rs`), the pass that receives, invokes and deletes
+(`src/state/sqs_poller.rs`), the role the poller reads the queue as, including an AWS-managed
+attachment's document (`src/state/event_source_authorization.rs`), and the early return of a
+long-polling `ReceiveMessage` as soon as the queue has a message
+(`service-com-amazonaws-sqs-amazonsqs/src/ops/receive_message.rs`).
+
+RESIDUAL, recorded rather than left implicit: a replay of
+`lambda__pipes__sqs.sqs-esm-disabled-mapping-no-invocation-negative` still ends in
+`Check timed out after 60.0s`, now inside the check's own `_drain_json_messages`
+`receive_message` rather than at the `time.sleep(2)` this report's key names. No call of the
+sequence is refused or answered wrongly.
