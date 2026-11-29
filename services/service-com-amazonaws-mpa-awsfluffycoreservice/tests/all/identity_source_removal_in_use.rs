@@ -3,14 +3,15 @@
 //! End-to-end tests for the IN-USE rule at the instant a scheduled identity-source
 //! removal comes DUE, rather than at the instant it was asked for.
 //!
-//! The rule under test: an identity source an approver record of a stored approval team
+//! The rule under test: an identity source an approver record this store holds
 //! authenticates through is in use and is not removed, so the clock pass that carries a
 //! scheduled removal out decides it against the store as it stands when the removal comes
 //! due — not against the store the accepted `DeleteIdentitySource` read. A reference
 //! recorded after that call was accepted therefore keeps the source: it stays `DELETING`
 //! with its removal still owed, a later `DeleteIdentitySource` for it earns the same
 //! modelled `ConflictException` (409), and the removal is carried out at the first
-//! instant no stored team names the source any more. No read ever reports an approver
+//! instant nothing stored names the source any more — a stored team's two approver sets
+//! and the approver records of its stored sessions alike. No read ever reports an approver
 //! authenticated by an identity source this store no longer holds.
 //!
 //! The table spans the class the rule generalises over: WHICH write path records the
@@ -19,7 +20,8 @@
 //! (only, first of three, last of three), how many teams the store holds and which of
 //! them holds it, the status the source was in when the delete was accepted (`CREATING`
 //! and `ACTIVE`, the two statuses a created source is in), and the control rows where no
-//! stored team names the source at all — those, and only those, are removed.
+//! stored team names the source at all — those, and only those, are removed. The sessions
+//! a team's own records hold are tabled in `identity_source_in_use_by_pending_update.rs`.
 //!
 //! Every request goes over the wire through the `MultiServiceRouter` the harness in
 //! `approval_team_lifecycle.rs` mounts, so the routes, the URI labels, the error envelope
@@ -34,7 +36,9 @@ use crate::approval_team_lifecycle::{error_code, text, Harness};
 use crate::identity_source_deletion::{create_source, delete_source, listed_status, stored};
 use crate::identity_source_detail::get_source;
 use crate::identity_source_in_use_by_pending_update::{
-    approver_member, reported_sources, POLICY_ARN,
+    approver_member, delete_team, reported_sources, session_sources, team_sessions,
+    wait_until_removal_is_due, wait_until_team_is_active, wait_until_update_is_activated,
+    POLICY_ARN,
 };
 use crate::pending_team_update::postpone_approval;
 
@@ -428,8 +432,10 @@ async fn a_scheduled_removal_reads_the_in_use_rule_when_it_comes_due() {
 /// The same rule end-to-end on the REAL clock, with nothing arranged in the store: a team
 /// created inside the span `DeleteIdentitySource` schedules the removal over keeps the
 /// source — the owed removal is held, not cancelled — and the removal is carried out at
-/// the first instant no stored team names the source any more, which here is the
-/// activation of a change that drops the approver holding the reference.
+/// the first instant nothing this store holds names the source any more. The activation of
+/// a change that drops the approver holding the reference is not that instant: the session
+/// the change was put in still asks an approver through the source, so the removal stays
+/// owed until the team — and with it its sessions — is gone.
 #[tokio::test]
 async fn a_reference_recorded_inside_the_real_delay_window_holds_the_removal() {
     let harness = Harness::new();
@@ -464,8 +470,10 @@ async fn a_reference_recorded_inside_the_real_delay_window_holds_the_removal() {
         "the team was not created while the removal was still owed"
     );
 
-    // Past the span: the source a stored team's approvers name is not removed.
-    tokio::time::sleep(state::IDENTITY_SOURCE_DELETION_DELAY + CLOCK_SLACK).await;
+    // Once that instant has PASSED (the one the accepted delete recorded, which the test
+    // waits for rather than waiting a span of time): the source a stored team's approvers
+    // name is not removed.
+    wait_until_removal_is_due(&harness, &target).await;
     assert_eq!(
         listed_status(&harness, &target).await.as_deref(),
         Some(deleting),
@@ -483,14 +491,9 @@ async fn a_reference_recorded_inside_the_real_delay_window_holds_the_removal() {
     );
 
     // The team is ACTIVE once the invitations the clock owes are answered, which is what
-    // lets a change be put to its approvers.
-    tokio::time::sleep(state::INVITATION_RESPONSE_DELAY + CLOCK_SLACK).await;
-    let (status, read) = harness.get(&team_arn).await;
-    assert_eq!(
-        text(&read, "Status"),
-        "ACTIVE",
-        "expected an ACTIVE team before the change, got {status} with {read:?}"
-    );
+    // lets a change be put to its approvers: the test waits for that status, not for the
+    // span it takes.
+    wait_until_team_is_active(&harness, &team_arn).await;
 
     // The change DROPS the approver on the source. While it waits on the team's
     // approvers the live set still names the source, so the owed removal is still held.
@@ -507,42 +510,62 @@ async fn a_reference_recorded_inside_the_real_delay_window_holds_the_removal() {
         "the live approver set still names the source, so it is not removed yet"
     );
 
-    // Its approval and then its activation are both clock-owed: once the change is the
-    // live configuration no approver set of any stored team names the source, so the
-    // removal that was owed all along is carried out.
-    tokio::time::sleep(
-        state::UPDATE_APPROVAL_DELAY + state::UPDATE_ACTIVATION_DELAY + CLOCK_SLACK,
-    )
-    .await;
-    let (status, read) = harness.get(&team_arn).await;
-    assert_eq!(status, 200, "reading the activated team returned {read:?}");
+    // Its approval and then its activation are both clock-owed, and the test waits for the
+    // activation to have happened rather than for the two spans it takes. Once the change
+    // is the live configuration no approver set of any stored team names the source — but
+    // the session the change was put in still asks an approver through it, so the removal
+    // that was owed all along is still held.
+    let read = wait_until_update_is_activated(&harness, &team_arn).await;
     assert_eq!(
         reported_sources(&read, None),
         vec![bystander.clone()],
         "the activated team's approvers are not the ones the change asked for: {read:?}"
     );
     assert_eq!(
+        listed_status(&harness, &target).await.as_deref(),
+        Some(deleting),
+        "a stored session still asks an approver through the source, so it is not \
+         removed yet"
+    );
+
+    // Every source a read still reports an approver as authenticated by is one this store
+    // holds, the team's own approvers and its sessions' alike.
+    let mut referenced = reported_sources(&read, None);
+    for (_, session) in team_sessions(&harness, &team_arn).await {
+        referenced.extend(session_sources(&harness, &session).await);
+    }
+    assert!(
+        referenced.contains(&target),
+        "no read reports an approver asked through the held source: {referenced:?}"
+    );
+    for source_arn in &referenced {
+        assert!(
+            listed_status(&harness, source_arn).await.is_some(),
+            "a read reports an approver authenticated by {source_arn:?}, which this store \
+             no longer holds"
+        );
+    }
+
+    // The first instant nothing stored names the source is the team's removal, which takes
+    // its sessions with it: the removal owed since the accepted delete is carried out then.
+    delete_team(&harness, &team_arn).await;
+    assert_eq!(
         listed_status(&harness, &target).await,
         None,
-        "the source no stored team names any more is still listed"
+        "the source nothing stored names any more is still listed"
     );
     assert_eq!(
         stored(&harness, &target),
         None,
-        "the store still holds the source no stored team names any more"
+        "the store still holds the source nothing stored names any more"
     );
     let (status, detail) = get_source(&harness, &target).await;
     assert_eq!(
         status, 404,
         "expected HTTP 404 for the removed source, got {status} with {detail:?}"
     );
-
-    // And the invariant the rule protects, over the whole run: every source the team's
-    // approvers name is one this store still holds.
-    for source_arn in reported_sources(&read, None) {
-        assert!(
-            listed_status(&harness, &source_arn).await.is_some(),
-            "the team's approvers name {source_arn:?}, which this store no longer holds"
-        );
-    }
+    assert!(
+        listed_status(&harness, &bystander).await.is_some(),
+        "the run took the bystander identity source with it"
+    );
 }

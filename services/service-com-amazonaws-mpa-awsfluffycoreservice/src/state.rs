@@ -2269,6 +2269,21 @@ impl Session {
         i32::try_from(self.approvers.len()).unwrap_or(i32::MAX)
     }
 
+    /// Whether an approver this session asks is authenticated through the identity source
+    /// `arn` names.
+    ///
+    /// A session records the identity source each of its approvers was asked through
+    /// ([`SessionApprover::identity_source_arn`]) and nothing rewrites that record, so this
+    /// is a reference the store keeps for as long as it keeps the session — which is what
+    /// makes the source IN USE
+    /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::team_arn_using_identity_source`]).
+    #[must_use]
+    pub fn asks_through_identity_source(&self, arn: &str) -> bool {
+        self.approvers
+            .iter()
+            .any(|approver| approver.identity_source_arn == arn)
+    }
+
     /// End this session in the terminal `CANCELLED` status, completed at `now`.
     ///
     /// IDEMPOTENT: a session already `CANCELLED` keeps the completion instant the first
@@ -3131,8 +3146,8 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
     ///
     /// A removal the clock owes is carried out only while the rule that permits it still
     /// holds at the instant it comes due, read out of the store here and not out of the
-    /// request that scheduled it: an identity source a stored team's approvers
-    /// authenticate through is in use, so it keeps its record and its owed removal
+    /// request that scheduled it: an identity source an approver record this store holds
+    /// authenticates through is in use, so it keeps its record and its owed removal
     /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::team_arn_using_identity_source`]).
     pub fn materialize_due(&mut self, now: SystemTime) {
         for team in self.approval_teams.values_mut() {
@@ -3432,22 +3447,23 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
         // An identity source whose deletion `DeleteIdentitySource` started is gone once
         // that removal comes due: until then it is reported `DELETING`, afterwards
         // `ListIdentitySources` omits it. The removal is carried out only while the
-        // condition that permits it still holds — a source an approver record of a stored
-        // team authenticates through is IN USE and is not removed at all — so the path
+        // condition that permits it still holds — a source an approver record this store
+        // holds authenticates through is IN USE and is not removed at all, whether that
+        // record belongs to a stored team or to one of its stored sessions — so the path
         // that really drops the record consults the one resolver that decides it
         // ([`ComAmazonawsMpaAwsfluffycoreserviceState::team_arn_using_identity_source`])
         // rather than trusting the request that scheduled the removal: a reference
         // recorded after that request was accepted keeps the source, so no read ever
         // reports an approver authenticated by a source this store no longer holds. The
-        // removal stays owed and is carried out at the first instant no stored team names
+        // removal stays owed and is carried out at the first instant nothing stored names
         // the source any more.
         //
         // It is the LAST thing this pass decides, after every other change the clock owes
         // at `now`, because what is owed is owed in the order it fell due and not in the
         // order this function walks the store: a change that drops the last reference to
         // the source — the activation of an approver set that no longer names it, or the
-        // removal of the team holding it — is materialised above, so this decision reads
-        // the store as it stands at `now`.
+        // removal of the team holding it, which takes that team's sessions with it — is
+        // materialised above, so this decision reads the store as it stands at `now`.
         let removable: Vec<String> = self
             .identity_sources
             .values()
@@ -3474,7 +3490,10 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
             .retain(|_, first| first.arn != arn);
         // A session asks ONE team's approvers, so it cannot outlive that team: when the
         // team is gone its sessions name nobody, and `GetSession` answers for them the
-        // same 404 `GetApprovalTeam` answers for the team.
+        // same 404 `GetApprovalTeam` answers for the team. The identity-source references
+        // those session records held go with them, which is what makes deleting the team
+        // the remedy the in-use refusal names
+        // ([`ComAmazonawsMpaAwsfluffycoreserviceState::team_arn_using_identity_source`]).
         self.sessions
             .retain(|_, session| session.approval_team_arn != arn);
     }
@@ -3580,19 +3599,31 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
             .retain(|_, first| first.arn != arn);
     }
 
-    /// The ARN of a stored approval team whose approvers authenticate through the
-    /// identity source `arn` names, if any.
+    /// The ARN of the approval team an approver record this store holds authenticates
+    /// through the identity source `arn` names for, if any.
     ///
     /// An approver is recorded with the identity source they are authenticated by
-    /// (`Approver::primary_identity_source_arn`), so a source with such a reference is IN
-    /// USE: removing it would leave the team pointing at a source this store no longer
-    /// holds. BOTH approver sets a team holds are read
-    /// ([`ApprovalTeam::approver_records`]) — the live one and the one belonging to the
-    /// change the team has been asked to approve, which the team read reports and
-    /// activation installs as the live set — because a reference in either is a reference
-    /// this store holds. It is the one place that reference is resolved, so every
-    /// operation deciding whether a source is in use reads the same records, and so does
-    /// the clock pass that carries a scheduled removal out
+    /// (`Approver::primary_identity_source_arn`, `SessionApprover::identity_source_arn`),
+    /// so a source with such a reference is IN USE: removing it would leave a record this
+    /// store still reports pointing at a source the store no longer holds. EVERY stored
+    /// approver record is therefore read, not the records of one resource kind:
+    ///
+    /// * both approver sets a team holds ([`ApprovalTeam::approver_records`]) — the live
+    ///   one and the one belonging to the change the team has been asked to approve, which
+    ///   the team read reports and activation installs as the live set;
+    /// * the approver records of every stored SESSION, which carry the source each
+    ///   approver was asked through as it stood when the session started and which
+    ///   `GetSession` reports member-for-member in `ApproverResponses` — nothing ever
+    ///   rewrites them, so a session outlives the team approver set it was built from.
+    ///
+    /// Either way the ARN answered is the approval team the reference belongs to (a session
+    /// asks ONE team's approvers and cannot outlive it,
+    /// [`ComAmazonawsMpaAwsfluffycoreserviceState::remove_team`]), so the refusal it backs
+    /// names a team whose removal really frees the source.
+    ///
+    /// It is the one place that reference is resolved, so every operation deciding whether
+    /// a source is in use reads the same records, and so does the clock pass that carries a
+    /// scheduled removal out
     /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::materialize_due`]).
     #[must_use]
     pub fn team_arn_using_identity_source(&self, arn: &str) -> Option<&str> {
@@ -3603,6 +3634,12 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
                     .any(|approver| approver.primary_identity_source_arn == arn)
             })
             .map(|team| team.arn.as_str())
+            .or_else(|| {
+                self.sessions
+                    .values()
+                    .find(|session| session.asks_through_identity_source(arn))
+                    .map(|session| session.approval_team_arn.as_str())
+            })
     }
 
     /// Every stored identity source in creation order — the stable ordering

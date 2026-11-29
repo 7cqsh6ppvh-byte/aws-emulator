@@ -48,21 +48,29 @@
 //!   `delete_inactive_approval_team_version.rs` applies to a pair naming no stored
 //!   version. A repeat call on a source already `DELETING` is that same success and
 //!   keeps the recorded due instant, so asking twice does not postpone the removal.
-//! * An identity source an approver record a stored approval team holds authenticates
-//!   through is IN USE, and removing it would leave that team pointing at a source this
-//!   store no longer holds: `ConflictException` (409), the error this model declares for
-//!   `DeleteIdentitySource` and for none of the other identity-source operations
+//! * An identity source an approver record this store holds authenticates through is IN
+//!   USE, and removing it would leave a record this store still reports pointing at a
+//!   source it no longer holds: `ConflictException` (409), the error this model declares
+//!   for `DeleteIdentitySource` and for none of the other identity-source operations
 //!   ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::team_arn_using_identity_source`]
-//!   resolves the reference). A team holds TWO approver sets and a reference in either
-//!   one is a reference this store holds: the live approvers, and the approvers of the
-//!   change the team has been asked to approve, which `GetApprovalTeam` reports in
+//!   resolves the reference). EVERY stored approver record is read, not the records of one
+//!   resource kind: a team holds TWO approver sets and a reference in either one is a
+//!   reference this store holds — the live approvers, and the approvers of the change the
+//!   team has been asked to approve, which `GetApprovalTeam` reports in
 //!   `PendingUpdate$Approvers` and which activation installs as the live set
-//!   ([`crate::state::ApprovalTeam::approver_records`] reads both). The rule is the
-//!   STORE's rather than this request's, so the clock pass that carries the scheduled
-//!   removal out reads the same resolver again when the removal comes due: a reference
-//!   recorded after this call was accepted keeps the source `DELETING` with its removal
-//!   still owed, so a later delete of it earns the same 409 and no read ever reports an
-//!   approver authenticated by a source this store no longer holds.
+//!   ([`crate::state::ApprovalTeam::approver_records`] reads both) — and so are the
+//!   approver records of the team's stored SESSIONS, which carry the source each approver
+//!   was asked through and which `GetSession` reports in `ApproverResponses`
+//!   ([`crate::state::Session::asks_through_identity_source`]); nothing rewrites a stored
+//!   session, so a session's reference outlives the team approver set it was built from.
+//!   The refusal therefore names the approval team the reference belongs to, whose
+//!   deletion — which takes its sessions with it
+//!   ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::remove_team`]) — is the
+//!   remedy it asks for. The rule is the STORE's rather than this request's, so the clock
+//!   pass that carries the scheduled removal out reads the same resolver again when the
+//!   removal comes due: a reference recorded after this call was accepted keeps the source
+//!   `DELETING` with its removal still owed, so a later delete of it earns the same 409 and
+//!   no read ever reports an approver authenticated by a source this store no longer holds.
 //!
 //! The management-account gate [`crate::service`] puts in front of the creates does not
 //! apply: this request identifies its resource BY ARN, so its authorization decision
@@ -269,8 +277,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // What the decision needs, read out of the store before anything is written: an
-        // identity source a team's approvers authenticate through cannot be removed
-        // without leaving that team pointing at a source this store no longer holds.
+        // identity source an approver record this store holds authenticates through —
+        // whether that record belongs to the team or to one of its sessions — cannot be
+        // removed without leaving a record this store still reports pointing at a source
+        // it no longer holds.
         if let Some(team_arn) = state.team_arn_using_identity_source(&input.identity_source_arn) {
             let message = format!(
                 "Identity source '{}' is used by approval team '{team_arn}', so it cannot be \
