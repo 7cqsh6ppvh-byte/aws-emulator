@@ -44,9 +44,11 @@ const MIN_BATCH: usize = 1;
 pub const ID_PATTERN: &str = "^[-_A-Za-z0-9]+$";
 pub const ID_MAX_LENGTH: usize = 128;
 
-/// The expression `PutAuditEventsRequest$externalId` is modelled with
-/// (`smithy_query(query="shape", shape="ExternalId")`).
-const EXTERNAL_ID_PATTERN: &str = r"^[\w+=,.@:\/-]*$";
+/// The expression `PutAuditEventsRequest$externalId` is modelled with, and the length
+/// bounds on it (`smithy_query(query="shape", shape="ExternalId")`:
+/// `@pattern ^[\w+=,.@:\/-]*$`, `@length 2..1224`).
+pub const EXTERNAL_ID_PATTERN: &str = r"^[\w+=,.@:\/-]*$";
+pub const EXTERNAL_ID_MAX_LENGTH: usize = 1224;
 
 /// `pattern` as a clause states it: the expression without the `^…$` pair the model wraps
 /// a whole-value pattern in.

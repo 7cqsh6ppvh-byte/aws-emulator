@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! How this service states a request it refused BEFORE any handler ran: the operation
-//! wrapper that re-reads the request so a clause about a COLLECTION member can quote the
-//! collection the caller submitted.
+//! wrapper that re-reads the request so every clause can quote the value the caller
+//! submitted at the member it names.
 //!
 //! Why a wrapper at all: [`smithy_server_runtime::Service::override_refusal`] is handed
-//! the violations alone and never the request they were found in, so the one clause whose
-//! value the framework's validating walk could not render — a list has no scalar
-//! rendering, and the walk stores its own `<n> items` summary of one, which no caller ever
-//! sent — cannot be completed there. Here the input can be read again.
+//! the violations alone and never the request they were found in, so the clauses whose
+//! value the framework's validating walk does not carry — a list has no scalar rendering,
+//! and the walk stores its own `<n> items` summary of one, while a value longer than that
+//! walk's own echo ceiling is stored as a prefix of itself plus a byte count, neither of
+//! which any caller ever sent — cannot be completed there. Here the input can be read
+//! again.
 //!
 //! Nothing is re-implemented: the violations and the value echoes come from the tree's
 //! shared collecting walk (`service_common::validation`, which runs the protocol's own
@@ -39,7 +41,9 @@ use super::channel_arn_refusal;
 use crate::ops::put_audit_events::{record_access, CHANNEL_ARN_MEMBER, CHANNEL_ARN_PATTERN};
 use aws_smithy_schema::serde::SerdeError;
 use service_common::validation::SubmittedEcho;
-use service_common::validation_message::quoting_the_submitted_collection;
+use service_common::validation_message::{
+    quoting_the_submitted_collection, quoting_the_whole_submitted_value,
+};
 use smithy_server_runtime::{ErasedOperation, Operation, Refused, Service, Violation};
 
 /// The error code the framework's own default names a refusal it words itself with on this
@@ -98,6 +102,13 @@ const MAX_ECHO_POSITIONS: usize =
 /// past it is still quoted whole while one clause can never carry request-sized content: a
 /// MODEL constant rather than a request-sized one. Past it the framework's own count
 /// summary stands, which is the fail-safe direction.
+///
+/// The same number is the ceiling ONE value a clause quotes is held to, since a rendering
+/// no clause could carry is not worth holding: every string member of this operation is
+/// declared far shorter than this (the longest, `ExternalId`, is `@length 2..1224`), so a
+/// value past the ceiling is one no model admits at any length, and past it the
+/// framework's own elision of it stands. What all the clauses of one message quote
+/// TOGETHER is bounded by the same number by the shared walk that collects them.
 const MAX_QUOTED_BATCH: usize = 2 * 1024 * 1024;
 
 /// What the access record of a request refused for its channel reference states: the value
@@ -279,9 +290,11 @@ struct PreHandlerRefusal {
 /// wherever the validating walk reports one.
 ///
 /// Everything else is the constraint envelope AWS states on this service's JSON protocol,
-/// with the two renderings it differs from the framework in — a `@pattern` requirement
-/// quoting the expression without the whole-value anchors the model wraps it in, and a
-/// collection's `@length` clause quoting the collection the request carried.
+/// with the three renderings it differs from the framework in — a `@pattern` requirement
+/// quoting the expression without the whole-value anchors the model wraps it in, a
+/// collection's `@length` clause quoting the collection the request carried, and every
+/// other clause quoting the whole value the request carried rather than the prefix plus
+/// byte count the framework elides a long one into.
 ///
 /// Each refusal carries the detail its access record states beside the wire error, so the
 /// one decision about how a refusal is classed also decides how it is recorded.
@@ -309,12 +322,24 @@ fn refusal_of(collected: &[(Violation, SubmittedEcho)]) -> Option<PreHandlerRefu
 }
 
 /// One violation as this service states it: a `@pattern` requirement quoting the
-/// expression unanchored, and a COLLECTION member's `@length` clause quoting the
-/// collection the request carried (`validation_message::quoting_the_submitted_collection`,
-/// the tree's one home for that restoring rule). Every other clause is the framework's,
-/// untouched.
+/// expression unanchored, and a clause quoting the value the request carried at the member
+/// it names — a COLLECTION member's `@length` clause the collection itself
+/// (`validation_message::quoting_the_submitted_collection`), and any other member's clause
+/// the whole value, however long
+/// (`validation_message::quoting_the_whole_submitted_value`); both are the tree's one home
+/// for those restoring rules. Every other part of a clause is the framework's, untouched.
+///
+/// The two restorings are the two renderings the validating walk writes in place of a
+/// value no caller sent — a collection's count summary, and the byte-bounded prefix plus
+/// marker it elides a long value into — and each touches only its own: a clause whose
+/// stored value is already the caller's own bytes keeps it, whichever it ran through
+/// first. So the value half of every clause of this service is the submitted value, not
+/// only the one a collection is quoted into.
 fn stated_clause(violation: Violation, echo: SubmittedEcho) -> Violation {
-    let quoted = quoting_the_submitted_collection(violation, echo);
+    let quoted = quoting_the_whole_submitted_value(
+        quoting_the_submitted_collection(violation, echo.clone()),
+        &echo,
+    );
     match &quoted.kind {
         ::smithy_server_runtime::ViolationKind::Pattern(pattern) => Violation {
             kind: ::smithy_server_runtime::ViolationKind::Pattern(
