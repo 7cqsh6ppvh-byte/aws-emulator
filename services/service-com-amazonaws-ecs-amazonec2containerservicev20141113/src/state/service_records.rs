@@ -373,8 +373,28 @@ impl ServiceRecord {
     /// response reports newest-first is in that order by the instant each event carries.
     /// Entries of one instant keep the order they were recorded in, so a pass that reports
     /// two steps of one transition reports them as it took them.
+    ///
+    /// `ServiceEvent$createdAt` is "The Unix timestamp for the time when the event was
+    /// triggered", and two entries of the stream report two triggerings — so each carries an
+    /// instant of ITS OWN: an entry appended at an instant the stream already holds is dated at
+    /// the next instant this API can report ([`next_reported_instant`]), which leaves the
+    /// stream strictly increasing in the instant it is ordered by. One clock reading covers a
+    /// whole pass, and a pass can take several steps, so without this the stream a client
+    /// re-sorts by timestamp would order the tied entries arbitrarily. An entry already in the
+    /// stream keeps the instant it was reported with, so no appended event re-dates one a
+    /// caller has already read. The stream an instant is looked for in holds at most
+    /// [`MAX_SERVICE_EVENTS`] entries, which is what bounds that search.
     pub fn record_events(&mut self, events: impl IntoIterator<Item = ServiceEventRecord>) {
-        self.events.extend(events);
+        for mut event in events {
+            while self
+                .events
+                .iter()
+                .any(|kept| reported_millis(kept.created_at) == reported_millis(event.created_at))
+            {
+                event.created_at = next_reported_instant(event.created_at);
+            }
+            self.events.push(event);
+        }
         self.events
             .sort_by_key(|event| (event.created_at.secs(), event.created_at.subsec_nanos()));
         if self.events.len() > MAX_SERVICE_EVENTS {

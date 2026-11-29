@@ -964,7 +964,7 @@ type TombstoneRow = (&'static str, fn(&str) -> Value);
 #[tokio::test]
 async fn a_tombstoned_cluster_is_no_longer_a_cluster_an_operation_can_work_in() {
     let router = service();
-    create_cluster(&router, "gone", "setup").await;
+    let cluster_arn = create_cluster(&router, "gone", "setup").await;
     register_definition(&router, "gonefamily", "setup").await;
     ok(
         &router,
@@ -1083,51 +1083,54 @@ async fn a_tombstoned_cluster_is_no_longer_a_cluster_an_operation_can_work_in() 
     // And the LISTINGS of what the cluster held are the third half: such a listing answers
     // about the record, so the tombstone is one it has an answer for — the records there are
     // left to list, which is none of them, since the delete dropped the tasks the cluster
-    // held. Rows: each implemented listing of the resources a cluster OWNS, and the member it
-    // answers under.
-    for (operation, request, reported) in [
-        (
-            "ListTasks",
-            json!({ "cluster": "gone" }),
-            "taskArns",
-        ),
-        (
-            "ListTasks",
-            json!({ "cluster": "gone", "desiredStatus": "STOPPED" }),
-            "taskArns",
-        ),
-        (
-            "ListServices",
-            json!({ "cluster": "gone" }),
-            "serviceArns",
-        ),
+    // held. That is what lets the standard drain/delete/verify teardown converge: the call
+    // that confirms nothing was orphaned is answered rather than refused. Rows: each
+    // implemented listing of the resources a cluster OWNS, the member it answers under, and
+    // the `desiredStatus` it filters on where its input carries one — "The default status
+    // filter is RUNNING" when the request names none.
+    for (operation, reported, filter) in [
+        ("ListTasks", "taskArns", None),
+        ("ListTasks", "taskArns", Some("RUNNING")),
+        ("ListTasks", "taskArns", Some("STOPPED")),
+        ("ListServices", "serviceArns", None),
     ] {
-        let case = format!("{operation} against a deleted cluster");
-        let body = ok(&router, operation, request, &case).await;
-        assert!(
-            list(&body, reported, &case).is_empty(),
-            "case {case:?}: expected the tombstone to list no {reported}, got {body}"
-        );
-        // The SAME request against a name this account never held is still refused: a
-        // reference that resolves to no record at all leaves the listing nothing to answer
-        // about, and that is the one condition the error code reports.
-        let missing = format!("{operation} against a cluster that never existed");
-        let (code, message) = refusal(
-            &router,
-            operation,
-            json!({ "cluster": "nosuchcluster" }),
-            &missing,
-        )
-        .await;
-        assert_eq!(
-            code, "ClusterNotFoundException",
-            "case {missing:?}: expected a missing cluster to be not found, got {code:?} \
-             with {message:?}"
-        );
-        assert_eq!(
-            message, "Cluster not found.",
-            "case {missing:?}: expected the fixed not-found sentence, got {message:?}"
-        );
+        // "The short name or full Amazon Resource Name (ARN) of the cluster": both forms name
+        // the one record, so the listing answers alike whichever the request carries.
+        for (form, reference) in [
+            ("its short name", "gone"),
+            ("its full ARN", cluster_arn.as_str()),
+        ] {
+            let filtering = filter.unwrap_or("the default status");
+            let case =
+                format!("{operation} against a deleted cluster by {form}, on {filtering}");
+            let mut request = json!({ "cluster": reference });
+            if let Some(status) = filter {
+                request["desiredStatus"] = json!(status);
+            }
+            let body = ok(&router, operation, request, &case).await;
+            assert!(
+                list(&body, reported, &case).is_empty(),
+                "case {case:?}: expected the tombstone to list no {reported}, got {body}"
+            );
+            // The SAME request against a name this account never held is still refused: a
+            // reference that resolves to no record at all leaves the listing nothing to answer
+            // about, and that is the one condition the error code reports.
+            let missing = format!("{case}, against a cluster that never existed");
+            let mut absent = json!({ "cluster": "nosuchcluster" });
+            if let Some(status) = filter {
+                absent["desiredStatus"] = json!(status);
+            }
+            let (code, message) = refusal(&router, operation, absent, &missing).await;
+            assert_eq!(
+                code, "ClusterNotFoundException",
+                "case {missing:?}: expected a missing cluster to be not found, got {code:?} \
+                 with {message:?}"
+            );
+            assert_eq!(
+                message, "Cluster not found.",
+                "case {missing:?}: expected the fixed not-found sentence, got {message:?}"
+            );
+        }
     }
 
     // `RegisterContainerInstance` reports the same two conditions under the class IT

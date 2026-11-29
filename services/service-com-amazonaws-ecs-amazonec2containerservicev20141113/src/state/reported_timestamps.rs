@@ -31,9 +31,69 @@ pub fn reported_instant(at: SystemTime) -> DateTime {
     DateTime::from_millis(millis)
 }
 
+/// How many whole milliseconds since the epoch `reported` carries — the value the instant is
+/// reported AS, so two instants that are reported alike compare alike here.
+///
+/// The conversion is the timestamp type's own (`DateTime::to_millis`); an instant it cannot
+/// express in milliseconds, which only a clock far outside this emulator's lifetime could
+/// produce, reads as the epoch rather than panicking.
+#[must_use]
+pub fn reported_millis(reported: DateTime) -> i64 {
+    reported.to_millis().unwrap_or_default()
+}
+
+/// The next instant this API can report AFTER `reported`: one millisecond later, which is the
+/// smallest step the resolution above leaves between two instants a response tells apart.
+///
+/// Read where a record has to carry an instant of its own rather than the one a coarser clock
+/// reading would give it ([`ServiceRecord::record_events`]).
+#[must_use]
+pub fn next_reported_instant(reported: DateTime) -> DateTime {
+    DateTime::from_millis(reported_millis(reported).saturating_add(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: the next instant this API can report is one millisecond on, whatever finer tick
+    /// the instant it follows was read at.
+    #[test]
+    fn the_next_reportable_instant_is_a_millisecond_on() {
+        // The rows differ along where below a second the instant sits, which is what the step
+        // has to carry over.
+        let rows = [
+            ("the epoch", Duration::from_secs(0), 1),
+            (
+                "mid-second",
+                Duration::from_millis(1_700_000_000_123),
+                1_700_000_000_124,
+            ),
+            (
+                "the last millisecond of a second",
+                Duration::from_millis(1_700_000_000_999),
+                1_700_000_001_000,
+            ),
+            (
+                "a nanosecond past a millisecond",
+                Duration::from_nanos(1_700_000_000_123_456_789),
+                1_700_000_000_124,
+            ),
+        ];
+        for (case, since_epoch, expected_millis) in rows {
+            let reported = reported_instant(SystemTime::UNIX_EPOCH + since_epoch);
+            let next = next_reported_instant(reported);
+            assert_eq!(
+                reported_millis(next),
+                expected_millis,
+                "case {case:?}: expected {expected_millis} epoch milliseconds, got {next:?}"
+            );
+            assert!(
+                reported_millis(next) > reported_millis(reported),
+                "case {case:?}: the next instant is after {reported:?}, got {next:?}"
+            );
+        }
+    }
 
     /// RULE: a reported instant carries at most millisecond resolution, and the
     /// milliseconds it carries are the instant's own.
