@@ -91,6 +91,15 @@ pub async fn answered(
         .map(str::trim)
         .filter(|role_arn| !role_arn.is_empty())
     {
+        // Taking the role ON comes first: a role whose trust policy withholds the assume from
+        // this service runs no statement, and that refusal is AppSync's OWN rather than anything
+        // the Data API answered ([`super::data_source_role::unassumable`]).
+        if let Some(refusal) = super::data_source_role::unassumable(context, role_arn).await {
+            return Err(Refused {
+                message: refusal,
+                error_type: super::data_source_role::UNAUTHORIZED_ERROR_TYPE.to_string(),
+            });
+        }
         if let Some(refusal) = super::data_source_role::withheld(
             context,
             role_arn,

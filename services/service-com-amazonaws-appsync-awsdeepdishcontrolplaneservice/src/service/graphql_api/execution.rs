@@ -52,6 +52,7 @@ use ::std::time::{Duration, SystemTime};
 use ::serde_json::{json, Map as JsonMap, Value as Json};
 
 use super::api_cache::{self, ResolverEntry, Serving};
+use super::data_source_role;
 use super::enhanced_metrics::Enhanced;
 use super::lambda;
 use super::mapping_template::{self, Raised};
@@ -2452,6 +2453,25 @@ impl Execution<'_> {
         let Some(target) = lambda::function_target(configured) else {
             return Err(format!("{NOT_A_FUNCTION} {configured}").into());
         };
+        // WHICH role, and whether AppSync may take it on at all: the invocation is made as a
+        // SESSION of the data source's service role, so a role whose trust policy withholds the
+        // assume from this service invokes nothing — the same reading every other calling data
+        // source of this endpoint takes of its own role
+        // ([`data_source_role::unassumable`]).
+        if let Some(role_arn) = data_source
+            .service_role_arn
+            .as_deref()
+            .map(str::trim)
+            .filter(|role_arn| !role_arn.is_empty())
+        {
+            if let Some(refused) = data_source_role::unassumable(self.context, role_arn).await {
+                return Err(Failure::Raised(Box::new(Raised {
+                    message: refused,
+                    error_type: Some(data_source_role::UNAUTHORIZED_ERROR_TYPE.to_string()),
+                    ..Raised::default()
+                })));
+            }
+        }
         if let Some(refused) = lambda::role_refusal(
             &self.context.engine,
             data_source.service_role_arn.as_deref(),

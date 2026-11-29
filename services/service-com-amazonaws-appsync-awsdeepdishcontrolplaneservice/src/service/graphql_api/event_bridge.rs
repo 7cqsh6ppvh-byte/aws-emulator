@@ -79,6 +79,15 @@ pub async fn published(
     // The publication is made UNDER the data source's role, so whether that role may make it
     // is decided before anything is published: a role that withholds it publishes nothing.
     if let Some(role_arn) = source.service_role_arn {
+        // Taking the role ON comes first: a role whose trust policy withholds the assume from
+        // this service publishes nothing, and that refusal is AppSync's OWN rather than anything
+        // the bus's service answered ([`super::data_source_role::unassumable`]).
+        if let Some(refusal) = super::data_source_role::unassumable(context, role_arn).await {
+            return Err(Refused {
+                message: refusal,
+                error_type: super::data_source_role::UNAUTHORIZED_ERROR_TYPE.to_string(),
+            });
+        }
         if let Some(refusal) = withheld(context, role_arn, bus).await {
             return Err(Refused {
                 message: refusal,

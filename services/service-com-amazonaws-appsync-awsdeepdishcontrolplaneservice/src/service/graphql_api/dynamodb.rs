@@ -133,6 +133,17 @@ pub async fn answered(
         .filter(|region| !region.is_empty())
         .unwrap_or(&context.region);
     let body = call.wire_request(table, requested)?;
+    // The call is made as a SESSION of the data source's role, so AppSync has to be able to TAKE
+    // THAT ROLE ON before anything is read or written: a role whose trust policy withholds the
+    // assume from this service makes no call at all, and the refusal is AppSync's OWN rather than
+    // anything the table's service answered ([`super::data_source_role::unassumable`]).
+    if let Some(refusal) = unassumable(context, source).await {
+        return Err(Refused {
+            message: refusal,
+            error_type: super::data_source_role::UNAUTHORIZED_ERROR_TYPE.to_string(),
+            data: None,
+        });
+    }
     // The permissions are weighed BEFORE the hop: a call they do not admit reads and writes
     // nothing, which is what lets a denied read leave the item it addressed untouched. A
     // BATCH call addresses the tables its own request names, so each of them is weighed.
@@ -184,6 +195,20 @@ pub async fn answered(
         page.insert(STARTED_AT_MEMBER.to_string(), json!(started_at));
     }
     Ok(result)
+}
+
+/// The sentence this call is refused with when AppSync may not TAKE ON the role it would be made
+/// under, or `None` when nothing is known against the assume.
+///
+/// A data source that uses the CALLER's credentials assumes no role at all — "set to TRUE to use
+/// Amazon Cognito credentials with this data source" — so there is no assume to weigh for it; one
+/// that names no role names nothing to take on either. Everything else is the shared reading of a
+/// data source's role ([`super::data_source_role::unassumable`]).
+async fn unassumable(context: &PlaneContext, source: &Configured<'_>) -> Option<String> {
+    if source.use_caller_credentials {
+        return None;
+    }
+    super::data_source_role::unassumable(context, source.service_role_arn?).await
 }
 
 /// The sentence this call is refused with when the permissions in force do not admit it, or

@@ -108,11 +108,22 @@ pub async fn answered(
         // signed with the credential the in-process transport hands this endpoint, which is what
         // every other call between two services of this emulator presents
         // ([`super::role_session`]).
-        let session = source
+        let role_arn = source
             .service_role_arn
             .map(str::trim)
-            .filter(|role_arn| !role_arn.is_empty())
-            .and_then(|role_arn| super::role_session::minted(context, role_arn));
+            .filter(|role_arn| !role_arn.is_empty());
+        // A role AppSync may not take on signs nothing: the assume comes before the call, so a
+        // trust policy that withholds it from this service leaves the request UNSENT rather than
+        // sent under this emulator's own credential ([`super::data_source_role::unassumable`]).
+        if let Some(role_arn) = role_arn {
+            if let Some(refusal) = super::data_source_role::unassumable(context, role_arn).await {
+                return Err(Refused {
+                    message: refusal,
+                    error_type: super::data_source_role::UNAUTHORIZED_ERROR_TYPE.to_string(),
+                });
+            }
+        }
+        let session = role_arn.and_then(|role_arn| super::role_session::minted(context, role_arn));
         signed(&mut request, signing_name, region, context, session.as_ref())
             .await
             .map_err(|error| Refused::unmade(&format!("{NOT_SIGNED} {error}")))?;

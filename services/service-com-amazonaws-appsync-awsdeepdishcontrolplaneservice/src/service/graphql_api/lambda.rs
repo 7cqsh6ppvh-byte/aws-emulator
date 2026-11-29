@@ -267,6 +267,11 @@ pub async fn invoke(
 /// a policy written about a function here is read exactly as a policy about any other call is.
 /// A permissions boundary CAPS what those documents grant, as it does everywhere in IAM.
 ///
+/// Whether AppSync may take that role ON at all is the RESOURCE-based half of the same
+/// decision, weighed before this one by the caller
+/// ([`super::data_source_role::unassumable`]), since a role whose trust policy withholds the
+/// assume vends no session to judge these documents on.
+///
 /// `None` also when nothing about the role could be SHOWN, which withholds nothing: a data
 /// source naming no service role, an emulator with no IAM mounted, a role this account's IAM
 /// does not hold (it may belong to another account) and a role holding an attachment whose
