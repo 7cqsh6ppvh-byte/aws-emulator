@@ -13,6 +13,11 @@
 //! another account is refused `AccessDeniedException` (HTTP 403) rather than
 //! reported absent, since no resolution of this account's state could reach it.
 //!
+//! Every refusal of this call carries the `Code`, the fixed `Message` and the `Context` AWS
+//! Backup states for THAT CONDITION (`crate::state`'s copy-start refusals), and the
+//! conditions are decided in the order AWS decides them: the members' own values first, then
+//! the role the copy would be performed under, and only then the recovery point it reads.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -167,6 +172,148 @@ impl<Eng> StartCopyJob<Eng> {
     }
 }
 
+/// The validation paths the framework and the shared walk name this input's `@required`
+/// members by — `StartCopyJobInput$<Member>` with the member's own initial lowercased, which
+/// is how a violation reports which member a value was refused for.
+const RECOVERY_POINT_ARN_PATH: &str = "recoveryPointArn";
+const SOURCE_BACKUP_VAULT_NAME_PATH: &str = "sourceBackupVaultName";
+const DESTINATION_BACKUP_VAULT_ARN_PATH: &str = "destinationBackupVaultArn";
+const IAM_ROLE_ARN_PATH: &str = "iamRoleArn";
+
+/// The wire error code each refusal below carries (`__type` / `x-amzn-errortype`): the error
+/// shape's own Smithy name, which is what the framework names a modelled error by.
+const INVALID_PARAMETER_VALUE_EXCEPTION: &str = "InvalidParameterValueException";
+const MISSING_PARAMETER_VALUE_EXCEPTION: &str = "MissingParameterValueException";
+
+/// What `StartCopyJob` answers the violations that refuse a request before its handler runs,
+/// asked BEFORE the framework's boundary answers them (`crate::service::pre_handler`).
+///
+/// Each `@required` member of this input is a CONDITION of the copy, and AWS Backup states
+/// that condition's own class, token and fixed sentence for a request naming it with nothing
+/// — not the boundary's constraint report, which carries the framework's generic wording in
+/// the protocol's lowercase `message` member and picks its class from the violation kind
+/// alone:
+///
+/// * the vault a copy reads FROM is named by NAME and the vault it writes TO by ARN, so each
+///   end is its own condition in the missing-value class, with its own sentence
+///   ([`crate::state::copy_vault_name_is_null`],
+///   [`crate::state::copy_vault_arn_is_null`]) — and a source vault NAME outside the grammar
+///   the model declares for one is that member's parameter-value condition
+///   ([`crate::state::rejected_copy_vault_name`]), stated without the grammar and without
+///   the name, where the boundary's own report states both;
+/// * the recovery point the copy reads is the missing-value class with that condition's own
+///   token and sentence ([`crate::state::copy_recovery_point_arn_is_null`]), which is the
+///   member's NULL condition rather than the one an ill-formed value of it earns
+///   ([`crate::state::rejected_copy_recovery_point_arn`]);
+/// * the role the copy would be performed under is this call's one member whose ABSENCE is
+///   answered in the parameter-value class rather than the missing-value one
+///   ([`crate::state::rejected_copy_role_arn`]), which is what the recorded refusal of a copy
+///   start naming no role carries — the same condition, and the same sentence, as a value
+///   that is stated and is not a role ARN.
+///
+/// The decision is taken on WHICH members the request left unstated — the shared walk
+/// reports every absence rather than the first — in the order the model declares them, so a
+/// request that omits more than one is answered for the first of those conditions.
+pub fn refused_at_the_boundary(
+    violations: &[::aws_smithy_schema_server::constraints::Violation],
+) -> Option<crate::service::pre_handler::Answer> {
+    let violated = |path: &str| violations.iter().find(|violation| violation.path == path);
+    let absent = |path: &str| {
+        violated(path).is_some_and(|violation| {
+            violation.kind
+                == ::aws_smithy_schema_server::constraints::ViolationKind::MissingRequiredMember
+        })
+    };
+    if absent(RECOVERY_POINT_ARN_PATH) {
+        return Some(missing_parameter_refusal(
+            crate::state::copy_recovery_point_arn_is_null(),
+        ));
+    }
+    if absent(SOURCE_BACKUP_VAULT_NAME_PATH) {
+        return Some(missing_parameter_refusal(
+            crate::state::copy_vault_name_is_null(),
+        ));
+    }
+    if violated(SOURCE_BACKUP_VAULT_NAME_PATH).is_some() {
+        return Some(parameter_value_refusal(
+            crate::state::rejected_copy_vault_name(),
+        ));
+    }
+    if absent(DESTINATION_BACKUP_VAULT_ARN_PATH) {
+        return Some(missing_parameter_refusal(
+            crate::state::copy_vault_arn_is_null(),
+        ));
+    }
+    if absent(IAM_ROLE_ARN_PATH) {
+        return Some(parameter_value_refusal(
+            crate::state::copy_role_arn_invalid(),
+        ));
+    }
+    None
+}
+
+/// `body`, answered as this service's parameter-value refusal: that shape's own schema, its
+/// own wire error code and the status every client-input error of this service declares.
+fn parameter_value_refusal(
+    body: InvalidParameterValueException,
+) -> crate::service::pre_handler::Answer {
+    crate::service::pre_handler::Answer {
+        body: Box::new(body),
+        schema: &SCHEMA_INVALID_PARAMETER_VALUE_EXCEPTION,
+        code: INVALID_PARAMETER_VALUE_EXCEPTION,
+        status: crate::service::pre_handler::REFUSAL_STATUS,
+    }
+}
+
+/// `body`, answered as this service's missing-value refusal, exactly as
+/// [`parameter_value_refusal`] answers the other class.
+fn missing_parameter_refusal(
+    body: MissingParameterValueException,
+) -> crate::service::pre_handler::Answer {
+    crate::service::pre_handler::Answer {
+        body: Box::new(body),
+        schema: &SCHEMA_MISSING_PARAMETER_VALUE_EXCEPTION,
+        code: MISSING_PARAMETER_VALUE_EXCEPTION,
+        status: crate::service::pre_handler::REFUSAL_STATUS,
+    }
+}
+
+/// Why a member of `input` carries a value this service cannot accept, decided before either
+/// end of the copy is resolved and before anything is stored, or `None` when every member
+/// carries one it can.
+///
+/// Each condition is the one `crate::state` words for it — its own token, its own fixed
+/// sentence and what AWS carries in `Context` — rather than the class-wide per-member
+/// template, and the members are judged in the order the model declares them.
+fn rejected_parameters(input: &StartCopyJobInput) -> Option<StartCopyJobError> {
+    // The model types `RecoveryPointArn` and `IamRoleArn` as `ARN` with no pattern, so the
+    // framework cannot refuse a malformed one; AWS does, naming the resource class the
+    // member addresses rather than the member itself.
+    if let Some(refusal) =
+        crate::state::rejected_copy_recovery_point_arn(&input.recovery_point_arn)
+    {
+        return Some(StartCopyJobErrorModeled::InvalidParameterValueException(refusal).into());
+    }
+    // `DestinationBackupVaultArn` carries the narrower rule: it names a BACKUP VAULT, so a
+    // value that is the ARN of something else is a bad parameter value rather than a vault
+    // to look for.
+    if let Some(refusal) =
+        crate::state::rejected_backup_vault_arn(&input.destination_backup_vault_arn)
+    {
+        return Some(StartCopyJobErrorModeled::InvalidParameterValueException(refusal).into());
+    }
+    if let Some(refusal) = crate::state::rejected_copy_role_arn(&input.iam_role_arn) {
+        return Some(StartCopyJobErrorModeled::InvalidParameterValueException(refusal).into());
+    }
+    // The lifecycle the copy would be kept under keeps the interval the model requires
+    // between its transition to cold storage and its deletion — the same check every
+    // operation that takes one applies.
+    if let Some(refusal) = crate::state::rejected_lifecycle(input.lifecycle.as_ref()) {
+        return Some(StartCopyJobErrorModeled::InvalidParameterValueException(refusal).into());
+    }
+    None
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for StartCopyJob<Eng>
 {
@@ -186,8 +333,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `RecoveryPointArn`, `SourceBackupVaultName`, `DestinationBackupVaultArn`
         // and `IamRoleArn` are `@required`, so an absent one is refused before
-        // this handler runs; `crate::service` words that refusal as
-        // `MissingParameterValueException`. `SourceBackupVaultName` carries the
+        // this handler runs — with the class, the token and the sentence the
+        // CONDITION that member states carries, decided ahead of the framework's
+        // boundary ([`refused_at_the_boundary`]). `SourceBackupVaultName` carries the
         // `BackupVaultName` pattern, so a name this service could not have
         // stored is refused there too. The SOURCE vault is named by name alone,
         // so it is resolved in the Region of the call, which `ctx` carries; every
@@ -204,6 +352,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // addresses — the same resource the cross-account decision below is taken
         // on (`crate::state::caller_authorization`).
         crate::state::authorized_call(&*self.engine, ctx, Self::NAME, &input.recovery_point_arn)?;
+        // WHAT THE REQUEST ITSELF CARRIES, judged before either end of the copy is
+        // resolved: a member whose value this service cannot accept is refused with
+        // that condition's own sentence and nothing is stored
+        // ([`rejected_parameters`]).
+        if let Some(refusal) = rejected_parameters(&input) {
+            return Err(refusal);
+        }
+        // WHETHER THERE IS A ROLE TO PERFORM THE COPY UNDER AT ALL, settled BEFORE
+        // the recovery point the copy would read is resolved: the copy is performed
+        // by ASSUMING the role the request names, so a role AWS Backup cannot assume
+        // stops the call whatever the source vault holds — and a caller is never told
+        // to fix a recovery point when the role is the problem
+        // (`crate::state::rejected_copy_role`). Awaited with no store guard held.
+        if let Some(refusal) =
+            crate::state::rejected_copy_role(ctx, &region, &input.iam_role_arn).await
+        {
+            return Err(StartCopyJobErrorModeled::InvalidParameterValueException(refusal).into());
+        }
         let output = self.started_copy_job(input, &region, ctx)?;
         crate::state::publish_job_state_changes(ctx, &*self.engine).await;
         // The transition this copy job is owed falls due on the clock, not on the
@@ -238,34 +404,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
         })?;
         let now = ::std::time::SystemTime::now();
 
-        // The model types these members as `ARN` with no pattern, so the
-        // framework cannot refuse a malformed one; AWS does. The check and its
-        // sentence are `crate::state`'s, shared with every other member this
-        // service types as an ARN.
-        for (member, value) in [
-            ("RecoveryPointArn", input.recovery_point_arn.as_str()),
-            ("IamRoleArn", input.iam_role_arn.as_str()),
-        ] {
-            if let Some(refusal) = crate::state::rejected_arn(member, value) {
-                return Err(
-                    StartCopyJobErrorModeled::InvalidParameterValueException(refusal).into(),
-                );
-            }
-        }
-        // `DestinationBackupVaultArn` carries the narrower rule: it names a
-        // BACKUP VAULT, so a value that is the ARN of something else is a bad
-        // parameter value rather than a vault to look for.
-        if let Some(refusal) =
-            crate::state::rejected_backup_vault_arn(&input.destination_backup_vault_arn)
-        {
-            return Err(StartCopyJobErrorModeled::InvalidParameterValueException(refusal).into());
-        }
-        // The lifecycle the copy would be kept under keeps the interval the
-        // model requires between its transition to cold storage and its
-        // deletion — the same check every operation that takes one applies.
-        if let Some(refusal) = crate::state::rejected_lifecycle(input.lifecycle.as_ref()) {
-            return Err(StartCopyJobErrorModeled::InvalidParameterValueException(refusal).into());
-        }
+        // The model types these members as `ARN` with no pattern, and the
+        // `Lifecycle` members as plain `long`s, so the framework refuses neither:
+        // every value this request carries was judged before this call
+        // ([`rejected_parameters`]), so the destination ARN below is one whose
+        // parts read.
         let Some(destination) =
             crate::state::backup_vault_arn_parts(&input.destination_backup_vault_arn)
         else {
@@ -308,7 +451,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
         // name a stored recovery point — a vault this region of the account does
         // not hold, an
         // ARN nothing answers to, an ARN another vault holds, one whose backup
-        // has not finished — is the ONE condition `crate::state` already words.
+        // has not finished — is the ONE condition `crate::state` already words,
+        // stated with this call's own token and carrying the ARN the request
+        // named in `Context`
+        // (`crate::state::copy_start_recovery_point_not_found`).
         // The backup the clock has already finished is materialised first, so a
         // copy of it is not refused for a completion that was already due.
         store.settle_recovery_points_in(region, &input.source_backup_vault_name, now);
@@ -319,7 +465,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
                 &input.recovery_point_arn,
             )
             .cloned()
-            .map_err(StartCopyJobErrorModeled::ResourceNotFoundException)?;
+            .map_err(|refusal| {
+                StartCopyJobErrorModeled::ResourceNotFoundException(
+                    crate::state::copy_start_recovery_point_not_found(
+                        refusal,
+                        &input.recovery_point_arn,
+                    ),
+                )
+            })?;
 
         // The DESTINATION end: the vault the ARN names, which this account has
         // to hold for a copy to be put into it. The ARN names the region as well

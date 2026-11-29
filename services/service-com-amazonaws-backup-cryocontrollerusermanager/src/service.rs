@@ -86,6 +86,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 ///   AUTHORIZATION refusal and not a parameter one;
 /// * `StartReportJob`, whose malformed `ReportPlanName` is refused with the service's own
 ///   sentence stating the grammar a plan name has;
+/// * `StartCopyJob`, each of whose `@required` members is a CONDITION of the copy that AWS
+///   Backup states its own class, token and fixed sentence for;
 /// * `StartScanJob`, which is fronted by AWS's request validator, so its boundary refusals
 ///   carry that validator's envelope and error type.
 ///
@@ -111,6 +113,7 @@ fn pre_handler_gates<Eng: Send + Sync + 'static>() -> HashMap<&'static str, Box<
     }
     gate!(
         start_backup_job::StartBackupJob,
+        start_copy_job::StartCopyJob,
         start_report_job::StartReportJob,
         start_scan_job::StartScanJob,
     );

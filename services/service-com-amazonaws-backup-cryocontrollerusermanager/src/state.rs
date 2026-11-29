@@ -227,6 +227,11 @@ pub use backup_job_view::*;
 mod vault_notifications;
 pub use vault_notifications::*;
 
+/// The token, the fixed sentence and the `Context` each condition that refuses a
+/// COPY-JOB START carries. Re-exported for the reason given on `events`.
+mod copy_job_start;
+pub use copy_job_start::*;
+
 /// Unit coverage for [`modelled_timestamp`]: the arithmetic it does, and the
 /// branches of it no request can reach.
 #[cfg(test)]

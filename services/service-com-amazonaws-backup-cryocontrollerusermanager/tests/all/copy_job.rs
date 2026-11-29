@@ -18,7 +18,8 @@
 //!   this account does not hold is refused the same way;
 //! * a `DestinationBackupVaultArn` that is not a backup vault's ARN is a bad
 //!   parameter value rather than an absent resource, and an absent required member
-//!   is a missing one;
+//!   is the condition that member states (`copy_job_start_refusals.rs` covers each
+//!   condition's own token and sentence);
 //! * a replayed `IdempotencyToken` returns the first copy job rather than a second,
 //!   and the same token on a DIFFERENT call is not a replay of it.
 //!
@@ -432,8 +433,8 @@ async fn a_copy_that_names_no_stored_resource_is_refused_as_not_found() {
 }
 
 /// A `DestinationBackupVaultArn` that is not a backup vault's ARN is a bad
-/// parameter value — not an absent resource — and an absent required member is a
-/// missing one. Neither copies anything.
+/// parameter value — not an absent resource — and an absent required member is the
+/// condition that member states. Neither copies anything.
 #[tokio::test]
 async fn a_destination_that_is_not_a_backup_vault_arn_is_a_bad_parameter_value() {
     let router = router();
@@ -513,12 +514,16 @@ async fn a_destination_that_is_not_a_backup_vault_arn_is_a_bad_parameter_value()
         "a RecoveryPointArn that is not an ARN is a bad parameter value, got {status} {refused:?}"
     );
 
-    // Each required member left out is reported as missing.
+    // Each required member left out is the CONDITION that member states, and nothing is
+    // copied either way. The recovery point and either vault are parameters the request is
+    // missing; the ROLE the copy would be performed under is the one member whose absence
+    // this call answers in the parameter-value class, with the sentence the recorded refusal
+    // of a copy start naming no role carries — `copy_job_start_refusals.rs` tables every one
+    // of this call's conditions with the Code, Message and Context it states.
     for member in [
         "RecoveryPointArn",
         "SourceBackupVaultName",
         "DestinationBackupVaultArn",
-        "IamRoleArn",
     ] {
         let mut request = json!({
             "RecoveryPointArn": stored,
@@ -538,6 +543,29 @@ async fn a_destination_that_is_not_a_backup_vault_arn_is_a_bad_parameter_value()
              got {status} {refused:?}"
         );
     }
+    let (status, refused) = start_copy(
+        &router,
+        &json!({
+            "RecoveryPointArn": stored,
+            "SourceBackupVaultName": SOURCE_VAULT,
+            "DestinationBackupVaultArn": vault_arn(REGION, DESTINATION_VAULT),
+        }),
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            error_code(&refused).as_str(),
+            string_at(&refused, "Message").as_str()
+        ),
+        (
+            400,
+            "InvalidParameterValueException",
+            "Provided IamRoleArn is invalid."
+        ),
+        "case \"IamRoleArn absent\": expected the refusal that condition carries, \
+         got {status} {refused:?}"
+    );
 
     // The positive control: the well-formed request copies the stored point.
     let (status, started) = start_copy(

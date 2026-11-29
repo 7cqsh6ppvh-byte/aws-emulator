@@ -13,11 +13,14 @@
 //! seam over that refusal and it can only choose the error CODE and the message text: the
 //! status stays with the protocol (400), the body member is the protocol's own lowercase
 //! `message`, and the seam is handed the violations alone — with no operation and no caller
-//! to decide anything else from. Three of this service's refusals are outside what that
+//! to decide anything else from. Four of this service's refusals are outside what that
 //! leaves:
 //!
 //! * a `StartBackupJob` that names no role to perform the backup under is an AUTHORIZATION
 //!   refusal, answered on 403 with the service's own `Message` member;
+//! * each `@required` member a `StartCopyJob` leaves unstated is a CONDITION of the copy,
+//!   answered with that condition's own class, token and fixed sentence in the `Message`
+//!   member rather than with the constraint report;
 //! * a malformed `ReportPlanName` is answered with this service's own parameter-value shape,
 //!   carrying the sentence that states the grammar in its `Message` member;
 //! * a `StartScanJob` refused at the boundary is answered by the REQUEST VALIDATOR in front
