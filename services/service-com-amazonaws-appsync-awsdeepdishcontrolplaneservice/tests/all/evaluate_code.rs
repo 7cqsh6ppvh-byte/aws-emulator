@@ -18,8 +18,10 @@
 //!    ([`crate::evaluate_code_response_envelope`] holds the whole envelope to that rule);
 //! 3. the `stash` "lives through a single resolver run", so the response reports it as the
 //!    run left it, and `outErrors` reports the errors the run appended without ending it;
-//! 4. code that RAISES is a served call whose `error` carries the error's own message, and
-//!    no `evaluationResult`;
+//! 4. code that RAISES is a served call whose `error` carries the error the run ended on —
+//!    an exception that escaped the run as the located, classified diagnostic a runtime
+//!    renders an uncaught one as ([`crate::evaluate_code_uncaught_error`]), an error the code
+//!    reported through the util module as the code worded it — and no `evaluationResult`;
 //! 5. code that defines nothing the call could run — it does not compile, it imports a
 //!    module the runtime does not provide, or it does not export a function for BOTH of the
 //!    mappings APPSYNC_JS code defines — is SERVED: HTTP 200 whose `error` carries one
@@ -443,7 +445,10 @@ async fn the_stash_and_the_appended_errors_are_what_the_run_left() {
     );
 }
 
-/// Rule 4: code that raises is a served call carrying the error's own message.
+/// Rule 4: code that raises is a served call carrying the error the run ended on — an
+/// exception that ESCAPED the run as the located, classified diagnostic a runtime renders an
+/// uncaught one as, an error the code reported through the util module as the code worded it
+/// ([`crate::evaluate_code_uncaught_error`] holds the whole rule).
 #[tokio::test]
 async fn code_that_raises_is_reported_as_the_response_error() {
     let router = router();
@@ -455,7 +460,7 @@ async fn code_that_raises_is_reported_as_the_response_error() {
         (
             "a thrown error",
             "export function request(ctx) { throw new Error('boom') }".to_string(),
-            "boom",
+            "code.js:1:42: Uncaught Error: boom",
         ),
         (
             "util.error",
@@ -476,7 +481,7 @@ async fn code_that_raises_is_reported_as_the_response_error() {
         (
             "a module body that raises",
             "throw new Error('at load');\nexport function request(ctx) { return {} }\n".to_string(),
-            "at load",
+            "code.js:1:11: Uncaught Error: at load",
         ),
     ];
 
@@ -489,7 +494,7 @@ async fn code_that_raises_is_reported_as_the_response_error() {
         assert_eq!(
             answer.body["error"]["message"].as_str(),
             Some(*expected),
-            "case {case:?}: expected the error's own message, got {answer:?}"
+            "case {case:?}: expected the error the run ended on, got {answer:?}"
         );
         assert!(
             answer.body.get("evaluationResult").is_none(),

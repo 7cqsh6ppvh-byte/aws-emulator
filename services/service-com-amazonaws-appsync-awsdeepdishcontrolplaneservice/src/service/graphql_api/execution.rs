@@ -3800,6 +3800,7 @@ async fn returned(
             message,
             error_type: Some(error_type),
             refused_the_field,
+            ..
         } => Err(Failure::Raised(Box::new(Raised {
             message,
             error_type: Some(error_type),

@@ -326,9 +326,11 @@ fn resolver_context(mut context: ::serde_json::Value) -> ::serde_json::Value {
 ///
 /// * a run that RETURNED answers with its `evaluationResult`, the `logs` it wrote and the
 ///   `stash` and `outErrors` it left;
-/// * a run that raised, that ended its step through `runtime.earlyReturn`, or that a bound
-///   stopped, answers with what it ended on and the stash and out-errors it left, and with no
-///   log list: the lines a run reports are the lines of a run that RETURNED;
+/// * a run that raised answers with the located, classified diagnostic the runtime renders an
+///   uncaught exception as ([`appsync_js::raised_diagnostic`]), and a run that ended its step
+///   through `runtime.earlyReturn` or that a bound stopped with what it ended on; each of them
+///   reports the stash and out-errors it left, and no log list: the lines a run reports are the
+///   lines of a run that RETURNED;
 /// * code that defines no mapping at all — code the engine could not read, or a module that
 ///   does not export both of the functions a mapping is defined by — answers with the
 ///   `error` payload carrying one `CodeError` per fault ([`diagnostics_error`]) and nothing
@@ -364,7 +366,33 @@ fn answer(evaluation: Evaluation, code: &str) -> Result<EvaluateCodeOutput, Eval
             output.evaluation_result = Some(result);
             report_run(&mut output, stash, out_errors);
         }
-        Outcome::Raised { message, .. } | Outcome::Stopped(message) => {
+        // An exception that escaped the evaluated function is reported as the located,
+        // classified diagnostic the runtime renders an uncaught one as
+        // ([`appsync_js::raised_diagnostic`]): the only place a runtime throw is reported at
+        // all is this one member, so what it carries has to say WHERE in the submitted code
+        // the run stopped and WHICH kind of failure stopped it. A BOUND that stopped the run
+        // is not an exception of the code — it is this host's own account of why the run
+        // ended — so its text is reported as it stands.
+        Outcome::Raised {
+            message,
+            error_class,
+            thrown_at,
+            reported_by_the_code,
+            ..
+        } => {
+            output.error = Some(EvaluateCodeErrorDetail {
+                message: Some(appsync_js::raised_diagnostic(
+                    &message,
+                    error_class.as_deref(),
+                    thrown_at.as_deref(),
+                    reported_by_the_code,
+                    code,
+                )),
+                code_errors: None,
+            });
+            report_run(&mut output, stash, out_errors);
+        }
+        Outcome::Stopped(message) => {
             output.error = Some(EvaluateCodeErrorDetail {
                 message: Some(message),
                 code_errors: None,

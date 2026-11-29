@@ -182,7 +182,11 @@ async fn the_envelope_is_what_the_run_left_behind() {
             case: "a run that raised an error of its own",
             code: "export function request(ctx) { throw new Error('boom') }",
             result: None,
-            error: Some("boom"),
+            // An exception that escaped the run is reported as the located, classified
+            // diagnostic a runtime renders an uncaught one as
+            // (`crate::evaluate_code_uncaught_error` holds the whole rule); what this row is
+            // about is the ENVELOPE around it.
+            error: Some("code.js:1:42: Uncaught Error: boom"),
             logs: false,
             stash: "{}",
             out_errors: "[]",

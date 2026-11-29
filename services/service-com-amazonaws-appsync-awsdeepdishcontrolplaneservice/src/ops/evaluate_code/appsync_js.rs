@@ -288,10 +288,28 @@ pub enum Outcome {
     /// resolved rather than reporting an error the code worded: the caller that resolves a
     /// field words that refusal itself. An error of the code's own carries `false`, whatever
     /// class it names.
+    ///
+    /// `error_class`, `thrown_at` and `reported_by_the_code` are what an UNCAUGHT exception is
+    /// rendered as a located, classified diagnostic from ([`raised_diagnostic`]).
     Raised {
         message: String,
         error_type: Option<String>,
         refused_the_field: bool,
+        /// The class the raised error carries (its `name`): the engine's own for a failure
+        /// the ENGINE raised (`TypeError`, `ReferenceError`, `RangeError`, …), `Error` for
+        /// one the code threw itself, and the `errorType` a `util.error` named. `None` for a
+        /// raised value that carries no class at all.
+        error_class: Option<String>,
+        /// Where in the SUBMITTED code the raise happened — the unit the code is compiled
+        /// under, the line and the column, as the engine named the innermost frame of the
+        /// caller's own code by ([`thrown_at`]) — or `None` where the engine named no frame
+        /// in that code.
+        thrown_at: Option<String>,
+        /// Whether the error is one the code REPORTED through the runtime's own error
+        /// helpers (`util.error`, `util.unauthorized`), which is a different thing from an
+        /// exception escaping the evaluated function: a reported error is worded by the code,
+        /// so it is reported as the code worded it.
+        reported_by_the_code: bool,
     },
     /// A bound of this module stopped the run. The text says which.
     Stopped(String),
@@ -725,14 +743,7 @@ fn evaluate_in(
     // had loaded.
     if let Err(caught) = settled.finish::<()>().catch(ctx) {
         if !pending(&caught) {
-            return (
-                Outcome::Raised {
-                    message: raised_message(&caught),
-                    error_type: None,
-                    refused_the_field: false,
-                },
-                None,
-            );
+            return (raised_outcome(&caught), None);
         }
     }
     // "For APPSYNC_JS runtimes, the code defines the request and response functions"
@@ -769,16 +780,7 @@ fn evaluate_in(
         Ok(answered) => answered,
         // The invoker reports the code's own raise itself, so reaching here means the run
         // was interrupted out of it — which the latch has already recorded.
-        Err(caught) => {
-            return (
-                Outcome::Raised {
-                    message: raised_message(&caught),
-                    error_type: None,
-                    refused_the_field: false,
-                },
-                None,
-            )
-        }
+        Err(caught) => return (raised_outcome(&caught), None),
     };
     read_answer(&answered)
 }
@@ -818,6 +820,20 @@ fn read_answer(answered: &str) -> (Outcome, Option<String>) {
         }
         Some("raised" | "unreadable") => Outcome::Raised {
             message: member("message"),
+            // The class the error carries and the stack the engine built where it was
+            // raised, which is what places the raise in the code the caller submitted.
+            error_class: document
+                .get("errorClass")
+                .and_then(Json::as_str)
+                .filter(|class| !class.is_empty())
+                .map(str::to_string),
+            thrown_at: thrown_at(&member("stack")),
+            // Whether the code REPORTED this error through one of the runtime's own error
+            // helpers rather than letting an exception escape the evaluated function.
+            reported_by_the_code: document
+                .get("reportedByTheCode")
+                .and_then(Json::as_bool)
+                .unwrap_or(false),
             // The `errorType` the raise named, which the invoker reports as the error's own
             // name; a raise that named none carries no type.
             error_type: document
@@ -850,6 +866,146 @@ fn raised_message(caught: &::rquickjs::CaughtError<'_>) -> String {
             .unwrap_or_else(|| exception.to_string()),
         other => other.to_string(),
     }
+}
+
+/// What a raise the HOST caught — the module's own body raising, or the run being interrupted
+/// out of the invoker — is reported as: everything [`Outcome::Raised`] carries, read off the
+/// error object the engine handed back.
+///
+/// The invoker reads the same things off an error it catches itself ([`INVOKER_SOURCE`]), so
+/// an exception is described one way wherever it was caught.
+fn raised_outcome(caught: &::rquickjs::CaughtError<'_>) -> Outcome {
+    let property = |name: &str| match caught {
+        ::rquickjs::CaughtError::Exception(exception) => {
+            exception.get::<_, Option<String>>(name).ok().flatten()
+        }
+        _ => None,
+    };
+    let marked = |name: &str| match caught {
+        ::rquickjs::CaughtError::Exception(exception) => exception
+            .get::<_, Option<bool>>(name)
+            .ok()
+            .flatten()
+            .unwrap_or(false),
+        _ => false,
+    };
+    Outcome::Raised {
+        message: raised_message(caught),
+        error_type: None,
+        refused_the_field: marked(UNAUTHORIZED_MARKER),
+        error_class: property("name").filter(|class| !class.is_empty()),
+        thrown_at: property("stack").as_deref().and_then(thrown_at),
+        reported_by_the_code: marked(REPORTED_ERROR_MARKER) || marked(UNAUTHORIZED_MARKER),
+    }
+}
+
+/// The marker `util.error` puts on the error it raises ([`UTILS_MODULE_SOURCE`]), which tells
+/// an error the code REPORTED through the runtime's own helper apart from an exception that
+/// escaped the evaluated function.
+const REPORTED_ERROR_MARKER: &str = "__appsyncReportedError";
+/// The marker `util.unauthorized` puts on the error it raises, which is reported the same way
+/// (it is the other helper the code reports an error through) and which also tells that
+/// REFUSAL of the field apart from an error the code worded under the same class.
+const UNAUTHORIZED_MARKER: &str = "__appsyncUnauthorized";
+
+/// Where in the submitted code a raise happened, for the `stack` the engine built at it:
+/// the unit the code is compiled under with the line and the column of the innermost frame
+/// that sits IN that code, or `None` for a stack naming no frame of it.
+fn thrown_at(stack: &str) -> Option<String> {
+    let (line, column) = innermost_frame(stack)?;
+    Some(format!("{CODE_UNIT}:{line}:{column}"))
+}
+
+/// How an exception that ended a run READS as one diagnostic.
+///
+/// An exception that ESCAPED the evaluated function is reported the way the runtime renders an
+/// uncaught one: where it was raised in the submitted code, the literal [`UNCAUGHT`], the class
+/// the error carries, and then the error's own message — so a caller is told WHERE in its code
+/// the run stopped and WHICH kind of failure stopped it, neither of which the message alone
+/// says. A part the engine did not name is left out: an error carrying no class contributes no
+/// class, and a stack naming no frame of the caller's code no position.
+///
+/// An error the code REPORTED through the runtime's own helpers (`util.error`,
+/// `util.unauthorized`) is not an uncaught exception: the code worded that error itself, so it
+/// is reported as worded.
+pub fn raised_diagnostic(
+    message: &str,
+    error_class: Option<&str>,
+    thrown_at: Option<&str>,
+    reported_by_the_code: bool,
+    code: &str,
+) -> String {
+    if reported_by_the_code {
+        return message.to_string();
+    }
+    let worded = runtime_worded(message, code, error_class);
+    let classified = match (
+        error_class.map(str::trim).filter(|class| !class.is_empty()),
+        worded.is_empty(),
+    ) {
+        (Some(class), false) => format!("{UNCAUGHT} {class}: {worded}"),
+        (Some(class), true) => format!("{UNCAUGHT} {class}"),
+        (None, false) => format!("{UNCAUGHT} {worded}"),
+        (None, true) => UNCAUGHT.to_string(),
+    };
+    match thrown_at {
+        Some(at) => format!("{at}: {classified}"),
+        None => classified,
+    }
+}
+
+/// The literal an uncaught exception is classified by, which is how a JavaScript runtime
+/// renders one that no `catch` of the evaluated code took.
+const UNCAUGHT: &str = "Uncaught";
+
+/// The class the base `Error` constructor carries, which is the class a throw of the CODE's own
+/// carries unless it named another: the engine words none of its own diagnostics under it.
+const CODE_THROWN_CLASS: &str = "Error";
+
+/// One diagnostic, in the wording the runtime reports it in.
+///
+/// Only text the ENGINE worded is re-worded, and only where it is the engine's own word. A
+/// message the CODE worded is reported exactly as the code worded it, which two things tell it
+/// apart: it travels under the base class a throw of the code's own carries
+/// ([`CODE_THROWN_CLASS`]) or under no class at all, the engine wording each of its own
+/// diagnostics under one of its own classes; and a diagnostic that opens with a NAME the
+/// submitted code spells (the identifier a `ReferenceError` names) opens with a value of the
+/// diagnostic rather than with its wording. What is left is the engine's own sentence, which
+/// the engine embedded in this process opens in lower case where a runtime words it as a
+/// sentence: that one is raised to its opening capital.
+fn runtime_worded(message: &str, code: &str, error_class: Option<&str>) -> String {
+    if error_class.is_none_or(|class| class.trim() == CODE_THROWN_CLASS) {
+        return message.to_string();
+    }
+    let opening: String = message.chars().take_while(|read| in_name(*read)).collect();
+    if opening.is_empty() || names(code, &opening) {
+        return message.to_string();
+    }
+    let mut read = message.chars();
+    match read.next() {
+        Some(first) if first.is_lowercase() => {
+            first.to_uppercase().collect::<String>() + read.as_str()
+        }
+        _ => message.to_string(),
+    }
+}
+
+/// Whether `code` spells `name` as a name of its own rather than as part of a longer one.
+fn names(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        let before = code[..at].chars().next_back().is_none_or(|read| !in_name(read));
+        let after = code[at + name.len()..]
+            .chars()
+            .next()
+            .is_none_or(|read| !in_name(read));
+        before && after
+    })
+}
+
+/// Whether `read` is a character a JavaScript name is spelled with, which is what tells one
+/// name apart from the text around it.
+fn in_name(read: char) -> bool {
+    read.is_alphanumeric() || read == '_' || read == '$'
 }
 
 /// Whether `caught` is the engine saying the promise has not settled, which is not a
@@ -1313,6 +1469,50 @@ const INVOKER_SOURCE: &str = r#"
             return false;
         }
     };
+    // The class the error carries, which is what CLASSIFIES a failure: the engine's own name
+    // for one it raised itself, `Error` for one the code threw, and the `errorType` a
+    // `util.error` named. Reported whatever it is, `Error` included, because an uncaught
+    // exception is rendered under its class (`raised_diagnostic`).
+    const classOf = function (error) {
+        try {
+            if (error === null || typeof error !== "object") {
+                return null;
+            }
+            const name = error.name;
+            if (name === undefined || name === null) {
+                return null;
+            }
+            const text = toText(name);
+            return text.length === 0 ? null : text;
+        } catch (ignored) {
+            return null;
+        }
+    };
+    // The stack the engine built WHERE the error was raised, which is what places the raise
+    // in the code the caller submitted.
+    const raisedAt = function (error) {
+        try {
+            if (error === null || typeof error !== "object") {
+                return "";
+            }
+            const stack = error.stack;
+            return stack === undefined || stack === null ? "" : toText(stack);
+        } catch (ignored) {
+            return "";
+        }
+    };
+    // The markers the runtime's own error helpers raise with, which tell an error the code
+    // REPORTED through one of them apart from an exception that escaped the evaluated
+    // function.
+    const reportedByTheCode = function (error) {
+        try {
+            return error !== null && typeof error === "object"
+                && (error.__appsyncReportedError === true
+                    || error.__appsyncUnauthorized === true);
+        } catch (ignored) {
+            return false;
+        }
+    };
     const stashed = function (context) {
         try {
             if (context === null || typeof context !== "object") {
@@ -1343,6 +1543,9 @@ const INVOKER_SOURCE: &str = r#"
                 outcome: "raised",
                 message: described(error),
                 errorType: typed(error),
+                errorClass: classOf(error),
+                stack: raisedAt(error),
+                reportedByTheCode: reportedByTheCode(error),
                 refusedTheField: refusedTheField(error),
                 stash: stashed(context),
             });
@@ -1358,6 +1561,9 @@ const INVOKER_SOURCE: &str = r#"
                 outcome: "unreadable",
                 message: described(error),
                 errorType: typed(error),
+                errorClass: classOf(error),
+                stack: raisedAt(error),
+                reportedByTheCode: reportedByTheCode(error),
                 refusedTheField: refusedTheField(error),
                 stash: stashed(context),
             });
@@ -1433,6 +1639,10 @@ const raise = function (message, errorType, data, errorInfo) {
     }
     error.data = described.data;
     error.errorInfo = described.errorInfo;
+    // The marker that tells an error the code REPORTED through this helper apart from an
+    // exception that escaped the evaluated function: this one is worded by the code, so it is
+    // reported as worded rather than as an uncaught failure of the run.
+    error.__appsyncReportedError = true;
     throw error;
 };
 // Each `util.dynamodb` helper is the host's own marshalling of the value it is handed, so
