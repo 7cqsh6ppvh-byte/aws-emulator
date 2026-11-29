@@ -1220,9 +1220,11 @@ impl StoredApplication {
     /// * `DatabaseArn` names the application's SAP HANA database by ARN, whose last
     ///   segment is the database's own name ([`database_name_from_arn`]); the ARN the
     ///   registration gave it is that database's ARN, so it is the ARN reported for it
-    ///   rather than one minted here. It has to NAME a database to name one
-    ///   ([`arn_names_a_database`]): an ARN of this service that names a resource of
-    ///   another kind names no database of this or of any other application.
+    ///   rather than one minted here. It has to NAME a database OF THIS REGION to name
+    ///   one ([`arn_names_a_database`]): an ARN of this service that names a resource of
+    ///   another kind names no database of this or of any other application, and an ARN
+    ///   that embeds another Region names a resource of that Region's partition, which
+    ///   this one holds nothing of.
     /// * every `ApplicationCredential` names, in `DatabaseName`, the SAP HANA database
     ///   its secret reaches; a database no ARN named is a sub-resource of this
     ///   application, so its ARN is minted from the two ids ([`database_arn`]).
@@ -1247,7 +1249,7 @@ impl StoredApplication {
         let named_by_arn = self
             .database_arn
             .as_deref()
-            .filter(|arn| arn_names_a_database(arn))
+            .filter(|arn| arn_names_a_database(region, arn))
             .and_then(|arn| database_name_from_arn(arn).map(|name| (arn, name)));
         if let Some((arn, database_name)) = named_by_arn {
             let database_id = database_id_from_name(database_name);
@@ -2362,7 +2364,12 @@ impl RegionState {
     ///
     /// `region` is the Region this partition holds, which is the Region those ARNs
     /// embed: an ARN of another Region therefore resolves to nothing here, exactly as
-    /// an application of another Region does ([`Self::resolve_application_id`]).
+    /// an application of another Region does ([`Self::resolve_application_id`]). The ARNs
+    /// of the resources derived from a registration are minted in that Region, and the one
+    /// a registration supplies verbatim — the database its `DatabaseArn` names — is
+    /// admitted only when it names a resource of this Region
+    /// ([`arn_names_a_resource_of_region`]), so this enumeration never holds the ARN of a
+    /// resource another Region's partition keys its tags and grants by.
     pub fn holds_resource(&self, region: &str, arn: &str) -> bool {
         // An application is resolved from its ARN the ONE way this store resolves one,
         // and that pass costs a string comparison per application; only when it finds
@@ -2389,7 +2396,9 @@ impl RegionState {
     /// resolves nothing here even though this Region holds that resource.
     ///
     /// `region` is the Region this partition holds, which is the Region those ARNs embed,
-    /// so a database of another Region resolves to nothing here.
+    /// so a database of another Region resolves to nothing here — whether its ARN was
+    /// minted from the ids of a registration of this Region or supplied by one
+    /// ([`arn_names_a_database`], which is where a supplied ARN's Region is read).
     pub fn holds_database(&self, region: &str, arn: &str) -> bool {
         self.resolve_database(region, None, None, None, Some(arn))
             .is_some()
@@ -2409,7 +2418,9 @@ impl RegionState {
     /// ([`same_database_id`]), under which the case of a HANA database name is nothing.
     ///
     /// `None` when nothing this Region holds answers the reference — including a reference
-    /// to a database of another Region, since the lookup only ever reaches this partition.
+    /// to a database of another Region, since the lookup only ever reaches this partition
+    /// and the databases of this partition are the ones whose ARN names a resource of its
+    /// Region ([`StoredApplication::databases`], [`arn_names_a_database`]).
     /// A request that names NEITHER an ARN nor a database id names no database at all and
     /// resolves to nothing here (see
     /// [`MISSING_DATABASE_IDENTIFIER_MESSAGE`]).
@@ -3117,8 +3128,9 @@ pub fn ssm_sap_resource_type(arn: &str) -> Option<&str> {
     ::service_common::arn::parse_of(arn, ARN_SERVICE).map(|parsed| parsed.resource_type())
 }
 
-/// Whether `arn` names a SAP HANA DATABASE, which is what the members that carry one are
-/// documented to name — "The Amazon Resource Name of the SAP HANA database"
+/// Whether `arn` names a SAP HANA DATABASE of the Region `region`, which is what the
+/// members that carry one are documented to name — "The Amazon Resource Name of the SAP
+/// HANA database"
 /// (`smithy_query(query="doc", shape="com.amazonaws.ssmsap#RegisterApplicationInput",
 /// member="DatabaseArn")`, the same prose `UpdateApplicationSettings$DatabaseArn`
 /// carries).
@@ -3131,9 +3143,35 @@ pub fn ssm_sap_resource_type(arn: &str) -> Option<&str> {
 /// ([`RegionState::forget_resource`]). An ARN of any other service names a resource
 /// outside this store, whose kind this service cannot know and holds nothing of, so a
 /// registration naming one names its database under exactly that ARN.
-pub fn arn_names_a_database(arn: &str) -> bool {
-    ssm_sap_resource_type(arn)
-        .is_none_or(|resource_type| resource_type == ARN_RESOURCE_TYPE_DATABASE)
+///
+/// And whichever service minted it, the ARN has to name a resource of the Region the
+/// registration was made in ([`arn_names_a_resource_of_region`]): a database of another
+/// Region is held by that Region's partition and by nothing here, so an ARN spelling one
+/// names no database of this Region's registrations.
+pub fn arn_names_a_database(region: &str, arn: &str) -> bool {
+    arn_names_a_resource_of_region(region, arn)
+        && ssm_sap_resource_type(arn)
+            .is_none_or(|resource_type| resource_type == ARN_RESOURCE_TYPE_DATABASE)
+}
+
+/// Whether `arn` names a resource the Region `region` can hold.
+///
+/// A resource ARN embeds the Region of the resource it names
+/// (`arn:<partition>:<service>:<region>:<account>:<resource>`, [`arn_region`]), and this
+/// store holds one partition per Region ([`RegionState`]), so an ARN spelling another
+/// Region names a resource of THAT Region: it names nothing here, whichever service minted
+/// it, exactly as an application ARN of another Region resolves to nothing
+/// ([`RegionState::resolve_application_id`]). Were such an ARN admitted, the tags and the
+/// resource permissions this partition keys by it would sit in one Region under an ARN
+/// spelling another, and the two regional endpoints would disagree about the one resource.
+///
+/// An ARN that embeds NO Region (an empty region field, as a global resource's ARN has) is
+/// scoped to no Region, so it names a resource every endpoint reaches and is admitted
+/// here; so is a value no ARN parse reads a Region off at all, which carries no claim
+/// about a Region to contradict.
+pub fn arn_names_a_resource_of_region(region: &str, arn: &str) -> bool {
+    let carried = arn_region(arn);
+    carried.is_empty() || carried == region
 }
 
 /// The Region an ARN carries: the `region` field of
