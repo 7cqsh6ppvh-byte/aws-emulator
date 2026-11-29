@@ -433,9 +433,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Putting a policy again is an UPDATE of that policy, so what it has already
             // been executed for survives: a breach it has performed is not performed twice
             // because its configuration was re-written.
-            executed_transitions: stored
+            executed_invocations: stored
                 .as_ref()
-                .map(|existing| existing.executed_transitions.clone())
+                .map(|existing| existing.executed_invocations.clone())
                 .unwrap_or_default(),
             last_executed: stored.as_ref().and_then(|existing| existing.last_executed),
             // And so does the movement it is still waiting for: a re-write of the policy is not

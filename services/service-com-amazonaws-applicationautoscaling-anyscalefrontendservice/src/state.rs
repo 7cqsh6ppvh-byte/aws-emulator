@@ -218,16 +218,17 @@ pub struct ScalingPolicyRecord {
     pub predictive_config: Option<PredictiveScalingPolicyConfiguration>,
     pub alarms: Vec<Alarm>,
     pub creation_time: SystemTime,
-    /// The alarm transitions this policy has already been EXECUTED for: the instant, in epoch
-    /// seconds, of the last transition of each alarm this service performed an execution for,
-    /// by alarm name.
+    /// The alarm action invocations this policy has already been EXECUTED for: the instant, in
+    /// epoch seconds, of the last invocation of each alarm this service performed an execution
+    /// for, by alarm name.
     ///
-    /// One transition fires one execution, so this is what makes a breach idempotent: a later
-    /// pass performs an alarm's transition only when it is newer than the one recorded here.
-    /// An alarm that STAYS in `ALARM` has already executed the actions its transition raised,
-    /// so a breach that does not let up moves the target once and not once per evaluation (see
+    /// One invocation fires one execution, so this is what makes a breach idempotent: a later
+    /// pass performs an alarm's invocation only when it is newer than the one recorded here. An
+    /// alarm that STAYS in `ALARM` goes on invoking the actions that state names, so a breach
+    /// that does not let up is decided again every invocation period — and what keeps it from
+    /// moving the target once per pass is the policy's cooldown rather than this memory (see
     /// [`policy_execution`]).
-    pub executed_transitions: BTreeMap<String, f64>,
+    pub executed_invocations: BTreeMap<String, f64>,
     /// When the movement this policy's `Cooldown` is a wait on was made, which is the instant
     /// that wait is measured from.
     ///
@@ -3996,12 +3997,12 @@ pub fn apply_managed_target<Eng: Send + Sync + 'static>(
                     // What the policy has already been executed for survives a re-write of
                     // it too: this is the same policy, so a breach it has performed must not
                     // be performed again.
-                    let (executed_transitions, last_executed, last_movement) = store
+                    let (executed_invocations, last_executed, last_movement) = store
                         .policies
                         .get(&policy_key)
                         .map(|existing| {
                             (
-                                existing.executed_transitions.clone(),
+                                existing.executed_invocations.clone(),
                                 existing.last_executed,
                                 existing.last_movement,
                             )
@@ -4020,7 +4021,7 @@ pub fn apply_managed_target<Eng: Send + Sync + 'static>(
                                 // them in CloudWatch.
                                 alarms: Vec::new(),
                                 creation_time,
-                                executed_transitions,
+                                executed_invocations,
                                 last_executed,
                                 last_movement,
                             },
