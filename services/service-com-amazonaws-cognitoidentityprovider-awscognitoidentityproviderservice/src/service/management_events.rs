@@ -12,8 +12,11 @@
 //! record:
 //!
 //! * its `eventSource` ([`EVENT_SOURCE`]);
-//! * the Region and the account the call was served for;
-//! * the members whose values its records WITHHOLD ([`SENSITIVE_MEMBERS`]);
+//! * the Region and the account the call was served for — and, for the half of this API a
+//!   client calls with no signature at all, the Region of the user pool the call addressed,
+//!   since nothing else in such a request names one ([`addressed_pool_region`]);
+//! * the members whose values its records WITHHOLD ([`SENSITIVE_MEMBERS`]), and the
+//!   identifier they carry verbatim instead ([`RECORDED_IDENTIFIER_MEMBERS`]);
 //! * the `sub` of the user a call addressed, which is how a record of a call on one user
 //!   says WHICH user when the name the request used is a value these records withhold
 //!   ([`ReportingTheAddressedUser`]); and
@@ -69,13 +72,14 @@ pub const EVENT_SOURCE: &str = "cognito-idp.amazonaws.com";
 /// The request and response members this service's records carry CloudTrail's redaction
 /// literal for instead of the value the call carried.
 ///
-/// Every member this model declares `@sensitive`, named as the model spells it — the whole
-/// set, checked against the model itself by this module's own test, so a member the model
-/// marks sensitive cannot be left out of it. A password, an access or refresh token, an
-/// auth session, a TOTP secret, an app client's id and secret and every user ATTRIBUTE
-/// value are all declared sensitive by this model, and a user's own name with them: Amazon
-/// Cognito's records carry none of those values, and the record of a call on one user
-/// states that the call named a user without stating which name it used.
+/// Every member this model declares `@sensitive` EXCEPT the identifiers listed in
+/// [`RECORDED_IDENTIFIER_MEMBERS`], named as the model spells it — the whole set, checked
+/// against the model itself by this module's own test, so a member the model marks sensitive
+/// cannot be left out of it. A password, an access or refresh token, an auth session, a TOTP
+/// secret, an app client's secret and every user ATTRIBUTE value are all declared sensitive
+/// by this model, and a user's own name with them: Amazon Cognito's records carry none of
+/// those values, and the record of a call on one user states that the call named a user
+/// without stating which name it used.
 ///
 /// The set is by member NAME, so it holds for every operation that carries a member of
 /// that name — a password on a sign-up and the same password on an admin set are both
@@ -112,8 +116,8 @@ pub const SENSITIVE_MEMBERS: &[&str] = &[
     "AuthParameters",
     "ChallengeResponses",
     "UserContextData",
-    // The app client's own id and secret: this model declares both sensitive.
-    "ClientId",
+    // The app client's secret, and the value a rotation hands over. Its ID is not a secret
+    // and is recorded ([`RECORDED_IDENTIFIER_MEMBERS`]).
     "ClientSecret",
     "ClientSecretValue",
     // The TOTP seed `AssociateSoftwareToken` answers with and the code that proves it.
@@ -123,6 +127,25 @@ pub const SENSITIVE_MEMBERS: &[&str] = &[
     // one member that carries a user's email, phone number and `sub`.
     "Value",
 ];
+
+/// The members this model declares `@sensitive` whose values a record of a call to this
+/// service nevertheless carries VERBATIM.
+///
+/// `@sensitive` keeps a value out of a CLIENT's own logs; what a record withholds is the
+/// serving API's own statement about its event history, and the two sets are not the same.
+/// An app client's ID IDENTIFIES the client a call ran against and authenticates nothing —
+/// the unauthenticated half of this API requires it from callers holding no credential at
+/// all, so it travels in every browser that signs a user in — and Amazon Cognito records it
+/// as the call sent it. That is what lets a record say WHICH app client a sign-in ran
+/// against, which is the join a rule over sign-in attempts is written on; the client's
+/// SECRET is a credential and stays withheld ([`SENSITIVE_MEMBERS`]).
+///
+/// Checked against the model by this module's own test, so an entry here has to be a member
+/// the model really declares sensitive and may not also be one the records withhold.
+pub const RECORDED_IDENTIFIER_MEMBERS: &[&str] = &[CLIENT_ID_MEMBER];
+
+/// The modelled member a request names the app client it ran against by.
+const CLIENT_ID_MEMBER: &str = "ClientId";
 
 /// The modelled member a request names the user it addresses by — the one member of
 /// [`SENSITIVE_MEMBERS`] the lookup below has to READ, because the user whose `sub` a
@@ -154,7 +177,6 @@ const SENSITIVE_MEMBERS_BESIDES_THE_USERNAME: &[&str] = &[
     "AuthParameters",
     "ChallengeResponses",
     "UserContextData",
-    "ClientId",
     "ClientSecret",
     "ClientSecretValue",
     "SecretCode",
@@ -176,6 +198,11 @@ const RECORDED_USER_POOL_ID: &str = "userPoolId";
 
 /// The member a recorded document names the addressed user by, spelled the same way.
 const RECORDED_USERNAME: &str = "username";
+
+/// The member a recorded document names the app client a call ran against by, spelled the
+/// same way — the member that names the pool for the half of this API that models no
+/// `UserPoolId` at all.
+const RECORDED_CLIENT_ID: &str = "clientId";
 
 /// The key `additionalEventData` carries the addressed user's own id under.
 const RECORDED_SUB: &str = "sub";
@@ -238,6 +265,26 @@ impl<Eng: Send + Sync + 'static> AuditedService for UserPoolAudit<Eng> {
         // The Region the call was served in, read the way every handler of this service
         // reads it — which is also the Region of every pool id and ARN the call mints.
         crate::state::request_region(ctx.parts())
+    }
+
+    fn served_region(
+        &self,
+        _operation: &str,
+        request_parameters: &::serde_json::Value,
+        ctx: &OperationContext<'_>,
+    ) -> String {
+        // A SIGNED request states the Region in its credential scope, which is the reading
+        // above and the one every handler of this service takes.
+        if carries_credential_scope(ctx) {
+            return self.region(ctx);
+        }
+        // An UNSIGNED one states it nowhere: half of this API is served without a signature
+        // at all (`@optionalAuth` — a sign-in, a sign-up, a forgotten password), and a
+        // client reaches this emulator at one endpoint for every Region. What such a call
+        // DOES name is the user pool it addresses, and a pool answers in its own Region
+        // only, so the call was served in the Region of the stored pool it named.
+        addressed_pool_region(&*self.engine, request_parameters)
+            .unwrap_or_else(|| self.region(ctx))
     }
 
     fn account_id(&self) -> String {
@@ -447,6 +494,53 @@ fn stored_sub<Eng: Send + Sync + 'static>(
     let guard = state.lock();
     let user = guard.pool(user_pool_id)?.user(username)?;
     user.attributes.get(crate::state::SUB_ATTRIBUTE).cloned()
+}
+
+/// Whether the request carries a SigV4 credential scope at all.
+///
+/// Read with the framework's own reader, the single source of scope parsing — the same one
+/// `crate::state::request_region` reads the Region through. Only the question is asked here:
+/// a request that states a scope names its own Region, and one that does not names it
+/// nowhere.
+fn carries_credential_scope(ctx: &OperationContext<'_>) -> bool {
+    ::emulator_server::sigv4_credential_scope(&ctx.parts().headers).is_some()
+}
+
+/// The Region of the user pool the recorded document `request_parameters` addresses, or
+/// `None` for a call whose record names no pool this service HOLDS.
+///
+/// Both ways a request of this API names its pool are read, because which one it uses is the
+/// OPERATION's fact: the administrative half carries the `UserPoolId`, and the
+/// unauthenticated half models no `UserPoolId` and names the pool by the app client alone.
+/// Either way the pool is RESOLVED against this service's store, the way its handlers
+/// resolve it, and the Region answered is the stored pool's own — never a Region read out of
+/// text the request chose, which would let a caller decide which Region's event history its
+/// call lands in.
+///
+/// A document naming neither (a call that addresses a user by an access token, whose value no
+/// record carries), and one naming a pool this service does not hold, answer `None`: there is
+/// no pool to take a Region from.
+///
+/// The store's guard is taken here, which is sound because the record is built AFTER the
+/// handler returned (the shared wrapper's `served_call`): no handler of this service holds
+/// that guard across the record being built.
+fn addressed_pool_region<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    request_parameters: &::serde_json::Value,
+) -> Option<String> {
+    let member = |name: &str| {
+        request_parameters
+            .get(name)
+            .and_then(::serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+    };
+    let state = crate::state::service_state(engine)?;
+    let guard = state.lock();
+    let pool = match member(RECORDED_USER_POOL_ID) {
+        Some(user_pool_id) => guard.pool(user_pool_id),
+        None => guard.pool_of_client(member(RECORDED_CLIENT_ID)?),
+    }?;
+    Some(pool.region.clone())
 }
 
 /// The `errorCode` CloudTrail records an IAM authorization denial under.
@@ -761,7 +855,8 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
 #[cfg(test)]
 mod tests {
     use super::{
-        SENSITIVE_MEMBERS, SENSITIVE_MEMBERS_BESIDES_THE_USERNAME, USERNAME_MEMBER,
+        RECORDED_IDENTIFIER_MEMBERS, SENSITIVE_MEMBERS, SENSITIVE_MEMBERS_BESIDES_THE_USERNAME,
+        USERNAME_MEMBER,
     };
     use std::collections::BTreeSet;
 
@@ -785,11 +880,13 @@ mod tests {
 
     /// RULE applied to the whole surface: every member this MODEL declares sensitive — by
     /// the trait on the member or by the trait on the shape it targets — is a member this
-    /// service's records withhold.
+    /// service's records withhold, except the identifiers the records carry verbatim
+    /// ([`RECORDED_IDENTIFIER_MEMBERS`]), each of which has to be a member the model really
+    /// declares sensitive and may not also be withheld.
     ///
     /// The set comes from the model rather than from a second hand list, so a sensitive
-    /// member added to the model and not to [`SENSITIVE_MEMBERS`] fails here instead of
-    /// quietly writing a secret into the account's event history.
+    /// member added to the model and named by neither list fails here instead of quietly
+    /// writing a secret into the account's event history.
     #[test]
     fn every_sensitive_member_of_the_model_is_withheld_from_a_record() {
         let model = std::fs::read_to_string(MODEL_PATH)
@@ -820,17 +917,25 @@ mod tests {
              {sensitive:?}"
         );
         let withheld: BTreeSet<&str> = SENSITIVE_MEMBERS.iter().copied().collect();
-        let missing: Vec<&str> = sensitive.difference(&withheld).copied().collect();
+        let recorded: BTreeSet<&str> = RECORDED_IDENTIFIER_MEMBERS.iter().copied().collect();
+        let accounted: BTreeSet<&str> = withheld.union(&recorded).copied().collect();
+        let missing: Vec<&str> = sensitive.difference(&accounted).copied().collect();
         assert!(
             missing.is_empty(),
-            "case the model's sensitive members: every one is withheld from a record; these \
-             are not: {missing:?}"
+            "case the model's sensitive members: every one is withheld from a record or named \
+             an identifier a record carries; these are neither: {missing:?}"
         );
-        let unmodelled: Vec<&str> = withheld.difference(&sensitive).copied().collect();
+        let unmodelled: Vec<&str> = accounted.difference(&sensitive).copied().collect();
         assert!(
             unmodelled.is_empty(),
             "case the withheld members: each one is a member this model declares sensitive; \
              these are not: {unmodelled:?}"
+        );
+        let both: Vec<&str> = withheld.intersection(&recorded).copied().collect();
+        assert!(
+            both.is_empty(),
+            "case the recorded identifiers: a member is either withheld or carried, not both; \
+             these are both: {both:?}"
         );
     }
 

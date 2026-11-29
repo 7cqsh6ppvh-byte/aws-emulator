@@ -267,6 +267,30 @@ pub trait AuditedService: Send + Sync + 'static {
     /// it everywhere else.
     fn region(&self, ctx: &OperationContext<'_>) -> String;
 
+    /// The Region the call was served in, for a service that reads it off the RESOURCE the
+    /// call addressed as well as off the request.
+    ///
+    /// The default is [`Self::region`], the reading every service takes off the request
+    /// itself. A service overrides it when the request ALONE cannot name the Region: an
+    /// operation the model serves without a signature carries no credential scope, and this
+    /// emulator serves every Region on one endpoint, so for such a call the Region of the
+    /// regional resource the parameters name is the Region the call was served in — the one
+    /// the client reached the service's endpoint in, since a regional resource answers in
+    /// its own Region only.
+    ///
+    /// `operation` is the modelled name of the operation that served the call and
+    /// `request_parameters` the document the record carries, for the same reason
+    /// [`Self::resources`] takes them.
+    fn served_region(
+        &self,
+        operation: &str,
+        request_parameters: &serde_json::Value,
+        ctx: &OperationContext<'_>,
+    ) -> String {
+        let _ = (operation, request_parameters);
+        self.region(ctx)
+    }
+
     /// The account the call was served for.
     fn account_id(&self) -> String;
 
@@ -544,7 +568,7 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
         }) {
             return None;
         }
-        let region = self.service.region(ctx);
+        let region = self.service.served_region(O::NAME, request_parameters, ctx);
         // What the HANDLER reported stands; a service that reports the same field off the
         // request itself answers it where nothing reported one
         // ([`AuditedService::additional_event_data`]).
