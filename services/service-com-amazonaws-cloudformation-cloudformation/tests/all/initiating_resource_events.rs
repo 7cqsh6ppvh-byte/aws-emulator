@@ -7,10 +7,8 @@
 //! that opens that resource's transition and the one that ends it reports work the service
 //! that owns the resource has ALREADY been asked for, so it falls due at the START of the
 //! span the operation spends on that resource — the second `CREATE_IN_PROGRESS`, whose
-//! `ResourceStatusReason` is `Resource creation Initiated`, and the third, which reports the
-//! resource CONFIGURED (`Eventual consistency check initiated`, carrying `DetailedStatus`
-//! `CONFIGURATION_COMPLETE`), are both in the log from the moment the create was asked for,
-//! whatever ends the resource's creation and however long that
+//! `ResourceStatusReason` is `Resource creation Initiated`, is in the log from the moment the
+//! create was asked for, whatever ends the resource's creation and however long that
 //! takes. A client therefore reads "CloudFormation accepted the template and the provider
 //! is working" off the resource's own event stream for the whole time the resource is being
 //! provisioned, instead of reading a resource that jumps from scheduled straight to
@@ -41,16 +39,6 @@ use crate::stack_resources::element;
 /// resource it has asked an owning service to create. Entirely fixed: no part of it comes
 /// from the request.
 const RESOURCE_CREATION_INITIATED: &str = "Resource creation Initiated";
-
-/// ...and the one it records on the event that follows it, which reports the resource
-/// CONFIGURED: what is left is the resource becoming consistent in the service that owns it.
-/// Fixed text too, and the one record of a provisioning that carries a `DetailedStatus`.
-const EVENTUAL_CONSISTENCY_CHECK: &str = "Eventual consistency check initiated";
-
-/// The `DetailedStatus` that record carries, from the model's `DetailedStatus` enum
-/// (`smithy_query(query="shape", shape="DetailedStatus")`, whose values are
-/// `[CONFIGURATION_COMPLETE, VALIDATION_FAILED]`).
-const CONFIGURATION_COMPLETE: &str = "CONFIGURATION_COMPLETE";
 
 /// One `StackEvent` as the wire reports it, reduced to what this suite reads.
 #[derive(Debug, Clone)]
@@ -221,43 +209,28 @@ async fn a_resource_being_provisioned_reports_that_its_creation_was_initiated() 
         }
 
         // The create has been ASKED for, so the record saying so is in the log — read with
-        // no wait of its own, exactly as a client polling the stack reads it.
+        // no wait of its own, exactly as a client polling the stack reads it. It is also the
+        // newest thing said about the resource: none of these types reports a configuration
+        // stage of its own (`configured_resource_events.rs` pins the types that do), so
+        // nothing stands between this record and the end of the transition.
         let events = of_resource(&router, stack, logical_id).await;
         let initiated = position(
             &events,
             resource_status::CREATE_IN_PROGRESS,
             Some(RESOURCE_CREATION_INITIATED),
         );
-        // ...and so is the one that follows it, which reports the configuration applied: it
-        // too reports work the owning service has already been asked for, so the newest
-        // thing said about the resource once its create had been asked for is that record.
-        let configured = position(
-            &events,
-            resource_status::CREATE_IN_PROGRESS,
-            Some(EVENTUAL_CONSISTENCY_CHECK),
-        );
         assert_eq!(
-            configured,
+            initiated,
             Some(0),
             "case {case:?}: expected {logical_id} to report \
-             {} {EVENTUAL_CONSISTENCY_CHECK:?} as the newest thing said about it once its \
+             {} {RESOURCE_CREATION_INITIATED:?} as the newest thing said about it once its \
              create had been asked for, got {events:?}",
             resource_status::CREATE_IN_PROGRESS
         );
-        assert_eq!(
-            events
-                .get(configured.unwrap_or_default())
-                .and_then(|event| event.detailed_status.as_deref()),
-            Some(CONFIGURATION_COMPLETE),
-            "case {case:?}: expected {logical_id}'s configured record to carry \
-             {CONFIGURATION_COMPLETE}, got {events:?}"
-        );
-        assert_eq!(
-            initiated,
-            Some(1),
-            "case {case:?}: expected {logical_id} to report \
-             {} {RESOURCE_CREATION_INITIATED:?} just before it, got {events:?}",
-            resource_status::CREATE_IN_PROGRESS
+        assert!(
+            events.iter().all(|event| event.detailed_status.is_none()),
+            "case {case:?}: expected no record of {logical_id} to carry a detailed status, \
+             got {events:?}"
         );
         // Exactly one such record per create: the resource's creation was initiated once.
         assert_eq!(
@@ -305,14 +278,9 @@ async fn a_resource_being_provisioned_reports_that_its_creation_was_initiated() 
         );
 
         // The resource's whole sequence, oldest last: the transition opened, the create was
-        // initiated, its configuration was applied, and only then did the resource finish.
+        // initiated, and only then did the resource finish.
         let events = of_resource(&router, stack, logical_id).await;
         let completed = position(&events, resource_status::CREATE_COMPLETE, None);
-        let configured = position(
-            &events,
-            resource_status::CREATE_IN_PROGRESS,
-            Some(EVENTUAL_CONSISTENCY_CHECK),
-        );
         let initiated = position(
             &events,
             resource_status::CREATE_IN_PROGRESS,
@@ -320,11 +288,10 @@ async fn a_resource_being_provisioned_reports_that_its_creation_was_initiated() 
         );
         let opened = position(&events, resource_status::CREATE_IN_PROGRESS, None);
         assert!(
-            completed.is_some() && completed < configured && configured < initiated
-                && initiated < opened,
+            completed.is_some() && completed < initiated && initiated < opened,
             "case {case:?}: expected {logical_id}'s events to run newest-first from its \
-             completion through its configured and initiating events to the record that \
-             opened its transition, got {events:?}"
+             completion through its initiating event to the record that opened its \
+             transition, got {events:?}"
         );
     }
 }

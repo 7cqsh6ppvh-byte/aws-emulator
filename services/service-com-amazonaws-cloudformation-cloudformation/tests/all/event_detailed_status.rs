@@ -8,12 +8,12 @@
 //! PRE-DEPLOYMENT VALIDATION failed the operation ("template validation failed because of
 //! invalid properties in the template. The ResourceStatusReason field shows what properties
 //! are defined incorrectly"), `CONFIGURATION_COMPLETE` on the one in-progress record a
-//! resource whose create or update the operation FINISHED owes once its configuration has been
-//! applied, and no `DetailedStatus` at all on every other event — so a client can tell a
-//! deployment CloudFormation refused at its validation stage from one that failed for any
-//! other reason, and can see a resource's configuration finish ahead of its stabilisation. The
-//! decision belongs to the event and not to the reader, so `DescribeStackEvents` and
-//! `DescribeEvents` report the same value for the same event.
+//! resource the owning service does not hold usable the moment it accepts the create owes once
+//! its configuration has been applied, and no `DetailedStatus` at all on every other event —
+//! so a client can tell a deployment CloudFormation refused at its validation stage from one
+//! that failed for any other reason, and can see such a resource's configuration finish ahead
+//! of its stabilisation. The decision belongs to the event and not to the reader, so
+//! `DescribeStackEvents` and `DescribeEvents` report the same value for the same event.
 //!
 //! The rows differ along what the rule generalises over: WHICH stage ended the operation — the
 //! property validation, the existence check, the owning service's own refusal of a resource,
@@ -48,8 +48,9 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{resource_status
 /// `[CONFIGURATION_COMPLETE, VALIDATION_FAILED]`).
 pub(crate) const VALIDATION_FAILED: &str = "VALIDATION_FAILED";
 
-/// ...and the one a resource's own in-progress record carries once the configuration the
-/// operation asked for has been applied, from the same enum.
+/// ...and the one the in-progress record of a resource with a consistency stage carries once
+/// the configuration the operation asked for has been applied, from the same enum.
+/// `configured_resource_events.rs` is the suite that pins which types report it.
 const CONFIGURATION_COMPLETE: &str = "CONFIGURATION_COMPLETE";
 
 /// The two `EventType` values the rows below read a detailed status off, from the model's
@@ -57,10 +58,6 @@ const CONFIGURATION_COMPLETE: &str = "CONFIGURATION_COMPLETE";
 /// validation ("Validation errors - Failures from CloudFormation Early Validations").
 const STACK_EVENT: &str = "STACK_EVENT";
 const VALIDATION_ERROR: &str = "VALIDATION_ERROR";
-
-/// ...and the `EventType` of a record that reports a stage of a resource's provisioning:
-/// "Progress events - Status updates during stack operation execution."
-const PROGRESS_EVENT: &str = "PROGRESS_EVENT";
 
 /// The log-group name the collision rows are about: held by CloudWatch Logs itself before the
 /// create, so it is a name held OUTSIDE CloudFormation.
@@ -100,7 +97,9 @@ pub(crate) const UNPROCESSABLE_TEMPLATE: &str = r#"{"Transform":"AWS::LanguageEx
     "Mappings":{"Fn::ForEach::Envs":["E",["a"],{"M${E}":{"k":{"v":"x"}}}]},
     "Resources":{"Topic":{"Type":"AWS::SNS::Topic"}}}"#;
 
-/// A template that deploys: the control row, whose events report no detailed status either.
+/// A template that deploys: the control row, whose events report no detailed status either —
+/// Amazon SNS holds a created topic usable the moment it answers, so the topic's provisioning
+/// has no consistency stage to report.
 pub(crate) const DEPLOYABLE_TEMPLATE: &str = r#"{"Resources":{"Topic":{"Type":"AWS::SNS::Topic",
     "Properties":{"TopicName":"detailed-status-control"}}}}"#;
 
@@ -253,10 +252,12 @@ fn rows() -> Vec<Row> {
             settles_in: status::CREATE_COMPLETE,
             stack_events: &[],
             operation_events: &[],
-            // The one resource it creates: its configuration was applied, so its own
-            // in-progress record reports that stage ahead of its completion.
-            configured_events: &[("Topic", resource_status::CREATE_IN_PROGRESS)],
-            configured_operation_events: &[("Topic", PROGRESS_EVENT)],
+            // The one resource it creates is usable in its owning service the moment that
+            // service answers the create, so its provisioning has no configuration stage to
+            // report and none of its records carries a detailed status.
+            // `configured_resource_events.rs` is the suite that drives the type that does.
+            configured_events: &[],
+            configured_operation_events: &[],
             refused_resource: None,
         },
     ]

@@ -1283,10 +1283,8 @@ async fn a_create_reports_an_event_for_every_resource_it_provisions() {
         let mut expected: Vec<(String, String)> = Vec::new();
         for (logical_id, _, _) in case.resources {
             expected.push((CREATE_COMPLETE.to_string(), (*logical_id).to_string()));
-            // The three in-progress records of a finished create: the one that opens it, the
-            // one that reports it initiated in the owning service, and the one that reports
-            // the configuration it was initiated with applied.
-            expected.push((CREATE_IN_PROGRESS.to_string(), (*logical_id).to_string()));
+            // The two in-progress records of a finished create: the one that opens it and
+            // the one that reports it initiated in the owning service.
             expected.push((CREATE_IN_PROGRESS.to_string(), (*logical_id).to_string()));
             expected.push((CREATE_IN_PROGRESS.to_string(), (*logical_id).to_string()));
         }
@@ -1307,8 +1305,8 @@ async fn a_create_reports_an_event_for_every_resource_it_provisions() {
                 .collect();
             assert_eq!(
                 of_resource.len(),
-                4,
-                "case {:?}: expected four events for {logical_id}, got {of_resource:?}",
+                3,
+                "case {:?}: expected three events for {logical_id}, got {of_resource:?}",
                 case.case
             );
             // ONE resource's own events are ordered: its create completes after it opened.
@@ -1319,7 +1317,6 @@ async fn a_create_reports_an_event_for_every_resource_it_provisions() {
                     .collect::<Vec<String>>(),
                 vec![
                     CREATE_COMPLETE.to_string(),
-                    CREATE_IN_PROGRESS.to_string(),
                     CREATE_IN_PROGRESS.to_string(),
                     CREATE_IN_PROGRESS.to_string(),
                 ],
@@ -1472,9 +1469,6 @@ async fn an_update_and_a_delete_report_events_only_for_the_resources_they_act_on
                 (UPDATE_IN_PROGRESS.to_string(), "Changed".to_string()),
                 (CREATE_COMPLETE.to_string(), "Added".to_string()),
                 (CREATE_IN_PROGRESS.to_string(), "Added".to_string()),
-                (CREATE_IN_PROGRESS.to_string(), "Added".to_string()),
-                // The record the created resource owes once the configuration it was created
-                // with is applied, which carries `DetailedStatus` `CONFIGURATION_COMPLETE`.
                 (CREATE_IN_PROGRESS.to_string(), "Added".to_string()),
                 (
                     UPDATE_COMPLETE_CLEANUP_IN_PROGRESS.to_string(),

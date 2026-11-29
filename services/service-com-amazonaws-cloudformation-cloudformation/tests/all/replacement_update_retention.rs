@@ -35,7 +35,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_cloudformation_cloudformation::state::{
     deletion_policy, resource_status, status, RESOURCE_CREATION_INITIATED,
-    RESOURCE_EVENTUAL_CONSISTENCY_CHECK, RESOURCE_REPLACEMENT_IN_PROGRESS,
+    RESOURCE_REPLACEMENT_IN_PROGRESS,
 };
 
 use crate::dynamic_references::ssm;
@@ -327,8 +327,8 @@ async fn a_replacement_reports_an_update_and_honours_the_update_replace_policy()
             "case {case:?}: expected the replacing update to complete, got {updated:?}"
         );
 
-        // The replacement is reported as the UPDATE's own: announced, initiated, configured,
-        // then complete under the NEW physical id — and no event of the resource's creating
+        // The replacement is reported as the UPDATE's own: announced, initiated, then
+        // complete under the NEW physical id — and no event of the resource's creating
         // half belongs to the CREATE family.
         let events = replacement_events(case, &router, stack).await;
         let announced = vec![
@@ -340,11 +340,6 @@ async fn a_replacement_reports_an_update_and_honours_the_update_replace_policy()
             Event {
                 status: resource_status::UPDATE_IN_PROGRESS.to_string(),
                 reason: Some(RESOURCE_CREATION_INITIATED.to_string()),
-                physical_id: Some(second.to_string()),
-            },
-            Event {
-                status: resource_status::UPDATE_IN_PROGRESS.to_string(),
-                reason: Some(RESOURCE_EVENTUAL_CONSISTENCY_CHECK.to_string()),
                 physical_id: Some(second.to_string()),
             },
             Event {

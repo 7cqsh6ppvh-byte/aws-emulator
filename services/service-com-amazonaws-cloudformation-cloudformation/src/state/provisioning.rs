@@ -1134,9 +1134,13 @@ impl ResourceTransition {
         }
     }
 
-    /// Record BOTH transitions a resource whose create the owning service ACCEPTED owes, in
+    /// Record every transition a resource whose create the owning service ACCEPTED owes, in
     /// the order the walk makes them: the create was initiated there ([`Self::initiated`]),
-    /// and the configuration it was initiated with is applied ([`Self::configured`]).
+    /// and — for a type whose create leaves the resource becoming consistent in that service
+    /// ([`super::detailed_status::reports_configuration_applied`]) — the configuration it was
+    /// initiated with is applied ([`Self::configured`]). A type the owning service holds
+    /// usable as soon as it answers has no consistency stage, so its provisioning records the
+    /// initiation and then its terminal transition, and nothing between them.
     ///
     /// Appended one at a time, holding no pair of them in the caller's frame: the walk that
     /// calls this is one async state machine over every resource of a template, and what it
@@ -1148,7 +1152,9 @@ impl ResourceTransition {
         status: &str,
     ) {
         transitions.push(Self::initiated(resource, status));
-        transitions.push(Self::configured(resource, status));
+        if super::detailed_status::reports_configuration_applied(&resource.resource_type) {
+            transitions.push(Self::configured(resource, status));
+        }
     }
 
     /// The transition a resource FINISHED: the status it reached, the identifier it carries

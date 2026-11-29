@@ -478,16 +478,15 @@ async fn deleting_a_stack_records_an_event_per_resource_it_owns() {
             "case \"deleting the stack\": {logical_id}'s DELETE_COMPLETE is newer than its \
              DELETE_IN_PROGRESS, got {ended:?} against {opened:?} in {events:?}"
         );
-        // The deletion did not re-open a transition it had already recorded: four events
-        // for the create (it opens, the create is initiated in the owning service, the
-        // configuration it was initiated with is applied, it completes) and two for the
-        // delete.
+        // The deletion did not re-open a transition it had already recorded: three events
+        // for the create (it opens, the create is initiated in the owning service, it
+        // completes) and two for the delete.
         assert_eq!(
             events
                 .iter()
                 .filter(|event| event.logical_id.as_deref() == Some(logical_id))
                 .count(),
-            6,
+            5,
             "case \"deleting the stack\": {logical_id} transitioned once through its create \
              and once through its delete, got {events:?}"
         );

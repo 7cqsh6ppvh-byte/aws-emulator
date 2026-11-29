@@ -858,14 +858,6 @@ async fn a_replacing_update_reports_its_cleanup_phase_and_deletes_the_old_resour
                 resource_status::UPDATE_IN_PROGRESS.to_string(),
                 Some("Resource creation Initiated".to_string()),
             ),
-            // The record the replacement owes once the configuration it was created with is
-            // with the service that owns it, which carries `DetailedStatus`
-            // `CONFIGURATION_COMPLETE`.
-            (
-                "Param".to_string(),
-                resource_status::UPDATE_IN_PROGRESS.to_string(),
-                Some("Eventual consistency check initiated".to_string()),
-            ),
             (
                 "Param".to_string(),
                 resource_status::UPDATE_COMPLETE.to_string(),

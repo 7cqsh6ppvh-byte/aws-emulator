@@ -3,25 +3,30 @@
 //! The record a resource's provisioning makes once its CONFIGURATION is applied, end to end
 //! over the awsQuery wire.
 //!
-//! RULE: a resource whose create the service that owns it ACCEPTED reports one more
-//! `*_IN_PROGRESS` event between the record that says the create was initiated there and the
-//! record that ends its transition: its `ResourceStatusReason` is `Eventual consistency check
-//! initiated` and it is the one event of a provisioning that carries a `DetailedStatus`, whose
-//! value is `CONFIGURATION_COMPLETE`. One such record per accepted create, whatever then ends
-//! the transition — so a client that must start dependent work as soon as a resource's
-//! configuration is settled has an event to key on, ahead of the completion it would otherwise
-//! have to wait for. A create NOTHING accepted has no such record: nothing was configured.
+//! RULE: a resource the service that owns it does NOT hold usable the moment it accepts the
+//! create reports one more `*_IN_PROGRESS` event between the record that says the create was
+//! initiated there and the record that ends its transition: its `ResourceStatusReason` is
+//! `Eventual consistency check initiated` and it is the one event of a provisioning that
+//! carries a `DetailedStatus`, whose value is `CONFIGURATION_COMPLETE`. One such record per
+//! accepted create of such a type, whatever then ends the transition — so a client that must
+//! start dependent work as soon as a resource's configuration is settled has an event to key
+//! on, ahead of the completion it would otherwise have to wait for. A type whose create leaves
+//! the resource usable has no consistency stage and so reports nothing about one, and a create
+//! NOTHING accepted has no such record either: nothing was configured.
 //!
-//! The rows differ along what the rule generalises over: WHICH service owns the resource and
-//! whether any does at all (Amazon SNS, AWS Systems Manager, a type no owning service holds),
-//! HOW MANY resources one operation configures, and a create the owning service REFUSED, which
-//! is the row that makes the others mean something. The second case adds the other operation
-//! that creates a physical resource: an update that REPLACES one, whose create is reported
-//! under that update's own statuses.
+//! The rows differ along what the rule generalises over: whether the type HAS a consistency
+//! stage (an Amazon SQS queue, which that service documents as not usable the instant
+//! `CreateQueue` answers, against an Amazon SNS topic, an AWS Systems Manager parameter and a
+//! type no owning service holds), HOW MANY resources one operation provisions, and a create the
+//! owning service REFUSED, which is the row that makes the others mean something. The last case
+//! adds the other operation that creates a physical resource: an update that REPLACES one,
+//! whose create is reported under that update's own statuses.
 //!
 //! Every wait here is on the CONDITION the case needs — a stack status that is no longer an
 //! operation in flight ([`crate::harness::settled_stack_status`]) — and nothing asserts on
 //! elapsed time.
+
+use std::sync::Arc;
 
 use service_com_amazonaws_cloudformation_cloudformation::state::{
     resource_status, status, RESOURCE_CREATION_INITIATED, RESOURCE_EVENTUAL_CONSISTENCY_CHECK,
@@ -30,8 +35,34 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    call, create_stack, member, router, settled_stack_status, xml_blocks, xml_text, REGION,
+    call, create_stack, member, settled_stack_status, xml_blocks, xml_text, REGION,
 };
+
+/// A router carrying CloudFormation beside the services that own the types the rows below
+/// declare, all on ONE engine — the shape `core/router/src/lib.rs` mounts every service in.
+/// Amazon SQS is the owner of the type whose create leaves the resource becoming consistent
+/// there; Amazon SNS and AWS Systems Manager own the types that have no such stage.
+fn router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.register_service(
+        service_com_amazonaws_cloudformation_cloudformation::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router.register_service(
+        service_com_amazonaws_sns_amazonsimplenotificationservice::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(service_com_amazonaws_ssm_amazonssm::EmulatedService::new(
+        engine,
+    ));
+    router
+}
 
 /// The `DetailedStatus` the configured record carries, from the model's `DetailedStatus` enum
 /// (`smithy_query(query="shape", shape="DetailedStatus")`, whose values are
@@ -158,11 +189,10 @@ async fn carried_by(
     carried_in(&body)
 }
 
-/// The four records an accepted create owes, in the order the walk makes them, under the
+/// The three records EVERY accepted create owes, in the order the walk makes them, under the
 /// statuses `opening` and `completed` name: the transition opens (carrying `announced`, the
-/// sentence a REPLACEMENT opens with), the create is initiated in the owning service, the
-/// configuration it was initiated with is applied — the one record carrying a detailed status
-/// — and the resource finishes.
+/// sentence a REPLACEMENT opens with), the create is initiated in the owning service, and the
+/// resource finishes. None of them carries a detailed status.
 fn accepted_create(
     opening: &'static str,
     completed: &'static str,
@@ -180,16 +210,31 @@ fn accepted_create(
             detailed_status: None,
         },
         Expected {
-            status: opening,
-            reason: Reason::Fixed(RESOURCE_EVENTUAL_CONSISTENCY_CHECK),
-            detailed_status: Some(CONFIGURATION_COMPLETE),
-        },
-        Expected {
             status: completed,
             reason: Reason::None,
             detailed_status: None,
         },
     ]
+}
+
+/// The same, for a type whose create leaves the resource becoming CONSISTENT in the service
+/// that owns it: the configured record — the one carrying a detailed status — stands between
+/// the initiation and the end of the transition.
+fn accepted_create_of_a_consistency_stage_type(
+    opening: &'static str,
+    completed: &'static str,
+    announced: Reason,
+) -> Vec<Expected> {
+    let mut records = accepted_create(opening, completed, announced);
+    records.insert(
+        2,
+        Expected {
+            status: opening,
+            reason: Reason::Fixed(RESOURCE_EVENTUAL_CONSISTENCY_CHECK),
+            detailed_status: Some(CONFIGURATION_COMPLETE),
+        },
+    );
+    records
 }
 
 /// One row: a template, the status the stack settles in, and the records each resource of it
@@ -203,34 +248,56 @@ struct Row {
     resources: Vec<(&'static str, Vec<Expected>)>,
 }
 
-/// A template declaring one SNS topic.
+/// A template declaring one SQS queue — the type whose create leaves the resource becoming
+/// consistent in the service that owns it.
+const ONE_QUEUE: &str = r#"{"Resources":{"Queue":{"Type":"AWS::SQS::Queue",
+    "Properties":{"QueueName":"configured-events-queue"}}}}"#;
+
+/// ...one SNS topic, a type whose create leaves the resource usable.
 const ONE_TOPIC: &str = r#"{"Resources":{"Topic":{"Type":"AWS::SNS::Topic",
     "Properties":{"TopicName":"configured-events-topic"}}}}"#;
 
 /// ...one over two services, plus a type no owning service holds.
 const THREE_RESOURCES: &str = r#"{"Resources":{
-    "Topic":{"Type":"AWS::SNS::Topic","Properties":{"TopicName":"configured-events-trio"}},
+    "Queue":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":"configured-events-trio"}},
     "Param":{"Type":"AWS::SSM::Parameter",
       "Properties":{"Name":"/configured-events/param","Type":"String","Value":"v1"}},
     "Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle"}}}"#;
 
-/// ...and one whose topic Amazon SNS REFUSES: a FIFO topic whose name does not carry the
+/// ...and one whose queue Amazon SQS REFUSES: a FIFO queue whose name does not carry the
 /// suffix that service requires of one.
-const REFUSED_TOPIC: &str = r#"{"Resources":{"Topic":{"Type":"AWS::SNS::Topic",
-    "Properties":{"TopicName":"configured-events-refused","FifoTopic":true}}}}"#;
+const REFUSED_QUEUE: &str = r#"{"Resources":{"Queue":{"Type":"AWS::SQS::Queue",
+    "Properties":{"QueueName":"configured-events-refused","FifoQueue":true}}}}"#;
 
-/// The parameter the replacement case deploys first, and then re-keys: a parameter's `Name`
-/// is a create-only property, so a revision asking for another one REPLACES the resource.
-const PARAMETER_BEFORE: &str = r#"{"Resources":{"Param":{"Type":"AWS::SSM::Parameter",
-    "Properties":{"Name":"/configured-events/before","Type":"String","Value":"v1"}}}}"#;
-const PARAMETER_AFTER: &str = r#"{"Resources":{"Param":{"Type":"AWS::SSM::Parameter",
-    "Properties":{"Name":"/configured-events/after","Type":"String","Value":"v1"}}}}"#;
+/// The queue the replacement case deploys first, and then renames: a queue's `QueueName` is a
+/// create-only property, so a revision asking for another one REPLACES the resource.
+const QUEUE_BEFORE: &str = r#"{"Resources":{"Queue":{"Type":"AWS::SQS::Queue",
+    "Properties":{"QueueName":"configured-events-before"}}}}"#;
+const QUEUE_AFTER: &str = r#"{"Resources":{"Queue":{"Type":"AWS::SQS::Queue",
+    "Properties":{"QueueName":"configured-events-after"}}}}"#;
 
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a topic Amazon SNS creates",
+            case: "a queue Amazon SQS creates",
             stack: "configured-one",
+            template: ONE_QUEUE,
+            settles_in: status::CREATE_COMPLETE,
+            resources: vec![(
+                "Queue",
+                accepted_create_of_a_consistency_stage_type(
+                    resource_status::CREATE_IN_PROGRESS,
+                    resource_status::CREATE_COMPLETE,
+                    Reason::None,
+                ),
+            )],
+        },
+        Row {
+            // A type the owning service holds usable as soon as it answers: there is no
+            // consistency stage to report, so the provisioning is the opening record, the
+            // initiation and the completion.
+            case: "a topic Amazon SNS creates",
+            stack: "configured-topic",
             template: ONE_TOPIC,
             settles_in: status::CREATE_COMPLETE,
             resources: vec![(
@@ -243,14 +310,15 @@ fn rows() -> Vec<Row> {
             )],
         },
         Row {
-            case: "three resources, two owning services and a type no service holds",
+            case: "three resources: one with a consistency stage, one without, and a type no \
+                   service holds",
             stack: "configured-three",
             template: THREE_RESOURCES,
             settles_in: status::CREATE_COMPLETE,
             resources: vec![
                 (
-                    "Topic",
-                    accepted_create(
+                    "Queue",
+                    accepted_create_of_a_consistency_stage_type(
                         resource_status::CREATE_IN_PROGRESS,
                         resource_status::CREATE_COMPLETE,
                         Reason::None,
@@ -275,15 +343,16 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            // Nothing accepted this create, so nothing was configured: the resource's
-            // records are the one that opened its transition and the failure carrying that
-            // service's own refusal, and neither carries a detailed status.
-            case: "a topic Amazon SNS refuses",
+            // Nothing accepted this create, so nothing was configured — and this is the type
+            // that WOULD have reported a consistency stage had the create been accepted: the
+            // resource's records are the one that opened its transition and the failure
+            // carrying that service's own refusal, and neither carries a detailed status.
+            case: "a queue Amazon SQS refuses",
             stack: "configured-refused",
-            template: REFUSED_TOPIC,
+            template: REFUSED_QUEUE,
             settles_in: status::ROLLBACK_COMPLETE,
             resources: vec![(
-                "Topic",
+                "Queue",
                 vec![
                     Expected {
                         status: resource_status::CREATE_IN_PROGRESS,
@@ -369,10 +438,10 @@ async fn an_accepted_create_reports_its_configuration_applied() {
 /// says why the resource is being created at all.
 #[tokio::test]
 async fn a_replacing_update_reports_its_configuration_applied() {
-    let case = "a parameter re-keyed by an update";
+    let case = "a queue renamed by an update";
     let stack = "configured-replacement";
     let router = router();
-    let (code, body) = create_stack(&router, stack, PARAMETER_BEFORE, &[]).await;
+    let (code, body) = create_stack(&router, stack, QUEUE_BEFORE, &[]).await;
     assert_eq!(
         code, 200,
         "case {case:?}: expected CreateStack to be accepted, got {code} {body}"
@@ -389,7 +458,7 @@ async fn a_replacing_update_reports_its_configuration_applied() {
         "UpdateStack",
         &[
             member("StackName", stack),
-            member("TemplateBody", PARAMETER_AFTER),
+            member("TemplateBody", QUEUE_AFTER),
         ],
     )
     .await;
@@ -406,13 +475,13 @@ async fn a_replacing_update_reports_its_configuration_applied() {
 
     // The resource's records: its create's four, then the replacement's four under the
     // update's own statuses, and then the removal of the resource it replaced.
-    let reported = records_of(&router, case, stack, "Param").await;
-    let mut expected = accepted_create(
+    let reported = records_of(&router, case, stack, "Queue").await;
+    let mut expected = accepted_create_of_a_consistency_stage_type(
         resource_status::CREATE_IN_PROGRESS,
         resource_status::CREATE_COMPLETE,
         Reason::None,
     );
-    expected.extend(accepted_create(
+    expected.extend(accepted_create_of_a_consistency_stage_type(
         resource_status::UPDATE_IN_PROGRESS,
         resource_status::UPDATE_COMPLETE,
         Reason::Fixed(RESOURCE_REPLACEMENT_IN_PROGRESS),
@@ -429,5 +498,5 @@ async fn a_replacing_update_reports_its_configuration_applied() {
             detailed_status: None,
         },
     ]);
-    reports(case, "Param", &reported, &expected);
+    reports(case, "Queue", &reported, &expected);
 }

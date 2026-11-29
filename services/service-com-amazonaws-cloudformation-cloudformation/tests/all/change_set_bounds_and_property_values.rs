@@ -19,9 +19,8 @@
 //!   each detail the target's path, the two values and what the change does to it; a request
 //!   that does not ask for them is answered without them.
 //! * **an update reports the documented phases of its own progress**: per resource an
-//!   opening `CREATE_IN_PROGRESS`, one carrying `Resource creation Initiated`, one reporting
-//!   the configuration applied and the completion, then the stack's
-//!   `UPDATE_COMPLETE_CLEANUP_IN_PROGRESS` and its terminal
+//!   opening `CREATE_IN_PROGRESS`, one carrying `Resource creation Initiated` and the
+//!   completion, then the stack's `UPDATE_COMPLETE_CLEANUP_IN_PROGRESS` and its terminal
 //!   status — every event of the operation carrying that operation's client request token.
 //! * **a change set is the only thing that creates one**: a stack deployed through
 //!   `CreateStack`/`UpdateStack` carries no change set to read back.
@@ -764,10 +763,6 @@ async fn an_executed_change_set_reports_the_documented_phases_of_the_update() {
         (stack, "UPDATE_IN_PROGRESS"),
         ("One", "CREATE_IN_PROGRESS"),
         ("Two", "CREATE_IN_PROGRESS"),
-        ("One", "CREATE_IN_PROGRESS"),
-        ("Two", "CREATE_IN_PROGRESS"),
-        // The record each resource owes once the configuration it was created with is with
-        // the service that owns it, which carries `DetailedStatus` `CONFIGURATION_COMPLETE`.
         ("One", "CREATE_IN_PROGRESS"),
         ("Two", "CREATE_IN_PROGRESS"),
         ("One", "CREATE_COMPLETE"),

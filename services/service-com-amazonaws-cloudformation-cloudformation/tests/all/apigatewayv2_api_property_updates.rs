@@ -34,8 +34,7 @@ use crate::stack_lifecycle::{
     xml_text,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::{
-    resource_status, status, RESOURCE_CREATION_INITIATED, RESOURCE_EVENTUAL_CONSISTENCY_CHECK,
-    RESOURCE_REPLACEMENT_IN_PROGRESS,
+    resource_status, status, RESOURCE_CREATION_INITIATED, RESOURCE_REPLACEMENT_IN_PROGRESS,
 };
 
 /// How many reads a case gives a stack operation to reach its terminal status in: a stack is
@@ -969,17 +968,12 @@ async fn a_changed_protocol_type_replaces_the_api() {
     // and the one that OPENS them says why a new physical resource was created at all, which
     // is what tells a client polling the stack that the api it had was replaced rather than
     // created for the first time. Read newest first, so they run in reverse: the
-    // announcement, the create's own initiated event, the record that reports its
-    // configuration applied, then the status it ended at.
+    // announcement, the create's own initiated event, then the status it ended at.
     let events = resource_events(&router, case, stack, "Api").await;
     let announced = [
         (
             resource_status::UPDATE_COMPLETE.to_string(),
             String::new(),
-        ),
-        (
-            resource_status::UPDATE_IN_PROGRESS.to_string(),
-            RESOURCE_EVENTUAL_CONSISTENCY_CHECK.to_string(),
         ),
         (
             resource_status::UPDATE_IN_PROGRESS.to_string(),
