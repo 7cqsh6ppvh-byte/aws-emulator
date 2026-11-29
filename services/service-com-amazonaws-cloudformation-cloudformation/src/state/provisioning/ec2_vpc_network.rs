@@ -1380,7 +1380,13 @@ async fn attach_gateway(
         ],
     )
     .await?;
-    Ok(Created::default())
+    // "Fn::GetAtt Id" is the attachment id — the kind of gateway attached and the VPC it is on
+    // ([`crate::state::template::ec2_gateway_attachment_identity`]) — which is this resource's
+    // own physical id, so the attribute is answered with it rather than left to resolve to
+    // nothing.
+    let mut attributes = BTreeMap::new();
+    attributes.insert("Id".to_string(), resource.physical_resource_id.clone());
+    Ok(Created::attributes(attributes))
 }
 
 /// Take the attachment an `AWS::EC2::VPCGatewayAttachment` made back off its VPC.
@@ -1975,7 +1981,7 @@ pub(in crate::state) fn set_entry(document: &str, set: &str, member: &str) -> Op
 /// The counterpart of [`reported`] for a call that answers its members at the top of the
 /// document rather than inside a structure; an answer that reports none is a refusal rather
 /// than an empty identifier.
-fn answered_element(document: &str, member: &str) -> Result<String, Refusal> {
+pub(super) fn answered_element(document: &str, member: &str) -> Result<String, Refusal> {
     xml_element(document, member)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| Refusal {
@@ -2023,7 +2029,7 @@ pub(super) async fn tag_resource(
 ///
 /// A detach of a gateway and VPC EC2 does not hold attached to each other is the same case
 /// ([`GATEWAY_NOT_ATTACHED`]): the state the call asks for is the one that service is in.
-fn forgiving(answered: Result<String, Refusal>) -> Result<Option<String>, Refusal> {
+pub(super) fn forgiving(answered: Result<String, Refusal>) -> Result<Option<String>, Refusal> {
     match answered {
         Ok(document) => Ok(Some(document)),
         Err(refusal)
@@ -2041,7 +2047,7 @@ fn forgiving(answered: Result<String, Refusal>) -> Result<Option<String>, Refusa
 ///
 /// Only that structure's own direct children are read ([`xml_scalar_children`]), so a member
 /// of the same name nested inside it cannot be mistaken for it.
-fn reported(document: &str, parent: &str, member: &str) -> Result<String, Refusal> {
+pub(super) fn reported(document: &str, parent: &str, member: &str) -> Result<String, Refusal> {
     xml_scalar_children(document, parent)
         .get(member)
         .and_then(Value::as_str)

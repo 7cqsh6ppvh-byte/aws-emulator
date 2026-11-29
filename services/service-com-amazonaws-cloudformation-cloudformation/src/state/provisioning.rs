@@ -314,6 +314,13 @@ mod ec2_instance;
 /// state because the types' own NAMES live here, beside the arms that provision them (the
 /// resource-type registry names all three).
 pub(in crate::state) mod ec2_ipam;
+/// The Amazon EC2 network PLUMBING types a stack declares — the DHCP options set and the
+/// association that puts one on a VPC, the network ACL, an entry of it and the association that
+/// puts one on a subnet, the customer gateway and the customer-managed prefix list: created in
+/// Amazon EC2 itself ([`ec2_network_plumbing`]). Visible to the rest of this service's state
+/// because the types' own NAMES live here, beside the arms that provision them (the
+/// return-value rules name the ones whose identity their creates answer).
+pub(in crate::state) mod ec2_network_plumbing;
 /// `AWS::EC2::SpotFleet`: the Spot Fleet request a stack declares, made in Amazon EC2 itself
 /// ([`ec2_spot_fleet`]).
 mod ec2_spot_fleet;
@@ -1504,6 +1511,12 @@ pub(super) enum Owner {
     /// scope of one, and a pool in a scope. Which of them it is travels with the owner, as it
     /// does for the types above.
     Ec2Ipam(ec2_ipam::Kind),
+    /// One of the Amazon EC2 network-PLUMBING types [`ec2_network_plumbing`] creates in Amazon
+    /// EC2: the DHCP options set and the association that puts one on a VPC, the network ACL, an
+    /// entry of one and the association that puts one on a subnet, the customer gateway and the
+    /// customer-managed prefix list. Which of them it is travels with the owner, as it does for
+    /// the types above.
+    Ec2NetworkPlumbing(ec2_network_plumbing::Kind),
     /// `AWS::ECS::TaskDefinition`, whose arms are [`ecs_task_definition`]'s: the revision
     /// Amazon ECS registers for the resource, whose ARN — revision and all — is the identity
     /// that service assigned it.
@@ -1688,6 +1701,9 @@ pub(super) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = ec2_ipam::kind_of(resource_type) {
         return Some(Owner::Ec2Ipam(kind));
+    }
+    if let Some(kind) = ec2_network_plumbing::kind_of(resource_type) {
+        return Some(Owner::Ec2NetworkPlumbing(kind));
     }
     if resource_type == ec2_instance::EC2_INSTANCE {
         return Some(Owner::Ec2Instance);

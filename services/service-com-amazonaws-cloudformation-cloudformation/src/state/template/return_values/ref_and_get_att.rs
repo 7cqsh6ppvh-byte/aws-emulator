@@ -1773,6 +1773,42 @@ pub(crate) fn return_values(
             let id = ec2_network_identity("vpce", "Id", name, &mut attributes);
             (id, attributes)
         }
+        // The network PLUMBING types whose identity Amazon EC2 assigns in exactly the same way:
+        // "Ref returns the customer gateway ID" (`cgw-`), the subnet-network ACL association's
+        // own id (`aclassoc-`, which `ReplaceNetworkAclAssociation` answers) and "Ref returns
+        // the prefix list ID" (`pl-`). A prefix list's other published values — the ARN, the
+        // owner and the version — are values only that service knows, so each carries the
+        // service-assigned stand-in until the create answers and the deployment re-points it
+        // ([`crate::state::provisioning::ec2_network_plumbing`]).
+        crate::state::provisioning::ec2_network_plumbing::EC2_CUSTOMER_GATEWAY => {
+            let id = ec2_network_identity("cgw", "CustomerGatewayId", name, &mut attributes);
+            (id, attributes)
+        }
+        crate::state::provisioning::ec2_network_plumbing::EC2_SUBNET_NETWORK_ACL_ASSOCIATION => {
+            let id = ec2_network_identity("aclassoc", "AssociationId", name, &mut attributes);
+            (id, attributes)
+        }
+        crate::state::provisioning::ec2_network_plumbing::EC2_PREFIX_LIST => {
+            let id = ec2_network_identity("pl", "PrefixListId", name, &mut attributes);
+            for attribute in ["Arn", "OwnerId", "Version"] {
+                attributes.insert(
+                    attribute.to_string(),
+                    service_assigned_document(name, attribute),
+                );
+            }
+            (id, attributes)
+        }
+        // The ASSOCIATION that puts one route table on one subnet. Amazon EC2 mints the
+        // `rtbassoc-…` id for it, which a declaration never states and no naming rule can
+        // compute — so the physical id starts as the name CloudFormation computed and
+        // "Fn::GetAtt Id", which IS that same identifier, carries it too; the deployment
+        // re-points both at the id `AssociateRouteTable` answered
+        // ([`crate::state::provisioning::ec2_vpc_network`]), exactly as an Elastic IP's
+        // `PublicIp` is re-pointed.
+        EC2_SUBNET_ROUTE_TABLE_ASSOCIATION => {
+            attributes.insert("Id".to_string(), name.to_string());
+            (name.to_string(), attributes)
+        }
         // The three Amazon VPC IPAM types, whose identity Amazon EC2 assigns the same way:
         // "Ref returns the IPAM ID" / "the IPAM scope ID" / "the IPAM pool ID", and each
         // type's identifier attribute IS that id. Every OTHER attribute they publish — the
@@ -4491,6 +4527,10 @@ pub(crate) fn return_values(
                 resolved_members(properties, EC2_ATTACHMENT_IDENTITY_MEMBERS, scope, budget);
             let identity =
                 ec2_gateway_attachment_identity(&resolved).unwrap_or_else(|| name.to_string());
+            // "Fn::GetAtt Id" is that same attachment id, so the two cannot disagree: the
+            // attribute carries the identity, and the deployment re-points both together once
+            // the attach has been made.
+            attributes.insert("Id".to_string(), identity.clone());
             (identity, attributes)
         }
         // The two LAKE FORMATION PERMISSION types, each of which declares ONE grant and no

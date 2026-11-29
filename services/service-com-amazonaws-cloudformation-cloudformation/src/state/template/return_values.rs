@@ -375,6 +375,27 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         EC2_DHCP_OPTIONS => &["DhcpOptionsId"],
         EC2_VPN_GATEWAY => &["VPNGatewayId"],
         EC2_NETWORK_ACL | EC2_NETWORK_INTERFACE | EC2_VPC_ENDPOINT => &["Id"],
+        // The two BINDING types whose published return value is the identifier their `Ref`
+        // already carries: "Fn::GetAtt Id" of a subnet-route table association is the
+        // `rtbassoc-…` id `AssociateRouteTable` answered, and of a VPC gateway attachment the
+        // attachment id the kind of gateway and its VPC make up
+        // ([`ec2_gateway_attachment_identity`]). Publishing them is what lets an output read
+        // one: an attribute a type publishes always resolves, where a read of one no resource
+        // of the type answers resolves to nothing and leaves the output with no value.
+        EC2_SUBNET_ROUTE_TABLE_ASSOCIATION | EC2_VPC_GATEWAY_ATTACHMENT => &["Id"],
+        // Source: each network-PLUMBING type's own "Return values" section — the customer
+        // gateway's id, the association's own id, and the prefix list's ARN, owner, id and
+        // version. Every one of them is a value Amazon EC2 assigns, which the create answers
+        // ([`crate::state::provisioning::ec2_network_plumbing`]).
+        crate::state::provisioning::ec2_network_plumbing::EC2_CUSTOMER_GATEWAY => {
+            &["CustomerGatewayId"]
+        }
+        crate::state::provisioning::ec2_network_plumbing::EC2_SUBNET_NETWORK_ACL_ASSOCIATION => {
+            &["AssociationId"]
+        }
+        crate::state::provisioning::ec2_network_plumbing::EC2_PREFIX_LIST => {
+            &["Arn", "OwnerId", "PrefixListId", "Version"]
+        }
         // Source: `AWS::EC2::IPAM`'s own "Return values" section — the IPAM's ARN and id, the
         // two default scopes it comes up with, its default resource discovery and the
         // association of it, and the two counts. Only the ID has a form a rule here can
@@ -1637,6 +1658,20 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // the `eni-` id, and "Ref returns the ID of the network interface" — so the identifier
         // in force is the one that service answered the create with.
         || resource_type == EC2_NETWORK_INTERFACE
+        // The network PLUMBING resources are in the same position: `CreateDhcpOptions`,
+        // `CreateNetworkAcl`, `CreateCustomerGateway` and `CreateManagedPrefixList` take no
+        // identifier for the resource they make, `ReplaceNetworkAclAssociation` answers the id
+        // of the association it made, and each type's `Ref` returns that assigned id — "Ref
+        // returns the DHCP options ID", "the ID of the network ACL", "the customer gateway ID",
+        // "the prefix list ID" — so the identifier in force is the one that service answered
+        // the call with ([`crate::state::provisioning::ec2_network_plumbing`]).
+        || resource_type == EC2_DHCP_OPTIONS
+        || resource_type == EC2_NETWORK_ACL
+        || resource_type
+            == crate::state::provisioning::ec2_network_plumbing::EC2_CUSTOMER_GATEWAY
+        || resource_type == crate::state::provisioning::ec2_network_plumbing::EC2_PREFIX_LIST
+        || resource_type
+            == crate::state::provisioning::ec2_network_plumbing::EC2_SUBNET_NETWORK_ACL_ASSOCIATION
         // The three Amazon VPC IPAM types are in the same position: `CreateIpam`,
         // `CreateIpamScope` and `CreateIpamPool` take no identifier for the resource they
         // make and answer the `ipam-`/`ipam-scope-`/`ipam-pool-` id that service minted, which

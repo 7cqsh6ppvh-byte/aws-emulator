@@ -409,6 +409,20 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         EC2_VPN_GATEWAY => "VPNGatewayId",
         EC2_VOLUME => "VolumeId",
         EC2_SECURITY_GROUP | EC2_NETWORK_ACL | EC2_NETWORK_INTERFACE | EC2_VPC_ENDPOINT => "Id",
+        // The two BINDING types whose identity is the id their own `Fn::GetAtt Id` publishes:
+        // the `rtbassoc-…` id `AssociateRouteTable` answered, and the attachment id the kind of
+        // gateway and its VPC make up.
+        EC2_SUBNET_ROUTE_TABLE_ASSOCIATION | EC2_VPC_GATEWAY_ATTACHMENT => "Id",
+        // The network PLUMBING types whose identity Amazon EC2 assigns too: "Ref returns the
+        // customer gateway ID", "Ref returns the prefix list ID" and the subnet-network ACL
+        // association's own id, each under the member that type publishes it as.
+        crate::state::provisioning::ec2_network_plumbing::EC2_CUSTOMER_GATEWAY => {
+            "CustomerGatewayId"
+        }
+        crate::state::provisioning::ec2_network_plumbing::EC2_PREFIX_LIST => "PrefixListId",
+        crate::state::provisioning::ec2_network_plumbing::EC2_SUBNET_NETWORK_ACL_ASSOCIATION => {
+            "AssociationId"
+        }
         // The Amazon Bedrock AgentCore types, each identified by the id its create mints.
         "AWS::BedrockAgentCore::Memory" => "MemoryId",
         "AWS::BedrockAgentCore::Runtime" => "AgentRuntimeId",

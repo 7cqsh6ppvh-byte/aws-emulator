@@ -3255,6 +3255,18 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     EC2_VPC,
     EC2_VPC_ENDPOINT,
     EC2_VPN_GATEWAY,
+    // The two BINDING types whose published `Id` this emulator carries: the subnet-route table
+    // association and the VPC gateway attachment, each publishing the identifier its own `Ref`
+    // returns.
+    EC2_SUBNET_ROUTE_TABLE_ASSOCIATION,
+    EC2_VPC_GATEWAY_ATTACHMENT,
+    // The network PLUMBING types whose published return values this emulator carries: the
+    // customer gateway's assigned id, the subnet-network ACL association's own id, and the
+    // prefix list's ARN, owner, id and version
+    // ([`crate::state::provisioning::ec2_network_plumbing`]).
+    crate::state::provisioning::ec2_network_plumbing::EC2_CUSTOMER_GATEWAY,
+    crate::state::provisioning::ec2_network_plumbing::EC2_PREFIX_LIST,
+    crate::state::provisioning::ec2_network_plumbing::EC2_SUBNET_NETWORK_ACL_ASSOCIATION,
     ECR_PUBLIC_REPOSITORY,
     ECR_REPOSITORY,
     // The private registry's own signing configuration, publishing the one return value its

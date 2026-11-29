@@ -120,6 +120,14 @@ impl Owner {
             Self::Ec2Ipam(kind) => {
                 ec2_ipam::create(ctx, region, kind, resource, propagated).await
             }
+            // Four of the plumbing types are taggable — the DHCP options set, the network ACL,
+            // the customer gateway and the prefix list each publish a `Tags` property and each
+            // resource is one Amazon EC2's `CreateTags` addresses — while neither association
+            // nor an ACL entry is a resource that call reaches, so no tag is propagated to one
+            // ([`ec2_network_plumbing::create`]).
+            Self::Ec2NetworkPlumbing(kind) => {
+                ec2_network_plumbing::create(ctx, region, kind, resource, propagated).await
+            }
             Self::Ec2Instance => {
                 ec2_instance::create(ctx, region, resource, propagated).await
             }
@@ -437,6 +445,12 @@ impl Owner {
             Self::Ec2Ipam(kind) => {
                 ec2_ipam::readiness(ctx, region, kind, physical_resource_id, declared).await
             }
+            // Every plumbing resource but the PREFIX LIST exists from the moment its own call
+            // answers; a new prefix list comes up `create-in-progress`, holding none of its
+            // entries, which that arm waits out ([`ec2_network_plumbing::readiness`]).
+            Self::Ec2NetworkPlumbing(kind) => {
+                ec2_network_plumbing::readiness(ctx, region, kind, physical_resource_id).await
+            }
             // `RunInstances` answers the instance `pending`, in which nothing runs on it, so
             // this arm waits for Amazon EC2 to report it `running`
             // ([`ec2_instance::readiness`]).
@@ -689,6 +703,10 @@ impl Owner {
             // the ones its own create answered, so there is nothing left to read once one is
             // up.
             Self::Ec2Ipam(_) => Ok(BTreeMap::new()),
+            // Each plumbing type publishes its own identifier and, for a prefix list, the ARN,
+            // owner and version its create answered, so there is nothing left to read once one
+            // is up.
+            Self::Ec2NetworkPlumbing(_) => Ok(BTreeMap::new()),
             // An INSTANCE is the one Amazon EC2 type here with more to read once it is up:
             // its addresses and DNS names are not assigned until it is running
             // ([`ec2_instance::ready_attributes`]).
@@ -872,6 +890,12 @@ impl Owner {
             // it gone ([`ec2_ipam::removal`]).
             Self::Ec2Ipam(kind) => {
                 ec2_ipam::removal(ctx, region, kind, physical_resource_id).await
+            }
+            // Every plumbing delete takes the resource away as it answers, and the two
+            // associations are removed by putting the default back, except the prefix list's,
+            // which that arm waits out ([`ec2_network_plumbing::removal`]).
+            Self::Ec2NetworkPlumbing(kind) => {
+                ec2_network_plumbing::removal(ctx, region, kind, physical_resource_id).await
             }
             // `TerminateInstances` moves the instance into `shutting-down`, so this arm waits
             // for Amazon EC2 to report it `terminated` ([`ec2_instance::removal`]).
@@ -1135,6 +1159,13 @@ impl Owner {
             Self::Ec2Ipam(kind) => {
                 ec2_ipam::update(ctx, region, kind, resource, declared).await
             }
+            // A plumbing resource takes only its TAG SET anew: every other property of each is a
+            // member of the call that made it which no call of that service restates, so a
+            // changed declaration is reported as not applied and the resource is replaced
+            // instead ([`ec2_network_plumbing::update`]).
+            Self::Ec2NetworkPlumbing(kind) => {
+                ec2_network_plumbing::update(kind, resource, declared)
+            }
             // An INSTANCE takes the policies `ModifyInstanceAttribute` writes while it runs,
             // and its tags ([`ec2_instance::update`]); the properties that are part of the
             // machine it runs as are either create-only or applied by stopping the instance,
@@ -1387,6 +1418,14 @@ impl Owner {
             Self::Ec2Ipam(_) => {
                 ec2_ipam::retag(ctx, region, resource, declared, propagated).await
             }
+            // The tags of a DHCP options set, a network ACL, a customer gateway and a prefix
+            // list that already exist are reconciled through those same two calls; neither
+            // association nor an ACL entry is taggable at all
+            // ([`ec2_network_plumbing::retag`]).
+            Self::Ec2NetworkPlumbing(kind) => {
+                ec2_network_plumbing::retag(ctx, region, kind, resource, declared, propagated)
+                    .await
+            }
             Self::Ec2Instance => {
                 ec2_instance::retag(ctx, region, resource, declared, propagated).await
             }
@@ -1591,6 +1630,9 @@ impl Owner {
             // `Snapshot` deletion policy on one of them deletes the resource with no snapshot
             // invented for it ([`ec2_ipam::delete`]).
             Self::Ec2Ipam(kind) => ec2_ipam::delete(ctx, region, kind, resource).await,
+            Self::Ec2NetworkPlumbing(kind) => {
+                ec2_network_plumbing::delete(ctx, region, kind, resource).await
+            }
             // Nor of an INSTANCE: `CreateImage` and `CreateSnapshot` are calls of their own
             // that this teardown does not make, so a `Snapshot` deletion policy on one
             // terminates the instance with no image or snapshot invented for it.
@@ -1839,7 +1881,8 @@ impl Owner {
             Self::Ec2VpcNetwork(_)
             | Self::Ec2Instance
             | Self::Ec2SpotFleet
-            | Self::Ec2Ipam(_) => return Ok(ActualConfiguration::Unchecked),
+            | Self::Ec2Ipam(_)
+            | Self::Ec2NetworkPlumbing(_) => return Ok(ActualConfiguration::Unchecked),
             Self::CognitoIdentityPool(kind) => {
                 cognito_identity_pool::actual_configuration(ctx, region, kind, resource).await?
             }
@@ -2006,6 +2049,8 @@ impl Owner {
             }
             // And so do Amazon EC2's three IPAM providers.
             Self::Ec2Ipam(_) => message.to_string(),
+            // And so do the ones that provision its network plumbing.
+            Self::Ec2NetworkPlumbing(_) => message.to_string(),
             // Amazon Cognito Identity's and Amazon Cognito user pools' do the same.
             Self::CognitoIdentityPool(_) | Self::CognitoUserPool(_) => message.to_string(),
             // A nested stack is provisioned by CloudFormation itself rather than by a provider

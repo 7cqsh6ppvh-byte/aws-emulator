@@ -729,7 +729,7 @@ fn provisioned_cidrs(document: &str) -> Vec<String> {
 /// The one place a read of this module scopes itself to a result set before handing the
 /// fragment to a reader, which is what [`set_entry`] does for a read of ONE entry: the
 /// fragment ENDS at the set's own end tag, so nothing after it is read as one of its entries.
-fn result_set<'answer>(document: &'answer str, set: &str) -> Option<&'answer str> {
+pub(super) fn result_set<'answer>(document: &'answer str, set: &str) -> Option<&'answer str> {
     let opened = document.find(&format!("<{set}>"))?;
     let fragment = document.get(opened..)?;
     let close = format!("</{set}>");
@@ -798,7 +798,7 @@ fn scalar_parameters(resource: &StoredResource, members: &[&str]) -> Vec<(String
 /// A property a template wrote as ONE structure rather than a list is the one-entry list of
 /// itself, so a declaration spelled that way is not dropped — the reading
 /// [`super::ec2_vpc_network::list`] makes for a list of scalars, over structures.
-fn structures(properties: &Value, property: &str) -> Vec<Value> {
+pub(super) fn structures(properties: &Value, property: &str) -> Vec<Value> {
     match properties.get(property) {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(entries)) => entries
@@ -811,7 +811,7 @@ fn structures(properties: &Value, property: &str) -> Vec<Value> {
 }
 
 /// One member of a declared STRUCTURE, as the text an `ec2Query` parameter carries.
-fn declared_member(declared: &Value, member: &str) -> Option<String> {
+pub(super) fn declared_member(declared: &Value, member: &str) -> Option<String> {
     let value = declared.get(member)?;
     if value.is_null() {
         return None;
@@ -841,7 +841,7 @@ fn declared_operating_regions(properties: &Value) -> Vec<String> {
 
 /// One member of the structure a create ANSWERED, as the non-empty text it holds — the id EC2
 /// assigned.
-fn answered_member(
+pub(super) fn answered_member(
     reported: &::serde_json::Map<String, Value>,
     member: &str,
 ) -> Result<String, Refusal> {
@@ -854,7 +854,7 @@ fn answered_member(
 /// One member of that structure as the text it holds, or `None` for one the answer does not
 /// carry: a number and a boolean are read as the text the answer spells them with, which is
 /// what an attribute is.
-fn reported_member(
+pub(super) fn reported_member(
     reported: &::serde_json::Map<String, Value>,
     member: &str,
 ) -> Option<String> {

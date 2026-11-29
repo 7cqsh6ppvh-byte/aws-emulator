@@ -357,12 +357,18 @@ const IDENTITY_ROWS: &[IdentityRow] = &[
     },
     // The three types whose published return values name the identifier `Id` rather than
     // with a type-specific name, which is the other half of what the rule generalises over.
+    //
+    // A network ACL is created in Amazon EC2 itself, so its declaration names a VPC that
+    // service really holds — this row's own VPC — rather than an id nothing was created for,
+    // for the reason the elastic network interface below states: `CreateNetworkAcl` refuses a
+    // VPC the account does not have, which is what the identifier the stack publishes stands
+    // for.
     IdentityRow {
         resource_type: "AWS::EC2::NetworkAcl",
         prefix: "acl",
         identifier_attribute: "Id",
-        properties: |_| json!({ "VpcId": "vpc-0a1b2c3d4e5f60718" }),
-        supporting: nothing_else,
+        properties: |_| json!({ "VpcId": { "Ref": "Vpc" } }),
+        supporting: supporting_vpc,
     },
     // An elastic network INTERFACE is created in Amazon EC2 itself, so its declaration names a
     // subnet that service really holds — the subnet of this row's own VPC — rather than an id
