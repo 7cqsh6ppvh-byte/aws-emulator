@@ -104,6 +104,17 @@ pub enum TargetNaming {
     /// The member carries the resource's ARN, so it IS the resource the access
     /// request is over.
     Arn,
+    /// The member carries the resource's ARN or its NAME — both of which the invoked
+    /// operation takes — and the ARN of that NAME carries, beside the name, an
+    /// identifier the OWNING service minted when it created the resource
+    /// (`arn:aws:secretsmanager:<region>:<account>:secret:<name>-<minted>`).
+    ///
+    /// So an ARN names the resource and a NAME names none here: a request that addresses
+    /// its target by name is left to the invoked service's own authorization, which
+    /// resolves the name against the store that holds the resource, rather than decided
+    /// against an ARN this crate would have to invent — an invented one matches no grant
+    /// written for the resource, so it would refuse calls AWS serves.
+    ArnOrMintedName,
     /// The member carries the resource's NAME inside one account and Region, so the
     /// ARN it names is minted from it. A value already written as an ARN is the
     /// resource itself, because such a member is one the invoked operation takes
@@ -171,6 +182,10 @@ impl TargetNaming {
         }
         match self {
             Self::Arn => Some(named.to_string()),
+            // Reached only for a value that is NOT an ARN, since an ARN is answered
+            // above: such a value is a name whose ARN this crate cannot mint, so it
+            // names no resource to form an access request over.
+            Self::ArnOrMintedName => None,
             Self::Named { service, prefix } => Some(::engine::emulator_arn(
                 service,
                 region,
@@ -238,6 +253,7 @@ impl TargetNaming {
         match self {
             Self::QueueUrl => endpoint_region(named),
             Self::Arn
+            | Self::ArnOrMintedName
             | Self::Named { .. }
             | Self::Global { .. }
             | Self::FunctionName
@@ -650,6 +666,35 @@ pub const TARGET_RESOURCES: &[TargetResource] = &[
         named: rds::RDS_DB_INSTANCE,
         denied: None,
     },
+    // The AWS Secrets Manager operations that act on ONE secret, the one their `SecretId`
+    // names: each takes it as `@required` — "the ARN or name of the secret" — and
+    // publishes its permission under its own operation name, so the access request is
+    // `secretsmanager:<OperationName>` over that secret's ARN, and a denied call reaches
+    // the state under that service's base SDK exception, none of these operations
+    // modelling an access error of its own ([`secretsmanager::secret_target`], which
+    // states both readings and their sources once for all of them).
+    //
+    // The operations of that service that carry no entry are the ones no such reading
+    // covers: the account-wide `ListSecrets`, the password generator and the batched read
+    // address no one secret, and `CreateSecret` is about a secret that does not exist yet,
+    // whose ARN carries characters that service has not minted. Each is left to the change
+    // that grounds it, because an access request formed over a guessed resource would
+    // refuse calls AWS serves.
+    secretsmanager::secret_target(secretsmanager::GET_SECRET_VALUE_INTEGRATION),
+    secretsmanager::secret_target("secretsmanager:describeSecret"),
+    secretsmanager::secret_target("secretsmanager:putSecretValue"),
+    secretsmanager::secret_target("secretsmanager:updateSecret"),
+    secretsmanager::secret_target("secretsmanager:deleteSecret"),
+    secretsmanager::secret_target("secretsmanager:restoreSecret"),
+    secretsmanager::secret_target("secretsmanager:rotateSecret"),
+    secretsmanager::secret_target("secretsmanager:cancelRotateSecret"),
+    secretsmanager::secret_target("secretsmanager:listSecretVersionIds"),
+    secretsmanager::secret_target("secretsmanager:updateSecretVersionStage"),
+    secretsmanager::secret_target("secretsmanager:tagResource"),
+    secretsmanager::secret_target("secretsmanager:untagResource"),
+    secretsmanager::secret_target("secretsmanager:getResourcePolicy"),
+    secretsmanager::secret_target("secretsmanager:putResourcePolicy"),
+    secretsmanager::secret_target("secretsmanager:deleteResourcePolicy"),
 ];
 
 /// The refusal every CloudFront operation this emulator calls models for a call its

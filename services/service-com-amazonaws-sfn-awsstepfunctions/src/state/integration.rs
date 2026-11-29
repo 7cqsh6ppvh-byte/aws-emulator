@@ -4522,6 +4522,10 @@ mod apigatewayv2;
 /// Amazon RDS's own wire facts, reached through the AWS SDK integration family alone.
 mod rds;
 
+/// AWS Secrets Manager's own wire facts, reached through the AWS SDK integration family
+/// alone.
+mod secretsmanager;
+
 /// Amazon EC2's own wire facts and per-operation form bindings, reached through the AWS
 /// SDK integration family alone.
 mod ec2;

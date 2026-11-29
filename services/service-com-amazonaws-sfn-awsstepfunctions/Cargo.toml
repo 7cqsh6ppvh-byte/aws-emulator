@@ -206,6 +206,12 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # run is delivered as is decided by the selectors a client really wrote rather than by a
 # projection the suite installed itself.
 service-com-amazonaws-cloudtrail-cloudtrail-20131101 = { workspace = true }
+# The service a `Task` state's AWS SDK integration reads a SECRET from in
+# `tests/all/secretsmanager_sdk_task_integration.rs`: mounted beside Step Functions on the
+# one engine the test router builds, so the secret a task reads is the one Secrets
+# Manager's own handlers stored, and a call its policies do not allow is refused for that
+# service's own reasons.
+service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 
 [lints]
 workspace = true
