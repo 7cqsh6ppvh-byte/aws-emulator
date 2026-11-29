@@ -1376,15 +1376,22 @@ pub(crate) async fn import_apigatewayv2_api(
         definition,
         "the resource was not created.",
     )?;
-    let answered = call_rest_json(
+    // Named, because the provider's own SDK client is what reports the called service and words
+    // the diagnostic for a refused definition call, and the operation is what says which
+    // provider made it ([`crate::state::provisioning::sdk_diagnostics`]); and wrapped, because
+    // this handler raises what it caught as its OWN exception rather than passing it on
+    // ([`crate::state::provisioning::apigateway_definitions::raised_as_handler_exception`]).
+    let answered = call_rest_json_named(
         ctx,
         API_GATEWAY_SIGNING_NAME,
         region,
+        "ImportApi",
         "PUT",
         &format!("{APIGATEWAYV2_APIS_URI}{query}"),
         Some(&payload),
     )
-    .await?;
+    .await
+    .map_err(crate::state::provisioning::apigateway_definitions::raised_as_handler_exception)?;
     apigatewayv2_api_created(&answered, region, "ImportApi")
 }
 
@@ -1606,10 +1613,11 @@ pub(crate) async fn update_apigatewayv2_api(
             definition,
             "the resource was not updated.",
         )?;
-        let answered = call_rest_json(
+        let answered = call_rest_json_named(
             ctx,
             API_GATEWAY_SIGNING_NAME,
             region,
+            "ReimportApi",
             "PUT",
             &format!(
                 "{}{query}",
@@ -1617,7 +1625,10 @@ pub(crate) async fn update_apigatewayv2_api(
             ),
             Some(&payload),
         )
-        .await?;
+        .await
+        .map_err(
+            crate::state::provisioning::apigateway_definitions::raised_as_handler_exception,
+        )?;
         return apigatewayv2_api_created(&answered, region, "ReimportApi").map(Some);
     }
     let mut request = Map::new();

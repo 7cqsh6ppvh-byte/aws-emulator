@@ -554,14 +554,18 @@ async fn given_api(
 /// The frames are written and read here rather than through a WebSocket client library because
 /// this crate's test target has none; what each one carries is RFC 6455 §5's, cited where it is
 /// built.
-struct Client {
+///
+/// `pub(crate)` with the four calls below, because the bytes a WebSocket client writes and reads
+/// are RFC 6455's rather than this suite's: a sibling suite that drives a conversation over a
+/// deployed stage's socket uses THIS client rather than a second copy of the framing.
+pub(crate) struct Client {
     stream: TcpStream,
 }
 
 impl Client {
     /// Complete an RFC 6455 opening handshake against `path` of the announced socket, asserting
     /// the `101` and the `Sec-WebSocket-Accept` the offered key owes.
-    async fn open(case: &str, announced: &str, path: &str) -> Self {
+    pub(crate) async fn open(case: &str, announced: &str, path: &str) -> Self {
         let (authority, port) = announced_loopback(case, announced);
         let mut stream = TcpStream::connect(("127.0.0.1", port))
             .await
@@ -621,13 +625,13 @@ impl Client {
     }
 
     /// Write `message` as one masked text frame, the way a client sends a message.
-    async fn send(&mut self, case: &str, message: &str) {
+    pub(crate) async fn send(&mut self, case: &str, message: &str) {
         let frame = masked(case, TEXT_OPCODE, message.as_bytes());
         self.write(case, &frame).await;
     }
 
     /// The next text frame this socket is sent, read as the JSON record a function built.
-    async fn record(&mut self, case: &str, what: &str) -> Value {
+    pub(crate) async fn record(&mut self, case: &str, what: &str) -> Value {
         let frame = tokio::time::timeout(FRAME_DEADLINE, self.text(case, what))
             .await
             .unwrap_or_else(|_elapsed| {
@@ -728,7 +732,7 @@ impl Client {
     }
 
     /// Close the client's end cleanly, which is what makes the `$disconnect` call due.
-    async fn close(mut self, case: &str) {
+    pub(crate) async fn close(mut self, case: &str) {
         // The status the close carries in the first two payload bytes (RFC 6455 §5.5.1).
         let frame = masked(case, CLOSE_OPCODE, &NORMAL_CLOSURE.to_be_bytes());
         self.write(case, &frame).await;

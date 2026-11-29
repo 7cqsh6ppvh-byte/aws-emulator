@@ -18,6 +18,12 @@
 //! rollback the API creation when a warning is encountered") turns into a refusal. Only a
 //! body that describes no api at all is refused outright.
 //!
+//! The document's SECURITY is read the same way: a security scheme whose kind names no
+//! authorizer this control plane can build ([`AUTHORIZABLE_SCHEME_TYPES`]) is carried over as
+//! nothing, and a method that asked to be secured is imported with no authorizer in front of
+//! it — each reported in `Warnings`, so a caller that set `FailOnWarnings` is refused rather
+//! than handed an api whose methods are open.
+//!
 //! The definition reader ([`parse_definition`] and the shapes it answers with) is `pub`
 //! because `ReimportApi` takes the SAME `Body` and `Basepath` members and so has to read
 //! a definition exactly as this operation does: it reaches this reader as
@@ -519,6 +525,36 @@ pub(crate) const CORS_EXTENSION: &str = "x-amazon-apigateway-cors";
 /// `DisableExecuteApiEndpoint` member's counterpart in a definition.
 pub(crate) const ENDPOINT_CONFIGURATION_EXTENSION: &str =
     "x-amazon-apigateway-endpoint-configuration";
+
+/// Where a definition declares the security schemes its operations name: `securitySchemes`
+/// of the OpenAPI 3 `components` object, and the root `securityDefinitions` of a Swagger 2.0
+/// document, which is the same catalogue under that version's own name.
+const COMPONENTS_MEMBER: &str = "components";
+const SECURITY_SCHEMES_MEMBER: &str = "securitySchemes";
+const SECURITY_DEFINITIONS_MEMBER: &str = "securityDefinitions";
+
+/// The member a document and each of its operations names the schemes in force with — a
+/// list of requirements, where an EMPTY list states that nothing secures the operation.
+const SECURITY_MEMBER: &str = "security";
+
+/// The member a security scheme states its kind with, which is what decides whether this
+/// import can carry it over at all.
+const SCHEME_TYPE_MEMBER: &str = "type";
+
+/// The security-scheme `type` values an HTTP api's authorizer can be built FROM: `oauth2`
+/// and `openIdConnect`, the two an api carries as a `JWT` authorizer, and `apiKey`, the one
+/// it carries as a `REQUEST` authorizer — the two values of the modelled `AuthorizerType`
+/// ("Specify JWT to use JSON Web Tokens... The authorizer type. Specify REQUEST for a Lambda
+/// function using incoming request parameters", `CreateAuthorizer$AuthorizerType`).
+///
+/// A scheme of any OTHER type (OpenAPI 3's `http` and `mutualTLS`, Swagger 2.0's `basic`)
+/// names no authorizer this control plane holds a type for, so it cannot be carried over by
+/// any import and is reported as unsupported ([`unsupported_security_scheme_warning`]).
+const AUTHORIZABLE_SCHEME_TYPES: &[&str] = &["apiKey", "oauth2", "openIdConnect"];
+
+/// The operation-level extension that configures the authorization of a method directly,
+/// which the warning for an unsecured method names beside the authorizers it found none of.
+const AUTH_EXTENSION: &str = "x-amazon-apigateway-auth";
 
 /// The root members of an OpenAPI 3 / Swagger 2.0 document that describe something this
 /// service holds no resource for, so an import reads none of them. Each one PRESENT in a
@@ -1087,6 +1123,24 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
             .collect(),
     };
 
+    // What the import could NOT carry over of the document's SECURITY, read before the paths
+    // that name it: a scheme whose kind names no authorizer this control plane can build is
+    // dropped, and every method that asked for security is then imported with nothing in front
+    // of it. Both are reported in the order a reader meets them — the catalogue, then the
+    // methods — because `Warnings` is a list and its order is part of the answer.
+    for (name, scheme_type) in declared_security_schemes(document) {
+        if !AUTHORIZABLE_SCHEME_TYPES.contains(&scheme_type.as_str()) {
+            report(
+                &mut definition.warnings,
+                unsupported_security_scheme_warning(&scheme_type, &name),
+            );
+        }
+    }
+    // Whether the DOCUMENT puts security on every operation that does not override it ("the
+    // default security requirements for individual operations can be overridden"), which is
+    // what decides an operation that declares none of its own.
+    let secured_by_default = states_security(document);
+
     // What every route's path is prefixed with, once the request's `Basepath` is applied
     // to the base path the definition declares. Bounded here, because it is repeated into
     // every route's path below (see [`MAX_BASE_PATH_CHARS`]).
@@ -1199,6 +1253,22 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
                     None
                 }
             };
+            // The method is imported either way, and this import creates no authorizer for
+            // any scheme the document declares — so a method that asked to be secured was
+            // not, which is what this warning reports at the method the document declared it
+            // on. An operation that states a `security` member of its own is judged on that
+            // one; one that states none inherits the document's.
+            let asked_for_security = if declaration.member(SECURITY_MEMBER).is_some() {
+                states_security(declaration)
+            } else {
+                secured_by_default
+            };
+            if asked_for_security {
+                report(
+                    &mut definition.warnings,
+                    unsecured_method_warning(method, path),
+                );
+            }
             definition.routes.push(ImportedRoute {
                 route_key,
                 integration,
@@ -1230,6 +1300,68 @@ pub fn warnings_found_message(warnings: &[String]) -> String {
         message.push_str(warning);
     }
     message
+}
+
+/// The security schemes a definition declares, in the order it declares them: each scheme's
+/// name and the `type` it states, which is the empty text for a scheme that states none.
+///
+/// One catalogue for both spellings of it — the OpenAPI 3 `components.securitySchemes` and the
+/// Swagger 2.0 root `securityDefinitions` — because they declare the same thing and this
+/// reader takes a document of either version ([`read_definition`] admits both `openapi` and
+/// `swagger`).
+fn declared_security_schemes(document: &Node) -> Vec<(String, String)> {
+    let declared = document
+        .member(COMPONENTS_MEMBER)
+        .and_then(|components| components.member(SECURITY_SCHEMES_MEMBER))
+        .or_else(|| document.member(SECURITY_DEFINITIONS_MEMBER));
+    declared
+        .and_then(Node::entries)
+        .unwrap_or_default()
+        .iter()
+        .map(|(name, scheme)| {
+            (
+                name.clone(),
+                scheme.string_member(SCHEME_TYPE_MEMBER).unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// Whether `node` — the document, or one operation of it — states that something secures what
+/// it covers: a `security` list with at least one requirement in it.
+///
+/// An EMPTY list states the opposite ("an empty array can be used" to remove the document's own
+/// requirements), and so does a member that is no list at all, so neither asks for security.
+fn states_security(node: &Node) -> bool {
+    node.member(SECURITY_MEMBER)
+        .and_then(Node::items)
+        .is_some_and(|requirements| !requirements.is_empty())
+}
+
+/// The warning an import reports for a security scheme it cannot carry over, as API Gateway
+/// words it: the kind the document declared and the name it declared it under, with what the
+/// import did with it.
+///
+/// The fixed text is the sentence; the variable parts are the scheme's own `type` and name,
+/// both taken from the submitted document.
+fn unsupported_security_scheme_warning(scheme_type: &str, name: &str) -> String {
+    format!("Unsupported Security Scheme type '{scheme_type}' for '{name}'. Ignoring.")
+}
+
+/// The warning an import reports for a method that asked to be secured and was imported with
+/// no authorizer in front of it, as API Gateway words it: the method and the resource the
+/// document declared it on, then what was missing — no authorizer was created for the scheme
+/// it named, and the extension that configures a method's authorization directly was not set
+/// either — and what that leaves.
+///
+/// The method and the path are the document's own, named as the document names them, which is
+/// the same reading [`integration_warning`] takes of a per-method problem.
+fn unsecured_method_warning(method: &str, path: &str) -> String {
+    format!(
+        "Method '{method}' on resource '{path}' specified security, but no custom authorizers \
+         were created and the extension {AUTH_EXTENSION} was not properly set. This method will \
+         be not be secured."
+    )
 }
 
 /// The warning an import reports for an integration it could not create, leaving the route

@@ -10,7 +10,7 @@
 //! would have imported. An object the read cannot be given fails that resource with the
 //! exception the api's own handler raises for a reference it could not materialise — `Unable to
 //! parse BodyS3Location`, carrying the diagnostic of the exception it raised, which identified
-//! nothing, and the one it was raised as, stating the status the read answered and that control
+//! nothing, and the one it was raised as, stating that exception's OWN status and that control
 //! plane's bad-request class — reported under the `HandlerErrorCode` class for a service that
 //! FAILED, and the stack does not complete.**
 //!
@@ -66,14 +66,17 @@ const DO_NOTHING: &str = "DO_NOTHING";
 /// request the provider found fault with.
 const GENERAL_SERVICE_EXCEPTION: &str = "GeneralServiceException";
 
-/// The status Amazon S3 answers a read of an object it holds no record of, for either absence
-/// below. Source: Amazon S3's "Error responses" list — `NoSuchKey` and `NoSuchBucket` are both
-/// HTTP 404.
-const ABSENT_STATUS: u16 = 404;
-
 /// The status such a diagnostic states where NO answer came back at all: nothing was answered,
-/// so there is no status to report.
+/// so there is no status to report — which is what the exception the handler raised ITSELF
+/// identifies the call with, since it made none.
 const NO_ANSWERED_STATUS: u16 = 0;
+
+/// The status the exception the handler raised that one AS states: a value of the handler's
+/// own, and not the status the read answered. Recorded behaviour: the reason of an
+/// `AWS::ApiGatewayV2::Api` whose `BodyS3Location` names no object and the reason of one whose
+/// `Body` the api control plane refused (which made no Amazon S3 read at all) close with the
+/// SAME diagnostic, so the status in it belongs to that exception.
+const HANDLER_RAISED_STATUS: u16 = 404;
 
 /// The two api types that publish the reference, and the property it is published under.
 const APIGATEWAYV2_API: &str = "AWS::ApiGatewayV2::Api";
@@ -269,14 +272,15 @@ fn assert_handler_reason(case: &str, reason: &str, exception: &str, class: &str)
     );
 }
 
-/// The exception the api's handler raises for a reference it could not materialise, as it reads
-/// for a read that answered `status` — fixed text but for that status, which is what the read
-/// answered.
-fn unreadable_reference(status: u16) -> String {
+/// The exception the api's handler raises for a reference it could not materialise: fixed text,
+/// carrying nothing of the read that failed — its own unidentified exception, then the
+/// diagnostic of the exception it raised that one as.
+fn unreadable_reference() -> String {
     format!(
         "Unable to parse {BODY_S3_LOCATION} (Service: null; Status Code: {NO_ANSWERED_STATUS}; \
-         Error Code: null; Request ID: null; Proxy: null) (Service: null; Status Code: {status}; \
-         Error Code: BadRequestException; Request ID: null; Proxy: null)"
+         Error Code: null; Request ID: null; Proxy: null) (Service: null; Status Code: \
+         {HANDLER_RAISED_STATUS}; Error Code: BadRequestException; Request ID: null; Proxy: \
+         null)"
     )
 }
 
@@ -613,24 +617,20 @@ async fn an_unreadable_definition_fails_its_api_with_the_read_it_could_not_make(
     for row in UNREADABLE {
         let router = build_router();
         let case = row.case;
-        // What the row stages, the reference its declaration states, and the status the read
-        // then answers.
-        let (location, status) = match row.unstaged {
+        // What the row stages, and the reference its declaration states. What the read then
+        // ANSWERS is no part of what the handler reports, so no row expects a different
+        // exception for it.
+        let location = match row.unstaged {
             Unstaged::KeyNothingIsUnder => {
                 let document = definition("staged-elsewhere", &[("/ok", "GET")]);
                 stage(&router, case, row.bucket, &[(STAGED_KEY, &document)]).await;
-                (
-                    json!({ "Bucket": row.bucket, "Key": NEVER_STAGED_KEY }),
-                    ABSENT_STATUS,
-                )
+                json!({ "Bucket": row.bucket, "Key": NEVER_STAGED_KEY })
             }
-            Unstaged::BucketNothingIsUnder => (
-                json!({ "Bucket": row.bucket, "Key": STAGED_KEY }),
-                ABSENT_STATUS,
-            ),
-            // A reference stating no key addresses no object, so nothing is read and no status
-            // is answered.
-            Unstaged::NoObjectAtAll => (json!({ "Bucket": row.bucket }), NO_ANSWERED_STATUS),
+            Unstaged::BucketNothingIsUnder => {
+                json!({ "Bucket": row.bucket, "Key": STAGED_KEY })
+            }
+            // A reference stating no key addresses no object, so nothing is read at all.
+            Unstaged::NoObjectAtAll => json!({ "Bucket": row.bucket }),
         };
         let template = if row.v2 {
             v2_template(location)
@@ -669,7 +669,7 @@ async fn an_unreadable_definition_fails_its_api_with_the_read_it_could_not_make(
         assert_handler_reason(
             case,
             &reason,
-            &unreadable_reference(status),
+            &unreadable_reference(),
             GENERAL_SERVICE_EXCEPTION,
         );
     }

@@ -26,23 +26,28 @@
 //! ([`MAX_DEFINITION_BYTES`]), and the document itself is judged by the owning service's own
 //! import, which is what refuses one that is not an api definition.
 //!
-//! ## What a failed read reports
+//! ## What a failed definition reports
 //!
 //! The read is the resource provider's OWN step rather than a call of the service that owns
 //! the type, so what it reports is the exception THAT handler raises for a definition
 //! reference it could not materialise: `Unable to parse BodyS3Location`, followed by the two
 //! diagnostics it carries — the handler's own exception, which identified nothing, and the
-//! one it was raised as, stating the status the read answered and the api control plane's own
+//! one it was raised as, stating that exception's own status and the api control plane's
 //! bad-request exception class ([`unable_to_parse`]).
 //!
-//! It is an exception the resource-provider plugin has no mapping for, so it is reported under
-//! the plugin's class for a service that failed rather than as a refusal of the request
+//! A definition the handler DID carry to the owning control plane and that control plane
+//! refused is wrapped the same way: the exception that service's SDK raised, closed by the
+//! diagnostic of the exception the handler raised it as
+//! ([`raised_as_handler_exception`]) — the handler passes neither kind of failure through.
+//!
+//! Either is an exception the resource-provider plugin has no mapping for, so it is reported
+//! under the plugin's class for a service that failed rather than as a refusal of the request
 //! ([`READ_FAILED`]), which is the class the recorded reason of such a resource carries: a
 //! client reading the class sees a read to retry or an object to stage, not a template to fix.
 
 use serde_json::Value;
 
-use super::staged_object::{self, ReadFailure};
+use super::staged_object;
 use super::Refusal;
 use crate::state::provisioner::attribute_text;
 use crate::state::template_url;
@@ -97,6 +102,17 @@ const UNSET_FIELD: &str = "null";
 /// nothing was answered, so there is no status to report.
 const NO_ANSWERED_STATUS: u16 = 0;
 
+/// The status the exception the HANDLER raised states — the one it wraps whatever it caught in,
+/// which is a value of that handler's own and not of any answer.
+///
+/// Recorded behaviour, in the two reasons this module cites: the reason of an
+/// `AWS::ApiGatewayV2::Api` whose `BodyS3Location` names no object and the reason of one whose
+/// `Body` the api control plane refused close with the SAME diagnostic — `(Service: null; Status
+/// Code: 404; Error Code: BadRequestException; Request ID: null; Proxy: null)` — although the
+/// first failed at a read Amazon S3 answered 404 and the second at a call that control plane
+/// answered 400. So the status is the handler's exception's own.
+const HANDLER_RAISED_STATUS: u16 = 404;
+
 /// One diagnostic in the shape the handler of an api type words, semicolon-separated: the
 /// service, the HTTP status, the error code, the call's id and the proxy the call was made
 /// through — every field unset but the status and the code, which are the two this handler
@@ -108,23 +124,45 @@ fn diagnostic(status: u16, code: &str) -> String {
     )
 }
 
+/// The diagnostic of the exception the HANDLER raised whatever it caught AS: its own status
+/// and that control plane's own bad-request class, identifying no service and no call, because
+/// the handler built it rather than receiving it.
+fn handler_raised_diagnostic() -> String {
+    diagnostic(HANDLER_RAISED_STATUS, BAD_REQUEST_EXCEPTION)
+}
+
 /// The refusal the handler reports for a definition reference it could not read: its own
 /// sentence, the diagnostic of the exception it raised — which identified nothing — and the
-/// diagnostic of the exception it raised that one AS, carrying the status the read answered
-/// and that control plane's own bad-request class.
-///
-/// `status` is what the read ANSWERED, and `None` a read no answer came back for at all — a
-/// reference addressing no object, or an object handed over and then not served — which states
-/// the same unanswered status the inner diagnostic does.
-fn unable_to_parse(status: Option<u16>) -> Refusal {
+/// diagnostic of the exception it raised that one AS.
+fn unable_to_parse() -> Refusal {
     Refusal {
         code: READ_FAILED.to_string(),
         message: format!(
             "{} {} {}",
             unable_to_parse_sentence(),
             diagnostic(NO_ANSWERED_STATUS, UNSET_FIELD),
-            diagnostic(status.unwrap_or(NO_ANSWERED_STATUS), BAD_REQUEST_EXCEPTION),
+            handler_raised_diagnostic(),
         ),
+    }
+}
+
+/// The refusal the handler reports for a definition call the owning control plane REFUSED: the
+/// exception that service's SDK raised — its own message with that SDK's diagnostic of the call
+/// already in it ([`super::sdk_diagnostics`]) — closed by the diagnostic of the exception the
+/// handler raised that one AS.
+///
+/// The handler does not pass the refusal of a definition call through: it wraps it, exactly as
+/// it wraps a read of its own that failed ([`unable_to_parse`]), and the plugin has no mapping
+/// for the exception it raises — so the whole refusal is reported under the class for a service
+/// that failed ([`READ_FAILED`]) rather than as a refusal of the request. Recorded behaviour:
+/// the reason of an `AWS::ApiGatewayV2::Api` whose declared `Body` produces import warnings with
+/// `FailOnWarnings` set closes `HandlerErrorCode: GeneralServiceException` (in the behavioral
+/// corpus `simparity-behavioral-aws-v1`, check `apigatewayv2__cloudformation.deploy-\
+/// apigatewayv2-cfn-failonwarnings-true-fails-create-on-import-warning`).
+pub(in crate::state) fn raised_as_handler_exception(refused: Refusal) -> Refusal {
+    Refusal {
+        code: READ_FAILED.to_string(),
+        message: format!("{} {}", refused.message, handler_raised_diagnostic()),
     }
 }
 
@@ -153,16 +191,13 @@ pub(in crate::state) async fn read_definition(
     region: &str,
     location: &Value,
 ) -> Result<String, Refusal> {
-    let object = addressed(location).ok_or_else(|| unable_to_parse(None))?;
+    let object = addressed(location).ok_or_else(unable_to_parse)?;
     staged_object::text(ctx, region, &object, MAX_DEFINITION_BYTES)
         .await
-        // The one field of the handler's diagnostic a failed read fills in is the STATUS
-        // Amazon S3 answered it with; a failure no answer of that service's came back for —
-        // an object past the bound, a read that served no document — fills in none.
-        .map_err(|failure| match failure {
-            ReadFailure::Refused { status, .. } => unable_to_parse(status),
-            _ => unable_to_parse(None),
-        })
+        // Every failure is the one refusal the handler words: its own exception, which carries
+        // nothing of the read that failed — not the bucket, not the key and not the status
+        // Amazon S3 answered.
+        .map_err(|_failure| unable_to_parse())
 }
 
 /// The Amazon S3 object one stated reference addresses, or `None` for a value that addresses
@@ -195,40 +230,71 @@ mod tests {
 
     use super::*;
 
-    /// RULE: a definition reference the handler could not read is reported as that handler's
-    /// own exception — its sentence naming the property, the diagnostic of the exception it
-    /// raised, which identified nothing, and the diagnostic it was raised as, carrying the
-    /// status the read answered and the api control plane's bad-request class — under the
-    /// class the plugin reports an exception it has no mapping for.
+    /// RULE: a definition the handler could not carry over is reported as that handler's own
+    /// exception — for a reference it could not read, its sentence naming the property and the
+    /// diagnostic of the exception it raised, which identified nothing; for a call the owning
+    /// control plane refused, that service's own exception — each closed by the diagnostic of
+    /// the exception the handler raised it AS, which states that exception's own status and the
+    /// api control plane's bad-request class, under the class the plugin reports an exception it
+    /// has no mapping for.
     ///
-    /// The rows differ along what the rule generalises over: WHAT the read answered — a status
-    /// for an object no bucket holds, one for a read that was not permitted, one for a service
-    /// that failed, and no answer at all for a reference addressing no object.
+    /// The rows differ along what the rule generalises over: WHICH failure the handler wrapped —
+    /// a read of its own, and a call the owning service refused, answered with each of the
+    /// statuses and codes such a call comes back with.
     #[test]
-    fn a_failed_read_is_the_exception_the_handler_raised() {
-        // (case, the status the read answered)
-        let rows: &[(&str, Option<u16>)] = &[
-            ("an object the bucket holds nothing under", Some(404)),
-            ("a read that was not permitted", Some(403)),
-            ("a read the owning service failed", Some(500)),
-            ("a reference addressing no object at all", None),
-        ];
-        for (case, status) in rows {
-            let refusal = unable_to_parse(*status);
-            let expected = format!(
+    fn a_failed_definition_is_the_exception_the_handler_raised() {
+        // What the handler's own exception closes every one of them with.
+        let raised = "(Service: null; Status Code: 404; Error Code: BadRequestException; \
+                      Request ID: null; Proxy: null)";
+
+        // A read of its own: the sentence, its own unidentified exception, then the one it was
+        // raised as. The read's own answer is no part of it, so one reading this reports the
+        // same refusal whether the object was absent, not permitted or not served.
+        let refusal = unable_to_parse();
+        assert_eq!(
+            refusal.message,
+            format!(
                 "Unable to parse BodyS3Location (Service: null; Status Code: 0; Error Code: \
-                 null; Request ID: null; Proxy: null) (Service: null; Status Code: {}; Error \
-                 Code: BadRequestException; Request ID: null; Proxy: null)",
-                status.unwrap_or(0),
-            );
+                 null; Request ID: null; Proxy: null) {raised}"
+            ),
+            "expected the handler's own exception, got {:?}",
+            refusal.message
+        );
+        assert_eq!(
+            refusal.code, READ_FAILED,
+            "expected the class the provider reports its own failed read under, got {:?}",
+            refusal.code
+        );
+
+        // (case, the exception the owning service's SDK raised)
+        let refused: &[(&str, &str)] = &[
+            (
+                "a definition the control plane refused",
+                "Warnings found during import: (Service: AmazonApiGatewayV2; Status Code: 400; \
+                 Error Code: BadRequestException; Request ID: 7b; Proxy: null)",
+            ),
+            (
+                "a definition call the control plane answered a server error",
+                "Internal Server Error (Service: AmazonApiGatewayV2; Status Code: 500; Error \
+                 Code: InternalServerErrorException; Request ID: 7c; Proxy: null)",
+            ),
+            ("a refusal that worded no diagnostic at all", "Bad Request"),
+        ];
+        for (case, message) in refused {
+            let refusal = raised_as_handler_exception(Refusal {
+                code: BAD_REQUEST_EXCEPTION.to_string(),
+                message: (*message).to_string(),
+            });
             assert_eq!(
-                refusal.message, expected,
-                "case {case:?}: expected the handler's own exception, got {:?}",
+                refusal.message,
+                format!("{message} {raised}"),
+                "case {case:?}: expected the service's exception closed by the handler's own, \
+                 got {:?}",
                 refusal.message
             );
             assert_eq!(
                 refusal.code, READ_FAILED,
-                "case {case:?}: expected the class the provider reports its own failed read \
+                "case {case:?}: expected the class the plugin reports an exception it cannot map \
                  under, got {:?}",
                 refusal.code
             );

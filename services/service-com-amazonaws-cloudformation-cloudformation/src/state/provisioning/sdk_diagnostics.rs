@@ -980,6 +980,66 @@ fn shared_name_service_at(
         .map(|(_, _, service, shape)| (*service, *shape))
 }
 
+/// The PROVIDERS of one SURFACE of a shared signing name whose own SDK client names the called
+/// service differently from that surface's entry above, and whose exception words another
+/// shape — keyed by the OPERATION the provider called.
+///
+/// [`SDK_SHARED_NAME_PREFIXES`] answers for the surface; a row here answers for one PROVIDER of
+/// it, which is a per-TYPE artifact built against its own generation of that service's SDK, so
+/// the name and the shape belong to the provider exactly as [`SDK_PROVIDER_SHAPES`] records for
+/// a service whose name is not shared.
+///
+/// The `AWS::ApiGatewayV2::Api` type's provider is such a provider: it reports the v2 control
+/// plane as `AmazonApiGatewayV2` and words the semicolon-separated PROXIED shape, where that
+/// api's CHILDREN report `ApiGatewayV2` with an attempt count after the comma-separated
+/// envelope. Read from the recorded `ResourceStatusReason` of an `AWS::ApiGatewayV2::Api` whose
+/// declared `Body` produces import warnings with `FailOnWarnings` set (in the behavioral corpus
+/// `simparity-behavioral-aws-v1`, check `apigatewayv2__cloudformation.deploy-apigatewayv2-cfn-\
+/// failonwarnings-true-fails-create-on-import-warning`, whose reason quotes `<the service's
+/// sentence> (Service: AmazonApiGatewayV2; Status Code: 400; Error Code: BadRequestException;
+/// Request ID: …; Proxy: null) …`).
+///
+/// The two operations are the DEFINITION calls that provider makes, and only the v2 model
+/// publishes them (the REST plane imports a definition through `ImportRestApi`/`PutRestApi`), so
+/// an operation named here names no other claimant of the shared signing name.
+const SDK_SURFACE_PROVIDERS: &[(&str, &str, &str, &str, SdkDiagnostic)] = &[
+    (
+        crate::state::provisioner::API_GATEWAY_SIGNING_NAME,
+        crate::state::provisioner::APIGATEWAYV2_URI_PREFIX,
+        "ImportApi",
+        APIGATEWAYV2_API_SDK_NAME,
+        SdkDiagnostic::Proxied,
+    ),
+    (
+        crate::state::provisioner::API_GATEWAY_SIGNING_NAME,
+        crate::state::provisioner::APIGATEWAYV2_URI_PREFIX,
+        "ReimportApi",
+        APIGATEWAYV2_API_SDK_NAME,
+        SdkDiagnostic::Proxied,
+    ),
+];
+
+/// The name the `AWS::ApiGatewayV2::Api` provider's own SDK client reports the v2 control plane
+/// under, written once so the rows above cannot spell it differently.
+const APIGATEWAYV2_API_SDK_NAME: &str = "AmazonApiGatewayV2";
+
+/// The service name and shape the provider that called `operation` on the surface `uri` names
+/// words ([`SDK_SURFACE_PROVIDERS`]), or `None` for a call no row names.
+fn surface_provider(
+    signing_name: &str,
+    uri: Option<&str>,
+    operation: Option<&str>,
+) -> Option<(&'static str, SdkDiagnostic)> {
+    let uri = uri?;
+    let operation = operation?;
+    SDK_SURFACE_PROVIDERS
+        .iter()
+        .find(|(name, prefix, called, _, _)| {
+            *name == signing_name && *called == operation && uri_is_under(uri, prefix)
+        })
+        .map(|(_, _, _, service, shape)| (*service, *shape))
+}
+
 /// Whether `uri` is the path `prefix` names or one BELOW it.
 ///
 /// Matched at a segment boundary, so a surface bound under `/v2` claims `/v2/apis` and
@@ -1482,6 +1542,12 @@ pub(super) fn sdk_diagnostic_as(
         Some(_) => service,
         None => provider_service_name(signing_name, operation).unwrap_or(service),
     };
+    // ...and, for a call on one SURFACE of a shared signing name, the name and shape the
+    // PROVIDER that made it words, where that surface's providers do not all word its own
+    // ([`SDK_SURFACE_PROVIDERS`]). Keyed by an operation only that surface publishes, so it
+    // cannot answer for a sharing service's provider.
+    let (service, shape) =
+        surface_provider(signing_name, uri, operation).unwrap_or((service, shape));
     // And the name the CALLER stated, where it stated one: the provider knows which SDK
     // client it holds where nothing on the wire does.
     let service = sdk_service.unwrap_or(service);
