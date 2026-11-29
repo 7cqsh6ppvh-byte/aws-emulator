@@ -35,7 +35,8 @@ service-com-amazonaws-identitystore-awsidentitystore = { workspace = true }
 # An assigned account's display name and email address are the organization's records of
 # that account, which is what `AccountInfo` reports them from.
 service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = true }
-# `can_handle`: the ONE reading of whether an endpoint host is one AWS itself publishes a
+# `can_handle`: the ONE reading of the endpoint host a request named — the host itself,
+# without its userinfo or port — and of whether that host is one AWS itself publishes a
 # service endpoint at, which is what tells another service's endpoint from an ordinary
 # hostname an operator points a client at.
 service-common = { path = "../common" }

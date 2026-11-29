@@ -74,22 +74,27 @@ pub(super) const REQUEST_NOT_VALID_MESSAGE: &str = "the request is not valid";
 /// an unsigned request addressed to the portal endpoint.
 const PORTAL_ENDPOINT_PREFIX: &str = "portal.sso";
 
-/// The host a request is addressed to, from the `Host` header or (HTTP/2) the URI
-/// authority, lowercased with any `:port` removed. `None` when the request names none.
+/// The endpoint host a request is addressed to, as the name an endpoint is PUBLISHED
+/// under: the host the request named, without userinfo or `:port`, lowercased. `None` when
+/// the request names no host at all.
+///
+/// Both readings are the tree's shared ones
+/// (`service_common::data_plane_addressing`, already this crate's dependency for
+/// [`names_another_services_endpoint`]): the host a request NAMED — its `Host` header,
+/// else the authority of an absolute-form request target — and that host without its
+/// userinfo or port, which keeps a bracketed IPv6 literal's own colons inside its
+/// brackets. The lowercasing is this service's own, because a DNS name is
+/// case-insensitive and both endpoint readings below compare it literally.
 fn endpoint_host(parts: &http::request::Parts) -> Option<String> {
-    let host = parts
-        .headers
-        .get(http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string)
-        .or_else(|| parts.uri.authority().map(|a| a.as_str().to_string()))?;
-    let without_userinfo = host.rsplit('@').next().unwrap_or(&host).to_string();
-    let without_port = without_userinfo
-        .split(':')
-        .next()
-        .unwrap_or(&without_userinfo)
-        .to_ascii_lowercase();
-    (!without_port.is_empty()).then_some(without_port)
+    let named = ::service_common::data_plane_addressing::addressed_host(
+        &parts.uri.to_string(),
+        parts
+            .headers
+            .get(http::header::HOST)
+            .and_then(|value| value.to_str().ok()),
+    )?;
+    let host = ::service_common::data_plane_addressing::host_only(&named).to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
 }
 
 /// Whether `host` is this service's own endpoint: the modelled prefix itself, or that
