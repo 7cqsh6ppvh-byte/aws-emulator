@@ -111,6 +111,9 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# `automod` declares one `mod <name>;` per `tests/all/<name>.rs`, so the single
+# integration-test target picks up a suite from the file alone.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # `time` lets a test await the clock-owed recorder status transition.

@@ -573,12 +573,14 @@ fn frequency_requirement() -> String {
     format!("Member must satisfy enum value set: {SNAPSHOT_FREQUENCIES}")
 }
 
-/// The values the enum clause of `message` lists, in the order it listed them.
+/// The values the enum clause of `message` lists, in the order it listed them. The set is
+/// the text between the marker and the bracket that CLOSES it, so a set nested inside a
+/// collection's constraint set reads the same as one stated at a member.
 fn listed_value_set(case: &str, message: &str) -> Vec<String> {
     let (_, listed) = message
         .split_once("Member must satisfy enum value set: [")
         .unwrap_or_else(|| panic!("case {case:?}: expected an enum value set, got {message:?}"));
-    let listed = listed.strip_suffix(']').unwrap_or_else(|| {
+    let (listed, _) = listed.split_once(']').unwrap_or_else(|| {
         panic!("case {case:?}: expected the set closed by a bracket, got {message:?}")
     });
     listed.split(", ").map(str::to_string).collect()

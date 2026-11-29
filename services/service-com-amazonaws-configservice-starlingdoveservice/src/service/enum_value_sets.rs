@@ -22,7 +22,7 @@
 //! model gains needs no row anywhere.
 
 use service_common::validation_message::in_hashed_enum_order;
-use smithy_server_runtime::Violation;
+use smithy_server_runtime::{Violation, ViolationKind};
 
 /// `violations` with every enumerated type's value set listed in the order this service
 /// states it; every other violation is passed through unchanged.
@@ -30,10 +30,26 @@ pub(super) fn in_stated_order(violations: &[Violation]) -> Vec<Violation> {
     violations.iter().map(in_hashed_enum_order).collect()
 }
 
+/// One CONSTRAINT with the same ordering applied, for a value set read off the model rather
+/// than off a violation — the element set a collection's clause nests, which no walk has
+/// ordered. Every other class is passed through unchanged.
+///
+/// Reached through the same one derivation of that order as [`in_stated_order`], so the set
+/// a collection's clause lists and the set a member's clause lists cannot differ; applied
+/// where the set is READ, so neither path orders one twice.
+pub(super) fn as_stated(kind: &ViolationKind) -> ViolationKind {
+    in_hashed_enum_order(&Violation {
+        path: String::new(),
+        kind: kind.clone(),
+        value: None,
+        sensitive: false,
+    })
+    .kind
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smithy_server_runtime::ViolationKind;
 
     /// One enum violation at `path` over the value set `admitted`, as the validating walk
     /// reports one.
@@ -255,5 +271,54 @@ mod tests {
             "case two violations: the enum's set must be the stated listing, got {:?}",
             listed(&moved[1])
         );
+    }
+
+    /// A value set read off the MODEL is listed the same way as one the walk reported, and
+    /// the two paths are applied ONCE each: a set this module has already ordered is not
+    /// ordered again.
+    ///
+    /// The order is a hash-table walk rather than a sort, so applying it twice need not be
+    /// the same as applying it once — which is why the ordering lives where a set is read
+    /// and nowhere else.
+    #[test]
+    fn a_set_read_off_the_model_is_listed_once_in_the_stated_order() {
+        let declared = super::super::enum_values(
+            &crate::ops::types::ConfigSnapshotDeliveryProperties::SCHEMA,
+            "deliveryFrequency",
+        )
+        .expect("the model declares deliveryFrequency and its value set");
+        let model_set = ViolationKind::EnumValue(
+            declared.iter().map(|value| (*value).to_string()).collect(),
+        );
+
+        let stated = as_stated(&model_set);
+        let reported = in_stated_order(&[enum_violation(
+            "deliveryChannel.configSnapshotDeliveryProperties.deliveryFrequency",
+            "One_Minute",
+            declared,
+        )]);
+        assert_eq!(
+            stated, reported[0].kind,
+            "case \"a set off the model\": expected the listing a reported set gets, got \
+             {stated:?}"
+        );
+
+        // Another class read off the model is passed through: only an enumerated set is
+        // listed.
+        for (case, kind) in [
+            ("a length maximum", ViolationKind::MaxLength(12)),
+            ("a length minimum", ViolationKind::MinLength(1)),
+            (
+                "a pattern",
+                ViolationKind::Pattern(r"^\d{12}$".to_string()),
+            ),
+        ] {
+            let stated = as_stated(&kind);
+            assert_eq!(
+                stated, kind,
+                "case {case:?}: expected the constraint passed through unchanged, got \
+                 {stated:?}"
+            );
+        }
     }
 }

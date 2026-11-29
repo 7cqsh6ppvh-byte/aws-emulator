@@ -94,6 +94,28 @@
 //! the list itself there, element by element, each element of a list of modelled
 //! structures printed as the object the request was read into
 //! ([`quoting_the_submitted_list`]).
+//!
+//! ## A constraint a list's ELEMENTS broke
+//!
+//! The walk checks a list's element shape on each ELEMENT and reports it there, at an
+//! indexed position (`<list>.<n>.member`) and with the one constraint that failed. Config
+//! states such a refusal ONCE at the list MEMBER instead — quoting the list the request
+//! carried and nesting the WHOLE set an element has to satisfy
+//! ([`element_set`]) — so a caller is told what every element of that member has to
+//! satisfy, and two offending elements of one list are one validation error rather than
+//! two.
+//!
+//! The grouping itself is `services/common`'s: the element set is read off the model with
+//! [`::service_common::validation_message::element_constraint_set`], nested with
+//! `element_set_requirement`, and the element path recognised with
+//! [`::service_common::validation::list_of_element`] — the seam a service that words its
+//! own sentences is meant to use. The LOOP that assembles the clauses stays here, and that
+//! crate's whole-refusal entry points (`aws_validation_refusal_over_elements_*`) are not
+//! used, for two reasons neither of them can express: a value outside the modelled
+//! `ResourceType` set replaces the WHOLE envelope with Config's own sentence
+//! ([`UNSUPPORTED_RESOURCE_TYPE_MESSAGE`]), and an enumerated set is listed in the order
+//! this service lists one ([`enum_value_sets`]). Lift those two hooks into that crate and
+//! this loop goes with them; do not add a third copy of the grouping.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{path, EnumTrait};
@@ -103,6 +125,7 @@ use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable,
     Refusal, Refused, Service, Violation, ViolationKind,
 };
+use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -349,15 +372,7 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
         Some(member) => (member.to_string(), violation.kind.clone()),
         // A member the input carries directly: the framework's own path spelling,
         // with a `@pattern` advertised without the model's whole-value anchors.
-        None => (
-            violation.path.clone(),
-            match &violation.kind {
-                ViolationKind::Pattern(pattern) => {
-                    ViolationKind::Pattern(unanchored(pattern).to_string())
-                }
-                other => other.clone(),
-            },
-        ),
+        None => (violation.path.clone(), advertised(&violation.kind)),
     };
     if is_withheld(violation) {
         let requirement = requirement(&kind)?;
@@ -380,6 +395,25 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
         }
         .message(),
     )
+}
+
+/// One constraint as this service ADVERTISES it: a `@pattern` without the model's
+/// whole-value anchors ([`unanchored`]), and every other class exactly as the walk reported
+/// it.
+///
+/// The one place that mapping is made, so a constraint stated at a member and the same
+/// constraint stated inside a collection's set ([`element_requirements`]) cannot advertise
+/// one expression two ways.
+///
+/// An enumerated value set is NOT touched here: the violations this is applied to have
+/// already been through [`enum_value_sets::in_stated_order`], and a set read off the MODEL
+/// is ordered where it is read ([`element_requirements`]) — so neither path can order one
+/// twice.
+fn advertised(kind: &ViolationKind) -> ViolationKind {
+    match kind {
+        ViolationKind::Pattern(pattern) => ViolationKind::Pattern(unanchored(pattern).to_string()),
+        other => other.clone(),
+    }
 }
 
 /// The `@pattern` Config's account-id shape declares
@@ -524,6 +558,106 @@ fn is_unsupported_resource_type(violation: &Violation) -> bool {
     })
 }
 
+/// The shapes an ELEMENT constraint set is read off, for a request against `input_schema`:
+/// that operation's own input shape, and the structures this service's inputs WRAP — the
+/// shape that declares a nested list member is the wrapper it sits in, not the input.
+///
+/// The operation's own schema rather than every input shape of the model, because the
+/// refusal being worded is that operation's: a member name two shapes declare with
+/// DIFFERENT element sets yields no set at all
+/// ([`::service_common::validation_message::element_constraint_set`]), which is the
+/// fail-safe direction.
+fn element_set_shapes(
+    input_schema: &'static ::aws_smithy_schema::Schema,
+) -> Vec<&'static ::aws_smithy_schema::Schema> {
+    let mut shapes = Vec::with_capacity(WRAPPED_SHAPES.len() + 1);
+    shapes.push(input_schema);
+    shapes.extend_from_slice(WRAPPED_SHAPES);
+    shapes
+}
+
+/// The element shape's constraint set with the LENGTH bounds an account id's twelve digits
+/// fix, where the set is an account id's and the model leaves those bounds implicit in its
+/// `@pattern` ([`implied_account_id_length`] is the same rule stated at a member).
+///
+/// Config states a collection's element constraints as the WHOLE set an element has to
+/// satisfy, so the bounds belong in it whether the submitted element broke them or not —
+/// `@length` before `@pattern`, the order the set is stated in.
+fn with_implied_account_id_lengths(declared: &[ViolationKind]) -> Vec<ViolationKind> {
+    let bounded = declared.iter().any(|kind| {
+        matches!(
+            kind,
+            ViolationKind::MaxLength(_) | ViolationKind::MinLength(_)
+        )
+    });
+    let mut set: Vec<ViolationKind> = Vec::with_capacity(declared.len() + 2);
+    for kind in declared {
+        if !bounded && *kind == ViolationKind::Pattern(ACCOUNT_ID_PATTERN.to_string()) {
+            set.push(ViolationKind::MaxLength(ACCOUNT_ID_LENGTH));
+            set.push(ViolationKind::MinLength(ACCOUNT_ID_LENGTH));
+        }
+        set.push(kind.clone());
+    }
+    set
+}
+
+/// Every requirement the element shape's constraint set states, each sentence the
+/// framework's own ([`requirement`]) over a constraint this service advertises
+/// ([`advertised`]) — so a requirement nested in a collection's set reads exactly like the
+/// clause a member gets for the same constraint. `None` for a class this file has no
+/// wording for, which leaves the framework's own clause standing.
+///
+/// The set comes off the MODEL, so an enumerated one arrives in the order codegen handed it
+/// over: it is listed here in the order this service lists a value set
+/// ([`enum_value_sets`], whose own derivation is the one home for that order), which is
+/// where the clauses the WALK reports get it.
+fn element_requirements(declared: &[ViolationKind]) -> Option<Vec<String>> {
+    with_implied_account_id_lengths(declared)
+        .iter()
+        .map(|kind| requirement(&advertised(&enum_value_sets::as_stated(kind))))
+        .collect()
+}
+
+/// What Config states for a constraint one of a LIST's ELEMENTS broke: the list MEMBER the
+/// clause is stated at — no element position and no `member` step — and the WHOLE set an
+/// element has to satisfy, nested inside `Member must satisfy constraint: [ … ]`.
+///
+/// The set is the element shape's, not the one constraint that happened to fail: the clause
+/// tells a caller what every element of that member has to satisfy, so one request breaking
+/// two of an element's constraints — and two offending elements of one list — is ONE
+/// validation error about one member. It is read off the MODEL
+/// ([`::service_common::validation_message::element_constraint_set`] over
+/// [`element_set_shapes`]), because the violation carries only the constraints that FAILED.
+///
+/// This is the clause's SUBJECT and REQUIREMENT and not the clause: both are decided from
+/// the violation's path and the model alone, so they are also the key that recognises two
+/// violations of one member as one clause — which is what keeps the quoted list out of the
+/// work done per violation ([`constraint_envelope`]).
+///
+/// `None` — which leaves the framework's own per-element clause standing — when the
+/// violation is not at a list element, when no handed-over shape declares that member's
+/// element set, or when this file has no wording for a constraint in it.
+fn element_set<'v>(
+    violation: &'v Violation,
+    input_schema: Option<&'static ::aws_smithy_schema::Schema>,
+) -> Option<(&'v str, String)> {
+    let collection = ::service_common::validation::list_of_element(&violation.path)?;
+    // The member as the shape that DECLARES it names it: the tail of the path, so a list
+    // nested inside a wrapper structure is looked up on that structure.
+    let member = collection
+        .rsplit_once('.')
+        .map_or(collection, |(_, member)| member);
+    let declared = ::service_common::validation_message::element_constraint_set(
+        &element_set_shapes(input_schema?),
+        member,
+    )?;
+    let requirements = element_requirements(&declared)?;
+    Some((
+        collection,
+        ::service_common::validation_message::element_set_requirement(&requirements),
+    ))
+}
+
 /// The `ValidationException` message for a refusal: the AWS envelope over one clause
 /// per violated constraint, in the order the validating walk found them — except for a
 /// resource type Config does not support, whose own fixed sentence replaces the whole
@@ -533,15 +667,48 @@ fn is_unsupported_resource_type(violation: &Violation) -> bool {
 /// service lists them ([`enum_value_sets::in_stated_order`]), which is applied AFTER the
 /// resource-type sentence above: that sentence is chosen by the value set the violation
 /// reports, read against the model's own schemas ([`is_unsupported_resource_type`]).
-fn constraint_envelope(violations: &[Violation]) -> Option<String> {
+///
+/// A constraint one of a LIST's ELEMENTS broke is stated once at the list member
+/// ([`element_set`]), which needs the list the request carried (`lists`, collected by the
+/// walk that owns every bound on what one clause may quote) and the input shape the element
+/// set is read off — so the seam that holds neither, and a list that walk offered no
+/// rendering of, keep the framework's own per-element clause instead.
+fn constraint_envelope(
+    violations: &[Violation],
+    lists: &HashMap<String, String>,
+    input_schema: Option<&'static ::aws_smithy_schema::Schema>,
+) -> Option<String> {
     if violations.iter().any(is_unsupported_resource_type) {
         return Some(UNSUPPORTED_RESOURCE_TYPE_MESSAGE.to_string());
     }
-    let clauses: Vec<String> = enum_value_sets::in_stated_order(violations)
-        .iter()
-        .map(constraint_clauses)
-        .collect::<Option<Vec<_>>>()?
-        .concat();
+    let mut clauses: Vec<String> = Vec::new();
+    // A grouped clause names its member once however many of that member's elements the
+    // walk reported. The member and the requirement DECIDE that clause, so they are the key
+    // a repeat is recognised by — and the key is formed, and the repeat dropped, BEFORE the
+    // clause is built: a request carrying many offending elements of one list then pays for
+    // one rendering of that list rather than one per element, and neither the key nor the
+    // work per violation is sized by anything the caller sent.
+    let mut stated: HashSet<(&str, String)> = HashSet::new();
+    let reported = enum_value_sets::in_stated_order(violations);
+    for violation in &reported {
+        match element_set(violation, input_schema) {
+            Some((collection, requirement)) => match lists.get(collection) {
+                Some(quoted) if stated.insert((collection, requirement.clone())) => {
+                    clauses.push(format!(
+                        "Value '{quoted}' at '{collection}'{CLAUSE_MARKER}{requirement}"
+                    ));
+                }
+                // A repeat: that member's clause is already stated, however many of its
+                // elements the walk reported.
+                Some(_) => {}
+                // A list the collecting walk offered no rendering of — a clause may never
+                // state a list the caller did not send — so the framework's own
+                // per-element clause stands.
+                None => clauses.extend(constraint_clauses(violation)?),
+            },
+            None => clauses.extend(constraint_clauses(violation)?),
+        }
+    }
     match clauses.len() {
         0 => None,
         1 => Some(format!("1 validation error detected: {}", clauses[0])),
@@ -973,12 +1140,10 @@ impl<Op: Operation> ErasedOperation for WithSubmittedValues<Op> {
             // await below would make this future non-`Send`.
             let refused = {
                 let definition = svc.definition();
-                let violations =
-                    ::service_common::validation::refusing_violations_quoting_up_to::<Op>(
-                        definition.protocol(),
-                        req,
-                        MAX_QUOTED_VALUE,
-                    );
+                let (violations, lists) =
+                    ::service_common::validation::refusing_violations_with_lists_quoting_up_to::<
+                        Op,
+                    >(definition.protocol(), req, MAX_QUOTED_VALUE);
                 // A clause stated at a LIST member quotes the list the request carried,
                 // which the walk has no rendering of: it stores the size of the
                 // collection instead ([`quoting_the_submitted_list`]).
@@ -989,7 +1154,7 @@ impl<Op: Operation> ErasedOperation for WithSubmittedValues<Op> {
                 // A violation set this service has no wording for leaves the request to
                 // the layers behind this wrapper, which refuse it in the framework's own
                 // envelope: the fail-safe direction.
-                constraint_envelope(&violations).map(|message| {
+                constraint_envelope(&violations, &lists, Some(Op::INPUT_SCHEMA)).map(|message| {
                     definition.refusal_response(
                         ProtocolError::Invalid(violations),
                         Some(Refused {
@@ -1116,7 +1281,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: VALIDATION_EXCEPTION.to_string(),
-                message: constraint_envelope(violations)?,
+                // Neither the request nor the operation's input shape is available here,
+                // so a constraint one of a list's elements broke keeps the framework's own
+                // per-element clause: see [`constraint_envelope`].
+                message: constraint_envelope(violations, &HashMap::new(), None)?,
             }),
             _ => None,
         }
@@ -1158,6 +1326,14 @@ mod tests {
     //! wire in `tests/all/error_message_rules.rs`.
 
     use super::*;
+
+    /// The message this file states for `violations` at the seam that holds NEITHER the
+    /// request nor the operation's input shape — [`Service::override_refusal`]'s — which
+    /// is every clause this module owns except the one grouped at a collection member
+    /// (pinned in `a_list_elements_constraint_is_stated_at_the_list_member`).
+    fn without_the_request(violations: &[Violation]) -> Option<String> {
+        constraint_envelope(violations, &HashMap::new(), None)
+    }
 
     /// A `@pattern` loses the whole-value anchor PAIR and nothing else.
     #[test]
@@ -1480,7 +1656,7 @@ mod tests {
         ];
 
         for (case, found, expected) in rows {
-            let stated = constraint_envelope(std::slice::from_ref(&found))
+            let stated = without_the_request(std::slice::from_ref(&found))
                 .unwrap_or_else(|| panic!("case {case:?}: expected a reworded refusal"));
             assert_eq!(
                 stated, expected,
@@ -1507,7 +1683,7 @@ mod tests {
                 sensitive: false,
             },
         ];
-        let stated = constraint_envelope(&found).expect("two violations word a refusal");
+        let stated = without_the_request(&found).expect("two violations word a refusal");
         let expected = "2 validation errors detected: Value '' at 'QueryName' failed to \
                         satisfy constraint: Member must have length greater than or equal \
                         to 1; Value 'not-an-acct1' at 'requesterAccountId' failed to \
@@ -1583,8 +1759,11 @@ mod tests {
                  regular expression pattern: \\d{12}",
             ),
             (
-                // An element of a list keeps the framework's single clause: Config
-                // states a collection's element constraints against the collection.
+                // An element of a list keeps the framework's single clause HERE, where
+                // neither the list the clause would quote nor the input shape its element
+                // set is read off is available; the clause Config states at the list
+                // member is pinned in
+                // `a_list_elements_constraint_is_stated_at_the_list_member`.
                 "an account id inside a list",
                 Violation {
                     path: "accountAggregationSources.1.member.accountIds.1.member"
@@ -1601,13 +1780,91 @@ mod tests {
         ];
 
         for (case, found, expected) in rows {
-            let stated = constraint_envelope(std::slice::from_ref(&found))
+            let stated = without_the_request(std::slice::from_ref(&found))
                 .unwrap_or_else(|| panic!("case {case:?}: expected a reworded refusal"));
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
+    }
+
+    /// RULE: a constraint one of a LIST's ELEMENTS broke is stated ONCE at the list
+    /// member — quoting the list the request carried and nesting the whole set an element
+    /// has to satisfy — rather than once per offending element at an indexed position.
+    ///
+    /// The rows differ along what the rule generalises over: how many elements of the list
+    /// offended (one, two of the same list), which list member it is and how deep in the
+    /// input it sits, and whether the element shape's set is one constraint or several.
+    #[test]
+    fn a_list_elements_constraint_is_stated_at_the_list_member() {
+        let account_id_pattern = ViolationKind::Pattern(ACCOUNT_ID_PATTERN.to_string());
+        // The set an account id's twelve digits fix: the implied length bounds, then the
+        // pattern the model declares.
+        let account_id_set = "Member must satisfy constraint: [Member must have length \
+                              less than or equal to 12, Member must have length greater \
+                              than or equal to 12, Member must satisfy regular expression \
+                              pattern: \\d{12}]";
+
+        // One malformed id inside the first aggregation source.
+        let collection = "accountAggregationSources.1.member.accountIds";
+        let one = [Violation {
+            path: format!("{collection}.1.member"),
+            kind: account_id_pattern.clone(),
+            value: Some("12345".to_string()),
+            sensitive: false,
+        }];
+        // Two malformed ids in the SAME list: one clause, not two.
+        let two = [
+            one[0].clone(),
+            Violation {
+                path: format!("{collection}.2.member"),
+                kind: account_id_pattern.clone(),
+                value: Some("nope".to_string()),
+                sensitive: false,
+            },
+        ];
+        let rows: [(&str, &[Violation], &str, &str); 2] = [
+            ("one malformed account id", &one, "[12345]", account_id_set),
+            (
+                "two malformed account ids in one list",
+                &two,
+                "[12345, nope]",
+                account_id_set,
+            ),
+        ];
+
+        for (case, found, quoted, set) in rows {
+            let lists = HashMap::from([(collection.to_string(), quoted.to_string())]);
+            let stated = constraint_envelope(
+                found,
+                &lists,
+                Some(crate::ops::types::PUT_CONFIGURATION_AGGREGATOR_INPUT_SCHEMA),
+            )
+            .unwrap_or_else(|| panic!("case {case:?}: expected a reworded refusal"));
+            let expected = format!(
+                "1 validation error detected: Value '{quoted}' at '{collection}' failed \
+                 to satisfy constraint: {set}"
+            );
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+
+        // A list whose rendering the collecting walk did not offer keeps the framework's
+        // own per-element clause: a clause may never state a list the caller did not send.
+        let stated = constraint_envelope(
+            &one,
+            &HashMap::new(),
+            Some(crate::ops::types::PUT_CONFIGURATION_AGGREGATOR_INPUT_SCHEMA),
+        )
+        .expect("the element clause still words a refusal");
+        assert!(
+            stated.contains("accountIds.1.member"),
+            "case \"a list the walk did not render\": expected the framework's own \
+             per-element clause, got {stated:?}"
+        );
     }
 
     /// A member whose `@pattern` is not the account-id shape's keeps its single clause,
@@ -1627,7 +1884,7 @@ mod tests {
                 value: Some(value.to_string()),
                 sensitive: false,
             };
-            let stated = constraint_envelope(std::slice::from_ref(&found))
+            let stated = without_the_request(std::slice::from_ref(&found))
                 .unwrap_or_else(|| panic!("case {case:?}: expected a reworded refusal"));
             assert!(
                 stated.starts_with("1 validation error detected: "),
@@ -1755,7 +2012,7 @@ mod tests {
                 value: Some(value.to_string()),
                 sensitive: false,
             };
-            let stated = constraint_envelope(std::slice::from_ref(&found))
+            let stated = without_the_request(std::slice::from_ref(&found))
                 .unwrap_or_else(|| panic!("case {case:?}: expected a reworded refusal"));
             assert_eq!(
                 stated, UNSUPPORTED_RESOURCE_TYPE_MESSAGE,
@@ -1776,7 +2033,7 @@ mod tests {
             sensitive: false,
         };
         let stated =
-            constraint_envelope(std::slice::from_ref(&other)).expect("an enum states a clause");
+            without_the_request(std::slice::from_ref(&other)).expect("an enum states a clause");
         let expected = "1 validation error detected: Value 'Sideways' at \
                         'chronologicalOrder' failed to satisfy constraint: Member must \
                         satisfy enum value set: [Reverse, Forward]";
@@ -1790,7 +2047,7 @@ mod tests {
     /// answered here.
     #[test]
     fn no_violations_is_no_refusal() {
-        let stated = constraint_envelope(&[]);
+        let stated = without_the_request(&[]);
         assert!(
             stated.is_none(),
             "case no violations: expected None, got {stated:?}"
