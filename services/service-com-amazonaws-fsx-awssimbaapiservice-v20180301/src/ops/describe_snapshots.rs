@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeSnapshots
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeSnapshots`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeSnapshots::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the snapshots this store holds: the ones `SnapshotIds` names, or every snapshot
+//! the `Filters` admit when the request names none — "this parameter value overrides any
+//! filters", so named ids leave the filters out of the selection. An id this store holds
+//! nothing for is `SnapshotNotFound`, naming it. Pages at `MaxResults` with an opaque
+//! `NextToken` scoped to the selection it was minted for. The ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -102,6 +99,12 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::{
+    decode_page_token, normalised_filters, page_size, snapshot_not_found_message,
+    snapshots_page_scope, unsupported_snapshot_filter_name_message, DescribedRecord,
+    SnapshotRecord, MAX_SNAPSHOTS_PER_PAGE, SNAPSHOT_FILTER_NAMES,
+};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -173,17 +176,127 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeSnapshots` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeSnapshotsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeSnapshots"))
+        // request metadata.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeSnapshotsErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some("the FSx snapshot store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        // A reporting operation, so this only materialises transitions the clock had already
+        // made due at this instant.
+        store.settle_due_transitions();
+
+        let requested = input.snapshot_ids.clone().unwrap_or_default();
+        let mut selected = requested.clone();
+        selected.sort();
+        selected.dedup();
+
+        // "This parameter value overrides any filters": with ids named, the filters take no
+        // part in the selection at all, so they take no part in the page scope either.
+        let filters = if requested.is_empty() {
+            normalised_filters(
+                input
+                    .filters
+                    .iter()
+                    .flatten()
+                    .map(|filter| (filter.name.clone(), filter.values.clone())),
+            )
+        } else {
+            Vec::new()
+        };
+
+        // "Set to false (default) if you want to only see the snapshots owned by your Amazon
+        // Web Services account": this emulator serves one account and holds no snapshot
+        // shared from another, so the selection is the same either way and the member is
+        // read rather than acted on.
+        let _ = input.include_shared;
+
+        let keys: Vec<String> = if requested.is_empty() {
+            // Only the filter NAME is validated: the model documents which names this
+            // listing accepts. A filter VALUE is a selector, not an assertion that what it
+            // names exists — one naming no stored record matches nothing and leaves the page
+            // empty.
+            if let Some((unsupported, _)) = filters
+                .iter()
+                .find(|(name, _)| !SNAPSHOT_FILTER_NAMES.contains(&name.as_str()))
+            {
+                return Err(DescribeSnapshotsErrorModeled::BadRequest(BadRequest {
+                    message: Some(unsupported_snapshot_filter_name_message(unsupported)),
+                })
+                .into());
+            }
+            store
+                .snapshots
+                .iter()
+                .filter(|(_, record)| matches_filters(record, &filters))
+                .map(|(id, _)| id.clone())
+                .collect()
+        } else {
+            // "If any IDs aren't found, a SnapshotNotFound error occurs" — rather than
+            // silently returning a shorter list.
+            if let Some(missing) = requested.iter().find(|id| !store.snapshots.contains_key(*id)) {
+                return Err(DescribeSnapshotsErrorModeled::SnapshotNotFound(
+                    SnapshotNotFound {
+                        // Built from the id the caller asked about, so the response says
+                        // WHICH of the requested ids is missing.
+                        message: Some(snapshot_not_found_message(missing)),
+                    },
+                )
+                .into());
+            }
+            selected.clone()
+        };
+
+        // The page token is scoped to the SELECTION it was minted for, so a token from an
+        // unfiltered listing is not accepted for a filtered one: a cursor only means
+        // anything over the same ordered set of keys.
+        let page_scope = snapshots_page_scope(&selected, &filters);
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => match decode_page_token(&page_scope, token) {
+                Some(cursor) => Some(cursor),
+                // A token this service did not mint means nothing to it.
+                None => {
+                    return Err(DescribeSnapshotsErrorModeled::BadRequest(BadRequest {
+                        message: Some("NextToken is not a token this service issued".to_string()),
+                    })
+                    .into());
+                }
+            },
+            None => None,
+        };
+
+        let (page, next_token) = crate::state::paginate(
+            &page_scope,
+            &keys,
+            resume_after.as_deref(),
+            page_size(input.max_results, MAX_SNAPSHOTS_PER_PAGE),
+        );
+
+        Ok(DescribeSnapshotsOutput {
+            snapshots: Some(
+                page.iter()
+                    .filter_map(|id| store.snapshots.get(id))
+                    .map(SnapshotRecord::to_snapshot)
+                    .collect(),
+            ),
+            next_token,
+        })
     }
+}
+
+/// Whether one stored snapshot satisfies every filter: a value of each, which is how AWS
+/// documents a `SnapshotFilter` — "you can use multiple filters to return results that meet
+/// all applied filter requirements", over the values of each one.
+fn matches_filters(record: &SnapshotRecord, filters: &[(String, Vec<String>)]) -> bool {
+    filters.iter().all(|(name, values)| {
+        record
+            .filtered_value(name)
+            .is_some_and(|stored| values.iter().any(|value| value == stored))
+    })
 }

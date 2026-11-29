@@ -166,7 +166,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             | ResourceLookup::DataRepositoryAssociation(id)
             | ResourceLookup::ClusterPeer(id)
             | ResourceLookup::SnapmirrorPolicy(id)
-            | ResourceLookup::SnapshotPolicy(id) => id.clone(),
+            | ResourceLookup::SnapshotPolicy(id)
+            | ResourceLookup::Snapshot(id) => id.clone(),
             ResourceLookup::NotFound(resource_id) => {
                 return Err(TagResourceErrorModeled::ResourceNotFound(ResourceNotFound {
                     resource_arn: input.resource_arn.clone(),

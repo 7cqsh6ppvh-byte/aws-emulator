@@ -226,6 +226,7 @@ fn client_name(token: &str) -> String {
         ("ecr", "ECR"),
         ("eks", "EKS"),
         ("efs", "EFS"),
+        ("fsx", "FSx"),
         ("rds", "RDS"),
         ("rds-data", "RDSData"),
         ("sfn", "SFN"),

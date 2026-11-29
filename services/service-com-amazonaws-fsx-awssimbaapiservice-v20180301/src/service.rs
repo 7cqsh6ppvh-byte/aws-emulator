@@ -72,6 +72,11 @@ use std::sync::Arc;
 /// router.
 mod validation;
 
+/// Whether IAM lets the caller of a request perform the action it asks for — the decision
+/// every operation of this service takes before it reads or writes anything, held here
+/// beside the other refusal this service takes ahead of its own state.
+pub mod authorization;
+
 /// The `com-amazonaws-fsx-awssimbaapiservice-v20180301` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -79,24 +84,31 @@ mod validation;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The same modelled operations the generated table holds, each wrapped in
-    /// [`InModelledEnvelope`] so a request refused before its handler runs is refused in
-    /// this service's own `BadRequest`. Keyed by the routing key the protocol resolves —
-    /// the key the generated table uses — and built from the SAME shared engine, so a
-    /// wrapped operation reads and writes the one store.
+    /// The same modelled operations the generated table holds, each served behind this
+    /// service's IAM decision and, within it, wrapped in [`InModelledEnvelope`] so a request
+    /// refused before its handler runs is refused in this service's own `BadRequest`. Keyed
+    /// by the routing key the protocol resolves — the key the generated table uses — and
+    /// built from the SAME shared engine, so a wrapped operation reads and writes the one
+    /// store.
     in_modelled_envelope: OperationRoutingTable,
 }
 
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
-/// [`InModelledEnvelope`] and keyed by its operation shape name — the routing key
+/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each served behind
+/// the IAM decision ([`authorization::IamAuthorized`]) and, within it, wrapped in
+/// [`InModelledEnvelope`] so a request refused before its handler runs is refused in this
+/// service's own `BadRequest`. Keyed by its operation shape name — the routing key
 /// `ServerProtocol::routing_key` resolves and the generated table is keyed by.
 macro_rules! wrap_operations {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
                 stringify!($operation),
-                ::std::boxed::Box::new(InModelledEnvelope::new(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
+                ::std::boxed::Box::new(authorization::IamAuthorized::new(
+                    stringify!($operation),
+                    ::std::sync::Arc::clone(&$engine),
+                    ::std::boxed::Box::new(InModelledEnvelope::new(
+                        crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
+                    )) as ::std::boxed::Box<dyn ErasedOperation>,
                 )) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+
@@ -274,7 +286,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
         // NOT a re-route: the key is the one the generated table's own protocol
-        // resolves, and the operation it names is the one served — wrapped in
+        // resolves, and the operation it names is the one served — served behind the IAM
+        // decision every request of this service is taken ([`authorization`]) and wrapped in
         // `InModelledEnvelope` so a request refused before the handler runs is refused
         // in this service's `BadRequest`, which names a shape an FSx client matches and
         // carries the `Message` member the model declares, rather than in the

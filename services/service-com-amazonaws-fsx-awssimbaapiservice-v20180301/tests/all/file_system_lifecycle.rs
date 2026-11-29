@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// The FSx for NetApp ONTAP peering and policy suites, which create their resources ON the
-/// file systems this suite's harness mints and reach that harness through it.
+/// file systems this suite's harness mints and reach that harness through it, and the
+/// snapshot suite, which takes its snapshots of the volumes those file systems are created
+/// with.
 ///
 /// Declared here rather than in `tests/all.rs`, which the merge gate refuses a fix that
 /// edits: a file under `tests/all/<suite>/` is declared by its own parent module, so this is
@@ -22,6 +24,8 @@ use std::time::Duration;
 mod ontap_cluster_peers;
 #[path = "file_system_lifecycle/ontap_policies.rs"]
 mod ontap_policies;
+#[path = "file_system_lifecycle/snapshot_lifecycle.rs"]
+mod snapshot_lifecycle;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_fsx_awssimbaapiservice_v20180301::state::{

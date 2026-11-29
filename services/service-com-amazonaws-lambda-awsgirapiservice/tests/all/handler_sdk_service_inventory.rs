@@ -74,6 +74,7 @@ const MUST_REACH: &[&str] = &[
     "ecr",
     "ecs",
     "events",
+    "fsx",
     "iam",
     "kinesis",
     "logs",

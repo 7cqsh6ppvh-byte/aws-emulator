@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteSnapshot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteSnapshot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteSnapshot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Moves one stored snapshot into `DELETING` and lets the clock remove it, answering the id
+//! and the lifecycle it now reports: "the `DeleteSnapshot` operation returns instantly. The
+//! snapshot appears with the lifecycle status of `DELETING` until the deletion is complete."
+//! The ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -80,6 +75,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use crate::state::{snapshot_not_found_message, SNAPSHOT_LIFECYCLE_DELETING};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -153,17 +150,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteSnapshot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteSnapshotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteSnapshot"))
+        // request metadata.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteSnapshotErrorModeled::InternalServerError(InternalServerError {
+                message: Some("the FSx snapshot store is unavailable".to_string()),
+            })
+            .into());
+        };
+
+        let mut store = state.lock();
+        store.settle_due_transitions();
+
+        // The `@idempotencyToken` of a delete: a retried delete answers as the first one
+        // did, rather than reporting the snapshot it already removed as missing. The same
+        // token naming a DIFFERENT snapshot is the modelled `IncompatibleParameterError`.
+        if let Some(token) = input.client_request_token.as_deref() {
+            if let Some(deleted) = store.snapshot_deletion_tokens.get(token).cloned() {
+                if deleted != input.snapshot_id {
+                    return Err(DeleteSnapshotErrorModeled::IncompatibleParameterError(
+                        IncompatibleParameterError {
+                            parameter: "ClientRequestToken".to_string(),
+                            message: Some(format!(
+                                "the client request token {token} was already used to delete \
+                                 {deleted}"
+                            )),
+                        },
+                    )
+                    .into());
+                }
+                return Ok(deleting_snapshot(&input.snapshot_id));
+            }
+        }
+
+        // "After deletion, the snapshot no longer exists": the record is moved into
+        // `DELETING` and the clock removes it, so a read taken straight after this call
+        // still sees the snapshot on its way out, as AWS documents.
+        if store.begin_snapshot_deletion(&input.snapshot_id).is_none() {
+            return Err(DeleteSnapshotErrorModeled::SnapshotNotFound(SnapshotNotFound {
+                // Built from the id the caller asked about, so the response says WHICH
+                // snapshot could not be found.
+                message: Some(snapshot_not_found_message(&input.snapshot_id)),
+            })
+            .into());
+        }
+        if let Some(token) = input.client_request_token.clone() {
+            store
+                .snapshot_deletion_tokens
+                .remember(token, input.snapshot_id.clone());
+        }
+
+        Ok(deleting_snapshot(&input.snapshot_id))
+    }
+}
+
+/// The answer to a delete that went through, for `snapshot_id`: AWS documents the successful
+/// response's `Lifecycle` as `DELETING` ("if the `DeleteSnapshot` operation is successful,
+/// this status is `DELETING`").
+fn deleting_snapshot(snapshot_id: &str) -> DeleteSnapshotOutput {
+    DeleteSnapshotOutput {
+        snapshot_id: Some(snapshot_id.to_string()),
+        lifecycle: Some(SNAPSHOT_LIFECYCLE_DELETING.to_string()),
     }
 }

@@ -320,6 +320,10 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
         }
         for id in removed {
             self.volumes.remove(&id);
+            // A snapshot is a point in time OF a volume, so the records go with the volume
+            // rather than outliving it — which is also what keeps that store bounded by the
+            // live volumes.
+            self.remove_snapshots_of_volume(&id);
         }
     }
 
@@ -351,14 +355,23 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
             .count()
     }
 
-    /// Remove every volume of `file_system_id`.
+    /// Remove every volume of `file_system_id`, with the snapshots those volumes had.
     ///
     /// A volume belongs to its file system — AWS deletes the volumes of an OpenZFS file
     /// system with it — so the records go when the file system does, which is also what
-    /// keeps this store bounded by the live file systems.
+    /// keeps this store bounded by the live file systems. A snapshot is a point in time OF a
+    /// volume, so it goes with the volume for the same reason.
     pub fn remove_volumes_of_file_system(&mut self, file_system_id: &str) {
-        self.volumes
-            .retain(|_, record| record.file_system_id != file_system_id);
+        let removed: Vec<String> = self
+            .volumes
+            .values()
+            .filter(|record| record.file_system_id == file_system_id)
+            .map(|record| record.volume_id.clone())
+            .collect();
+        for volume_id in removed {
+            self.volumes.remove(&volume_id);
+            self.remove_snapshots_of_volume(&volume_id);
+        }
     }
 
     /// Mint the next `VolumeId`.

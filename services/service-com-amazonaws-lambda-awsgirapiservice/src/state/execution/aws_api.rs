@@ -1359,6 +1359,29 @@ pub const APIS: &[Api] = &[
         },
         answer_model: Some(&ECS_ANSWERS),
     },
+    // `services/service-com-amazonaws-fsx-awssimbaapiservice-v20180301/smithy-model/
+    // com-amazonaws-fsx-awssimbaapiservice-v20180301.json`: awsJson1_1, sigv4Name `fsx`,
+    // endpointPrefix `fsx`, sdkId `FSx`, service shape `AWSSimbaAPIService_v20180301`.
+    //
+    // THE SHARED FILE SYSTEM a workload reads and writes is this service's, and administering
+    // it is scheduled work rather than interactive: a handler takes the point-in-time snapshot
+    // of a volume and the user-initiated backup of a file system a retention schedule calls for
+    // (`CreateSnapshot`, `CreateBackup`), reads what the account holds and what state it is in
+    // (`DescribeFileSystems`, `DescribeVolumes`, `DescribeSnapshots`, `DescribeBackups`) and
+    // tags what it created (`TagResource`) — so a handler that cannot reach this service can
+    // neither protect the data nor report on it.
+    Api {
+        sdk_token: "fsx",
+        signing_name: "fsx",
+        endpoint_prefix: "fsx",
+        model: Some(FSX_MODEL),
+        protocol: Protocol::AwsJson {
+            target_prefix: "AWSSimbaAPIService_v20180301",
+            json_version: "1.1",
+            query_compatible: false,
+        },
+        answer_model: Some(&FSX_ANSWERS),
+    },
 ];
 
 /// Whether `named` and `asked` name the ONE service.
@@ -1605,6 +1628,10 @@ pub(super) const ECS_MODEL: &str = include_str!(
     "../../../../service-com-amazonaws-ecs-amazonec2containerservicev20141113/smithy-model/\
      com-amazonaws-ecs-amazonec2containerservicev20141113.json"
 );
+pub(super) const FSX_MODEL: &str = include_str!(
+    "../../../../service-com-amazonaws-fsx-awssimbaapiservice-v20180301/smithy-model/\
+     com-amazonaws-fsx-awssimbaapiservice-v20180301.json"
+);
 /// THIS service's own model, read the same way as every other entry's: a call a handler makes
 /// to Lambda is bound by the model this crate is generated from, so the surface a running
 /// function reaches is the surface this emulator serves.
@@ -1791,6 +1818,10 @@ static ECR_ANSWERS: super::blob_members::ServiceModel = super::blob_members::Ser
 };
 static ECS_ANSWERS: super::blob_members::ServiceModel = super::blob_members::ServiceModel {
     source: ECS_MODEL,
+    plan: ::std::sync::OnceLock::new(),
+};
+static FSX_ANSWERS: super::blob_members::ServiceModel = super::blob_members::ServiceModel {
+    source: FSX_MODEL,
     plan: ::std::sync::OnceLock::new(),
 };
 

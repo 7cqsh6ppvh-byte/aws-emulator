@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateSnapshot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateSnapshot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateSnapshot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints a point-in-time snapshot of a stored volume, persists it in [`crate::state`] and
+//! answers with the stored record projected onto the modelled `Snapshot` shape. The record
+//! starts in `CREATING` with the clock owing it a transition to `AVAILABLE`, which is what
+//! AWS documents: `CreateSnapshot` "creates a new OpenZFS snapshot with an assigned ID, and
+//! an initial lifecycle state of CREATING" and "returns while the snapshot's lifecycle state
+//! is still CREATING".
+//!
+//! The ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -96,6 +96,15 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use crate::state::{
+    snapshot_arn, snapshot_count_limit_message, snapshot_volume_not_found_message, CreatedByToken,
+    PendingTransition, SnapshotCountLimitReached, SnapshotRecord, TransitionTarget, VolumeRecord,
+    SNAPSHOT_LIFECYCLE_CREATING, SNAPSHOT_TYPE_ONTAP, SNAPSHOT_TYPE_OPENZFS, VOLUME_TYPE_OPENZFS,
+};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -168,18 +177,193 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateSnapshot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateSnapshotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateSnapshot"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateSnapshotErrorModeled::InternalServerError(InternalServerError {
+                message: Some("the FSx snapshot store is unavailable".to_string()),
+            })
+            .into());
+        };
+
+        // Every ARN this service mints is built for the region the caller signed for.
+        let region = crate::state::request_region(&ctx.parts().headers);
+        let requested_tags: BTreeMap<String, String> = input
+            .tags
+            .iter()
+            .flatten()
+            .map(|tag| (tag.key.clone(), tag.value.clone()))
+            .collect();
+        let fingerprint = snapshot_parameter_fingerprint(&input, &requested_tags);
+
+        let mut store = state.lock();
+        store.settle_due_transitions();
+
+        // `@idempotencyToken`, as AWS documents it for this operation: "If a snapshot with
+        // the specified client request token exists, and the parameters match, this
+        // operation returns the description of the existing snapshot. If a snapshot with the
+        // specified client request token exists, and the parameters don't match, this
+        // operation returns IncompatibleParameterError." A request carrying no token replays
+        // nothing.
+        if let Some(token) = input.client_request_token.as_deref() {
+            if let Some(previous) = store.snapshot_tokens.get(token).cloned() {
+                match store.snapshots.get(&previous.resource_id) {
+                    Some(_) if previous.fingerprint != fingerprint => {
+                        return Err(CreateSnapshotErrorModeled::IncompatibleParameterError(
+                            IncompatibleParameterError {
+                                parameter: "ClientRequestToken".to_string(),
+                                message: Some(format!(
+                                    "the client request token {token} was already used to create \
+                                     {} with different parameters",
+                                    previous.resource_id
+                                )),
+                            },
+                        )
+                        .into());
+                    }
+                    Some(record) => {
+                        return Ok(CreateSnapshotOutput {
+                            snapshot: Some(record.to_snapshot()),
+                        });
+                    }
+                    // The snapshot that token created is gone, so the token replays nothing:
+                    // drop it and create a new snapshot below.
+                    None => store.snapshot_tokens.forget(token),
+                }
+            }
+        }
+
+        // A snapshot is OF a volume the account HAS — `CreateSnapshotRequest$VolumeId` is
+        // "the ID of the volume that you are taking a snapshot of" — so the volume is read
+        // before anything is minted, and a `VolumeId` naming none is refused with the
+        // sentence AWS words that refusal with.
+        let Some(volume) = store.volumes.get(&input.volume_id).cloned() else {
+            return Err(CreateSnapshotErrorModeled::BadRequest(BadRequest {
+                message: Some(snapshot_volume_not_found_message()),
+            })
+            .into());
+        };
+
+        // "Specifies the configuration of the ONTAP snapshot that you are creating"
+        // (`CreateSnapshotRequest$OntapConfiguration`): a SnapMirror label and the expiry of
+        // a locked snapshot are ONTAP's, so stating them for a snapshot of a volume of
+        // another type makes the request wrong rather than being silently dropped from the
+        // stored snapshot.
+        if input.ontap_configuration.is_some() && volume.volume_type == VOLUME_TYPE_OPENZFS {
+            return Err(CreateSnapshotErrorModeled::BadRequest(BadRequest {
+                message: Some(format!(
+                    "OntapConfiguration can be specified only for a snapshot of a volume of \
+                     type {SNAPSHOT_TYPE_ONTAP}."
+                )),
+            })
+            .into());
+        }
+
+        let snapshot_id = store.mint_snapshot_id();
+        let record = SnapshotRecord {
+            resource_arn: snapshot_arn(&region, &volume.volume_id, &snapshot_id),
+            snapshot_id: snapshot_id.clone(),
+            name: input.name.clone(),
+            volume_id: volume.volume_id.clone(),
+            file_system_id: volume.file_system_id.clone(),
+            lifecycle: SNAPSHOT_LIFECYCLE_CREATING.to_string(),
+            snapshot_type: snapshot_type_of(&volume).to_string(),
+            creation_time: SystemTime::now(),
+            tags: snapshot_tags(requested_tags, &volume),
+            // "The CreateSnapshot operation returns while the snapshot's lifecycle state is
+            // still CREATING."
+            pending: Some(PendingTransition::due_now_plus_span(
+                TransitionTarget::Available,
+            )),
+        };
+        // The record store is bounded per volume and in total, by `insert_snapshot` — the
+        // ONE write path, so the bounds are stated in one place and this handler cannot
+        // drift from them. A refused create stores nothing; it has spent an id this store
+        // will not reuse, which costs a caller nothing it can observe.
+        if let Err(limit) = store.insert_snapshot(record.clone()) {
+            return Err(snapshot_count_limit_reached(limit));
+        }
+        if let Some(token) = input.client_request_token.clone() {
+            store.snapshot_tokens.remember(
+                token,
+                CreatedByToken {
+                    resource_id: snapshot_id,
+                    fingerprint,
+                },
+            );
+        }
+
+        // The response is the STORED record, so a following `DescribeSnapshots` reports the
+        // very same values.
+        Ok(CreateSnapshotOutput {
+            snapshot: Some(record.to_snapshot()),
+        })
     }
+}
+
+/// The modelled `Snapshot$SnapshotType` of a snapshot of `volume`: the type of the volume it
+/// is a point in time of, which is what the two modelled enums
+/// (`smithy_query(query="shape", shape="SnapshotType")`: ONTAP | OPENZFS;
+/// `shape="VolumeType"`: ONTAP | OPENZFS) name alike.
+fn snapshot_type_of(volume: &VolumeRecord) -> &'static str {
+    if volume.volume_type == VOLUME_TYPE_OPENZFS {
+        SNAPSHOT_TYPE_OPENZFS
+    } else {
+        SNAPSHOT_TYPE_ONTAP
+    }
+}
+
+/// The tags a new snapshot carries.
+///
+/// The request's own tags, and otherwise the volume's when it is configured to copy them:
+/// AWS documents `OpenZFSVolumeConfiguration$CopyTagsToSnapshots` as "a Boolean value
+/// indicating whether tags for the volume should be copied to snapshots", so a volume that
+/// copies nothing hands nothing on, and the tags the request states are the ones the caller
+/// asked for.
+fn snapshot_tags(
+    requested: BTreeMap<String, String>,
+    volume: &VolumeRecord,
+) -> BTreeMap<String, String> {
+    let copies = volume
+        .open_zfs_configuration
+        .as_ref()
+        .and_then(|configuration| configuration.copy_tags_to_snapshots)
+        .unwrap_or(false);
+    if !requested.is_empty() || !copies {
+        return requested;
+    }
+    volume.tags.clone()
+}
+
+/// The modelled refusal for a create that would hold more snapshots than this store's bounds
+/// allow, worded once beside the bounds themselves ([`snapshot_count_limit_message`]).
+fn snapshot_count_limit_reached(limit: SnapshotCountLimitReached) -> CreateSnapshotError {
+    CreateSnapshotErrorModeled::BadRequest(BadRequest {
+        message: Some(snapshot_count_limit_message(limit)),
+    })
+    .into()
+}
+
+/// A FIXED-SIZE digest of the parameters one create call states, for the
+/// `@idempotencyToken` comparison: a replay carrying the same token but different parameters
+/// is `IncompatibleParameterError`, and a digest is what makes remembering one token cost a
+/// bounded amount of memory however large the request was.
+///
+/// Every member that decides what the snapshot IS takes part; the token itself does not,
+/// because it is the key the digest is remembered under. The tags arrive already sorted (a
+/// `BTreeMap`), so the same tag set in a different order compares equal.
+fn snapshot_parameter_fingerprint(
+    input: &CreateSnapshotInput,
+    tags: &BTreeMap<String, String>,
+) -> String {
+    let ontap = input.ontap_configuration.as_ref().map(|configuration| {
+        format!(
+            "{:?}|{:?}|{:?}",
+            configuration.snapmirror_label,
+            configuration.expiry_time,
+            configuration.snaplock_expiry_time
+        )
+    });
+    let rendered = format!("{}|{}|{:?}|{tags:?}", input.name, input.volume_id, ontap);
+    ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(
+        rendered.as_bytes(),
+    ))
 }

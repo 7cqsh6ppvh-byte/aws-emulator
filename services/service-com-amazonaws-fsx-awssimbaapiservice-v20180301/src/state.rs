@@ -414,6 +414,23 @@ pub struct ComAmazonawsFsxAwssimbaapiserviceV20180301State {
     /// See [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::cluster_peer_tokens`], for
     /// `CreateSnapshotPolicy`.
     pub snapshot_policy_tokens: IdempotentCreates<CreatedByToken>,
+    /// Stored snapshots, keyed by `SnapshotId`. A `BTreeMap` for the same reason as
+    /// `file_systems`: `DescribeSnapshots` pages over it, and minted ids sort in creation
+    /// order. See [`snapshots`] for the record. BOUNDED by [`MAX_SNAPSHOTS`], and per volume
+    /// by [`MAX_SNAPSHOTS_PER_VOLUME`]; write it through
+    /// [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::insert_snapshot`], which enforces
+    /// both.
+    pub snapshots: BTreeMap<String, SnapshotRecord>,
+    /// Source of minted `SnapshotId`s.
+    pub next_snapshot_id_counter: u64,
+    /// See [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::cluster_peer_tokens`], for
+    /// `CreateSnapshot`.
+    pub snapshot_tokens: IdempotentCreates<CreatedByToken>,
+    /// `ClientRequestToken` -> the `SnapshotId` a `DeleteSnapshot` carrying that token
+    /// removed, for the `@idempotencyToken` behaviour of a delete: a retried delete answers
+    /// as the first one did instead of `SnapshotNotFound`. Bounded by the same rule as every
+    /// other token map here.
+    pub snapshot_deletion_tokens: IdempotentCreates<String>,
 }
 
 /// What an FSx `ResourceARN` names, once resolved against the store.
@@ -433,6 +450,8 @@ pub enum ResourceLookup {
     SnapmirrorPolicy(String),
     /// A snapshot policy this service stores, by `SnapshotPolicyId`.
     SnapshotPolicy(String),
+    /// A snapshot this service stores, by `SnapshotId`.
+    Snapshot(String),
     /// An ARN naming a resource type FSx owns that holds no record here:
     /// `ResourceNotFound`. Carries the resource id from the request's ARN, because the
     /// error's `Message` is built from the identifier the caller sent (see
@@ -468,6 +487,7 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
         self.settle_due_data_repository_association_transitions(now);
         self.settle_due_cluster_peer_transitions(now);
         self.settle_due_ontap_policy_transitions(now);
+        self.settle_due_snapshot_transitions(now);
         let mut removed: Vec<String> = Vec::new();
         for (id, record) in &mut self.file_systems {
             // The asynchronous work the file system owes the clock, which is settled whatever
@@ -597,7 +617,20 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
         {
             return ResourceLookup::SnapshotPolicy(arn.resource_id);
         }
-        // An FSx resource type this slice does not store yet (a snapshot, an SVM) holds no
+        if arn.resource_type == SNAPSHOT_RESOURCE_TYPE {
+            // A snapshot is named within the volume it is of
+            // (`snapshot/<volume id>/<snapshot id>`, [`snapshot_arn`]), so the id is the
+            // last segment of the ARN's resource portion.
+            let snapshot_id = arn
+                .resource_id
+                .rsplit('/')
+                .next()
+                .unwrap_or(arn.resource_id.as_str());
+            if self.snapshots.contains_key(snapshot_id) {
+                return ResourceLookup::Snapshot(snapshot_id.to_string());
+            }
+        }
+        // An FSx resource type this slice does not store yet (an SVM, a file cache) holds no
         // record either, because the operations that would create one are still 501 — so
         // there is genuinely no such resource. The id the ARN named travels with the
         // answer, so the error can name it.
@@ -628,6 +661,7 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
             ResourceLookup::SnapshotPolicy(id) => {
                 self.snapshot_policies.get(id).map(|record| &record.tags)
             }
+            ResourceLookup::Snapshot(id) => self.snapshots.get(id).map(|record| &record.tags),
             ResourceLookup::NotFound(_) | ResourceLookup::NotFsxResource => None,
         }
     }
@@ -660,6 +694,9 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
                 .snapshot_policies
                 .get_mut(id)
                 .map(|record| &mut record.tags),
+            ResourceLookup::Snapshot(id) => {
+                self.snapshots.get_mut(id).map(|record| &mut record.tags)
+            }
             ResourceLookup::NotFound(_) | ResourceLookup::NotFsxResource => None,
         }
     }
@@ -828,6 +865,11 @@ pub use cluster_peers::*;
 /// write and their describe operations read. Re-exported, as above.
 mod ontap_policies;
 pub use ontap_policies::*;
+
+/// The snapshot slice: the records `CreateSnapshot` writes of a stored volume and
+/// `DescribeSnapshots` reads.
+mod snapshots;
+pub use snapshots::*;
 
 /// Remember one `ClientRequestToken` replay in a bounded map, dropping the oldest once
 /// [`MAX_IDEMPOTENCY_TOKENS`] are held.
