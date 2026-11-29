@@ -652,6 +652,9 @@ fn statement_error(kind: EngineErrorKind) -> (u16, &'static str) {
         EngineErrorKind::UndefinedType => (1064, "42000"),
         // `ER_TABLE_EXISTS_ERROR`: an object of that name is already there.
         EngineErrorKind::DuplicateObject => (1050, "42S01"),
+        // `ER_CANNOT_USER`: the account the statement named is not one this
+        // server holds.
+        EngineErrorKind::UndefinedPrincipal => (1396, "HY000"),
         EngineErrorKind::UniqueViolation => (1062, "23000"),
         EngineErrorKind::NotNullViolation => (1048, "23000"),
         EngineErrorKind::CheckViolation => (3819, "HY000"),

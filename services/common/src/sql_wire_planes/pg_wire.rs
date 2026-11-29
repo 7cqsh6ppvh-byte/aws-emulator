@@ -535,6 +535,9 @@ fn sqlstate(wire: EngineWire, kind: EngineErrorKind) -> &'static str {
         EngineErrorKind::UndefinedType => "42704",
         // `duplicate_object`: an object of that name is already there.
         EngineErrorKind::DuplicateObject => "42710",
+        // `undefined_object`: the user, group or role the statement named is
+        // not one the database holds.
+        EngineErrorKind::UndefinedPrincipal => "42704",
         EngineErrorKind::UniqueViolation => "23505",
         EngineErrorKind::NotNullViolation => "23502",
         EngineErrorKind::CheckViolation => "23514",

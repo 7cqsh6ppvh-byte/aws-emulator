@@ -38,8 +38,8 @@
 use std::time::{Duration, Instant};
 
 use super::{
-    bound_reached, capture, redshift_sql::SchemaSet, ConnectionScope, Database, ExecutionFailure,
-    MAX_ENGINE_DEADLINE,
+    bound_reached, capture, database_principals, redshift_sql::SchemaSet, ConnectionScope,
+    Database, ExecutionFailure, MAX_ENGINE_DEADLINE,
 };
 
 /// How many transactions may be open on ONE database at once.
@@ -72,6 +72,10 @@ pub(super) struct OpenTransaction {
     /// which a `ROLLBACK` gives back: a `CREATE SCHEMA` inside a transaction
     /// that rolled back did not happen either.
     schemas: SchemaSet,
+    /// The principals it held then, which a `ROLLBACK` gives back for the same
+    /// reason: a `CREATE GROUP` or a `GRANT` inside a transaction that rolled
+    /// back did not happen either.
+    principals: database_principals::Principals,
     /// What had been committed to the database when this transaction opened
     /// ([`Database::committed_writes`]). A commit is refused when anything has
     /// been committed since, because the copy this transaction holds was taken
@@ -176,6 +180,7 @@ pub(super) fn open(
         OpenTransaction {
             connection: committed,
             schemas: database.schemas.clone(),
+            principals: database.principals.clone(),
             committed_writes: database.committed_writes,
         },
     );
@@ -210,10 +215,12 @@ pub(super) fn close(
     let transaction = std::mem::replace(&mut database.connection, open.connection);
     if !commit {
         database.schemas = open.schemas;
+        database.principals = open.principals;
         return ended.map_err(ExecutionFailure::Engine);
     }
     if let Err(error) = ended {
         database.schemas = open.schemas;
+        database.principals = open.principals;
         return Err(ExecutionFailure::Engine(error));
     }
     if open.committed_writes != database.committed_writes {
@@ -222,12 +229,14 @@ pub(super) fn close(
         // landing it would undo what is already committed. Nothing of this
         // transaction lands.
         database.schemas = open.schemas;
+        database.principals = open.principals;
         return Err(ExecutionFailure::Warehouse(
             CONCURRENT_TRANSACTION_MESSAGE.to_string(),
         ));
     }
     if let Err(unavailable) = copy_over(&transaction, &mut database.connection) {
         database.schemas = open.schemas;
+        database.principals = open.principals;
         return Err(ExecutionFailure::Warehouse(unavailable.to_string()));
     }
     database.committed_writes = database.committed_writes.saturating_add(1);

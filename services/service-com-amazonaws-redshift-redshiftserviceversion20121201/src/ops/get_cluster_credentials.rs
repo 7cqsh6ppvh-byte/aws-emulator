@@ -323,6 +323,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 db_user: reported_db_user.clone(),
                 db_password: db_password.clone(),
                 db_name: input.db_name.clone(),
+                // "The names of existing database groups that the user named in
+                // DbUser will join for the current session": the session this
+                // credential opens holds what those groups were granted.
+                db_groups: db_groups.clone(),
                 expires_at: ::service_common::clock::now(&*self.engine) + duration,
             });
         }

@@ -419,8 +419,11 @@ fn copy_database(
     )?;
     // The schemas the source holds are the source's catalogue, and the copy is
     // the same database: a captured warehouse restores the schemas its tables
-    // are held under, not only the tables.
+    // are held under, not only the tables. Its PRINCIPALS are that catalogue's
+    // other half — the groups its grants name — and travel with it for the same
+    // reason.
     destination.schemas = source.schemas.clone();
+    destination.principals = source.principals.clone();
     Ok(pages)
 }
 

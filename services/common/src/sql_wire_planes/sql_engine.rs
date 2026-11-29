@@ -140,6 +140,10 @@ pub enum EngineErrorKind {
     /// An object the database already holds, which the statement would create a
     /// second of.
     DuplicateObject,
+    /// A PRINCIPAL — a user, a group or a role — the database does not hold,
+    /// which is PostgreSQL's `undefined_object` rather than the class of a
+    /// relation that is not there.
+    UndefinedPrincipal,
     UniqueViolation,
     NotNullViolation,
     CheckViolation,

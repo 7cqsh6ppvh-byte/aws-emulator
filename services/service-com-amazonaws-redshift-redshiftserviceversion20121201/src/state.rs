@@ -2868,6 +2868,90 @@ impl StoredCluster {
         self.issued_credentials
             .retain(|issued| issued.expires_at > now);
     }
+
+    /// Whether this cluster's database holds a user that `name` names.
+    ///
+    /// A database user is known by more than one spelling — the name a request
+    /// names it by and the prefixed name a credential for it logs on under — so
+    /// every spelling of one user resolves to that user
+    /// ([`database_user_spellings`]).
+    pub fn holds_database_user(&self, name: &str) -> bool {
+        database_user_spellings(name).iter().any(|spelling| {
+            self.database_users
+                .keys()
+                .any(|held| held.eq_ignore_ascii_case(spelling))
+        })
+    }
+
+    /// The database groups a SESSION running as `db_user` belongs to.
+    ///
+    /// Two records answer it, and both are this cluster's own. A session opened
+    /// with a temporary credential joins "the names of existing database groups
+    /// that the user named in DbUser will join for the current session"
+    /// ([`IssuedDatabaseCredential::db_groups`]), and the user itself belongs to
+    /// the groups the database holds it in ([`StoredCluster::database_users`]) —
+    /// so a session holds what either one carries, which is what the privileges
+    /// granted to those groups then reach.
+    ///
+    /// A READ: an expired credential is no longer held at all (the clock-owed
+    /// prune above), so nothing here decides a lifetime.
+    pub fn session_groups(&self, db_user: &str) -> BTreeSet<String> {
+        let spellings = database_user_spellings(db_user);
+        let names = |candidate: &str| {
+            spellings
+                .iter()
+                .any(|spelling| spelling.eq_ignore_ascii_case(candidate))
+        };
+        let mut joined: BTreeSet<String> = self
+            .issued_credentials
+            .iter()
+            .filter(|issued| names(&issued.db_user))
+            .flat_map(|issued| issued.db_groups.iter().cloned())
+            .collect();
+        for (held, groups) in &self.database_users {
+            if names(held) {
+                joined.extend(groups.iter().cloned());
+            }
+        }
+        // Every user of the database belongs to PUBLIC, which is the group a
+        // user that joined no other is in.
+        joined.insert(PUBLIC_DATABASE_GROUP.to_string());
+        joined
+    }
+}
+
+/// Every spelling ONE database user is known by, starting with the name as
+/// given.
+///
+/// `GetClusterCredentials` reports "the database user name prefixed with `IAM:`
+/// if `AutoCreate` is `False` or `IAMA:` if `AutoCreate` is `True`", and the
+/// user it creates is held under the name the request named
+/// (`StoredCluster::create_database_user`): the prefix says how the user logs
+/// on, not which user it is. So the bare name, the `IAM:` form and the `IAMA:`
+/// form all name the same database user, and a session running as any of them
+/// is that user.
+pub fn database_user_spellings(name: &str) -> Vec<String> {
+    let bare = [
+        AUTO_CREATED_DB_USER_PREFIX,
+        ::service_common::redshift_database_users::IAM_IDENTITY_DB_USER_PREFIX,
+    ]
+    .iter()
+    .find_map(|prefix| name.strip_prefix(*prefix))
+    .unwrap_or(name);
+    let mut spellings = vec![name.to_string()];
+    for spelling in [
+        bare.to_string(),
+        format!(
+            "{}{bare}",
+            ::service_common::redshift_database_users::IAM_IDENTITY_DB_USER_PREFIX
+        ),
+        format!("{AUTO_CREATED_DB_USER_PREFIX}{bare}"),
+    ] {
+        if !spellings.contains(&spelling) {
+            spellings.push(spelling);
+        }
+    }
+    spellings
 }
 
 /// How many unexpired temporary database credentials one cluster holds.

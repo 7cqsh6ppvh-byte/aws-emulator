@@ -36,7 +36,11 @@
 //!   another connection cannot resolve it at all;
 //! * a transaction control the warehouse answers with a WARNING where the engine
 //!   answers an error — a `BEGIN` inside a transaction, a `COMMIT` outside one —
-//!   is reported as the warehouse reports it ([`Translated::Transaction`]).
+//!   is reported as the warehouse reports it ([`Translated::Transaction`]);
+//! * a statement about the database's PRINCIPALS — the groups it holds, who
+//!   belongs to them and what each may do — is applied to the catalogue that
+//!   holds them ([`Translated::Principal`], [`super::database_principals`]),
+//!   which the engine has no grammar for at all.
 //!
 //! Nothing else is rewritten. A statement the parser cannot read, and one no
 //! rewrite applies to, is handed to the engine EXACTLY as the caller wrote it:
@@ -61,6 +65,7 @@ use sqlparser::dialect::RedshiftSqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
 
+use super::database_principals::{self, PrincipalStatement};
 use super::date_parts;
 use super::warehouse_statements::{self, WarehouseStatement};
 use super::warehouse_types;
@@ -129,6 +134,11 @@ pub enum Translated {
     /// schema, or a session parameter. The work each one asks for is done by the
     /// executor behind it (see [`super::warehouse_statements`]).
     Warehouse(WarehouseStatement),
+    /// A statement about the database's PRINCIPALS — a group, its members, or
+    /// the privileges granted to one — which the engine has no notion of either:
+    /// it is applied to the catalogue that holds them (see
+    /// [`super::database_principals`]).
+    Principal(PrincipalStatement),
 }
 
 /// What a transaction-control statement does.
@@ -858,8 +868,12 @@ fn unparsed_statement(
             .all(|token| is_keyword(token, "work") || is_keyword(token, "transaction"));
         return clauses_only.then_some(Translated::Transaction(TransactionControl::Rollback));
     }
-    // And the statements of the data warehouse's own vocabulary, which the
-    // parser models no more than it models `LOCK`.
+    // And the statements the parser models no more than it models `LOCK`: the
+    // data warehouse's own vocabulary, and the group statements of its
+    // authorization vocabulary.
+    if let Some(principal) = database_principals::read_tokens(tokens) {
+        return Some(Translated::Principal(principal));
+    }
     warehouse_statements::parse(tokens).map(Translated::Warehouse)
 }
 
@@ -911,7 +925,9 @@ fn catalogue_statement(statement: &Statement) -> Option<Translated> {
         Statement::Rollback { savepoint: None, .. } => {
             Some(Translated::Transaction(TransactionControl::Rollback))
         }
-        _ => None,
+        // And the privileges a `GRANT` or a `REVOKE` moves, which belong to the
+        // database's catalogue of principals rather than to the engine.
+        _ => database_principals::read_statement(statement).map(Translated::Principal),
     }
 }
 
@@ -1112,6 +1128,27 @@ fn implied_mode(statement: &Statement) -> LockMode {
         | Statement::AlterTable { .. } => LockMode::AccessExclusive,
         _ => LockMode::AccessShare,
     }
+}
+
+/// Whether `sql` only READS the relations it names, which is what decides which
+/// privilege each of them needs: a query reads them, and every other statement
+/// does something else to at least one of them.
+///
+/// Read off the PARSED statement, so a statement this module cannot read at all
+/// is not claimed to be a read.
+#[must_use]
+pub fn reads_only(sql: &str) -> bool {
+    if !within_readable_length(sql) {
+        return false;
+    }
+    let dialect = RedshiftSqlDialect {};
+    let Ok(statements) = Parser::parse_sql(&dialect, sql) else {
+        return false;
+    };
+    !statements.is_empty()
+        && statements
+            .iter()
+            .all(|statement| matches!(statement, Statement::Query(_)))
 }
 
 /// The ENGINE names of the relations one statement references, read off the

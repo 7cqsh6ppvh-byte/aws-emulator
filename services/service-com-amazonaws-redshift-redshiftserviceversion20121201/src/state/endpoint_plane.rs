@@ -109,6 +109,17 @@ pub struct IssuedDatabaseCredential {
     /// none — "if DbName is not specified, DbUser can log on to any existing
     /// database".
     pub db_name: Option<String>,
+    /// The database groups the request asked the session to join
+    /// (`GetClusterCredentials$DbGroups`), which are "the names of existing
+    /// database groups that the user named in DbUser will join FOR THE CURRENT
+    /// SESSION".
+    ///
+    /// Held on the credential rather than on the database user for exactly that
+    /// reason: they are the session's, so they last as long as the credential
+    /// that opens it and no longer. What they are FOR is the privilege the
+    /// session then holds — a group's `GRANT` reaches a session that joined it
+    /// ([`cluster_sql`]).
+    pub db_groups: Vec<String>,
     /// When the credential expires, which is the `Expiration` the response
     /// reported, measured on the emulator's own clock ([`Clock`]).
     pub expires_at: Instant,
@@ -122,6 +133,7 @@ impl std::fmt::Debug for IssuedDatabaseCredential {
             .debug_struct("IssuedDatabaseCredential")
             .field("db_user", &self.db_user)
             .field("db_name", &self.db_name)
+            .field("db_groups", &self.db_groups)
             .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
@@ -134,9 +146,8 @@ impl std::fmt::Debug for IssuedDatabaseCredential {
 /// moment — with every clock-owed transition already applied, exactly as a
 /// control-plane read sees it.
 pub struct ClusterFacts {
-    state: ::engine::ServiceState<ComAmazonawsRedshiftRedshiftserviceversion20121201State>,
-    clock: ::engine::ServiceState<Clock>,
-    key: String,
+    /// How the cluster behind this listener is read back.
+    lookup: ClusterLookup,
     /// The dialect the sessions on this cluster's endpoint are served under,
     /// which holds the catalogue of schemas and temporary relations the
     /// endpoint's engine has: one per endpoint, so every session on it resolves
@@ -144,15 +155,48 @@ pub struct ClusterFacts {
     sql: Arc<cluster_sql::ClusterSql>,
 }
 
+/// How the CLUSTER one listener belongs to is read back, wherever a session's
+/// work has to know what the control plane holds about it.
+///
+/// The store and the cluster's key, never the record: a login, a statement and a
+/// privilege check each read the cluster as it stands at that moment, with every
+/// clock-owed transition already applied.
+#[derive(Clone)]
+pub struct ClusterLookup {
+    state: ::engine::ServiceState<ComAmazonawsRedshiftRedshiftserviceversion20121201State>,
+    clock: ::engine::ServiceState<Clock>,
+    key: String,
+}
+
+impl ClusterLookup {
+    /// Run `body` against the cluster this listener belongs to, with every
+    /// clock-owed transition already applied — the same view a control-plane
+    /// read of that cluster gets.
+    pub fn with_cluster<R>(&self, body: impl FnOnce(&StoredCluster) -> R) -> Option<R> {
+        let now = self.clock.lock().now();
+        let mut store = self.state.lock();
+        store.settle(now);
+        locate_cluster(&store, &self.key).map(body)
+    }
+}
+
+/// Written by hand rather than derived: a handle on the store has no rendering
+/// of its own, and what identifies a lookup is the cluster it names.
+impl std::fmt::Debug for ClusterLookup {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ClusterLookup")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ClusterFacts {
     /// Run `body` against the cluster this listener belongs to, with every
     /// clock-owed transition already applied — the same view a control-plane
     /// read of that cluster gets.
     fn with_cluster<R>(&self, body: impl FnOnce(&StoredCluster) -> R) -> Option<R> {
-        let now = self.clock.lock().now();
-        let mut store = self.state.lock();
-        store.settle(now);
-        locate_cluster(&store, &self.key).map(body)
+        self.lookup.with_cluster(body)
     }
 }
 
@@ -265,11 +309,16 @@ pub async fn open_cluster_endpoint_plane<Eng: Send + Sync + 'static>(
         .ok_or_else(|| "this emulator's engine does not vend this service's store".to_string())?;
     let clock = ::service_common::clock::clock_store(engine)
         .ok_or_else(|| "this emulator's engine does not vend the shared clock".to_string())?;
-    let served = Arc::new(ClusterFacts {
+    // One lookup, shared by what admits a login and what a statement's
+    // privileges are decided against: both read the same cluster.
+    let lookup = ClusterLookup {
         state,
         clock,
         key: cluster_key.to_string(),
-        sql: Arc::new(cluster_sql::ClusterSql::new()),
+    };
+    let served = Arc::new(ClusterFacts {
+        lookup: lookup.clone(),
+        sql: Arc::new(cluster_sql::ClusterSql::for_cluster(lookup)),
     });
     sql_wire_planes::open_sql_wire_plane_published_on(
         engine,

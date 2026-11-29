@@ -26,6 +26,20 @@
 //! * the catalogue of schemas and the temporary relations this endpoint's engine
 //!   holds, which is what decides whether a qualified name reaches a schema's
 //!   table ([`Catalogue`]);
+//! * the PRINCIPALS the database holds — its groups, their members and the
+//!   privileges granted to each — and what a session may therefore reach: a
+//!   credential the control plane scoped to a database group
+//!   (`GetClusterCredentials$DbGroups`) holds exactly what that group was
+//!   granted, and a session that holds nothing is refused as this warehouse
+//!   refuses it ([`ClusterSql::refused_access`]). Two privileges of that
+//!   catalogue are READ by that check — `USAGE` on the schema a statement names,
+//!   which gates every statement, and `SELECT` on the relation a read names. The
+//!   privileges a WRITE needs on its target (`INSERT`, `UPDATE`, `DELETE`) are
+//!   recorded by the `GRANT` that granted them and not yet read by this check:
+//!   which relation of a statement is written and which is only read is a
+//!   reading of the statement this module does not do yet, and claiming it with
+//!   a cruder one would refuse writes the warehouse admits. That half is left to
+//!   its own issue;
 //! * `PG_TABLE_DEF`, the view a Redshift client reads a table's columns out of,
 //!   materialised from the engine's own catalog
 //!   ([`::service_common::sql_wire_planes::catalog_views`], the one reading of
@@ -36,11 +50,11 @@
 //!   warehouse is not always the class a PostgreSQL server would use.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use ::service_com_amazonaws_redshiftdata_redshiftdata::state::{
-    join_planning, redshift_sql, TempRelations,
+    database_principals, join_planning, redshift_sql, TempRelations,
 };
 use ::service_common::sql_wire_planes::catalog_views;
 use ::service_common::sql_wire_planes::session::Answer;
@@ -49,6 +63,7 @@ use ::service_common::sql_wire_planes::sql_engine::{
 };
 use ::service_common::sql_wire_planes::{DialectReading, LoginRefusal, Refusal, SqlDialect};
 
+use database_principals::{PrincipalStatement, Principals};
 use redshift_sql::{SchemaSet, Translated};
 
 /// The view a Redshift client reads a table's columns out of, by the name a
@@ -113,9 +128,20 @@ struct Catalogue {
     /// The schemas the database holds, which a qualified name is resolved
     /// against.
     schemas: SchemaSet,
+    /// Who OWNS each schema the database holds, by the schema's folded name:
+    /// the session user that created it. "The owner of this schema is the
+    /// issuer of the CREATE SCHEMA command" (the Amazon Redshift `CREATE
+    /// SCHEMA` reference), and an owner holds every privilege on what it owns —
+    /// which is what a privilege check asks before it reads a grant at all.
+    owners: BTreeMap<String, String>,
     /// The temporary relations the endpoint's connection holds, as the caller
     /// named them.
     temporary: BTreeSet<String>,
+    /// The PRINCIPALS the database holds: its groups, their members and the
+    /// privileges granted to each — the state the group statements of this
+    /// dialect write and a privilege check reads
+    /// ([`database_principals`]).
+    principals: Principals,
 }
 
 /// A database holds the CATALOGUE SCHEMAS from the moment it is created: a
@@ -129,7 +155,9 @@ impl Default for Catalogue {
             schemas: [catalog_views::INFORMATION_SCHEMA.to_string()]
                 .into_iter()
                 .collect(),
+            owners: BTreeMap::new(),
             temporary: BTreeSet::new(),
+            principals: Principals::new(),
         }
     }
 }
@@ -138,6 +166,12 @@ impl Default for Catalogue {
 #[derive(Debug, Default)]
 pub struct ClusterSql {
     catalogue: Mutex<Catalogue>,
+    /// The cluster this endpoint belongs to, read back for the facts a session's
+    /// AUTHORIZATION needs: who the cluster's admin user is, which database
+    /// users it holds, and which groups a session's credential joined it to
+    /// (`GetClusterCredentials$DbGroups`). `None` for a dialect standing on its
+    /// own, which then decides a statement on its own catalogue alone.
+    cluster: Option<super::ClusterLookup>,
 }
 
 /// What the engine behind ONE endpoint declares about its relations' columns,
@@ -225,6 +259,127 @@ impl ClusterSql {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// The dialect of the cluster `lookup` names, whose control-plane record is
+    /// what a session's authorization is decided against.
+    #[must_use]
+    pub fn for_cluster(lookup: super::ClusterLookup) -> Self {
+        Self {
+            catalogue: Mutex::new(Catalogue::default()),
+            cluster: Some(lookup),
+        }
+    }
+
+    /// The cluster's ADMIN user, which is the one account of this database that
+    /// every privilege check lets through: `MasterUsername` is "the user name
+    /// associated with the admin user account for the cluster", and a Redshift
+    /// superuser "can … bypass all permission checks" (the Amazon Redshift
+    /// *Superusers* reference).
+    fn admin_user(&self) -> Option<String> {
+        self.cluster
+            .as_ref()
+            .and_then(|lookup| lookup.with_cluster(|stored| stored.cluster.master_username.clone()))
+            .flatten()
+    }
+
+    /// The DATABASE USERS the cluster behind this endpoint holds, and `None`
+    /// where that cluster could not be read at all.
+    ///
+    /// The users are the control plane's: the admin user the create named and
+    /// every user `GetClusterCredentials$AutoCreate` added
+    /// (`StoredCluster::database_users`). A statement that puts a user in a
+    /// group is resolved against them, so a membership for a user this database
+    /// does not hold is refused rather than recorded.
+    fn database_users(&self) -> Option<BTreeSet<String>> {
+        self.cluster
+            .as_ref()?
+            .with_cluster(|stored| stored.database_users.keys().cloned().collect())
+    }
+
+    /// The groups the session running as `user` belongs to: the ones the
+    /// cluster's control plane holds it in or its credential joined it to
+    /// ([`StoredCluster::session_groups`]), and the ones a statement of this
+    /// endpoint put it in ([`Principals::groups_of`]).
+    ///
+    /// Every spelling of the one database user is asked for, because a session
+    /// runs under the name its credential logs on with while a statement of this
+    /// endpoint names the user as the control plane holds it
+    /// (`crate::state::database_user_spellings`).
+    fn session_groups(&self, user: &str, held: &Catalogue) -> BTreeSet<String> {
+        let mut joined = self
+            .cluster
+            .as_ref()
+            .and_then(|lookup| lookup.with_cluster(|stored| stored.session_groups(user)))
+            .unwrap_or_default();
+        for spelling in crate::state::database_user_spellings(user) {
+            joined.extend(held.principals.groups_of(&spelling));
+        }
+        joined
+    }
+
+    /// The refusal a statement meets because the session running it may not
+    /// reach the schema — or the relation — it names, and `None` for a
+    /// statement every name in it is allowed to reach.
+    ///
+    /// The rule is the one a PostgreSQL-derived warehouse enforces: a session
+    /// reaches a relation of a schema only when it holds `USAGE` on that schema
+    /// ("grants the ability to access objects in the schema"), and reads one
+    /// only when it holds `SELECT` on the relation — unless it OWNS the schema,
+    /// or is the cluster's admin user. The names are the relations the statement
+    /// itself references, read off the parsed statement
+    /// ([`redshift_sql::referenced_relations`]) and never off its text.
+    ///
+    /// A name whose schema this database does not hold is left alone: the
+    /// engine is what reports a relation that is not there, and it says so in
+    /// its own words. The privileges a WRITE needs on the relation it writes are
+    /// recorded but not read here, for the reason this module's header states.
+    fn refused_access(&self, statement: &str, held: &Catalogue, user: &str) -> Option<EngineError> {
+        if user.is_empty() || self.admin_user().is_some_and(|admin| admin == user) {
+            return None;
+        }
+        let reads_only = redshift_sql::reads_only(statement);
+        // The one database user this session runs as, under every spelling it is
+        // known by, so a privilege granted to the user as the control plane
+        // holds it reaches the session that logged on with its credential.
+        let users = crate::state::database_user_spellings(user);
+        let mut groups: Option<BTreeSet<String>> = None;
+        for referenced in redshift_sql::referenced_relations(statement) {
+            let parts: Vec<String> = referenced.split('.').map(str::to_string).collect();
+            let [schema, _] = parts.as_slice() else {
+                continue;
+            };
+            if schema.eq_ignore_ascii_case(DEFAULT_SCHEMA)
+                || schema.eq_ignore_ascii_case(catalog_views::INFORMATION_SCHEMA)
+                || !redshift_sql::holds_schema(&held.schemas, schema)
+            {
+                continue;
+            }
+            if held
+                .owners
+                .get(&schema.to_ascii_lowercase())
+                .is_some_and(|owner| users.iter().any(|spelling| spelling == owner))
+            {
+                continue;
+            }
+            let joined = groups.get_or_insert_with(|| self.session_groups(user, held));
+            if !held.principals.may_use_schema(schema, &users, joined) {
+                return Some(EngineError::new(
+                    EngineErrorKind::InsufficientPrivilege,
+                    format!("permission denied for schema {schema}"),
+                ));
+            }
+            if reads_only && !held.principals.may_read_relation(schema, &parts, &users, joined) {
+                return Some(EngineError::new(
+                    EngineErrorKind::InsufficientPrivilege,
+                    format!(
+                        "permission denied for relation {}",
+                        parts.last().cloned().unwrap_or_default()
+                    ),
+                ));
+            }
+        }
+        None
+    }
 }
 
 impl SqlDialect for ClusterSql {
@@ -238,6 +393,12 @@ impl SqlDialect for ClusterSql {
             return DialectReading::Refused(error);
         }
         let mut held = self.catalogue.lock().unwrap_or_else(PoisonError::into_inner);
+        // What the session may reach is decided BEFORE the statement is read as
+        // anything else: a statement that names a schema this session holds no
+        // privilege on is refused rather than run.
+        if let Some(refused) = self.refused_access(statement, &held, &view.user) {
+            return DialectReading::Refused(refused);
+        }
         let translated = {
             let temporary = TempRelations::held_by(TEMPORARY_PREFIX, &held.temporary);
             redshift_sql::translate(
@@ -269,7 +430,7 @@ impl SqlDialect for ClusterSql {
             Translated::CreateSchema {
                 name,
                 if_not_exists,
-            } => create_schema(&mut held, &name, if_not_exists),
+            } => create_schema(&mut held, &name, if_not_exists, &view.user),
             Translated::DropSchema {
                 names,
                 if_exists,
@@ -323,6 +484,12 @@ impl SqlDialect for ClusterSql {
                     warehouse_statement_verb(&statement)
                 ),
             )),
+            // A group, its members, or the privileges granted to one: the
+            // database's own catalogue of principals, which this endpoint's
+            // sessions share and a privilege check reads.
+            Translated::Principal(statement) => {
+                apply_principal(&mut held, engine, view, &statement, self.database_users())
+            }
         }
     }
 
@@ -545,8 +712,16 @@ fn answered(verb: &str) -> Answer {
 ///
 /// The catalogue is what decides whether a qualified name reaches a schema's
 /// table, so creating one is a real change to this database and not a statement
-/// reported as run and then forgotten.
-fn create_schema(held: &mut Catalogue, name: &str, if_not_exists: bool) -> DialectReading {
+/// reported as run and then forgotten. The session that created it is recorded
+/// as its OWNER — "the owner of this schema is the issuer of the CREATE SCHEMA
+/// command" — which is what lets that session reach the schema's objects without
+/// a grant.
+fn create_schema(
+    held: &mut Catalogue,
+    name: &str,
+    if_not_exists: bool,
+    owner: &str,
+) -> DialectReading {
     if redshift_sql::holds_schema(&held.schemas, name) {
         // "IF NOT EXISTS … the command makes no changes and returns a message
         // that the schema exists, rather than terminating with an error."
@@ -565,6 +740,8 @@ fn create_schema(held: &mut Catalogue, name: &str, if_not_exists: bool) -> Diale
         ));
     }
     held.schemas.insert(name.to_string());
+    held.owners
+        .insert(name.to_ascii_lowercase(), owner.to_string());
     DialectReading::Answered(answered("CREATE SCHEMA"))
 }
 
@@ -612,8 +789,79 @@ fn drop_schemas(
         }
         held.schemas
             .retain(|schema| !schema.eq_ignore_ascii_case(name));
+        // The schema is gone, and so is everything that was true of it: who
+        // owned it, and the privileges granted on it and on the relations it
+        // held. A schema created under the same name later is a new schema.
+        held.owners.remove(&name.to_ascii_lowercase());
+        held.principals.forget_schema(name);
     }
     DialectReading::Answered(answered("DROP SCHEMA"))
+}
+
+/// One statement about the database's PRINCIPALS, applied to the catalogue that
+/// holds them.
+///
+/// The relations a `GRANT` or a `REVOKE` names are RESOLVED against the engine
+/// first — a privilege on a relation that is not there is one nothing could ever
+/// read, and the real service refuses the statement for it — and the engine's
+/// own message is what reports the name it does not hold.
+fn apply_principal(
+    held: &mut Catalogue,
+    engine: &DatabaseEngine,
+    view: &mut EngineView,
+    statement: &PrincipalStatement,
+    users: Option<BTreeSet<String>>,
+) -> DialectReading {
+    let named: Vec<String> = statement
+        .named_relations()
+        .iter()
+        .map(|parts| redshift_sql::engine_table_name(parts, &held.schemas))
+        .collect();
+    if let Err(error) = resolve_relations(engine, view, &named) {
+        return DialectReading::Refused(error);
+    }
+    let catalogue = DatabasePrincipals {
+        schemas: held.schemas.clone(),
+        users,
+    };
+    match held.principals.apply(statement, &catalogue) {
+        Ok(()) => DialectReading::Answered(answered(statement.verb())),
+        Err(refusal) => {
+            DialectReading::Refused(EngineError::new(refusal.kind, refusal.message))
+        }
+    }
+}
+
+/// What a statement about principals is resolved against: the schemas this
+/// database holds, and the users it holds.
+struct DatabasePrincipals {
+    /// The schemas, as this endpoint's catalogue holds them.
+    schemas: SchemaSet,
+    /// The database users the cluster holds, and `None` where the cluster behind
+    /// this endpoint could not be read at all — a membership is then recorded as
+    /// the statement asked, rather than refused against a list this dialect does
+    /// not have.
+    users: Option<BTreeSet<String>>,
+}
+
+impl database_principals::DatabaseCatalog for DatabasePrincipals {
+    fn holds_schema(&self, name: &str) -> bool {
+        redshift_sql::holds_schema(&self.schemas, name)
+    }
+
+    fn holds_user(&self, name: &str) -> Option<bool> {
+        let held = self.users.as_ref()?;
+        // Every spelling of one database user names that user, which is the
+        // cluster's own rule for the name a credential logs on under
+        // (`crate::state::database_user_spellings`).
+        Some(
+            crate::state::database_user_spellings(name)
+                .iter()
+                .any(|spelling| {
+                    held.iter().any(|user| user.eq_ignore_ascii_case(spelling))
+                }),
+        )
+    }
 }
 
 /// The tables and views one schema holds, by engine name and kind: the objects

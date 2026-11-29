@@ -255,6 +255,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 db_user: db_user.clone(),
                 db_password: db_password.clone(),
                 db_name: input.db_name.clone(),
+                // This operation's input models no groups: an IAM identity's
+                // session joins the groups its database user already belongs
+                // to, and nothing more.
+                db_groups: Vec::new(),
                 expires_at: ::service_common::clock::now(&*self.engine) + duration,
             });
         }
