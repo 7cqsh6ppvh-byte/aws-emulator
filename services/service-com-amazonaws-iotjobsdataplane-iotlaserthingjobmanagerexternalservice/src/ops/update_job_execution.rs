@@ -28,7 +28,11 @@
 //! that execution's current state in its error body — the `executionState` object the
 //! model's own documentation says such a body carries, written by
 //! [`super::types::RefusalDocument`]. A refusal decided from the request alone reports
-//! none.
+//! none, and is answered BEFORE the store is read at all: a `status` outside the
+//! modelled catalog, a `stepTimeoutInMinutes` or `executionNumber` outside the range
+//! its member documents and a `statusDetails` map no execution's details admit are all
+//! settled from the request's own members, so none of them is masked by a 404 for an
+//! execution that does not exist or a 409 for one that has already finished.
 //!
 //! ## Shape of an operation
 //!
@@ -278,6 +282,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A `statusDetails` map is checked against the bounds a job execution's
+        // details carry before anything is looked up, the same place and for the same
+        // reason as on `StartNextPendingJobExecution`: a supplied map REPLACES the
+        // stored one, so the check is on the request alone and a map the record cannot
+        // hold is refused without touching any execution. Deciding it here is what
+        // makes the member at fault the thing the caller is told about — ahead of the
+        // 404 for an execution that does not exist and the 409 for one that has
+        // already finished, neither of which the request can act on while the map it
+        // carries is one no execution admits.
+        if let Err(reason) = crate::state::check_status_details(input.status_details.as_ref()) {
+            // A bound on the request's own member: no stored execution has been read
+            // yet, so this refusal reports none.
+            return Err(UpdateJobExecutionErrorModeled::InvalidRequestException(
+                RefusalDocument::message_only(InvalidRequestException {
+                    message: Some(reason),
+                }),
+            )
+            .into());
+        }
+
         let mut state = state.lock();
         let now = crate::state::now_epoch_seconds();
 
@@ -402,9 +426,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`JobExecution$versionNumber`).
         //
         // Nothing is written when the details are refused, exactly like a mismatched
-        // `expectedVersion`. A map outside what the record admits is the REQUEST's own
-        // fault, decided from the map it carries and nothing the execution holds, so
-        // this refusal reports no execution state.
+        // `expectedVersion`. The map was checked from the request alone above, so the
+        // refusal cannot fire here; it would still leave the execution untouched.
         if let Err(reason) = crate::state::apply_device_update(
             record,
             &input.status,
