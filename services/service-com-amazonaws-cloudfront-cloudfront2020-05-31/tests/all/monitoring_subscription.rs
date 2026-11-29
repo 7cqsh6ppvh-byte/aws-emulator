@@ -75,7 +75,13 @@ async fn get_subscription(router: &MultiServiceRouter, distribution_id: &str) ->
 }
 
 /// `DELETE /2020-05-31/distributions/{DistributionId}/monitoring-subscription`.
-async fn delete_subscription(router: &MultiServiceRouter, distribution_id: &str) -> Answer {
+///
+/// `pub(crate)` so a sibling suite that releases a subscription states the call the same way
+/// rather than carrying its own copy of the route.
+pub(crate) async fn delete_subscription(
+    router: &MultiServiceRouter,
+    distribution_id: &str,
+) -> Answer {
     call(
         router,
         "DELETE",
