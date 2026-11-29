@@ -138,7 +138,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "DeleteDomainVerification";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_DOMAIN_VERIFICATION_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_DOMAIN_VERIFICATION_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    /// `DeleteDomainVerificationResponse` models NO member, so a success here would carry
+    /// nothing for a client to read: the no-content success, as on every other route of
+    /// this service whose output structure is empty. This handler has no success path yet,
+    /// so the status is declared for the one it will have.
+    const SUCCESS_STATUS: u16 = 204u16;
 
     async fn handle(
         &self,

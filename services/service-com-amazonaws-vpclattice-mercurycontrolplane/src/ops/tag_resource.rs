@@ -139,7 +139,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "TagResource";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::TAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::TAG_RESOURCE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    /// `TagResourceResponse` models NO member, so a success here carries nothing for a
+    /// client to read and is answered as the no-content success — the status every route
+    /// of this service whose output structure is empty answers, as its own model spells
+    /// out on the empty-output deletes (`DeleteServiceNetwork`, `DeleteListener`,
+    /// `DeleteRule`, …: `@http` code 204) and as this route answers on the wire.
+    const SUCCESS_STATUS: u16 = 204u16;
 
     async fn handle(
         &self,
@@ -172,6 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         match store.add_tags(kind, &id, &input.tags) {
             // The tags are written onto the resource's own record, so a later
             // `ListTagsForResource` reports them and nothing else holds a second copy.
+            // The response models no member, so the no-content status is the whole answer.
             Some(Ok(())) => Ok(TagResourceOutput {}),
             // More tags than the modelled `TagMap` holds: refused as the boundary refuses
             // the same trait, with nothing written.

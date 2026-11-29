@@ -149,7 +149,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "PutResourcePolicy";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::PUT_RESOURCE_POLICY_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::PUT_RESOURCE_POLICY_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    /// `PutResourcePolicyResponse` models NO member, so a success here carries nothing for
+    /// a client to read and is answered as the no-content success — the status every route
+    /// of this service whose output structure is empty answers, as its own model spells
+    /// out on the empty-output deletes (`DeleteResourcePolicy`, `DeleteAuthPolicy`, …:
+    /// `@http` code 204).
+    const SUCCESS_STATUS: u16 = 204u16;
 
     async fn handle(
         &self,
@@ -190,7 +195,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // policy a later read reports is the one the caller submitted, and a second put
         // replaces the first (the operation is `@idempotent`).
         store.resource_policies.insert(id, input.policy);
-        // The model gives this response no members; the 200 is the whole answer.
+        // The model gives this response no members; the no-content status is the whole
+        // answer.
         Ok(PutResourcePolicyOutput {})
     }
 }

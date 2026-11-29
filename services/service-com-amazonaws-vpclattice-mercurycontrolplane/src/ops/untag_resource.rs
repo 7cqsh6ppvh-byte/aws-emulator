@@ -136,7 +136,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "UntagResource";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UNTAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UNTAG_RESOURCE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    /// `UntagResourceResponse` models NO member, so a success here carries nothing for a
+    /// client to read and is answered as the no-content success — the status every route
+    /// of this service whose output structure is empty answers, as its own model spells
+    /// out on the empty-output deletes (`DeleteServiceNetwork`, `DeleteListener`,
+    /// `DeleteRule`, …: `@http` code 204) and as this route answers on the wire.
+    const SUCCESS_STATUS: u16 = 204u16;
 
     async fn handle(
         &self,
@@ -169,7 +174,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Only the named keys leave the resource's tag map; a key it does not carry
         // removes nothing, which is what makes this `@idempotent` operation repeatable.
         if store.remove_tags(kind, &id, &input.tag_keys) {
-            // The model gives this response no members; the 200 is the whole answer.
+            // The model gives this response no members; the no-content status is the
+            // whole answer.
             Ok(UntagResourceOutput {})
         } else {
             Err(not_found())

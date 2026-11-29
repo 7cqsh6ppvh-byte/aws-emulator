@@ -234,8 +234,8 @@ async fn a_resource_policy_round_trips_survives_unrelated_changes_and_clears_on_
 
             let put = put_policy(&lattice, target_arn, document).await;
             assert_eq!(
-                put.status, 200,
-                "case {case:?}: the put expected 200, got {} / {}",
+                put.status, 204,
+                "case {case:?}: the put expected 204, got {} / {}",
                 put.status, put.body
             );
 
@@ -289,8 +289,8 @@ async fn a_resource_policy_round_trips_survives_unrelated_changes_and_clears_on_
             let other_document = format!(r#"{{"Version":"2012-10-17","Id":"other-{row}"}}"#);
             let other_put = put_policy(&lattice, other_arn, &other_document).await;
             assert_eq!(
-                other_put.status, 200,
-                "case {case:?}: the other resource's put expected 200, got {} / {}",
+                other_put.status, 204,
+                "case {case:?}: the other resource's put expected 204, got {} / {}",
                 other_put.status, other_put.body
             );
 
@@ -311,8 +311,8 @@ async fn a_resource_policy_round_trips_survives_unrelated_changes_and_clears_on_
             let replacement = format!(r#"{{"Version":"2012-10-17","Id":"replacement-{row}"}}"#);
             let replaced = put_policy(&lattice, target_arn, &replacement).await;
             assert_eq!(
-                replaced.status, 200,
-                "case {case:?}: the replacing put expected 200, got {} / {}",
+                replaced.status, 204,
+                "case {case:?}: the replacing put expected 204, got {} / {}",
                 replaced.status, replaced.body
             );
             let reread = get_policy(&lattice, target_arn).await;
@@ -463,8 +463,8 @@ async fn a_policy_call_outside_a_modelled_constraint_is_400_and_writes_nothing()
     let stored = r#"{"Version":"2012-10-17","Id":"kept"}"#;
     let put = put_policy(&lattice, &network_arn, stored).await;
     assert_eq!(
-        put.status, 200,
-        "fixture put: expected 200, got {} / {}",
+        put.status, 204,
+        "fixture put: expected 204, got {} / {}",
         put.status, put.body
     );
 
@@ -890,8 +890,8 @@ async fn the_auth_policy_and_the_resource_policy_of_one_resource_are_separate_do
     );
     assert_eq!(
         put_policy(&lattice, &arn, resource_document).await.status,
-        200,
-        "case {case:?}: the resource-policy put expected 200"
+        204,
+        "case {case:?}: the resource-policy put expected 204"
     );
 
     assert_auth_policy(
@@ -1310,7 +1310,11 @@ const TAG_KEY_MAX: usize = 128;
 const TAG_VALUE_MAX: usize = 256;
 
 /// `POST /tags/{resourceArn}` with the pairs this case writes.
-async fn tag_resource(lattice: &Lattice, resource_arn: &str, pairs: &[(String, String)]) -> Answer {
+pub(crate) async fn tag_resource(
+    lattice: &Lattice,
+    resource_arn: &str,
+    pairs: &[(String, String)],
+) -> Answer {
     let mut tags = serde_json::Map::new();
     for (key, value) in pairs {
         tags.insert(key.clone(), serde_json::json!(value));
@@ -1325,7 +1329,7 @@ async fn tag_resource(lattice: &Lattice, resource_arn: &str, pairs: &[(String, S
 }
 
 /// `GET /tags/{resourceArn}`.
-async fn list_tags(lattice: &Lattice, resource_arn: &str) -> Answer {
+pub(crate) async fn list_tags(lattice: &Lattice, resource_arn: &str) -> Answer {
     lattice
         .call("GET", &format!("/tags/{}", as_label(resource_arn)), None)
         .await
@@ -1335,7 +1339,7 @@ async fn list_tags(lattice: &Lattice, resource_arn: &str) -> Answer {
 /// bound to the query string
 /// (`smithy_query(query="operation",operation="UntagResource")`). Every key a case removes
 /// here is made of characters that need no escaping.
-async fn untag_resource(lattice: &Lattice, resource_arn: &str, keys: &[&str]) -> Answer {
+pub(crate) async fn untag_resource(lattice: &Lattice, resource_arn: &str, keys: &[&str]) -> Answer {
     let query: Vec<String> = keys.iter().map(|key| format!("tagKeys={key}")).collect();
     lattice
         .call(
@@ -1348,7 +1352,7 @@ async fn untag_resource(lattice: &Lattice, resource_arn: &str, keys: &[&str]) ->
 
 /// The tag map a `ListTagsForResource` answer reports, as a sorted map so two answers
 /// compare by content rather than by order.
-fn listed_tags(case: &str, answer: &Answer) -> BTreeMap<String, String> {
+pub(crate) fn listed_tags(case: &str, answer: &Answer) -> BTreeMap<String, String> {
     assert_eq!(
         answer.status, 200,
         "case {case:?}: expected 200 from ListTagsForResource, got {} / {}",
@@ -1596,8 +1600,8 @@ async fn tags_are_merged_into_the_map_of_the_resource_the_arn_names() {
             let case = format!("{label} / {row}");
             let written = tag_resource(&lattice, &resource.arn, &pairs).await;
             assert_eq!(
-                written.status, 200,
-                "case {case:?}: expected 200 from TagResource, got {} / {}",
+                written.status, 204,
+                "case {case:?}: expected 204 from TagResource, got {} / {}",
                 written.status, written.body
             );
             for (key, value) in &pairs {
@@ -1668,16 +1672,16 @@ async fn untagging_removes_only_the_keys_it_names() {
             .collect();
         assert_eq!(
             tag_resource(&lattice, arn, &initial).await.status,
-            200,
-            "case fixture tags on {label}: expected 200 from TagResource"
+            204,
+            "case fixture tags on {label}: expected 204 from TagResource"
         );
 
         for (row, removed, remaining) in &rows {
             let case = format!("{label} / {row}");
             let answer = untag_resource(&lattice, arn, removed).await;
             assert_eq!(
-                answer.status, 200,
-                "case {case:?}: expected 200 from UntagResource, got {} / {}",
+                answer.status, 204,
+                "case {case:?}: expected 204 from UntagResource, got {} / {}",
                 answer.status, answer.body
             );
             let listed = listed_tags(&case, &list_tags(&lattice, arn).await);
@@ -1850,8 +1854,8 @@ async fn a_tag_write_past_the_modelled_ceiling_is_refused_and_writes_nothing() {
         .collect();
     assert_eq!(
         tag_resource(&lattice, &arn, &full).await.status,
-        200,
-        "case the whole ceiling at once: expected 200 from TagResource"
+        204,
+        "case the whole ceiling at once: expected 204 from TagResource"
     );
     let at_ceiling = listed_tags(
         "the whole ceiling at once",
@@ -1897,8 +1901,8 @@ async fn a_tag_write_past_the_modelled_ceiling_is_refused_and_writes_nothing() {
     )
     .await;
     assert_eq!(
-        replaced.status, 200,
-        "case replacing a held key at the ceiling: expected 200, got {} / {}",
+        replaced.status, 204,
+        "case replacing a held key at the ceiling: expected 204, got {} / {}",
         replaced.status, replaced.body
     );
     let after = listed_tags(
