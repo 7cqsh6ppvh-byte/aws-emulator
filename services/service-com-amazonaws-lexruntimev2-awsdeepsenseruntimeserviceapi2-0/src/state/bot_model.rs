@@ -24,7 +24,8 @@
 //! with it ([`built_locale`]), while the ones that only report or remove the
 //! session held under those labels need the address alone
 //! ([`servable_address`]). An address naming no alias of that bot, or a locale
-//! that version cannot serve, is refused AS the address by all of them.
+//! the alias disables or that version cannot serve, is refused AS the address by
+//! all of them.
 
 use crate::ops::types::{Button, ImageResponseCard, Message, Value};
 use crate::state::FALLBACK_INTENT;
@@ -36,9 +37,10 @@ use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2 as lexmodels;
 use lexmodels::ops::types as authored;
 
 /// What Amazon Lex V2 answers a runtime call addressed to a bot and locale whose
-/// model it cannot serve: a locale that was never built has no runtime model, so
-/// the combination the request names is not one the runtime can hold a
-/// conversation against.
+/// model it cannot serve: a locale that was never built has no runtime model,
+/// and one the addressed alias disables is not available for use, so the
+/// combination the request names is not one the runtime can hold a conversation
+/// against.
 ///
 /// The sentence has no variable part — it names neither the bot id nor the
 /// locale id the request carried — so every such refusal of this service carries
@@ -296,10 +298,10 @@ pub enum LocaleUnavailable {
     /// of that bot, so there is no bot version — and therefore no locale — to
     /// look for at all.
     UnknownBotAlias,
-    /// The alias resolved, but the locale the request names has no model the
-    /// runtime can serve: that version holds no such locale, or the locale has
-    /// not been built.
-    NotBuilt,
+    /// The alias resolved, but the locale the request names is not one the
+    /// runtime can serve: that version holds no such locale, the locale has not
+    /// been built, or the alias the request addressed disables it.
+    LocaleNotServable,
     /// The control plane's own store could not be reached, which is this
     /// emulator's fault and not the request's.
     StoreUnavailable,
@@ -332,7 +334,9 @@ impl LocaleUnavailable {
             Self::UnknownBotAlias => {
                 AddressRefused::NotFound(bot_alias_not_valid_message(bot_id, bot_alias_id))
             }
-            Self::NotBuilt => AddressRefused::NotFound(BOT_LOCALE_NOT_VALID_MESSAGE.to_string()),
+            Self::LocaleNotServable => {
+                AddressRefused::NotFound(BOT_LOCALE_NOT_VALID_MESSAGE.to_string())
+            }
             Self::StoreUnavailable => {
                 AddressRefused::Internal("the Lex V2 bot definitions are unavailable".to_string())
             }
@@ -356,7 +360,7 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
     let bot_version = servable_version(&mut control_plane, bot_id, bot_alias_id, locale_id)?;
     let nlu_intent_confidence_threshold = control_plane
         .settled_bot_locale(bot_id, &bot_version, locale_id)
-        .ok_or(LocaleUnavailable::NotBuilt)?
+        .ok_or(LocaleUnavailable::LocaleNotServable)?
         .nlu_intent_confidence_threshold;
 
     // The locale's intents, in the order it acquired them, so what a turn
@@ -436,34 +440,58 @@ pub fn servable_address<Eng: Send + Sync + 'static>(
     Ok(())
 }
 
+/// Does the alias a request is addressed through make `locale_id` available?
+///
+/// A locale is a setting of the ALIAS as much as a resource of the version
+/// behind it: an alias carries one `BotAliasLocaleSettings` per locale it
+/// configures, whose `enabled` "determines whether the locale is enabled for the
+/// bot. If the value is `false`, the locale isn't available for use". So a
+/// locale the alias holds a disabling setting for is not one the runtime can
+/// serve, however well the version behind the alias built it.
+///
+/// An alias that holds NO setting for the locale constrains nothing — the map is
+/// optional and the alias Amazon Lex keeps for testing a bot carries none — so
+/// there what decides is the version's own build status.
+fn alias_enables_locale(alias: &lexmodels::state::BotAlias, locale_id: &str) -> bool {
+    alias
+        .bot_alias_locale_settings
+        .as_ref()
+        .and_then(|settings| settings.get(locale_id))
+        .is_none_or(|settings| settings.enabled)
+}
+
 /// The bot version the addressed pair resolves to, once that version's locale is
 /// one the runtime can serve — the one place the address is resolved.
 ///
 /// The alias is what the runtime is addressed by, and an alias points at one
 /// version of the bot, so the version served is the alias's own and an alias
-/// that is not that bot's addresses nothing. The locale is then servable only in
-/// `Built`, the status AWS documents as the one where "the bot is ready for use
-/// and can be tested using any utterance".
+/// that is not that bot's addresses nothing. The locale behind it is servable
+/// only where the alias leaves it enabled ([`alias_enables_locale`]) and the
+/// version holds it in `Built`, the status AWS documents as the one where "the
+/// bot is ready for use and can be tested using any utterance".
 fn servable_version(
     control_plane: &mut lexmodels::state::ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State,
     bot_id: &str,
     bot_alias_id: &str,
     locale_id: &str,
 ) -> Result<String, LocaleUnavailable> {
-    let bot_version = control_plane
+    let alias = control_plane
         .bot_aliases
         .get(&lexmodels::state::bot_alias_key(bot_id, bot_alias_id))
-        .map(|alias| alias.bot_version.clone())
         .ok_or(LocaleUnavailable::UnknownBotAlias)?;
+    let bot_version = alias.bot_version.clone();
+    if !alias_enables_locale(alias, locale_id) {
+        return Err(LocaleUnavailable::LocaleNotServable);
+    }
 
     // `settled_bot_locale` applies the status transition the clock has already
     // made due, so a build that fell due is observed here exactly as
     // `DescribeBotLocale` observes it.
     let locale = control_plane
         .settled_bot_locale(bot_id, &bot_version, locale_id)
-        .ok_or(LocaleUnavailable::NotBuilt)?;
+        .ok_or(LocaleUnavailable::LocaleNotServable)?;
     if locale.bot_locale_status != lexmodels::state::BOT_LOCALE_STATUS_BUILT {
-        return Err(LocaleUnavailable::NotBuilt);
+        return Err(LocaleUnavailable::LocaleNotServable);
     }
     Ok(bot_version)
 }
