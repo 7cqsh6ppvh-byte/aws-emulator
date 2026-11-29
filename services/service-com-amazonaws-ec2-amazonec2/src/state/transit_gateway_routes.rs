@@ -26,10 +26,11 @@
 use std::collections::BTreeMap;
 
 use super::{
-    ComAmazonawsEc2Amazonec2State, MAX_STORED_BYTES, MAX_STORED_RECORDS_PER_STORE,
-    PROPAGATION_STATE_ENABLED, ROUTE_LIMIT_EXCEEDED, STORED_RECORD_OVERHEAD_BYTES,
-    TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE, TransitGatewayAttachmentView,
-    canonical_cidr_block, held_ipv4_cidr_blocks, held_ipv6_cidr_blocks,
+    ComAmazonawsEc2Amazonec2State, INVALID_ROUTE_NOT_FOUND, MAX_STORED_BYTES,
+    MAX_STORED_RECORDS_PER_STORE, PROPAGATION_STATE_ENABLED, ROUTE_LIMIT_EXCEEDED,
+    STORED_RECORD_OVERHEAD_BYTES, TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE,
+    TransitGatewayAttachmentView, canonical_cidr_block, held_ipv4_cidr_blocks,
+    held_ipv6_cidr_blocks,
 };
 use crate::ops::types::{TransitGatewayRoute, TransitGatewayRouteAttachment};
 use crate::scaffolded::Scaffolded;
@@ -52,6 +53,15 @@ pub const TRANSIT_GATEWAY_ROUTE_STATE_ACTIVE: &str = "active";
 /// (`CreateTransitGatewayRouteRequest$Blackhole`): a blackhole route forwards to nothing, so
 /// its state says so rather than reporting it `active` beside an attachment it does not have.
 pub const TRANSIT_GATEWAY_ROUTE_STATE_BLACKHOLE: &str = "blackhole";
+
+/// A route that is no longer in its table: that same catalog's `deleted`, and the state AWS's
+/// own `delete-transit-gateway-route` example answers the route it just removed in.
+///
+/// TERMINAL, and reported by the delete alone: the record LEAVES the store, so nothing a later
+/// read of the table reports is ever in this state — the catalog's `deleting` is the transient
+/// a route of this emulator never occupies, because the delete takes the route out under the
+/// same lock that resolved it.
+pub const TRANSIT_GATEWAY_ROUTE_STATE_DELETED: &str = "deleted";
 
 /// A route a caller created: the `static` member of `TransitGatewayRouteType`
 /// ([`crate::ops::types::TRANSIT_GATEWAY_ROUTE_TYPE_VALUES`] — `propagated`, `static`).
@@ -143,6 +153,33 @@ pub fn transit_gateway_route_already_exists<E>(
         400,
         format!(
             "Route {destination} already exists in Transit Gateway Route Table {table}.",
+            destination = crate::ops::delete_coip_cidr::echoed_cidr(destination),
+            table = super::echoed_resource_id(route_table_id),
+        ),
+    )
+}
+
+/// Refuse a destination the named transit gateway route table holds no route for: HTTP 400
+/// [`INVALID_ROUTE_NOT_FOUND`] ("The specified route does not exist"), the code this crate
+/// already answers a route it cannot resolve in a route table that DOES exist with
+/// ([`super::local_gateway_route_not_found`],
+/// [`super::transit_gateway_prefix_list_reference_not_found`]) — a different answer from the
+/// route table's own `.NotFound`, so a client can tell "no such route table" from "no route for
+/// that destination in it".
+///
+/// The counterpart of [`transit_gateway_route_already_exists`], in the sentence the transit
+/// gateway surface words a route of a PAIR with — `Route <destination> does not exists in
+/// Transit Gateway Route Table <table id>.`, the fixed text EC2 answers this pair with, odd
+/// grammar and all: a route of a transit gateway is named by (table, destination), so the
+/// refusal names both sides. Both variable parts come from the REQUEST — the destination it
+/// named and the table it named it in — each bounded the way every refusal of this crate bounds
+/// a value the caller chose.
+pub fn transit_gateway_route_not_found<E>(destination: &str, route_table_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_ROUTE_NOT_FOUND,
+        400,
+        format!(
+            "Route {destination} does not exists in Transit Gateway Route Table {table}.",
             destination = crate::ops::delete_coip_cidr::echoed_cidr(destination),
             table = super::echoed_resource_id(route_table_id),
         ),
@@ -371,6 +408,35 @@ impl ComAmazonawsEc2Amazonec2State {
                 self.release_stored_bytes(transit_gateway_route_payload_bytes(&route));
             }
         }
+    }
+
+    /// Take the route the transit gateway route table `route_table_id` holds for `destination`
+    /// out of that table, and answer it in the terminal [`TRANSIT_GATEWAY_ROUTE_STATE_DELETED`]
+    /// state EC2 reports a deleted transit gateway route in — or `None` when that table holds
+    /// no route for the destination.
+    ///
+    /// `destination` is the CANONICAL form of the prefix
+    /// ([`super::canonical_cidr_block`]), which is what names a route inside its table, so every
+    /// spelling of one address prefix reaches the one route it names.
+    ///
+    /// The record LEAVES the store rather than lingering in a `deleted` state: a deleted route
+    /// is not in the route table any more, so neither `SearchTransitGatewayRoutes` nor
+    /// `ExportTransitGatewayRoutes` may report it and a second delete of the same destination
+    /// has nothing to remove. The caller-chosen bytes it held go back to the budget — exactly
+    /// what [`Self::insert_transit_gateway_route`] charged for it, through the one definition of
+    /// that charge ([`transit_gateway_route_payload_bytes`]), the same pairing
+    /// [`Self::remove_transit_gateway_routes_of`] keeps when a whole table goes.
+    pub fn remove_transit_gateway_route(
+        &mut self,
+        route_table_id: &str,
+        destination: &str,
+    ) -> Option<TransitGatewayRoute> {
+        let mut route = self
+            .transit_gateway_routes
+            .remove(&(route_table_id.to_string(), destination.to_string()))?;
+        self.release_stored_bytes(transit_gateway_route_payload_bytes(&route));
+        route.state = Some(TRANSIT_GATEWAY_ROUTE_STATE_DELETED.to_string());
+        Some(route)
     }
 
     /// The address prefixes the resource of the transit gateway attachment `attachment_id`

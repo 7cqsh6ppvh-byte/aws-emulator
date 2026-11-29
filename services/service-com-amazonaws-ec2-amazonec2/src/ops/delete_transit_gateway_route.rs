@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteTransitGatewayRoute
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteTransitGatewayRoute`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: takes the route the request names out of the transit gateway route table it
+//! names, and answers it in the terminal `deleted` state EC2 reports a deleted transit
+//! gateway route in. A route has no id of its own — it is named by the DESTINATION it
+//! matches inside one route table ("This must match the CIDR for the route exactly",
+//! `$DestinationCidrBlock`) — so the destination is what this resolves, read in the same
+//! canonical form `CreateTransitGatewayRoute` stores a route under, which is why every
+//! spelling of one address prefix reaches the one route it names. This is the ONLY file to
+//! touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteTransitGatewayRoute::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The refusals, in the order the service answers them: a `@required` member the request
+//! left out is `MissingParameter` and a destination that is not an address prefix at all is
+//! `InvalidParameterValue`, then something that is not a `TransitGatewayRouteTableId` at all
+//! is `InvalidRouteTableId.Malformed`, all before there is anything to look up; a `DryRun`
+//! request a caller holds the permissions for is `DryRunOperation` and writes nothing,
+//! because the flag asks whether the CALLER MAY make the request ("without actually making
+//! the request", `DryRun`) rather than anything about the named resources; then a
+//! well-formed route table id this account holds no table for is
+//! `InvalidRouteTableID.NotFound`, and a destination that table holds no STATIC route for is
+//! `InvalidRoute.NotFound` — "Creates a static route for the specified transit gateway route
+//! table" (`CreateTransitGatewayRoute`) is the only thing that puts a route of a table in
+//! it, so a destination the table only reaches through a propagation has no route of its own
+//! to remove.
 //!
 //! ## Shape of an operation
 //!
@@ -136,18 +149,109 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteTransitGatewayRoute` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteTransitGatewayRouteErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // `ctx` carries request metadata only; a route is a resource of the route table the
+        // request names, so nothing here is read off it.
+        let _ = ctx;
+        use crate::state;
+
+        // Both `@required` members are modelled `clientOptional`, so a request that left one
+        // out reaches this handler as an empty string rather than being refused at the
+        // boundary. A parameter the request did not carry is EC2's `MissingParameter`, in the
+        // order `CreateTransitGatewayRoute` asks the same two members in.
+        for (parameter, value) in [
+            ("destinationCidrBlock", input.destination_cidr_block.as_str()),
+            (
+                "transitGatewayRouteTableId",
+                input.transit_gateway_route_table_id.as_str(),
+            ),
+        ] {
+            if value.is_empty() {
+                return Err(state::missing_parameter(format!(
+                    "The request must contain the parameter {parameter}"
+                )));
+            }
+        }
+
+        // "The CIDR range for the route. This must match the CIDR for the route exactly"
+        // (`DestinationCidrBlock`): a value that is not a CIDR block at all names no route, so
+        // it is refused with the code EC2 answers a parameter value it cannot accept with,
+        // before anything is resolved.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteTransitGatewayRoute"))
+        // Read in the CANONICAL form of the prefix it names, because that is the form the
+        // route is NAMED by inside its table: `CreateTransitGatewayRoute` stores one record per
+        // (table, canonical destination), so a delete that compared the raw text would leave a
+        // route no caller could ever reach.
+        let Some(destination) = state::canonical_cidr_block(&input.destination_cidr_block) else {
+            return Err(state::invalid_parameter_value(format!(
+                "Invalid value '{destination}' for destinationCidrBlock. A destination is a \
+                 CIDR block",
+                destination = input.destination_cidr_block,
+            )));
+        };
+
+        // The form of the id the request names, before anything is looked up, so "not an id of
+        // this kind" never reads as "no such resource".
+        state::require_well_formed_transit_gateway_route_table_id(
+            &input.transit_gateway_route_table_id,
+        )?;
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation. Otherwise, it is
+        // UnauthorizedOperation" (`DryRun`): the flag asks about PERMISSION, not about the
+        // route the request names, so it is answered before anything is resolved or written —
+        // the order `CreateTransitGatewayRoute` answers it in beside this operation.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let service_state = state::require_service_state(&*self.engine)?;
+        let mut store = service_state.lock();
+        // The clock first: whether the route table admits this call is asked of the state it is
+        // ACTUALLY in.
+        store.materialize_due_transitions();
+
+        // The route TABLE before the route in it: an id this account holds no route table for
+        // is refused with the table's own `NotFound` code whatever the destination turns out to
+        // be, so a client can tell "no such route table" from "no route for that destination".
+        // Resolved by the one refusal every operation of this crate answers an unresolvable
+        // transit gateway route table id with.
+        if !store
+            .transit_gateway_route_tables
+            .contains_key(&input.transit_gateway_route_table_id)
+        {
+            return Err(state::invalid_transit_gateway_route_table_id_not_found(
+                &input.transit_gateway_route_table_id,
+            ));
+        }
+
+        // "Deletes the specified route from the specified transit gateway route table": what
+        // the table holds for that destination is a route a caller CREATED, read through the
+        // crate's one lookup of a stored transit gateway route. A destination the table reaches
+        // only through a propagation has no route of its own in it — a propagated route is
+        // derived from the propagation and the address space its resource holds, so there is
+        // nothing for this operation to take out of the table.
+        //
+        // The route LEAVES the store here and is answered in its terminal `deleted` state:
+        // nothing is owed to the clock, because the route AWS hands back from this call is
+        // already in a terminal member of the `TransitGatewayRouteState` catalog, and a route
+        // that is gone must not be reported by a later search or export of that table. A second
+        // delete of the same destination therefore answers `InvalidRoute.NotFound`, which is
+        // how a caller tells the deletion it performed from one it did not.
+        let deleted = store
+            .remove_transit_gateway_route(&input.transit_gateway_route_table_id, &destination)
+            .ok_or_else(|| {
+                state::transit_gateway_route_not_found(
+                    &input.destination_cidr_block,
+                    &input.transit_gateway_route_table_id,
+                )
+            })?;
+
+        // "Information about the route" (`DeleteTransitGatewayRouteResult$Route`): the route as
+        // it was STORED, in the state the delete put it in, so the caller sees the route that
+        // was removed rather than a value built from the request.
+        Ok(DeleteTransitGatewayRouteOutput {
+            route: Some(deleted),
+        })
     }
 }
