@@ -272,8 +272,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 space_sharing_settings: input.space_sharing_settings,
                 url,
                 tags: input.tags.unwrap_or_default(),
-                // A space comes up `Pending` and owes the clock its `InService`, so a caller
-                // that reads it straight back still observes the transient status.
+                // A space comes up `Pending`, and the move out of it is the clock's: the
+                // Studio landing this space publishes serves nothing while it is not
+                // `InService`, so that window stays observable
+                // ([`crate::state::SPACE_IN_SERVICE_AFTER`]).
                 status: crate::state::SPACE_STATUS_PENDING.to_string(),
                 creation_time: now,
                 last_modified_time: now,

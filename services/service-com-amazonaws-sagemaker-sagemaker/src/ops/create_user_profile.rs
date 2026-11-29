@@ -296,12 +296,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Nothing has signed in as this profile yet, so it holds no presigned-URL
                 // grant; `CreatePresignedDomainUrl` is what records one.
                 grants: Vec::new(),
-                // A profile comes up `Pending` and owes the clock its `InService`, so a
-                // caller that reads it straight back still observes the transient status.
+                // A profile comes up `Pending`, which is the status this call stores and
+                // answers with, and the move out of it is the clock's. This call decides
+                // the whole profile, and no other operation's answer depends on the
+                // profile being READ in `Pending`, so the transition is owed from the
+                // instant this call answers
+                // ([`crate::state::UserProfile::in_service_due_at`]): the first request
+                // after it reports the settled profile and a client polling
+                // `DescribeUserProfile` spends none of its interval on the transition.
                 status: crate::state::USER_PROFILE_STATUS_PENDING.to_string(),
                 creation_time: now,
                 last_modified_time: now,
-                in_service_due_at: now + crate::state::USER_PROFILE_IN_SERVICE_AFTER,
+                in_service_due_at: crate::state::transition_owed_at(now),
                 // Nothing has asked for this profile's removal, so the clock owes it none.
                 removal_due_at: None,
             },

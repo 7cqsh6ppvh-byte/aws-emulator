@@ -55,18 +55,27 @@ pub const DOMAIN_STATUS_UPDATE_FAILED: &str = "Update_Failed";
 /// How long after `CreateDomain` the clock owes the `Pending` -> `InService` (or
 /// [`DOMAIN_STATUS_FAILED`]) transition of a Studio domain.
 ///
-/// The same compressed, never-zero span this domain's own MEMBERS take
-/// ([`USER_PROFILE_IN_SERVICE_AFTER`]), because a domain's provisioning is work SageMaker
-/// does after the create has answered: it builds the domain's EFS volume, its network
-/// interfaces and its apps, which takes minutes on the real service. So the window is
-/// observable here too — a caller that reads the domain straight after creating it sees
-/// `Pending`, and every create that hangs a member off the domain in that window is refused
-/// ([`domain_not_in_service_refusal`]), which is the state those refusals exist in at all —
-/// while a caller that polls for the condition reaches `InService` without waiting a real
-/// provisioning out. The due instant is STORED and never slept on
-/// ([`Domain::settle_status`]), so a poller spends none of its interval on the settle: the
-/// first request at or after the instant materialises it.
-pub const DOMAIN_IN_SERVICE_AFTER: Duration = USER_PROFILE_IN_SERVICE_AFTER;
+/// Three seconds, compressed and never zero, because this transient status is one OTHER
+/// operations' answers depend on: every create that hangs a member off the domain is
+/// refused while the domain is not `InService` ([`domain_not_in_service_refusal`]), and so
+/// is the presigned Studio sign-in URL
+/// ([`crate::state::domain_url_needs_domain_in_service`]), each naming the status the
+/// domain is in — refusals that exist in no other state, so a window in which the domain
+/// reports `Pending` to the requests that follow the create is what makes them reachable
+/// at all. A domain's provisioning is also work SageMaker does after the create has
+/// answered — it builds the domain's EFS volume, its network interfaces and its apps,
+/// which takes minutes on the real service.
+///
+/// What that costs a client, stated plainly: one that polls `DescribeDomain` reads
+/// `Pending` on the probe it takes straight after the create and `InService` on its next
+/// one, so it spends one polling interval on this link of the Studio chain. The links
+/// whose transient status no other answer depends on cost it nothing: a user profile's
+/// move out of `Pending` is owed from the instant its create answers
+/// ([`transition_owed_at`]), so the first probe after it reports the settled profile and a
+/// domain -> profile -> app flow pays for the gated links only. The due instant is STORED
+/// and never slept on ([`Domain::settle_status`]): the first request at or after it
+/// materialises what the clock had already made due.
+pub const DOMAIN_IN_SERVICE_AFTER: Duration = Duration::from_secs(3);
 
 // The transitions an UPDATE and a DELETE of a domain owe stay owed from the instant the
 // call that decided them answers (`transition_owed_at`): `UpdateDomain` admits the change

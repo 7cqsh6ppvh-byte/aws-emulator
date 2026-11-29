@@ -68,23 +68,21 @@ pub const USER_PROFILE_STATUS_IN_SERVICE: &str = "InService";
 /// ([`UserProfile::begin_deletion`]).
 pub const USER_PROFILE_STATUS_DELETING: &str = "Deleting";
 
-/// How long after `CreateUserProfile` the clock owes the `Pending` -> `InService`
-/// transition.
-///
-/// Three seconds, compressed and never zero: a caller that describes the profile straight
-/// after creating it still observes `Pending`, and one that waits observes `InService`.
-/// Real SageMaker takes minutes to provision a Studio user profile. The due instant is
-/// stored rather than slept on ([`UserProfile::settle_status`]).
-pub const USER_PROFILE_IN_SERVICE_AFTER: Duration = Duration::from_secs(3);
-
 /// How long after `DeleteUserProfile` the clock owes the `Deleting` -> gone transition of a
 /// user profile.
 ///
-/// The same compressed, never-zero span the profile's own provisioning takes
-/// ([`USER_PROFILE_IN_SERVICE_AFTER`]): a caller that describes the profile straight after
-/// asking for its deletion still observes `Deleting`, and one that polls observes it gone.
-/// The due instant is stored rather than slept on ([`UserProfile::is_released`]).
-pub const USER_PROFILE_RELEASED_AFTER: Duration = USER_PROFILE_IN_SERVICE_AFTER;
+/// Three seconds, compressed and never zero, because `Deleting` is a transient status
+/// other operations' answers depend on: a second `DeleteUserProfile` is refused
+/// `ResourceInUse` naming it ([`user_profile_not_deletable`]) and the domain's own delete
+/// is refused while it still holds the profile, so a caller that describes the profile
+/// straight after asking for its removal observes `Deleting`, and one that polls observes
+/// it gone. The due instant is stored rather than slept on
+/// ([`UserProfile::is_released`]).
+///
+/// The profile's PROVISIONING carries no such window: nothing weighs a profile's
+/// `Pending`, so that transition is owed from the instant the create answers
+/// ([`UserProfile::in_service_due_at`]).
+pub const USER_PROFILE_RELEASED_AFTER: Duration = Duration::from_secs(3);
 
 /// The store key a `(DomainId, UserProfileName)` pair maps to.
 ///
@@ -202,7 +200,17 @@ pub fn single_sign_on_members_not_allowed(members: &[&str]) -> String {
 ///
 /// `in_service_due_at` is the instant the clock owes the profile its move out of
 /// `Pending`; it is stored, never slept on, and materialised by whichever reporting call
-/// first runs at or after it ([`UserProfile::settle_status`]).
+/// first runs at or after it ([`UserProfile::settle_status`]). The create owes it from the
+/// instant that call answers ([`transition_owed_at`]), because the create decides the whole
+/// profile and no other operation's answer depends on the profile being read in `Pending`:
+/// a second create naming the same name is refused because the name is taken
+/// ([`user_profile_already_exists`]), a delete only once a removal is already in flight
+/// ([`user_profile_not_deletable`]), and `CreateApp` weighs only whether the domain holds
+/// the profile. So the FIRST request after the create reports the settled profile and a
+/// client driving it with the documented poll-until-settled loop observes `InService` on
+/// its first probe instead of paying one whole polling interval — an interval it sizes
+/// against the minutes real provisioning takes. A test that needs the profile `Pending`
+/// sets the stored instant itself, as the slice's own tests do.
 ///
 /// The members the request did not carry stay `None`: the model documents no default for
 /// any of them, so a reader reports exactly what the create sent rather than a value

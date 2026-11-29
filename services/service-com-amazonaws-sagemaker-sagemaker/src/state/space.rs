@@ -56,18 +56,23 @@ pub const SPACE_STATUS_DELETING: &str = "Deleting";
 
 /// How long after `CreateSpace` the clock owes the `Pending` -> `InService` transition.
 ///
-/// The same compressed, never-zero span the domain's own provisioning and its user
-/// profiles' take ([`USER_PROFILE_IN_SERVICE_AFTER`]): a caller that describes the space
-/// straight after creating it still observes `Pending`, and one that waits observes
-/// `InService`. The due instant is stored rather than slept on ([`Space::settle_status`]).
-pub const SPACE_IN_SERVICE_AFTER: Duration = USER_PROFILE_IN_SERVICE_AFTER;
+/// The same compressed, never-zero span the domain's own provisioning takes
+/// ([`DOMAIN_IN_SERVICE_AFTER`]), and for the same reason: this transient status is one
+/// another answer depends on, because the Studio landing the space publishes
+/// ([`studio_space_url`]) serves nothing while the space is not `InService` and reports the
+/// status it is in instead (`crate::service::studio_landing`). So a caller that describes
+/// the space straight after creating it still observes `Pending`, and one that polls
+/// observes `InService`. The due instant is stored rather than slept on
+/// ([`Space::settle_status`]).
+pub const SPACE_IN_SERVICE_AFTER: Duration = DOMAIN_IN_SERVICE_AFTER;
 
 /// How long after `DeleteSpace` the clock owes the `Deleting` -> gone transition of a space.
 ///
 /// The same compressed, never-zero span a user profile's teardown takes
-/// ([`USER_PROFILE_RELEASED_AFTER`]): a caller that describes the space straight after
-/// asking for its deletion still observes `Deleting`, and one that polls observes it gone.
-/// The due instant is stored rather than slept on ([`Space::is_released`]).
+/// ([`USER_PROFILE_RELEASED_AFTER`]), and for the same reason: a second delete is refused
+/// naming that status, so a caller that describes the space straight after asking for its
+/// deletion still observes `Deleting`, and one that polls observes it gone. The due instant
+/// is stored rather than slept on ([`Space::is_released`]).
 pub const SPACE_RELEASED_AFTER: Duration = USER_PROFILE_RELEASED_AFTER;
 
 /// The entity label the Studio refusals name a space by, i.e. the subject of
@@ -130,7 +135,11 @@ pub fn space_arn_not_found(region: &str, domain_id: &str, space_name: &str) -> S
 ///
 /// `in_service_due_at` is the instant the clock owes the space its move out of `Pending`;
 /// it is stored, never slept on, and materialised by whichever reporting call first runs at
-/// or after it ([`Space::settle_status`]).
+/// or after it ([`Space::settle_status`]). The create owes it [`SPACE_IN_SERVICE_AFTER`]
+/// ahead, because the landing the space publishes serves nothing while it is not
+/// `InService`, so that window has to be observable; a user profile, whose transient status
+/// no other answer weighs, is settled for the next request instead
+/// ([`UserProfile::in_service_due_at`]).
 ///
 /// The members the request did not carry stay `None`: the model documents no default for
 /// any of them, so a reader reports exactly what the create sent rather than a value nobody
