@@ -401,14 +401,10 @@ pub enum Mapped {
     Malformed(String),
 }
 
-/// The lowest and highest status a response may carry: a result naming anything outside the
-/// HTTP status range describes no response.
-const MIN_STATUS: i64 = 100;
-/// See [`MIN_STATUS`].
-const MAX_STATUS: i64 = 599;
-
-/// The status a result that names none carries: "Lambda assumes […] statusCode is 200".
-const INFERRED_STATUS: u16 = 200;
+/// The status a result that names none carries: "Lambda assumes […] statusCode is 200" —
+/// stated where a described response is read ([`::service_common::response_stream_prelude`]),
+/// because the PRELUDE of a streamed answer infers the same status.
+const INFERRED_STATUS: u16 = ::service_common::response_stream_prelude::INFERRED_STATUS;
 
 /// The members whose presence makes a result the DESCRIPTION of a response rather than the
 /// response's body.
@@ -510,83 +506,26 @@ fn described(result: &Value) -> Mapped {
     }
 }
 
-/// The status a result's `statusCode` names, or what about it describes no response.
+/// The status a result's `statusCode` names, or what about it describes no response: the
+/// tree's one reading of that member, which reads the PRELUDE of a streamed answer too
+/// ([`::service_common::response_stream_prelude`]).
 fn status_described(result: &Value) -> Result<u16, String> {
-    match result.get("statusCode") {
-        None => Ok(INFERRED_STATUS),
-        Some(Value::Number(status)) => match status
-            .as_i64()
-            .filter(|status| (MIN_STATUS..=MAX_STATUS).contains(status))
-        {
-            Some(status) => Ok(u16::try_from(status).unwrap_or(INFERRED_STATUS)),
-            None => Err(format!(
-                "the function's response names the statusCode {status}, which is not an \
-                 HTTP status between {MIN_STATUS} and {MAX_STATUS}"
-            )),
-        },
-        Some(other) => Err(format!(
-            "the function's response names a statusCode that is not a number: {other}"
-        )),
-    }
+    ::service_common::response_stream_prelude::status_described(result)
 }
 
 /// The headers a result's `headers` and `cookies` name — one `set-cookie` per cookie, in
 /// the order the result named them — or what about them describes no response.
+///
+/// The tree's one reading of those members ([`::service_common::response_stream_prelude`]),
+/// under the spelling THIS plane states a header name in: a function URL's payload format
+/// answers them lower-cased, which is the only part of the reading that is this plane's
+/// rather than shared with the plane that RELAYS such an answer.
 fn headers_described(result: &Value) -> Result<Vec<(String, String)>, String> {
-    let mut headers: Vec<(String, String)> = Vec::new();
-    match result.get("headers") {
-        None | Some(Value::Null) => {}
-        Some(Value::Object(named)) => {
-            for (name, value) in named {
-                let Some(rendered) = header_text(value) else {
-                    return Err(format!(
-                        "the function's response names the header {name} with a value no header \
-                         can carry: {value}"
-                    ));
-                };
-                let name = name.to_ascii_lowercase();
-                if !carriable_header(&name, &rendered) {
-                    return Err(format!(
-                        "the function's response names a header no HTTP response can carry: \
-                         {name}"
-                    ));
-                }
-                headers.push((name, rendered));
-            }
-        }
-        Some(other) => {
-            return Err(format!(
-                "the function's response names headers that are not an object: {other}"
-            ))
-        }
-    }
-    // "cookies – An array of cookies […] Lambda sends each cookie as a set-cookie header."
-    match result.get("cookies") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(cookies)) => {
-            for cookie in cookies {
-                let Some(rendered) = header_text(cookie) else {
-                    return Err(format!(
-                        "the function's response names a cookie no set-cookie header can carry: \
-                         {cookie}"
-                    ));
-                };
-                if !carriable_header(SET_COOKIE_HEADER, &rendered) {
-                    return Err(
-                        "the function's response names a cookie no set-cookie header can carry"
-                            .to_string(),
-                    );
-                }
-                headers.push((SET_COOKIE_HEADER.to_string(), rendered));
-            }
-        }
-        Some(other) => {
-            return Err(format!(
-                "the function's response names cookies that are not an array: {other}"
-            ))
-        }
-    }
-    Ok(headers)
+    let described = ::service_common::response_stream_prelude::headers_described(result)?;
+    Ok(described
+        .into_iter()
+        .map(|(name, value)| (name.to_ascii_lowercase(), value))
+        .collect())
 }
 
 /// Add `media_type` as the response's `content-type` unless the result named one itself.
@@ -597,13 +536,11 @@ fn with_content_type(headers: &mut Vec<(String, String)>, media_type: &str) {
 }
 
 /// The `content-type` a RESPONSE-STREAMING answer that announced none carries: the bytes a
-/// stream delivers are opaque, so nothing is claimed about what they are.
-pub const STREAMED_CONTENT_TYPE: &str = "application/octet-stream";
-
-/// The eight NUL bytes that END the metadata prelude of an http-integration response
-/// stream, as the runtime's `HttpResponseStream.from` writes it
-/// (`crate::state::execution::node`).
-const PRELUDE_TERMINATOR: &[u8] = &[0; 8];
+/// stream delivers are opaque, so nothing is claimed about what they are. Stated where the
+/// announcement itself is read ([`::service_common::response_stream_prelude`]), because the
+/// plane that RELAYS such an answer defaults it the same way.
+pub const STREAMED_CONTENT_TYPE: &str =
+    ::service_common::response_stream_prelude::STREAMED_CONTENT_TYPE;
 
 /// The response the bytes a RESPONSE-STREAMING handler WROTE describe.
 ///
@@ -611,14 +548,19 @@ const PRELUDE_TERMINATOR: &[u8] = &[0; 8];
 /// available", so the answer is those bytes and not a value the handler returned: there is no
 /// result document to read a body out of. What SHAPES the answer is the handler's own
 /// announcement — `awslambda.HttpResponseStream.from(stream, metadata)` writes the metadata
-/// document followed by [`PRELUDE_TERMINATOR`] ahead of the first byte of the body — whose
-/// `statusCode`, `headers` and `cookies` are read exactly as a buffered result's are, with
-/// the bytes after the prelude as the body. A stream that announced nothing is the whole
+/// document followed by the eight NUL bytes that end it ahead of the first byte of the body,
+/// which is the framing [`::service_common::response_stream_prelude::announced`] reads —
+/// whose `statusCode`, `headers` and `cookies` are read exactly as a buffered result's are,
+/// with the bytes after the prelude as the body. A stream that announced nothing is the whole
 /// answer, served under the inferred status.
 #[must_use]
 pub fn mapped_stream(written: &[u8]) -> Mapped {
-    let (metadata, body) = match prelude_of(written) {
-        Some((metadata, body)) => (metadata, body),
+    let announced = ::service_common::response_stream_prelude::announced(written);
+    let (metadata, body) = match announced {
+        Some((metadata, body_at)) => (
+            metadata,
+            written.get(body_at..).unwrap_or_default().to_vec(),
+        ),
         None => {
             let mut headers = Vec::new();
             with_content_type(&mut headers, STREAMED_CONTENT_TYPE);
@@ -642,50 +584,6 @@ pub fn mapped_stream(written: &[u8]) -> Mapped {
         status,
         headers,
         body,
-    }
-}
-
-/// The metadata document a stream announced and the bytes after it, or `None` for a stream
-/// that announced none — one whose first bytes are not a JSON OBJECT followed by the
-/// terminator, which is what the announcement is.
-fn prelude_of(written: &[u8]) -> Option<(Value, Vec<u8>)> {
-    let at = written
-        .windows(PRELUDE_TERMINATOR.len())
-        .position(|window| window == PRELUDE_TERMINATOR)?;
-    // `get` rather than a slice index: the bytes are the HANDLER's, and a position read off
-    // them is checked here rather than trusted.
-    let metadata = ::serde_json::from_slice::<Value>(written.get(..at)?).ok()?;
-    if !metadata.is_object() {
-        return None;
-    }
-    let body = written.get(at + PRELUDE_TERMINATOR.len()..)?.to_vec();
-    Some((metadata, body))
-}
-
-/// Whether `name` and `value` are a header an HTTP response can carry at all.
-///
-/// A result's headers are the HANDLER's, so the name and the value are untrusted text: a
-/// name that is no HTTP token, and a value carrying a control character (a CR or LF, which
-/// would split the response), name no header. The readings are the `http` crate's own, so
-/// what this plane accepts is exactly what the response it builds can carry — the response
-/// is then built with the non-panicking appender, and neither half can be reached by a
-/// header the other rejects.
-fn carriable_header(name: &str, value: &str) -> bool {
-    ::smithy_server_runtime::http::HeaderName::from_bytes(name.as_bytes()).is_ok()
-        && ::smithy_server_runtime::http::HeaderValue::from_str(value).is_ok()
-}
-
-/// The header a cookie of the result travels in.
-const SET_COOKIE_HEADER: &str = "set-cookie";
-
-/// The text a result's header or cookie value carries, or `None` for a value no header can
-/// carry at all.
-fn header_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
-        Value::Bool(flag) => Some(flag.to_string()),
-        _ => None,
     }
 }
 

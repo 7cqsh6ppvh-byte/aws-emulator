@@ -75,6 +75,11 @@
 //!
 //! * the function RAN and returned a well-formed proxy response: that response IS the method
 //!   response — its status, its headers and its body, unmapped;
+//! * the function ran and WROTE its answer instead of returning one: what it wrote is the
+//!   method response, its status and its headers read off the prelude the write announced
+//!   itself with and its body the bytes after that prelude, relayed rather than buffered
+//!   ([`response_stream`]) — and a prelude that describes no response at all earns the same
+//!   `502` a returned document that is no proxy response earns;
 //! * the function ran and returned something else, or raised (the `FunctionError` signal
 //!   Lambda reports): API Gateway "returns a 502 Bad Gateway" for a proxy response not in
 //!   the required format, with the `{"message": "Internal server error"}` body it words such
@@ -118,6 +123,12 @@ use super::{IntegratedResponse, MethodRequest, UnservedIntegration, API_CONFIGUR
 /// `InvocationType` an integration's own `requestParameters` map onto the integration request
 /// is read there, by both integration types that invoke a function.
 pub(super) mod invocation_type;
+
+/// How an answer the function DELIVERED AS A STREAM is read, in a file of its own: the
+/// metadata prelude such an answer announces itself with carries the status and the headers
+/// a buffered answer carries as members of a returned document, so the two readings sit
+/// apart ([`response_stream`], [`proxy_response`]).
+mod response_stream;
 
 /// The vendor field of every AWS integration ARN, and the resource prefix of its PATH
 /// form — read from the operation that VALIDATES an integration's `uri`
@@ -679,12 +690,42 @@ async fn invoked(
         .payload()
         .map(|payload| payload.as_ref().to_vec())
         .unwrap_or_default();
+    // A function that WROTE its answer announced the response ahead of its first byte, and
+    // that announcement is the status and the headers the caller is served
+    // ([`response_stream`]). Read before the buffered quota is applied, because what such an
+    // answer carries is RELAYED rather than buffered: a streamed body passes this stage
+    // whatever the quota one payload of it is ([`MAX_PROXY_PAYLOAD_BYTES`]).
+    //
+    // Read before the answer is handed to the stage's own log as well, so the bytes reach the
+    // log by being MOVED into it on each way out of here: nothing holds a second copy of an
+    // answer this stage is not holding to that quota.
+    let read = response_stream::relayed(&returned);
+    match read {
+        response_stream::Relayed::Response(response) => {
+            return Ok(ProxyAnswer {
+                response,
+                configuration_error: None,
+                exchanged: exchanged(sent, returned),
+            })
+        }
+        response_stream::Relayed::Malformed(reason) => {
+            ::tracing::warn!(
+                reason = %reason,
+                "the proxy integration's function streamed an answer that describes no \
+                 response"
+            );
+            return Ok(ProxyAnswer {
+                response: bad_gateway(),
+                configuration_error: Some(MALFORMED_PROXY_RESPONSE),
+                exchanged: exchanged(sent, returned),
+            });
+        }
+        response_stream::Relayed::Buffered => {}
+    }
     bounded(returned.len())?;
-    let exchanged = Some(super::stage_logs::Exchanged {
-        sent,
-        received: returned.clone(),
-    });
-    match proxy_response(&returned, &call.proxy.binary_media_types) {
+    let read = proxy_response(&returned, &call.proxy.binary_media_types);
+    let exchanged = exchanged(sent, returned);
+    match read {
         Ok(response) => Ok(ProxyAnswer {
             response,
             configuration_error: None,
@@ -702,6 +743,15 @@ async fn invoked(
             })
         }
     }
+}
+
+/// What the invocation EXCHANGED with the function, for the stage's own execution log: the
+/// event it was invoked with and the answer it returned, MOVED here rather than copied — a
+/// relayed answer is not held to [`MAX_PROXY_PAYLOAD_BYTES`], so nothing of it is duplicated
+/// for a log line that reports a payload past what one event carries by its size alone
+/// ([`super::stage_logs::traced_payload_line`]).
+fn exchanged(sent: Vec<u8>, received: Vec<u8>) -> Option<super::stage_logs::Exchanged> {
+    Some(super::stage_logs::Exchanged { sent, received })
 }
 
 /// `Ok` while `bytes` is within what one proxy payload may carry

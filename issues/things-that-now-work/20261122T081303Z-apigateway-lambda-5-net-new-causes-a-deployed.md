@@ -81,3 +81,32 @@ Common setup (per cause): boot the emulator; CreateFunction with the runtime nam
 3. Cause 3: deploy a Go handler; GET /items/42 on the deployed stage. No response arrives.
 4. Cause 4: deploy a Java RequestHandler<Map,Map>; GET /_aws/execute-api/<api>/live/echo?x=hello123. No response arrives.
 5. Cause 5: deploy a Ruby handler; poll the deployed stage for a 200. It never answers.
+
+## Resolution
+
+Cause 1 of 5 — FIXED. A deployed `AWS_PROXY` method now RELAYS an answer its function delivered
+as a stream: the announcement such an answer carries ahead of its first byte (a metadata
+document closed by eight NUL bytes, as the runtime's `HttpResponseStream.from` writes it) is the
+method response's status and headers, every byte after the terminator is the body, and the
+relayed body is held to the response-streaming quota rather than to the quotas of one buffered
+payload — so it passes the stage at sizes one payload could not carry. An announcement that
+describes no response, and a write that announced none at all, earn the `502` with the fixed
+`{"message": "Internal server error"}` body. The announcement is read in one place
+(`services/common/src/response_stream_prelude.rs`), shared with the Lambda function-URL plane
+that serves such an answer, and the relay is `services/service-com-amazonaws-apigateway-\
+backplanecontrolservice/src/service/invoke/lambda_proxy/response_stream.rs`.
+
+Causes 2 to 5 (.NET, Go, Java and Ruby behind `AWS_PROXY`) — NOT fixed, and declared a PLATFORM
+BLOCKER. Each needs the emulator to RUN a handler of a managed runtime it embeds no engine for:
+`engine_for` in
+`services/service-com-amazonaws-lambda-awsgirapiservice/src/state/execution.rs` resolves an
+engine for the `python…` and `nodejs…` runtime families and for no other, so such an invocation
+is `Unrunnable::NoEngine` and the stage has no response the function produced to serve. Serving
+them means hosting a .NET CLR, a JVM, a compiled-Go image and a Ruby interpreter inside this
+process; this platform provides no containers and no external processes to host one, and no
+maintained in-process Rust crate runs any of the four. Their four replay traces
+(`dotnet-rest-api-proxy-request-fields-and-response-shaping`,
+`go-handler-apigw-proxy-request-fields-and-response-shape-round-trip`,
+`java-apigw-proxy-request-fields-and-response-shaping-round-trip`,
+`ruby-apigw-rest-proxy-request-fields-and-response-shaping`) therefore still do not answer, and
+the capability they need is a core one rather than a defect of this service pair.

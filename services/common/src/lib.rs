@@ -898,6 +898,11 @@ pub mod relayed_refusal;
 /// The media type a service announces on a response, where the recorded wire differs from
 /// the one its protocol trait implies.
 pub mod response_media_type;
+/// The ONE reading of the response a Lambda handler's answer DESCRIBES, and of the
+/// announcement that carries that description ahead of an answer delivered as a stream — for
+/// the function-URL plane that serves such an answer and the API Gateway proxy integration
+/// that relays it.
+pub mod response_stream_prelude;
 /// The ONE plumbing for a service that answers a framework-rendered refusal in an envelope
 /// only the request and the whole rendered response can decide.
 pub mod restated_refusal;

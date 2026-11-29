@@ -1351,7 +1351,15 @@ fn read_completion(answered: &str, bounds: &Arc<Bounds>) -> Completion {
                         .collect()
                 })
                 .unwrap_or_default();
-            if chunks.iter().map(String::len).sum::<usize>() > bounds.response_bytes {
+            // What a handler that WROTE its answer may answer is the quota of the delivery it
+            // used, which is the streaming one however the invocation that reached it was
+            // made: `InvokeMode` states the two by delivery — "BUFFERED … The maximum payload
+            // size is 6 MB" against "RESPONSE_STREAM … The maximum response payload size is
+            // 200 MB" — and a handler wrapped for a response stream streams its answer to
+            // every caller, so what it wrote is held to that quota and not to what one
+            // buffered payload carries.
+            let quota = super::MAX_STREAMED_RESPONSE_BYTES;
+            if chunks.iter().map(String::len).sum::<usize>() > quota {
                 return Completion::Stopped(bounds.breach(Stop::Response));
             }
             // A streaming handler that failed once its stream had already carried bytes
@@ -2659,6 +2667,58 @@ mod tests {
             "expected the response stop, got {:?}",
             finished.completion
         );
+    }
+
+    /// RULE: a handler that WROTE its answer answers under the quota of the delivery it used
+    /// — the response-streaming one — however the invocation that reached it was made, while
+    /// one that RETURNED a value stays held to the bound its caller's delivery set.
+    ///
+    /// The rows differ along how much the handler writes relative to the caller's own bound:
+    /// a stream under it, one over it, and a returned value over it for the control.
+    #[test]
+    fn a_streamed_answer_is_held_to_the_streaming_quota_and_a_returned_one_to_its_callers() {
+        // (case, the handler, how much it answers, whether the run is stopped)
+        type Row = (&'static str, &'static str, usize, bool);
+        let rows: &[Row] = &[
+            (
+                "a stream under the caller's own bound",
+                "exports.handler = awslambda.streamifyResponse(async (event, stream) => { \
+                 stream.write('x'.repeat(event.bytes)); });",
+                512,
+                false,
+            ),
+            (
+                "a stream well past the caller's own bound",
+                "exports.handler = awslambda.streamifyResponse(async (event, stream) => { \
+                 stream.write('x'.repeat(event.bytes)); });",
+                64 * 1_024,
+                false,
+            ),
+            (
+                "a returned value past the caller's own bound",
+                "exports.handler = async (event) => 'x'.repeat(event.bytes);",
+                64 * 1_024,
+                true,
+            ),
+        ];
+        for (case, source, bytes, stopped) in rows {
+            let mut tight = budget();
+            tight.response_bytes = 1_024;
+            let finished = ran_with(
+                &[("index.js", source)],
+                "index.handler",
+                Some(&format!(r#"{{"bytes":{bytes}}}"#)),
+                &BTreeMap::new(),
+                tight,
+            );
+            let was_stopped =
+                matches!(finished.completion, Completion::Stopped(Stop::Response));
+            assert_eq!(
+                was_stopped, *stopped,
+                "case {case:?}: expected the response stop {stopped}, got {:?}",
+                finished.completion
+            );
+        }
     }
 
     /// A run that reaches the memory ceiling the function's `MemorySize` sets is stopped
