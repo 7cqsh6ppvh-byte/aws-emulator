@@ -145,21 +145,17 @@ async fn every_engine_the_model_publishes_reports_its_own_versions() {
             );
         }
 
-        // The name is resolved case-insensitively, like every other per-engine rule this
-        // front door applies, so a differently spelled request selects the same rows.
-        let shouted = all_versions_of(&router, &engine.to_ascii_uppercase()).await;
-        let reported_versions: Vec<&str> = reported
-            .iter()
-            .map(|version| version.engine_version.as_str())
-            .collect();
-        let shouted_versions: Vec<&str> = shouted
-            .iter()
-            .map(|version| version.engine_version.as_str())
-            .collect();
+        // The vocabulary publishes every engine name in LOWER case, and the member resolves
+        // the name as the vocabulary publishes it: the same name in another case names none
+        // of the published engines, so it is refused rather than selecting these rows (the
+        // refusal and its wording are the sibling suite's table,
+        // `refusal_wording_and_input_guards.rs`).
+        let shouted = engine.to_ascii_uppercase();
+        let (status, _) = call(&router, ACTION, &[("Engine", shouted.as_str())]).await;
         assert_eq!(
-            shouted_versions, reported_versions,
-            "case {engine:?}: expected the same entries whatever case the engine is \
-             written in, got {shouted_versions:?} against {reported_versions:?}"
+            status, 400,
+            "case {engine:?}: expected a published name spelled {shouted:?} to resolve no \
+             engine, got HTTP {status}"
         );
     }
 }

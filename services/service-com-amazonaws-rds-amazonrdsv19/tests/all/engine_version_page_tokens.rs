@@ -595,9 +595,12 @@ async fn the_authorities_an_entry_publishes_are_its_engines() {
     ];
     for engine in engines {
         let aurora = engine.starts_with("aurora");
+        // The graph engine's own control plane lets no caller choose a certificate
+        // authority for a cluster member at all, so its entries publish the list empty.
+        let graph_engine = engine == "neptune";
         let expected: Vec<String> = ranked
             .iter()
-            .filter(|(kind, _, _)| *kind == 1 || aurora)
+            .filter(|(kind, _, _)| !graph_engine && (*kind == 1 || aurora))
             .map(|(_, _, identifier)| identifier.clone())
             .collect();
         for entry in whole_report(&router, engine).await {

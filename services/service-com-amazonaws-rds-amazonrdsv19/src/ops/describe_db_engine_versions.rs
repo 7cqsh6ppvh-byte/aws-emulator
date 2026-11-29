@@ -208,11 +208,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // report that would read as "this engine has no versions". The `engine` FILTER
         // below is a different member and keeps its filter semantics.
         //
-        // What the value is resolved against is the whole published engine vocabulary
-        // ([`crate::state::is_published_engine`]), which is the UNION of the engine value
-        // lists this model's members publish: a list on one member is only as new as the
-        // release that wrote it, so resolving against a single member's list would refuse
-        // an engine the model publishes elsewhere and whose versions this report carries.
+        // What the value is resolved against is the whole published engine vocabulary, as
+        // that vocabulary publishes each name
+        // ([`crate::state::is_published_engine_as_published`]): the vocabulary is the UNION
+        // of the engine value lists this model's members publish — a list on one member is
+        // only as new as the release that wrote it, so resolving against a single member's
+        // list would refuse an engine the model publishes elsewhere and whose versions this
+        // report carries — and each of those lists publishes its names in lower case, so a
+        // value spelled in another case names none of them.
         if let Some(engine) = &input.engine {
             crate::state::check_published_engine(engine)
                 .map_err(DescribeDBEngineVersionsError::invalid_parameter_value)?;
@@ -801,8 +804,13 @@ const NEPTUNE_BEFORE_SERVERLESS: VersionProfile =
 /// its clusters is another member of that cluster, which is the same reason every Aurora
 /// profile above claims no read replica either — and an orderable DB instance option of
 /// this engine reports the same fact as its `ReadReplicaCapable`.
-const NEPTUNE_WITHOUT_GLOBAL_DATABASE: VersionProfile =
-    VersionProfile::provisioned().certificate_rotation_without_restart();
+///
+/// `SupportsCertificateRotationWithoutRestart` is not one of them either: the member answers
+/// whether the server certificate of a DB instance of this version can be rotated WITHOUT
+/// rebooting it, and the graph engine's control plane publishes no such rotation for a member
+/// of its clusters — recorded behaviour on a release of it reports the capability absent — so
+/// no release of it claims one.
+const NEPTUNE_WITHOUT_GLOBAL_DATABASE: VersionProfile = VersionProfile::provisioned();
 
 /// The lower Serverless v2 bound of an Aurora version that does NOT scale to zero: half
 /// an Aurora Capacity Unit, the smallest capacity a cluster of such a version can be
@@ -1177,10 +1185,12 @@ pub(crate) const ENGINES: &[EngineFacts] = &[
     EngineFacts {
         engine: "neptune",
         // The graph engine names ITSELF in a version description ("Neptune 1.3.4.0"),
-        // while `DBEngineDescription` is the product's own full name: the two members
-        // answer different questions, which is why they are separate columns here.
+        // while `DBEngineDescription` is what the engine's OWN control plane publishes as
+        // the description of the engine — for this one the engine NAME itself, which is what
+        // it is recorded reporting. The two members answer different questions, which is why
+        // they are separate columns here.
         product: "Neptune",
-        description: "Amazon Neptune",
+        description: "neptune",
         exportable_log_types: NEPTUNE_LOG_TYPES,
         character_sets: &[],
         nchar_character_sets: &[],

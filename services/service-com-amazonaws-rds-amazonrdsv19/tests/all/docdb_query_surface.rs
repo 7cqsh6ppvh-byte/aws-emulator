@@ -53,6 +53,11 @@ const ENGINES_OF_ANOTHER_CONTROL_PLANE: [&str; 2] = ["docdb", "neptune"];
 /// publishes a default of its own like every other engine here.
 const ENGINE_WITH_NO_DEFAULT_VERSION: &str = "docdb";
 
+/// The GRAPH engine of the other control plane this door serves: its own API publishes no
+/// `CACertificateIdentifier` for a cluster member, so its engine versions publish no
+/// supported certificate authority at all.
+const GRAPH_ENGINE: &str = ENGINES_OF_ANOTHER_CONTROL_PLANE[1];
+
 /// The engines whose instances are CLUSTER members — the Aurora engines plus the two
 /// above — as `src/ops/describe_db_engine_versions.rs` names them.
 fn is_cluster_engine(engine: &str) -> bool {
@@ -547,7 +552,9 @@ async fn an_engine_version_reports_the_certificates_it_can_be_launched_with() {
     // so the two reports cannot name different certificates. WHICH of them an entry
     // publishes is the ENGINE's: the still-valid authorities an engine is offered, the
     // elliptic-curve one first and then the RSA ones from the longest key to the shortest,
-    // and the elliptic-curve authority only for an Aurora engine.
+    // the elliptic-curve authority only for an Aurora engine — and NONE at all for the
+    // graph engine, whose own control plane lets no caller choose an authority for a
+    // cluster member.
     let certificates = expect_ok(
         "the certificate catalogue",
         call(&router, "DescribeCertificates", &params!["MaxRecords" => 20]).await,
@@ -565,7 +572,9 @@ async fn an_engine_version_reports_the_certificates_it_can_be_launched_with() {
     let published = |engine: &str| -> Vec<String> {
         still_valid
             .iter()
-            .filter(|(kind, _, _)| *kind == 1 || engine.starts_with("aurora"))
+            .filter(|(kind, _, _)| {
+                engine != GRAPH_ENGINE && (*kind == 1 || engine.starts_with("aurora"))
+            })
             .map(|(_, _, identifier)| identifier.clone())
             .collect()
     };

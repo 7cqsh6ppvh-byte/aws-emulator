@@ -199,8 +199,13 @@ pub fn supported_ca_certificate_identifiers() -> Vec<String> {
 /// which is what the recorded wire reports for the DB instance engines and for the
 /// Amazon DocumentDB cluster engine. A caller reads this list to choose the
 /// `CACertificateIdentifier` of a new instance or cluster, so naming an authority the
-/// engine cannot be launched under would be naming a value its create refuses.
+/// engine cannot be launched under would be naming a value its create refuses — and an
+/// engine whose control plane lets no caller choose one at all publishes the list EMPTY
+/// ([`engine_offers_no_ca_certificate`]).
 pub fn ca_certificates_offered_to(engine: &str, published: &[String]) -> Vec<String> {
+    if engine_offers_no_ca_certificate(engine) {
+        return Vec::new();
+    }
     published
         .iter()
         .filter(|identifier| {
@@ -211,6 +216,20 @@ pub fn ca_certificates_offered_to(engine: &str, published: &[String]) -> Vec<Str
         })
         .cloned()
         .collect()
+}
+
+/// Whether `engine` publishes NO supported CA certificate identifier at all.
+///
+/// The graph engine of the Amazon Neptune control plane is the one such engine this door
+/// serves: a caller of that control plane names no `CACertificateIdentifier` on a create —
+/// the engine's own API publishes no member for one — and recorded behaviour on its engine
+/// versions is the supported-authority list reported EMPTY. Naming this service's own
+/// authorities there would offer a caller values that engine's create does not take, which
+/// is the same reason the filter above drops an authority an engine is not offered.
+///
+/// Compared case-insensitively, the way every per-engine rule here compares an engine name.
+fn engine_offers_no_ca_certificate(engine: &str) -> bool {
+    engine.eq_ignore_ascii_case(NEPTUNE_ENGINE)
 }
 
 /// One of the catalogs' fixed ISO-8601 instants as the modelled timestamp shapes carry

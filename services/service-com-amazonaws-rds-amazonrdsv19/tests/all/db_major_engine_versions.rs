@@ -15,11 +15,12 @@
 //!    catalogue's order — so the expectation is READ from that report rather than
 //!    hand-listed, and every engine it carries is a row.
 //! 2. `Engine` and `MajorEngineVersion` narrow that report: the table spans an engine
-//!    alone, a major version alone, both together, a name in another case, and three
+//!    alone, a major version alone, both together, and three
 //!    values that select nothing (an engine whose versions only an account mints, an
 //!    engine of another control plane, and a major version no entry carries). An `Engine`
-//!    that names no engine of the published vocabulary resolves no family at all and is
-//!    refused instead — that rule has its own suite
+//!    that names no engine of the published vocabulary — a value outside it, and a
+//!    published name spelled in another case — resolves no family at all and is
+//!    refused instead: that rule has its own suite
 //!    (`db_major_engine_version_engine_names.rs`).
 //! 3. A support lifecycle is published only for the open-source engines, with Amazon RDS
 //!    Extended Support only for the four that are offered it; a window covers whole UTC
@@ -253,8 +254,9 @@ struct Narrowing {
     selects: bool,
 }
 
-/// The narrowing table: each member alone, both together, another case, and the values
-/// that select nothing.
+/// The narrowing table: each member alone, both together, and the values
+/// that select nothing. A published name spelled in another case resolves no family at all,
+/// so it belongs to the refusal suite beside this one rather than here.
 const NARROWINGS: &[Narrowing] = &[
     Narrowing {
         case: "every family of one engine",
@@ -299,8 +301,8 @@ const NARROWINGS: &[Narrowing] = &[
         selects: true,
     },
     Narrowing {
-        case: "an engine named in another case",
-        engine: Some("MySQL"),
+        case: "one family of an engine whose major version is a dotted pair",
+        engine: Some("mysql"),
         major_engine_version: Some("8.0"),
         selects: true,
     },

@@ -79,9 +79,11 @@ const FAMILIES: &[Family] = &[
     },
 ];
 
-/// The `DBEngineDescription` every version of this engine carries: the product's own full
-/// name, as distinct from the product name a version description is built from.
-const ENGINE_DESCRIPTION: &str = "Amazon Neptune";
+/// The `DBEngineDescription` every version of this engine carries: what this engine's own
+/// control plane publishes as the description of the engine, which for the graph engine is
+/// the engine NAME itself, as distinct from the product name a version description is built
+/// from.
+const ENGINE_DESCRIPTION: &str = "neptune";
 
 /// The product name this engine writes into `DBEngineVersionDescription`, before the
 /// RELEASE of the version it describes (`Neptune 1.4.8.0.R1`): this engine ships releases

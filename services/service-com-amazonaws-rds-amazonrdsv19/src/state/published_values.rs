@@ -1690,21 +1690,54 @@ pub fn is_published_engine(engine: &str) -> bool {
         .any(|known| known.eq_ignore_ascii_case(engine))
 }
 
-/// Refuse an `Engine` that names no database engine ([`is_published_engine`]) where the
-/// member RESOLVES an engine family for a catalogue read.
+/// Whether `engine` names a published engine SPELLED AS THE VOCABULARY PUBLISHES IT.
+///
+/// Every engine name this front door publishes is published in lower case (the value lists
+/// of `CreateDBInstanceMessage$Engine` and of the sibling control planes' own `Engine`
+/// members), and a name is that published value: a value spelled in another case is not one
+/// of the published names, so it names no engine family to report. That is what the
+/// catalogue reads resolve an `Engine` by ([`check_engine_resolves`]), as distinct from the
+/// case-insensitive [`is_published_engine`] that answers "is this value some engine's name"
+/// for a value this service itself already resolved.
+pub fn is_published_engine_as_published(engine: &str) -> bool {
+    DB_INSTANCE_ENGINES
+        .iter()
+        .chain(SIBLING_CONTROL_PLANE_ENGINES.iter())
+        .any(|known| *known == engine)
+}
+
+/// Refuse an `Engine` that names no database engine where the member RESOLVES an engine
+/// family for a catalogue read.
 ///
 /// A report narrowed by an engine name is not asking "which of these entries has this
 /// engine" but "report this engine's entries": a value that is no engine names no engine
 /// family at all, so Amazon RDS refuses it rather than answering the empty report that
 /// would read as "this engine has no versions". The message is the one the real service
-/// answers that with, naming the value the request carried. What it is resolved against is
-/// the WHOLE published vocabulary ([`is_published_engine`]), so an engine the model
-/// publishes on one member and not on another is still an engine here.
+/// answers that with, naming the engine it looked for
+/// ([`engine_does_not_resolve_message`]). What it is resolved against is
+/// the WHOLE published vocabulary, as that vocabulary publishes each name
+/// ([`is_published_engine_as_published`]), so an engine the model publishes on one member
+/// and not on another is still an engine here while a value spelled in another case is not
+/// one of the published names at all.
 pub fn check_published_engine(engine: &str) -> Result<(), String> {
-    check_engine_resolves(engine, "Unrecognized engine name")
+    check_engine_resolves(engine, UNRESOLVED_ENGINE_NAME_SUBJECT)
 }
 
-/// Refuse an `Engine` that names no database engine ([`is_published_engine`]) where the
+/// The subject the engine-version report states an engine name it does not resolve after,
+/// before the name the request carried ([`unresolved_engine_name_message`]).
+pub const UNRESOLVED_ENGINE_NAME_SUBJECT: &str = "Unrecognized engine name";
+
+/// The whole sentence the engine-version report refuses an engine name it does not resolve
+/// with: the subject above and the name asked for ([`engine_does_not_resolve_message`]).
+///
+/// `pub` because that sentence is this front door's published refusal for the class, so a
+/// caller of this crate (its test suites included) states the rule rather than a second copy
+/// of the text.
+pub fn unresolved_engine_name_message(engine: &str) -> String {
+    engine_does_not_resolve_message(UNRESOLVED_ENGINE_NAME_SUBJECT, engine)
+}
+
+/// Refuse an `Engine` that names no database engine where the
 /// member resolves an engine family for the MAJOR-VERSION catalogue read.
 ///
 /// The GATE is [`check_published_engine`]'s — the whole published vocabulary, held in ONE
@@ -1719,15 +1752,29 @@ pub fn check_engine_of_major_version_report(engine: &str) -> Result<(), String> 
 }
 
 /// The gate both catalogue reads above hold an `Engine` to: the value has to name an engine
-/// of the published vocabulary, and a value that does not is refused with `subject`
-/// followed by the name the request carried — the one sentence shape this front door words
-/// an unresolvable engine name with, differing between the two reads only in the subject
-/// each of them records.
+/// of the published vocabulary AS THAT VOCABULARY PUBLISHES IT
+/// ([`is_published_engine_as_published`]), and a value that does not is refused with
+/// `subject` followed by the name the request carried — the one sentence shape this front
+/// door words an unresolvable engine name with, differing between the two reads only in the
+/// subject each of them records.
 fn check_engine_resolves(engine: &str, subject: &str) -> Result<(), String> {
-    if is_published_engine(engine) {
+    if is_published_engine_as_published(engine) {
         return Ok(());
     }
-    Err(format!("{subject}: {engine}"))
+    Err(engine_does_not_resolve_message(subject, engine))
+}
+
+/// The sentence shape both reads above state an unresolvable engine name in: the subject
+/// each of them records, then the name the request carried, folded to the case the published
+/// vocabulary spells an engine name in.
+///
+/// Every engine name this front door publishes is published in LOWER case, and the recorded
+/// refusal of a published name spelled in another case states the name folded rather than as
+/// the request spelled it: the sentence names the engine it looked for, not the text it was
+/// handed. A name that is already lower case therefore reaches the sentence unchanged, which
+/// is every value that is simply no engine.
+fn engine_does_not_resolve_message(subject: &str, engine: &str) -> String {
+    format!("{subject}: {}", engine.to_ascii_lowercase())
 }
 
 /// The text Amazon RDS refuses an `Engine` that names no database engine it serves with:

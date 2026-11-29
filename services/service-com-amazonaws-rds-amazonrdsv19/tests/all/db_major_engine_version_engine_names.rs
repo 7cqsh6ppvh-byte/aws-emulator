@@ -70,9 +70,9 @@ async fn every_published_engine_resolves_and_is_served() {
 async fn a_name_outside_the_published_vocabulary_is_refused() {
     let router = emulator();
 
-    // The near-miss class, each row also sent in another case: the vocabulary is resolved
-    // case-insensitively, so a name outside it is outside it however it is spelled, and
-    // the refusal echoes the value as the REQUEST spelled it rather than a folded copy.
+    // The near-miss class, each row also sent in another case: a name outside the
+    // vocabulary is outside it however it is spelled, and the refusal states the name folded
+    // to the case the vocabulary publishes an engine name in.
     let mut rows: Vec<(String, String)> = Vec::new();
     for (case, value) in NEAR_MISS_ENGINES {
         rows.push((format!("{case:?} ({value:?})"), (*value).to_string()));
@@ -97,7 +97,7 @@ async fn a_name_outside_the_published_vocabulary_is_refused() {
             kind, SENDER,
             "case {case}: expected the refusal classified {SENDER:?}, got {kind:?}"
         );
-        let expected = format!("unrecognized engine name: {value}");
+        let expected = format!("unrecognized engine name: {}", value.to_ascii_lowercase());
         let message = text(&body, "Message");
         assert_eq!(
             message, expected,

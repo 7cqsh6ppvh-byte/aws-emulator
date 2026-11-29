@@ -301,10 +301,10 @@ async fn describe_export_tasks_filters_by_identifier_and_bounds_its_page_size() 
 // ---------------------------------------------------------------------------
 
 /// The reports whose `Engine` RESOLVES the engine whose catalogue is reported refuse a value
-/// that names no engine this front door publishes, and serve every one that does —
-/// whichever case it is written in. Each one words that refusal the way the real service
-/// words it for that operation: the engine-version report names the value it did not
-/// recognise, the orderable-options report answers its one fixed sentence.
+/// that names no engine this front door publishes, and serve every one that does. Each one
+/// words that refusal the way the real service words it for that operation: the
+/// engine-version report names the engine it did not recognise, the orderable-options report
+/// answers its one fixed sentence.
 #[tokio::test]
 async fn an_engine_that_names_no_published_engine_is_refused() {
     let router = emulator();
@@ -325,7 +325,9 @@ async fn an_engine_that_names_no_published_engine_is_refused() {
             let expected = if action == "DescribeOrderableDBInstanceOptions" {
                 INVALID_DB_ENGINE_MESSAGE.to_string()
             } else {
-                format!("Unrecognized engine name: {value}")
+                // The engine-version report states the engine it looked for, folded to the
+                // case the published vocabulary spells an engine name in.
+                format!("Unrecognized engine name: {}", value.to_ascii_lowercase())
             };
             let message = text(&body, "Message");
             assert_eq!(
@@ -334,9 +336,9 @@ async fn an_engine_that_names_no_published_engine_is_refused() {
             );
         }
 
-        // The positive control: every engine the member publishes is served, and the name
-        // is resolved case-insensitively like every other per-engine rule here. The engine
-        // list is this service's own published vocabulary
+        // The positive control: every engine the member publishes is served, spelled as the
+        // vocabulary publishes it. The engine list is this service's own published
+        // vocabulary
         // (`smithy_query(query="doc",shape="CreateDBInstanceMessage",member="Engine")` and
         // `…shape="CreateDBCapacityReservationRequest",member="Engine"`, plus the two
         // sibling control planes this front door serves).
@@ -344,10 +346,8 @@ async fn an_engine_that_names_no_published_engine_is_refused() {
             .iter()
             .chain(SIBLING_CONTROL_PLANE_ENGINES.iter())
         {
-            for spelling in [engine.to_string(), engine.to_ascii_uppercase()] {
-                let case = format!("{action} with Engine {spelling:?}");
-                expect_ok(&case, call(&router, action, &[("Engine", &spelling)]).await);
-            }
+            let case = format!("{action} with Engine {engine:?}");
+            expect_ok(&case, call(&router, action, &[("Engine", engine)]).await);
         }
     }
 }
