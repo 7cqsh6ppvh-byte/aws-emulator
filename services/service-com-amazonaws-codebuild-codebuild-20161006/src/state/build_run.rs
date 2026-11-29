@@ -449,6 +449,18 @@ async fn perform<Eng: Send + Sync + 'static>(
     // The id the store keys this build by, which is the id it reports: the destination's
     // namespace is composed from it, so it is never an empty segment.
     let build_id = claimed.id.as_str();
+    // As WHOM this build puts its output there: the role it runs as, and the session CodeBuild
+    // assumes that role in for it — the same principal every other call made for the build is
+    // authorized and refused as. A build that names no role is authorized against nothing.
+    let identity = claimed
+        .build
+        .service_role
+        .as_deref()
+        .map(|role_arn| artifact_upload::UploadIdentity {
+            role_arn: role_arn.to_string(),
+            principal: super::role_session_arn(role_arn, build_id)
+                .unwrap_or_else(|| role_arn.to_string()),
+        });
 
     // The primary destination, and then each secondary one: the same upload, each taking
     // the files the buildspec declared for it.
@@ -467,6 +479,7 @@ async fn perform<Eng: Send + Sync + 'static>(
             &reported,
             spec.as_ref().and_then(|spec| spec.artifacts.as_ref()),
             &produced,
+            identity.as_ref(),
         )
         .await
         {
@@ -500,6 +513,7 @@ async fn perform<Eng: Send + Sync + 'static>(
             spec.as_ref()
                 .and_then(|spec| spec.secondary_artifacts.get(&identifier)),
             &produced,
+            identity.as_ref(),
         )
         .await
         {

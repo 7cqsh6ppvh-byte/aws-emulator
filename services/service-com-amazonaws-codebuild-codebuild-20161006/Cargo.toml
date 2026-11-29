@@ -119,6 +119,11 @@ service-com-amazonaws-ecr-amazonec2containerregistry-v20150921 = { workspace = t
 # a build's output is delivered to CloudWatch Logs, so what the group and stream a build
 # reports hold afterwards is read through that service's own reads.
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
+# The suite that drives WHETHER a build may put its output where its artifacts say mounts the
+# service that holds the destination: Amazon S3 holds the bucket, its policy and the objects a
+# build's upload writes, so what the suite reads back is what really arrived. Test-only: the
+# service code reaches the object store through the AWS SDK over the in-process callback.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # The suite that reads a build's own state-change events back mounts the two services that
 # carry them: EventBridge holds the bus and the rules the events are routed by, and Amazon
 # SQS holds the queue a rule's target delivers to. Test-only: the service code publishes

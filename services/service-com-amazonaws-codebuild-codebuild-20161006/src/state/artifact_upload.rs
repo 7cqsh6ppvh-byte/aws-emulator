@@ -41,6 +41,19 @@
 //! S3 ARN of what was put there, and the checksums are stated only for the packaging AWS
 //! documents them for ("This value is available only if the build project's packaging value
 //! is set to ZIP").
+//!
+//! # As whom the output is put there
+//!
+//! A build RUNS AS its project's service role ("the ARN of the IAM role that enables CodeBuild
+//! to interact with dependent Amazon Web Services services on behalf of the Amazon Web Services
+//! account"), and putting its output at the destination is such an interaction: the write of
+//! one artifact object is the object store's own write action, so it is authorized against the
+//! permissions in force on THAT role before anything is put anywhere — the same decision every
+//! other call made for a build goes through ([`super::build_tools::withholds`], which reads the
+//! role's identity-based documents together with the destination bucket's own policy). An
+//! object the documents in force withhold is one the store would refuse, so nothing of the
+//! upload is written and the phase ends in the refusal, carrying the store's own answer
+//! ([`denied_message`]).
 
 use ::smithy_server_runtime::EmbeddedEmulator;
 
@@ -77,6 +90,41 @@ pub const NO_MATCHING_ARTIFACT_PATHS_MESSAGE: &str = "No matching artifact paths
 /// answer, around the key it was asked to put.
 fn not_uploaded_message(key: &str) -> String {
     format!("The artifact {key} could not be uploaded to the output bucket")
+}
+
+/// The IAM action ONE artifact object's upload performs: "To successfully complete the
+/// PutObject request, you must have the s3:PutObject in your IAM permissions"
+/// (Amazon S3's own `PutObject`), taken on the object the upload writes.
+const ARTIFACT_WRITE_ACTION: &str = "s3:PutObject";
+
+/// The error class the object store refuses an unauthorized write with ("AccessDenied —
+/// Access Denied", Amazon S3 "Error responses") and the HTTP status it carries (403), which is
+/// what the phase that put the output reports around the refusal's own sentence.
+const ACCESS_DENIED_CLASS: &str = "AccessDenied";
+
+/// See [`ACCESS_DENIED_CLASS`]: the status an authorization refusal of the object store is
+/// answered with.
+const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// What the `UPLOAD_ARTIFACTS` phase states for an artifact object the permissions in force on
+/// the build's service role do not let CodeBuild put at the destination: the object store's own
+/// refusal — its error class, the sentence it refuses the call with, and the status that
+/// refusal carries — which is what the build's agent reports for an upload the store denied.
+fn denied_message(refusal: &str) -> String {
+    format!("{ACCESS_DENIED_CLASS}: {refusal} status code: {ACCESS_DENIED_STATUS}")
+}
+
+/// As WHOM a build puts its output at its destination: the role CodeBuild runs the build as,
+/// and the session it assumes that role in for the build ([`super::role_session_arn`]), which
+/// is the principal a refusal of the upload names.
+#[derive(Debug, Clone)]
+pub struct UploadIdentity {
+    /// `Build$serviceRole` — "the ARN of the IAM role that enables CodeBuild to interact with
+    /// dependent Amazon Web Services services on behalf of the Amazon Web Services account".
+    pub role_arn: String,
+    /// The assumed-role session the build's calls are made in, which is what every other call
+    /// made for the build is authorized and refused as ([`super::role_session_arn`]).
+    pub principal: String,
 }
 
 /// The `ArtifactsType` whose destination CODEPIPELINE manages: "CODEPIPELINE: The build
@@ -250,6 +298,13 @@ pub enum ArtifactUpload {
 /// `declared` is `None` for a build whose buildspec declares no `artifacts` section at
 /// all, which is a different client error from one whose declared paths matched nothing.
 ///
+/// `identity` is as WHOM the build puts its output there — the role it runs as and the session
+/// it acts in — and the write of every object this upload is made of is authorized against the
+/// permissions in force on that role BEFORE anything is put anywhere ([`withheld_upload`]): an
+/// object those documents withhold is one the store would refuse, so the upload puts nothing
+/// and the phase reports that refusal. `None` for a build that names no role, which withholds
+/// nothing.
+///
 /// A destination the PIPELINE manages is the one exception: a pipeline's Build action
 /// produces its output artifact whatever its project builds, so a buildspec that declares no
 /// `artifacts` section at all puts the EMPTY artifact there — the actions after it read an
@@ -263,6 +318,7 @@ pub async fn upload(
     reported: &BuildArtifacts,
     declared: Option<&ArtifactDeclaration>,
     produced: &[(String, String)],
+    identity: Option<&UploadIdentity>,
 ) -> ArtifactUpload {
     let files = declared.map_or_else(Vec::new, |declaration| {
         declared_files(declaration, produced)
@@ -297,6 +353,17 @@ pub async fn upload(
             })
             .collect()
     };
+    // WHETHER the build may put these objects there at all is decided before the first of
+    // them is written, so an upload the permissions in force withhold leaves the destination
+    // exactly as it was rather than half of this artifact.
+    if let Some(identity) = identity {
+        let keys: Vec<&str> = objects.iter().map(|(key, _)| key.as_str()).collect();
+        if let Some(context) =
+            withheld_upload(callback, region, destination, &keys, identity).await
+        {
+            return ArtifactUpload::Refused(context);
+        }
+    }
     let mut digested: Vec<u8> = Vec::new();
     for (key, bytes) in &objects {
         digested.extend_from_slice(bytes);
@@ -325,6 +392,62 @@ pub async fn upload(
         sha256sum: destination.zipped.then(|| sha256_of(&digested)),
         ..reported.clone()
     })
+}
+
+/// `Some(context)` when the permissions in force on `identity`'s role do NOT let the build put
+/// one of the objects `keys` at `destination` — the context the `UPLOAD_ARTIFACTS` phase then
+/// carries — and `None` when they withhold none of them.
+///
+/// The decision is the one every call made FOR a build goes through
+/// ([`super::build_tools::withholds`]), asked of each object's own ARN — the resource an
+/// object write is granted on — and decided against the role's identity-based documents
+/// TOGETHER with the destination bucket's own policy, because within one account either of
+/// them can allow the write and an explicit deny in either refuses it. A role this emulator
+/// knows nothing about, and a bucket carrying no policy, withhold nothing: a build's service
+/// role is routinely provisioned out of band, so refusing on evidence this emulator does not
+/// have would deny an upload AWS performs.
+async fn withheld_upload(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    destination: &ArtifactDestination,
+    keys: &[&str],
+    identity: &UploadIdentity,
+) -> Option<PhaseContext> {
+    // The bucket's own policy is read ONCE, through the service that holds it: one upload
+    // decides every object it writes against the same document.
+    let shared = ::service_common::s3_object_authorization::bucket_policy_document(
+        callback,
+        region,
+        &destination.bucket,
+    )
+    .await
+    .map(|document| {
+        ::service_common::iam_authorization::PreparedDocument::read(&document)
+    });
+    for key in keys {
+        let object_arn = format!("arn:aws:s3:::{}/{key}", destination.bucket);
+        let Some(withheld) = super::build_tools::withholds(
+            callback,
+            region,
+            &identity.role_arn,
+            &identity.principal,
+            ARTIFACT_WRITE_ACTION,
+            &object_arn,
+            shared.as_ref(),
+        )
+        .await
+        else {
+            continue;
+        };
+        let refusal = ::service_common::iam_authorization::not_authorized_by_identity_policy(
+            &identity.principal,
+            ARTIFACT_WRITE_ACTION,
+            &object_arn,
+            &withheld.reason(ARTIFACT_WRITE_ACTION),
+        );
+        return Some(client_error(&denied_message(&refusal)));
+    }
+    None
 }
 
 /// The MD5 hash of the artifact's bytes, as hexadecimal.
