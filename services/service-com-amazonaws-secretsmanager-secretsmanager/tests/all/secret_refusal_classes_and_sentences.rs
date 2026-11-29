@@ -44,7 +44,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_secretsmanager_secretsmanager::ops::types::{
-    FILTER_NAME_STRING_TYPE_VALUES, SORT_ORDER_TYPE_VALUES,
+    FILTER_NAME_STRING_TYPE_VALUES, SORT_BY_TYPE_VALUES, SORT_ORDER_TYPE_VALUES,
 };
 use service_com_amazonaws_secretsmanager_secretsmanager::state::{
     invalid_filter_value_message, system_tag_message, too_many_filter_values_message,
@@ -53,7 +53,8 @@ use service_com_amazonaws_secretsmanager_secretsmanager::state::{
     INVALID_ROTATION_TOKEN_MESSAGE, INVALID_SECRET_NAME_MESSAGE,
     NAME_SCHEDULED_FOR_DELETION_MESSAGE, NO_ROTATION_FUNCTION_MESSAGE, NO_SECRET_VALUE_MESSAGE,
     ROTATION_TOKEN_CHARS, SECRET_ID_SIZE_LIMIT, SECRET_ID_TOO_LONG_MESSAGE, SECRET_NAME_CHARS,
-    STATED_FILTER_NAME_VALUE_SET, STATED_SORT_ORDER_VALUE_SET, TAGS_PER_SECRET,
+    STATED_FILTER_NAME_VALUE_SET, STATED_SORT_BY_VALUE_SET, STATED_SORT_ORDER_VALUE_SET,
+    TAGS_PER_SECRET,
     TOO_MANY_TAGS_MESSAGE, VERSION_ID_AND_STAGE_DISAGREE_MESSAGE,
 };
 use service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService;
@@ -1640,10 +1641,12 @@ async fn a_collection_past_its_length_quotes_the_collection_the_request_carried(
     );
 }
 
-/// THE RULE: a filter carrying more values than one filter admits is refused with Secrets
-/// Manager's OWN parameter error naming that count, and a filter value outside the character
-/// set a search value may be built from with its own parameter error naming the value —
-/// neither with the shared constraint clause, whose code an operation does not model.
+/// THE RULE: a sentence this service states in its OWN words belongs to ONE operation's
+/// parameter — a filter carrying more values than one filter admits is refused with Secrets
+/// Manager's own parameter error naming that count, and a filter value outside the character
+/// set a search value may be built from with the batched read's own parameter error naming
+/// the value, while the same member on the listing keeps the shared constraint clause at the
+/// list member.
 ///
 /// The rows run over both operations that take `Filters`, over the position in the filter
 /// list, over which character outside the set the value carries, and over the values the
@@ -1709,7 +1712,10 @@ async fn a_filters_values_are_refused_as_the_service_states_them() {
 
         // A value outside the grammar is refused naming that value, whichever character
         // outside the set it carries, whichever position it sits in, and however long it
-        // is: this sentence copies the value from the request.
+        // is. The batched read states its OWN sentence, which copies the value from the
+        // request; the listing states the shared clause at the list member, nesting the
+        // element shape's whole declared set — the two answers Secrets Manager's own
+        // recordings show for these two operations.
         let long_outside = format!("{}#", run("x", ECHO_BOUND * 2));
         for outside in [
             "clauses#",
@@ -1727,12 +1733,24 @@ async fn a_filters_values_are_refused_as_the_service_states_them() {
                 &case,
             )
             .await;
-            refused(
-                &case,
-                answered,
-                PARAMETER,
-                &invalid_filter_value_message(outside),
-            );
+            match operation {
+                "BatchGetSecretValue" => refused(
+                    &case,
+                    answered,
+                    PARAMETER,
+                    &invalid_filter_value_message(outside),
+                ),
+                _ => refused(
+                    &case,
+                    answered,
+                    CONSTRAINT,
+                    &one_violation(&element_clause(
+                        "filters.1.member.values",
+                        &[outside],
+                        FILTER_VALUE_SET,
+                    )),
+                ),
+            }
         }
         let case = format!("{operation} with an out-of-grammar value at a later position");
         let answered = err(
@@ -1742,12 +1760,24 @@ async fn a_filters_values_are_refused_as_the_service_states_them() {
             &case,
         )
         .await;
-        refused(
-            &case,
-            answered,
-            PARAMETER,
-            &invalid_filter_value_message("late#"),
-        );
+        match operation {
+            "BatchGetSecretValue" => refused(
+                &case,
+                answered,
+                PARAMETER,
+                &invalid_filter_value_message("late#"),
+            ),
+            _ => refused(
+                &case,
+                answered,
+                CONSTRAINT,
+                &one_violation(&element_clause(
+                    "filters.1.member.values",
+                    &["fine", "late#"],
+                    FILTER_VALUE_SET,
+                )),
+            ),
+        }
 
         // Every character the grammar admits is served, the leading negation mark
         // included ("You can prefix your search value with an exclamation mark",
@@ -2288,4 +2318,106 @@ async fn an_enum_clause_states_the_sort_order_set_in_the_services_order() {
         )
         .await;
     }
+}
+
+/// THE RULE, over a SECOND enumerated type this service pins an order for: an enumerated
+/// type's admitted values are stated in the order THIS SERVICE lists that set, never in the
+/// order the model happens to declare them in.
+///
+/// The rows run over the values outside the domain — a plausible fifth sort key, the
+/// upper-case and underscored spellings of admitted ones — and over whether the request
+/// carried a filter beside the rejected value, since the clause is a property of the type
+/// and not of what else the request held. The accepted rows are the positive controls: each
+/// admitted sort key, at the published maximum page size, still lists the secret.
+#[tokio::test]
+async fn an_enum_clause_states_the_sort_by_set_in_the_services_order() {
+    let router = emulator();
+    let name = "sort-keys";
+    create(&router, name, "setup").await;
+    let set = STATED_SORT_BY_VALUE_SET.join(", ");
+    // The stated set holds exactly the values the model declares — `SORT_BY_TYPE_VALUES`,
+    // generated from `SortByType` — reordered, so nothing is added, dropped or renamed by
+    // stating an order of this service's own.
+    let mut sorted_model: Vec<&str> = SORT_BY_TYPE_VALUES.to_vec();
+    sorted_model.sort_unstable();
+    let mut sorted_stated: Vec<&str> = STATED_SORT_BY_VALUE_SET.to_vec();
+    sorted_stated.sort_unstable();
+    assert_eq!(
+        sorted_stated, sorted_model,
+        "case \"the stated sort keys\": the stated set must hold exactly the model's values, \
+         got {sorted_stated:?}"
+    );
+    assert_ne!(
+        STATED_SORT_BY_VALUE_SET.as_slice(),
+        SORT_BY_TYPE_VALUES,
+        "case \"the stated sort keys\": this service's order is not the model's declaration \
+         order, got {STATED_SORT_BY_VALUE_SET:?}"
+    );
+    let name_filter = json!([{"Key": "name", "Values": [name]}]);
+    for rejected in [
+        "updated-date",
+        "Name",
+        "LAST-CHANGED-DATE",
+        "created_date",
+        "sideways",
+    ] {
+        for (shape, request) in [
+            ("alone", json!({"SortBy": rejected})),
+            (
+                "beside a filter",
+                json!({"Filters": name_filter.clone(), "SortBy": rejected}),
+            ),
+        ] {
+            let case = format!("the sort key {rejected:?} {shape}");
+            let answered = err(&router, "ListSecrets", request, &case).await;
+            refused(
+                &case,
+                answered,
+                CONSTRAINT,
+                &one_violation(&format!(
+                    "Value '{rejected}' at 'sortBy' failed to satisfy constraint: Member must \
+                     satisfy enum value set: [{set}]"
+                )),
+            );
+        }
+    }
+    for admitted in SORT_BY_TYPE_VALUES {
+        let case = format!("the sort key {admitted:?} at the maximum page size");
+        let listed = ok(
+            &router,
+            "ListSecrets",
+            json!({
+                "Filters": name_filter.clone(),
+                "SortBy": admitted,
+                "MaxResults": MAX_RESULTS_MAX,
+            }),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            listed_names(&listed),
+            vec![name.to_string()],
+            "case {case:?}: expected the created secret to be listed, got {listed}"
+        );
+    }
+}
+
+/// The names `ListSecrets` reported, in the order it reported them.
+fn listed_names(parsed: &Value) -> Vec<String> {
+    parsed
+        .get("SecretList")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    entry
+                        .get("Name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }

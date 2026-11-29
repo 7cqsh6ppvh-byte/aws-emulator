@@ -264,26 +264,35 @@ fn invalid_next_token_message() -> String {
 }
 
 /// One GRAMMAR this service refuses in its OWN words rather than with the shared constraint
-/// clause: the member path the value is reported at ([`positionless`]), the modelled error
-/// code the refusal travels under, and the sentence built from the rejected value.
+/// clause: the operation whose parameter it is, the member path the value is reported at
+/// ([`positionless`]), the modelled error code the refusal travels under, and the sentence
+/// built from the rejected value.
 ///
 /// The counterpart of [`STATED_MAXIMUMS`] for a `@pattern`: a value outside the character
 /// set a parameter admits is a parameter the service cannot use, so it is answered with that
 /// operation's own modelled error and a sentence naming the value — never with the clause
 /// nesting the whole declared set, which travels under a code the operation does not model.
-/// A grammar belongs to the SHAPE the member targets, so a row holds for every operation
-/// that binds it.
+///
+/// Keyed by the OPERATION as well as the member, exactly as [`STATED_MAXIMUMS`] is: a
+/// sentence of this service's own is a property of one operation's parameter, and the same
+/// member on another operation states the shared clause instead.
 struct StatedGrammar {
+    operation: &'static str,
     path: &'static str,
     code: &'static str,
     /// The sentence, built from the value the request carried.
     message: fn(&str) -> String,
 }
 
-/// Every grammar of this service stated that way: the values of a `Filter`, whose
-/// `@pattern` (`FilterValueStringType`, this service's Smithy model) is the character set a
-/// search value may be built from.
+/// Every grammar of this service stated that way: the values of a `Filter` of the BATCHED
+/// READ, whose `@pattern` (`FilterValueStringType`, this service's Smithy model) is the
+/// character set a search value may be built from.
+///
+/// The batched read only: the listing reports the same member's grammar with the shared
+/// constraint clause nesting the element shape's whole declared set, which is what its own
+/// recordings show, so its row is deliberately absent rather than forgotten.
 const STATED_GRAMMARS: &[StatedGrammar] = &[StatedGrammar {
+    operation: "BatchGetSecretValue",
     path: "filters.member.values.member",
     code: PARAMETER_CODE,
     message: crate::state::invalid_filter_value_message,
@@ -342,14 +351,18 @@ fn stated_maximum(operation: Option<&str>, violations: &[Violation]) -> Option<R
 /// sentence is nothing but the fixed text and that value, so a refusal that could only state
 /// an empty one tells a caller less than the clause naming the member and its whole
 /// constraint set.
-fn stated_grammar(violations: &[Violation]) -> Option<Refused> {
-    let (stated, violation) = STATED_GRAMMARS.iter().find_map(|grammar| {
-        let broken = violations.iter().find(|violation| {
-            positionless(&violation.path) == grammar.path
-                && matches!(violation.kind, ViolationKind::Pattern(_))
+fn stated_grammar(operation: Option<&str>, violations: &[Violation]) -> Option<Refused> {
+    let operation = operation?;
+    let (stated, violation) = STATED_GRAMMARS
+        .iter()
+        .filter(|grammar| grammar.operation == operation)
+        .find_map(|grammar| {
+            let broken = violations.iter().find(|violation| {
+                positionless(&violation.path) == grammar.path
+                    && matches!(violation.kind, ViolationKind::Pattern(_))
+            })?;
+            Some((grammar, broken))
         })?;
-        Some((grammar, broken))
-    })?;
     let value = violation.value.as_deref().filter(|value| !value.is_empty())?;
     Some(Refused {
         code: stated.code.to_string(),
@@ -392,7 +405,7 @@ pub(super) fn reword_quoting(
     }
     // A value outside the character set a parameter admits is answered the same way, with
     // the sentence naming that value ([`STATED_GRAMMARS`]).
-    if let Some(stated) = stated_grammar(violations) {
+    if let Some(stated) = stated_grammar(operation, violations) {
         return Some(stated);
     }
     // A `SecretId` past the size a `SecretId` may be is refused for its SIZE, with the
@@ -860,8 +873,9 @@ mod tests {
     }
 
     /// RULE: a filter value outside the character set a search value may be built from is
-    /// that operation's own parameter refusal naming the value as the request sent it, not a
-    /// constraint clause.
+    /// the BATCHED READ's own parameter refusal naming the value as the request sent it, not
+    /// a constraint clause — and the same member of another operation keeps the clause,
+    /// because a sentence of this service's own belongs to one operation's parameter.
     #[test]
     fn a_filter_value_outside_its_grammar_names_that_value() {
         let pattern = || ViolationKind::Pattern(r"^\!?[a-zA-Z0-9 :_@\/\+\=\.\-\!]*$".to_string());
@@ -922,6 +936,16 @@ mod tests {
             long_value.code, CONSTRAINT_CODE,
             "case \"a filter value past its maximum\": expected the shared clause, got \
              {long_value:?}"
+        );
+        // The contrast: the LISTING states no sentence of its own for this member, so the
+        // same value outside the same grammar keeps the shared clause there.
+        let listed = answered(
+            "ListSecrets",
+            violation("filters.1.member.values.1.member", pattern(), Some("tag#")),
+        );
+        assert_eq!(
+            listed.code, CONSTRAINT_CODE,
+            "case \"a filter value of the listing\": expected the shared clause, got {listed:?}"
         );
     }
 
@@ -992,6 +1016,29 @@ mod tests {
             "1 validation error detected: Value 'ASC' at 'sortOrder' failed to satisfy \
              constraint: Member must satisfy enum value set: [desc, asc]",
             "case \"the sort order set\": got {stated:?}"
+        );
+    }
+
+    /// RULE: the same holds for `SortByType`, whose set reads
+    /// `[last-accessed-date, name, created-date, last-changed-date]` — again neither the
+    /// model's declaration order nor the sorted one.
+    #[test]
+    fn the_sort_by_set_is_stated_in_the_order_the_service_lists_it() {
+        let declared: Vec<String> = crate::ops::types::SORT_BY_TYPE_VALUES
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect();
+        let stated = said(violation(
+            "sortBy",
+            ViolationKind::EnumValue(declared),
+            Some("updated-date"),
+        ));
+        assert_eq!(
+            stated,
+            "1 validation error detected: Value 'updated-date' at 'sortBy' failed to satisfy \
+             constraint: Member must satisfy enum value set: [last-accessed-date, name, \
+             created-date, last-changed-date]",
+            "case \"the sort key set\": got {stated:?}"
         );
     }
 

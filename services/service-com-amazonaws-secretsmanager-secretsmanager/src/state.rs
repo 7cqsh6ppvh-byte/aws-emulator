@@ -347,6 +347,22 @@ pub const STATED_FILTER_NAME_VALUE_SET: [&str; 7] = [
 /// than to the model, and it is fixed text — nothing of the request varies it.
 pub const STATED_SORT_ORDER_VALUE_SET: [&str; 2] = ["desc", "asc"];
 
+/// The order this service states `SortByType`'s admitted values in when it refuses a value
+/// outside them.
+///
+/// The VALUES are the model's own ([`crate::ops::types::SORT_BY_TYPE_VALUES`]); the ORDER is
+/// the one Secrets Manager's own refusal of an unknown sort key states them in, which is
+/// neither the order the model declares them in (the model lists `created-date`,
+/// `last-accessed-date`, `last-changed-date`, `name`) nor the sorted one. A value set is a
+/// SET, so the order a message states it in belongs to the service rather than to the model,
+/// and it is fixed text — nothing of the request varies it.
+pub const STATED_SORT_BY_VALUE_SET: [&str; 4] = [
+    "last-accessed-date",
+    "name",
+    "created-date",
+    "last-changed-date",
+];
+
 /// Every enum value set this service states an order of its own for: one row per
 /// enumerated type, the MODEL's values (the generated catalogue, matched as a set) beside
 /// the service's ordering of them. A type absent from this table is stated as the violation
@@ -361,6 +377,10 @@ pub const STATED_VALUE_SETS: &service_common::validation_message::StatedEnumValu
         (
             crate::ops::types::SORT_ORDER_TYPE_VALUES,
             &STATED_SORT_ORDER_VALUE_SET,
+        ),
+        (
+            crate::ops::types::SORT_BY_TYPE_VALUES,
+            &STATED_SORT_BY_VALUE_SET,
         ),
     ];
 
