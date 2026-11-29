@@ -298,8 +298,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             logo: record.logo,
         };
         // The repository's URI is the one ADDRESS in the answer, so it is published on the
-        // endpoint this caller reached the emulator at rather than stored with the record:
-        // a client that pushes to the URI it was handed has to arrive back here.
+        // public-registry name this emulator announces to this caller rather than stored with
+        // the record: a client that pushes to the URI it was handed has to arrive back here.
         let registry_uri = store.registry_uri(&crate::state::published_gallery_authority(ctx));
         let output = CreateRepositoryOutput {
             repository: Some(repository.as_repository(&registry_uri)),

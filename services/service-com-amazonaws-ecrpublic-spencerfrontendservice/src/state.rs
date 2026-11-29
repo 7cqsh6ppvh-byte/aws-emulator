@@ -165,8 +165,8 @@ pub fn unsupported_in_region(
 /// this registry ([`gallery_pull::parse_gallery_reference`]).
 ///
 /// It is not the authority this service PUBLISHES: this name resolves to the real public
-/// registry rather than to this process, so a URI this registry hands out carries the endpoint
-/// this emulator answers the caller at instead
+/// registry rather than to this process, so a URI this registry hands out carries the same
+/// fixed labels over a zone that leads back to this emulator instead
 /// ([`registry_address::published_gallery_authority`]).
 pub const GALLERY_HOST: &str = "public.ecr.aws";
 
