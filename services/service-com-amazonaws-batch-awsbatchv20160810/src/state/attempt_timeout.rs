@@ -37,6 +37,13 @@
 //! ([`ComAmazonawsBatchAwsbatchv20160810State::set_job_due_bounded_by_attempt_deadline`]),
 //! so a job whose next step is further off than its own timeout is still ended when that
 //! timeout runs out and not when its step was due.
+//!
+//! That deadline is the instant THIS job reports for its own work, and nothing else is
+//! scheduled from it: the duration an attempt was allowed is compared against the work's own
+//! account of its duration ([`super::attempt_work`]), so the deadline can still be ahead of
+//! the clock, while the capacity this job gives back is free from the instant its terminal
+//! status was written and the jobs that were waiting for it are owed their placement from
+//! there (`ComAmazonawsBatchAwsbatchv20160810State::settled_at`).
 
 use super::*;
 

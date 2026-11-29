@@ -1452,13 +1452,15 @@ pub struct Job {
     /// placement got to. A job no placement ever took had no work to stop, so it reports
     /// none; [`Self::ended_at`] is what records WHEN it became terminal either way.
     pub stopped_at: Option<i64>,
-    /// When this job reached a terminal `JobStatus`, in epoch milliseconds, whatever took
-    /// it there.
+    /// When this job reached a terminal `JobStatus` on this service's CLOCK, in epoch
+    /// milliseconds, whatever took it there.
     ///
     /// Internal bookkeeping, not a modelled member: it is what releases the jobs waiting
-    /// on this one and what orders the terminal jobs the store evicts first. It is NOT
-    /// `stoppedAt`, which AWS Batch documents as the `RUNNING` -> terminal transition and
-    /// so leaves absent for a job that never ran.
+    /// on this one, what the capacity it gives back is free from, and what orders the
+    /// terminal jobs the store evicts first. It is NOT `stoppedAt`, which AWS Batch
+    /// documents as the `RUNNING` -> terminal transition and so leaves absent for a job
+    /// that never ran — and which, for an attempt the service terminated at its own
+    /// deadline, is the instant that deadline named rather than this one.
     pub ended_at: Option<i64>,
     /// When the next clock-owed transition falls due; `None` while the job waits
     /// on a dependency, and once it is terminal.
@@ -3937,7 +3939,18 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// waiting gets this instant as its due instant, which puts it back in the due index,
     /// and the next `materialize_due` recomputes what its dependencies now allow. One
     /// release path, both callers.
+    ///
+    /// What `id` ITSELF reports of its work is `ended_at`; what another record's schedule is
+    /// counted from is [`Self::settled_at`], which is never ahead of this service's clock.
     fn finish_job(&mut self, id: &str, status: &str, reason: Option<&str>, ended_at: i64) {
+        // The instant this terminal status is WRITTEN. The two are the same instant for every
+        // ending the clock materialises, and differ only where the ending instant is one this
+        // service MEASURED rather than reached: an attempt the service terminates at the
+        // deadline its own `timeout` set it ([`attempt_timeout`]) reports that deadline, which
+        // can still be ahead of the clock because the duration of the work it was allowed is
+        // the program's own account of it and no clock of this emulator is spent on it
+        // ([`attempt_work`]). See [`Self::settled_at`].
+        let settled_at = self.settled_at(ended_at);
         self.set_job_due(id, None);
         // A job leaving the queue's `RUNNABLE` ordering moves the jobs behind it forward,
         // so each of those reaches its new position at this instant. Read BEFORE the
@@ -3947,13 +3960,17 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             .get(id)
             .is_some_and(|job| job.status == JOB_RUNNABLE);
         if was_queued {
-            self.advance_queue_positions(id, ended_at);
+            self.advance_queue_positions(id, settled_at);
         }
         if let Some(job) = self.jobs.get_mut(id) {
             job.status = status.to_string();
             job.status_since = ended_at;
             job.status_reason = reason.map(str::to_string);
-            job.ended_at = Some(ended_at);
+            // The instant the status was written, not the instant the job reports for its own
+            // work: this is what the jobs waiting on this one are released from and what the
+            // eviction order and the share usage window are measured with
+            // ([`Job::ended_at`]).
+            job.ended_at = Some(settled_at);
             job.at_position_since = None;
             // `stoppedAt` is when the job's WORK stopped, and a job the scheduler PLACED has
             // work to stop: it ran as a task, and the task it was placed as stopped at this
@@ -3983,21 +4000,36 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             .get(id)
             .map(|job| job.job_queue_arn.clone())
             .unwrap_or_default();
-        self.rescale_queue_capacity(&queue_arn, ended_at);
+        self.rescale_queue_capacity(&queue_arn, settled_at);
         // Whatever this job was holding — the quantity of a consumable resource, the vCPUs of
-        // the compute environment it was placed on ([`compute_capacity`]) — is free from this
-        // instant, so the jobs that were waiting for it are owed their placement from here and
-        // never from the instant somebody happened to call ([`Self::rearm_resting_jobs`]).
-        self.rearm_resting_jobs(ended_at);
+        // the compute environment it was placed on ([`compute_capacity`]) — is free from the
+        // instant this status was written, so the jobs that were waiting for it are owed their
+        // placement from there and never from the instant somebody happened to call
+        // ([`Self::rearm_resting_jobs`]).
+        self.rearm_resting_jobs(settled_at);
         let waiting = self.dependents.get(id).cloned().unwrap_or_default();
         for dependent in waiting {
             let still_waiting = self.jobs.get(&dependent).is_some_and(|job| {
                 job.status == JOB_PENDING && job.next_phase_due_at.is_none()
             });
             if still_waiting {
-                self.set_job_due(&dependent, Some(ended_at));
+                self.set_job_due(&dependent, Some(settled_at));
             }
         }
+    }
+
+    /// The instant a record this service SETTLES at `at` is settled on its own clock: `at`
+    /// itself, or the clock's own instant when `at` is still ahead of it.
+    ///
+    /// Every instant this service writes into ANOTHER record's schedule goes through here —
+    /// when the capacity a finished job gives back is free, when the jobs behind it reach
+    /// their new position in their queue's ordering, when a job waiting on it is released —
+    /// because such an instant is one the clock has to PASS for the move it makes due to
+    /// happen, and an instant the clock has not reached yet would hold every one of those
+    /// moves until it does. An instant a record reports for its OWN work is left exactly as
+    /// it is: it is an account of that work and nothing is waiting on it.
+    fn settled_at(&self, at: i64) -> i64 {
+        at.min(now_millis())
     }
 
     /// Drop up to `wanted` of the jobs that have been terminal longest, with every index
