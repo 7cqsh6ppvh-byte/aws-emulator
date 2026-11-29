@@ -38,7 +38,11 @@ use super::range_refusal_wording::{
 /// Every integer this sweep submits at a member whose range is `min..max`, paired with the
 /// requirement it breaks: exhaustively the four integers below the minimum and the four
 /// above the maximum, then the magnitudes an `integer` member reaches at either end.
-fn outside(min: i64, max: i64) -> Vec<(i64, String)> {
+///
+/// Shared with the sibling table's invariant test
+/// (`tests/all/range_refusal_wording.rs`), which states the same spread ONE sentence has to
+/// serve, so both read the class from one place.
+pub(crate) fn outside(min: i64, max: i64) -> Vec<(i64, String)> {
     let mut cases: Vec<(i64, String)> = Vec::new();
     for step in 1..=4 {
         cases.push((min - step, at_least(min)));

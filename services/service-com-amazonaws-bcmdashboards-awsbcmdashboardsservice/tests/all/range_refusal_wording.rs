@@ -28,6 +28,11 @@
 //! value it was given, and a request that breaks a range AND a length states both clauses
 //! under one envelope, each in its own voice.
 //!
+//! One test states the rule as an INVARIANT rather than row by row: the sentence is a
+//! function of the member path and the modelled bound ALONE, so every number outside a
+//! member's range and every operation carrying that member are answered with the same one
+//! sentence.
+//!
 //! A last table varies the COUNT: the clause is built per VIOLATION, so a request that breaks
 //! several declared ranges at once is answered with one valueless clause per violated
 //! member under the counted envelope — two ranges on one widget, one range on each of several
@@ -38,9 +43,12 @@
 //! Every call goes through the real router, so what these tests assert is what an SDK client
 //! sees.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{json, Value};
 
 use super::dashboard_lifecycle::{call, error_code, graph_config, ok_call, router};
+use super::refused_value_echo::outside;
 use super::scheduled_report_lifecycle::{source_dashboard, EXECUTION_ROLE_ARN};
 
 /// The `message` of an error body. Shared with the sibling sweep over the values a declared
@@ -283,6 +291,138 @@ async fn a_range_refusal_states_the_member_and_the_bound_and_no_value() {
             "case {label:?}: the clause must quote no value, and {submitted} was submitted, \
              got {body}"
         );
+    }
+}
+
+/// One `@range` member of this service's surface, the operations that carry it, and how a
+/// request puts a number at it. Bounds and the catalogue of members: the module header's
+/// sources.
+struct RangeMember {
+    label: &'static str,
+    /// Every operation whose input reaches this member. They state ONE sentence for it.
+    operations: &'static [&'static str],
+    /// The dotted member path the clause states.
+    path: &'static str,
+    min: i64,
+    max: i64,
+    /// A request for `operation` carrying `number` at this member and breaking nothing else.
+    request: fn(&str, i64) -> Value,
+}
+
+/// A listing's page size, at the top level of the request.
+fn page_size_request(_operation: &str, number: i64) -> Value {
+    json!({"maxResults": number})
+}
+
+/// A widget's `width`, nested under a list element. An update names a well-formed ARN so the
+/// range is the only thing the request breaks.
+fn widget_width_request(operation: &str, number: i64) -> Value {
+    widget_member_request(operation, "width", number)
+}
+
+/// A widget's `height`, nested under a list element.
+fn widget_height_request(operation: &str, number: i64) -> Value {
+    widget_member_request(operation, "height", number)
+}
+
+/// A dashboard write carrying `number` at a widget's `member`.
+fn widget_member_request(operation: &str, member: &str, number: i64) -> Value {
+    let mut request = json!({
+        "name": "One Sentence Per Member",
+        "widgets": [widget("Spend", json!({member: number}))]
+    });
+    if operation == "UpdateDashboard" {
+        request["arn"] = json!(WELL_FORMED_DASHBOARD_ARN);
+    }
+    request
+}
+
+fn range_members() -> Vec<RangeMember> {
+    vec![
+        RangeMember {
+            label: "a listing's page size",
+            operations: &["ListDashboards", "ListScheduledReports"],
+            path: "maxResults",
+            min: 1,
+            max: 100,
+            request: page_size_request,
+        },
+        RangeMember {
+            label: "a widget's width",
+            operations: &["CreateDashboard", "UpdateDashboard"],
+            path: "widgets.1.member.width",
+            min: 2,
+            max: 6,
+            request: widget_width_request,
+        },
+        RangeMember {
+            label: "a widget's height",
+            operations: &["CreateDashboard", "UpdateDashboard"],
+            path: "widgets.1.member.height",
+            min: 4,
+            max: 10,
+            request: widget_height_request,
+        },
+    ]
+}
+
+/// The rule as an INVARIANT: the sentence a `@range` violation is stated with is a function
+/// of the member path and the modelled bound ALONE.
+///
+/// The table above pins that sentence row by row; this one holds the member fixed and varies
+/// everything the sentence must NOT depend on — which of the numbers outside the range was
+/// submitted (the whole domain sweep of `tests/all/refused_value_echo.rs`, whose spread the
+/// recorded probe's value is one of) and which operation carried it — then asserts that all
+/// of those refusals stated the SAME one sentence. Were the value position to come back for
+/// this class, or were one operation to word the class its own way, the set of sentences
+/// collected here would hold more than that one.
+#[tokio::test]
+async fn one_sentence_states_a_range_whatever_number_and_operation_broke_it() {
+    let router = router();
+
+    for member in range_members() {
+        let RangeMember {
+            label,
+            operations,
+            path,
+            min,
+            max,
+            request,
+        } = member;
+
+        // Collected per requirement — the two ends of a range state different bounds, and
+        // each end has to state ONE sentence over every number and every operation.
+        let mut stated: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (number, requirement) in outside(min, max) {
+            for operation in operations {
+                let (status, body) = call(&router, operation, &request(operation, number)).await;
+                assert_eq!(
+                    status, 400,
+                    "case {label} {number} at {operation}: expected HTTP 400, got {status}: \
+                     {body}"
+                );
+                assert!(
+                    error_code(&body).ends_with("ValidationException"),
+                    "case {label} {number} at {operation}: expected ValidationException, got \
+                     {:?}: {body}",
+                    error_code(&body)
+                );
+                stated
+                    .entry(requirement.clone())
+                    .or_default()
+                    .insert(error_message(&body));
+            }
+        }
+
+        for (requirement, sentences) in stated {
+            let expected = BTreeSet::from([one_error(&range_clause(path, &requirement))]);
+            assert_eq!(
+                sentences, expected,
+                "case {label} against {requirement:?}: every number outside the range and \
+                 every operation carrying the member must state that one sentence, got \
+                 {sentences:?}"
+            );
+        }
     }
 }
 
