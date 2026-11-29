@@ -87,6 +87,17 @@ pub const NAMESPACE_PHASE_TERMINATING: &str = "Terminating";
 /// controller clears once it has removed the content of a terminating namespace.
 pub const NAMESPACE_FINALIZER: &str = "kubernetes";
 
+/// The label the API server puts on EVERY namespace it writes, whose value is that
+/// namespace's own `metadata.name`.
+///
+/// It is the server's own member, not the client's: the namespace registry sets it
+/// on every write of a Namespace — the ones created with the cluster
+/// ([`INITIAL_NAMESPACES`]) and the ones a client creates afterwards — and sets it
+/// to the namespace's name whatever the manifest carried under that key. It is how
+/// a client selects a namespace BY NAME where only a label selector can be stated,
+/// so a namespace reported without it is one no such selector can reach.
+pub const NAMESPACE_NAME_LABEL: &str = "kubernetes.io/metadata.name";
+
 /// How long a namespace reports [`NAMESPACE_PHASE_TERMINATING`] before it and the
 /// objects inside it are given up.
 ///
@@ -227,7 +238,20 @@ impl NamespaceObject {
     /// ones a client creates afterwards hold the same objects — and both the
     /// namespace and the account inside it are stamped with the revision of the
     /// write that stored them, as every object of this store is.
-    fn new(metadata: ObjectMetadata, now: SystemTime, versions: &ResourceVersions) -> Self {
+    ///
+    /// `name` is the namespace's own name, which the server records as its
+    /// [`NAMESPACE_NAME_LABEL`] label: the label is the API server's, so it is
+    /// written here, over whatever the manifest carried under that key, rather than
+    /// being taken from the client's `metadata.labels`.
+    fn new(
+        mut metadata: ObjectMetadata,
+        name: &str,
+        now: SystemTime,
+        versions: &ResourceVersions,
+    ) -> Self {
+        metadata
+            .labels
+            .insert(NAMESPACE_NAME_LABEL.to_string(), name.to_string());
         Self {
             uid: new_object_uid(),
             created_at: now,
@@ -1000,7 +1024,7 @@ impl ClusterObjects {
         for name in INITIAL_NAMESPACES {
             namespaces.insert(
                 name.to_string(),
-                NamespaceObject::new(ObjectMetadata::default(), now, &versions),
+                NamespaceObject::new(ObjectMetadata::default(), name, now, &versions),
             );
         }
         Self {
@@ -1044,6 +1068,7 @@ impl ClusterObjects {
             name.clone(),
             NamespaceObject::new(
                 ObjectMetadata::from_manifest("Namespace", &name, manifest)?,
+                &name,
                 now,
                 &self.versions,
             ),
