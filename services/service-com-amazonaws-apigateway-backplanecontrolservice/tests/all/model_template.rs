@@ -184,8 +184,8 @@ fn rows() -> Vec<Row> {
                 "{",
                 "  \"id\" : \"foo\",",
                 "  \"paid\" : true,",
-                "  \"quantity\" : 0,",
-                "  \"total\" : 0.0",
+                "  \"quantity\" : 42,",
+                "  \"total\" : 42.0",
                 "}",
             ]
             .join("\n"),
@@ -220,7 +220,7 @@ fn rows() -> Vec<Row> {
                 "  \"customer\" : {",
                 "    \"name\" : \"foo\"",
                 "  },",
-                "  \"total\" : 0.0",
+                "  \"total\" : 42.0",
                 "}",
             ]
             .join("\n"),
@@ -241,7 +241,7 @@ fn rows() -> Vec<Row> {
                 }
             }),
             expected_body: array_loop(
-                &["{", "  \"class\" : \"foo\",", "  \"number\" : 0", "}"].join("\n"),
+                &["{", "  \"class\" : \"foo\",", "  \"number\" : 42", "}"].join("\n"),
             ),
         },
         Row {
@@ -257,7 +257,7 @@ fn rows() -> Vec<Row> {
                 "type": "array",
                 "items": { "type": "array", "items": { "type": "integer" } }
             }),
-            expected_body: array_loop(&array_loop("0")),
+            expected_body: array_loop(&array_loop("42")),
         },
         Row {
             case: "an array declaring no items, whose elements are unconstrained",
@@ -327,7 +327,7 @@ fn rows() -> Vec<Row> {
                     "note": { "type": ["string", "null"] }
                 }
             }),
-            expected_body: ["{", "  \"count\" : 0,", "  \"note\" : \"foo\"", "}"].join("\n"),
+            expected_body: ["{", "  \"count\" : 42,", "  \"note\" : \"foo\"", "}"].join("\n"),
         },
         Row {
             // A schema that RESTRICTS its instance to a set of values (section 5.5.1) has
@@ -377,7 +377,7 @@ fn rows() -> Vec<Row> {
             case: "an array typed only by declaring items",
             content_type: "application/json",
             schema: json!({ "items": { "type": "number" } }),
-            expected_body: array_loop("0.0"),
+            expected_body: array_loop("42.0"),
         },
         Row {
             // A value the schema declares nothing about is rendered as the JSON value that
@@ -398,19 +398,20 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // A property name is a JSON member name whatever it carries, so the structure
-            // of the generated document is the generator's and never a name's.
+            // of the generated document is the generator's and never a name's. Declared in
+            // the order the example carries them, which is the schema's own.
             case: "property names carrying a space and quotes",
             content_type: "application/json",
             schema: json!({
                 "type": "object",
                 "properties": {
-                    "order id": { "type": "string" },
-                    "o'rder \"x\"": { "type": "integer" }
+                    "o'rder \"x\"": { "type": "integer" },
+                    "order id": { "type": "string" }
                 }
             }),
             expected_body: [
                 "{",
-                r#"  "o'rder \"x\"" : 0,"#,
+                r#"  "o'rder \"x\"" : 42,"#,
                 r#"  "order id" : "foo""#,
                 "}",
             ]
@@ -418,8 +419,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // draft-04 §5.5.3: an instance satisfying `allOf` satisfies EVERY subschema, so
-            // the example describes what all of them declare together — here a named
-            // definition composed with a property of the schema's own.
+            // the example describes what all of them declare together — the schema's OWN
+            // property first, where it declares it, then each subschema's beside it, in the
+            // order the composition names them.
             case: "an object composed with allOf",
             content_type: "application/json",
             schema: json!({
@@ -442,9 +444,9 @@ fn rows() -> Vec<Row> {
             }),
             expected_body: [
                 "{",
+                "  \"sku\" : \"foo\",",
                 "  \"createdBy\" : \"foo\",",
-                "  \"quantity\" : 0,",
-                "  \"sku\" : \"foo\"",
+                "  \"quantity\" : 42",
                 "}",
             ]
             .join("\n"),
@@ -464,7 +466,7 @@ fn rows() -> Vec<Row> {
             }),
             expected_body: [
                 "{",
-                "  \"amount\" : 0.0,",
+                "  \"amount\" : 42.0,",
                 "  \"tag\" : \"foo\"",
                 "}",
             ]
@@ -621,7 +623,7 @@ async fn a_generated_sample_resolves_the_model_references_the_schema_carries() {
                 "type": "object",
                 "properties": { "front": { "$ref": reference("Leg") } }
             }),
-            ["{", "  \"front\" : {", "    \"length\" : 0.0", "  }", "}"].join("\n"),
+            ["{", "  \"front\" : {", "    \"length\" : 42.0", "  }", "}"].join("\n"),
         ),
         (
             "a reference inside a list",
@@ -635,7 +637,7 @@ async fn a_generated_sample_resolves_the_model_references_the_schema_carries() {
                 "{".to_string(),
                 format!(
                     "  \"legs\" : {}",
-                    array_loop(&["{", "    \"length\" : 0.0", "  }"].join("\n"))
+                    array_loop(&["{", "    \"length\" : 42.0", "  }"].join("\n"))
                 ),
                 "}".to_string(),
             ]
@@ -1203,7 +1205,7 @@ async fn a_schema_whose_sample_would_not_fit_the_bounds_is_refused_not_expanded(
             let member = format!("part{index}");
             assert_eq!(
                 sample.get(&member),
-                Some(&json!(0)),
+                Some(&json!(42)),
                 "case {case}: expected {member} from the composed subschema, got {sample:?}"
             );
         }

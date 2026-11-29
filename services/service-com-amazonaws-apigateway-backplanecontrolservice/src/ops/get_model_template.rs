@@ -99,6 +99,10 @@ pub use ::service_common::model_mapping_template::{
     unsupported_template_data_type_resolving, Exhausted, MAX_DEPTH,
     MAX_RESOLVED_REFERENCES, MAX_STEPS, MAX_TEMPLATE_BYTES,
 };
+// ... and the reading a schema DOCUMENT is read through: a JSON object's members have an
+// order, and the order a generated template describes a payload in is the model schema's
+// own, so the stored text is read with its members where it declared them.
+pub use ::service_common::ordered_json::Document;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -231,8 +235,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is refused rather than answered with a template nothing generated.
         let document = model
             .json_schema()
-            .and_then(|schema| ::serde_json::from_str::<::serde_json::Value>(schema).ok())
-            .filter(::serde_json::Value::is_object)
+            .and_then(|schema| Document::read(schema).ok())
+            .filter(Document::is_object)
             .ok_or_else(|| {
                 GetModelTemplateErrorModeled::BadRequestException(BadRequestException {
                     message: Some(model.no_json_schema()),
@@ -254,11 +258,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one model a thousand times therefore costs one reading of it rather than a thousand,
         // and the reading resolves at most
         // [`::service_common::model_mapping_template::MAX_RESOLVED_REFERENCES`] of them.
-        let resolved: ::std::collections::BTreeMap<&str, ::serde_json::Value> = model
+        let resolved: ::std::collections::BTreeMap<&str, Document> = model
             .referenced
             .iter()
             .filter_map(|(name, schema)| {
-                ::serde_json::from_str::<::serde_json::Value>(schema)
+                Document::read(schema)
                     .ok()
                     .map(|document| (name.as_str(), document))
             })
@@ -285,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cannot read.
         let generated = model
             .flattened_json_schema()
-            .and_then(|schema| ::serde_json::from_str::<::serde_json::Value>(schema).ok())
+            .and_then(|schema| Document::read(schema).ok())
             .unwrap_or(document);
         let value = generate_sample_payload(&generated).map_err(|exhausted| {
             GetModelTemplateErrorModeled::BadRequestException(BadRequestException {

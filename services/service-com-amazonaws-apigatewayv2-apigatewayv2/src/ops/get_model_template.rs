@@ -86,6 +86,10 @@ use super::types::*;
 pub use ::service_common::model_mapping_template::{
     generate_sample_payload, Exhausted, MAX_DEPTH, MAX_STEPS, MAX_TEMPLATE_BYTES,
 };
+// ... and the reading a schema DOCUMENT is read through: a JSON object's members have an
+// order, and the order a generated template describes a payload in is the model schema's
+// own, so the stored text is read with its members where it declared them.
+pub use ::service_common::ordered_json::Document;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -216,8 +220,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let content_type = model.content_type.as_deref();
         let document = crate::state::is_json_media_type(content_type)
             .then_some(model.schema.as_str())
-            .and_then(|schema| ::serde_json::from_str::<::serde_json::Value>(schema).ok())
-            .filter(::serde_json::Value::is_object)
+            .and_then(|schema| Document::read(schema).ok())
+            .filter(Document::is_object)
             .ok_or_else(|| {
                 crate::scaffolded::Scaffolded::validation(format!(
                     "Unable to generate a template for model {}: a template is generated \

@@ -25,6 +25,14 @@ pub use ::service_common::model_mapping_template::{
 mod tests {
     use super::*;
 
+    /// A row's schema as a STORED one is: the document's text, read with its objects'
+    /// members in the order the text declares them — the reading every consumer of a
+    /// model's schema in this crate performs.
+    fn read(document: &::serde_json::Value) -> ::service_common::ordered_json::Document {
+        ::service_common::ordered_json::Document::read(&document.to_string())
+            .expect("a row states a JSON document")
+    }
+
     #[test]
     fn a_template_is_generated_for_the_composite_types_and_for_an_untyped_schema() {
         // The rows span what the rule generalises over: each JSON Schema type the model's
@@ -94,7 +102,7 @@ mod tests {
             ),
         ];
         for (case, document, unsupported) in rows {
-            let refused = unsupported_template_data_type(document);
+            let refused = unsupported_template_data_type(&read(document));
             let expected = unsupported.map(unsupported_template_data_type_message);
             assert_eq!(
                 refused.as_deref(),

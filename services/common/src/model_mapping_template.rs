@@ -18,6 +18,12 @@
 //! property is an integer — so the one rendering is stated here rather than once per
 //! service.
 //!
+//! The structure is described in the order the SCHEMA DECLARES it: a generated object lists
+//! its properties where the model's own schema document put them, so the template reads as
+//! the document a caller wrote and regenerating it yields the same text. That is what the
+//! document is read through [`crate::ordered_json`] for — a JSON object's members have an
+//! order, and it is the schema's.
+//!
 //! A generated document is a TEMPLATE and not itself a payload, so where the schema declares
 //! a value whose members a template cannot write out one by one — an ARRAY, whose element
 //! count is the incoming payload's and not the schema's — what is generated is the Velocity
@@ -35,7 +41,9 @@
 //! costs a fixed amount of work and returns a fixed amount of output however the schema
 //! branches or refers back into itself.
 
-use ::std::collections::BTreeMap;
+use ::std::collections::HashSet;
+
+use crate::ordered_json::Document;
 
 /// The line every generated template opens with.
 ///
@@ -77,13 +85,17 @@ const BLOCK_END: &str = "#end";
 /// payload, so a string leaf carries an example string rather than the name of its type.
 const SAMPLE_STRING: &str = "foo";
 
-/// The example value a declared `integer` carries — an integer literal, so the generated
-/// document carries the JSON type the schema declares rather than a near one.
-const SAMPLE_INTEGER: i64 = 0;
+/// The example value a declared `integer` carries: the placeholder number the gateway fills
+/// a numeric leaf with, as an integer literal — so the generated document carries the JSON
+/// type the schema declares rather than a near one. A recorded generation shows it as `42`,
+/// the same kind of placeholder [`SAMPLE_STRING`] is: a value a caller replaces, not
+/// anything read off the schema.
+const SAMPLE_INTEGER: i64 = 42;
 
-/// The example value a declared `number` carries: a fractional literal, for the reason
-/// [`SAMPLE_INTEGER`] is an integral one.
-const SAMPLE_NUMBER: f64 = 0.0;
+/// The example value a declared `number` carries: the same placeholder, written as the
+/// fractional literal that type admits, for the reason [`SAMPLE_INTEGER`] is an integral
+/// one.
+const SAMPLE_NUMBER: f64 = 42.0;
 
 /// The example value a declared `boolean` carries.
 const SAMPLE_BOOLEAN: bool = true;
@@ -201,13 +213,15 @@ impl Writer {
 /// only the keywords the outer schema carries itself. Where the schema itself states a
 /// value (an `enum`'s first entry, a `default`), THAT value is the example, because the
 /// schema has already named the one it means. A value the schema declares nothing about is
-/// rendered `null`.
+/// rendered `null`. An object's properties are described in the order the schema DECLARES
+/// them, which is why `document` is one whose objects keep that order
+/// ([`crate::ordered_json::Document`]).
 ///
 /// Bounded in depth ([`MAX_DEPTH`]), in steps ([`MAX_STEPS`]) and in output
 /// ([`MAX_TEMPLATE_BYTES`]): a schema that does not fit the step or output bound is
 /// reported as [`Exhausted`] rather than expanded, so this is a fixed amount of work and a
 /// fixed amount of output per call.
-pub fn generate_sample_payload(document: &::serde_json::Value) -> Result<String, Exhausted> {
+pub fn generate_sample_payload(document: &Document) -> Result<String, Exhausted> {
     let mut writer = Writer::new();
     writer.preamble()?;
     render_sample(document, document, 0, 0, &mut writer)?;
@@ -252,7 +266,7 @@ pub fn unsupported_template_data_type_message(data_type: &str) -> String {
 ///
 /// Stated HERE, beside the generations themselves, because the question belongs to the
 /// schema language both gateway control planes read rather than to either one's operation.
-pub fn unsupported_template_data_type(document: &::serde_json::Value) -> Option<String> {
+pub fn unsupported_template_data_type(document: &Document) -> Option<String> {
     unsupported_template_data_type_resolving(document, &|_| None)
 }
 
@@ -275,8 +289,8 @@ pub const MAX_RESOLVED_REFERENCES: usize = 16;
 /// the document names it. A caller that has no other schemas to resolve against passes
 /// [`unsupported_template_data_type`].
 pub fn unsupported_template_data_type_resolving<'doc>(
-    document: &'doc ::serde_json::Value,
-    resolve: &dyn Fn(&str) -> Option<&'doc ::serde_json::Value>,
+    document: &'doc Document,
+    resolve: &dyn Fn(&str) -> Option<&'doc Document>,
 ) -> Option<String> {
     let mut writer = Writer::new();
     let mut resolutions = MAX_RESOLVED_REFERENCES;
@@ -304,11 +318,11 @@ pub fn unsupported_template_data_type_resolving<'doc>(
 /// ([`MAX_RESOLVED_REFERENCES`]), spent across the whole reading, so the documents one reading
 /// draws in are bounded by a constant rather than by how many times the schema names them.
 fn unsupported_data_type<'doc>(
-    root: &'doc ::serde_json::Value,
-    schema: &'doc ::serde_json::Value,
+    root: &'doc Document,
+    schema: &'doc Document,
     depth: usize,
     mapped: bool,
-    resolve: &dyn Fn(&str) -> Option<&'doc ::serde_json::Value>,
+    resolve: &dyn Fn(&str) -> Option<&'doc Document>,
     resolutions: &mut usize,
     writer: &mut Writer,
 ) -> Result<Option<String>, Exhausted> {
@@ -321,7 +335,7 @@ fn unsupported_data_type<'doc>(
     // A REFERENCE states the value: what the instance must satisfy is the schema it names,
     // so the reading continues there — in this document when the reference addresses it, and
     // through the caller's own resolution otherwise, while that budget lasts.
-    if let Some(reference) = schema.get("$ref").and_then(::serde_json::Value::as_str) {
+    if let Some(reference) = schema.get("$ref").and_then(Document::text) {
         if let Some(target) = referenced(root, schema, writer)? {
             return unsupported_data_type(
                 root,
@@ -413,12 +427,12 @@ fn unsupported_data_type<'doc>(
 ///
 /// The one reading of that keyword in this module, so what [`kind`] generates from and what
 /// [`unsupported_template_data_type`] reports cannot disagree.
-fn declared_data_type(schema: &::serde_json::Value) -> Option<&str> {
+fn declared_data_type(schema: &Document) -> Option<&str> {
     match schema.get("type") {
-        Some(::serde_json::Value::String(name)) => Some(name.as_str()),
-        Some(::serde_json::Value::Array(names)) => names
+        Some(Document::Text(name)) => Some(name.as_str()),
+        Some(Document::List(names)) => names
             .iter()
-            .filter_map(::serde_json::Value::as_str)
+            .filter_map(Document::text)
             .find(|name| *name != "null"),
         _ => None,
     }
@@ -447,8 +461,8 @@ enum Kind {
 /// Following a `$ref` costs a level of that descent, so a schema that refers back into
 /// itself is not re-expanded for free.
 fn render_sample(
-    root: &::serde_json::Value,
-    schema: &::serde_json::Value,
+    root: &Document,
+    schema: &Document,
     indent: usize,
     depth: usize,
     writer: &mut Writer,
@@ -482,7 +496,7 @@ fn render_sample(
         Kind::Array => render_sample_array(root, &declared, indent, depth, writer),
         Kind::Str => writer.push(&quoted(SAMPLE_STRING)),
         Kind::Integer => writer.push(&SAMPLE_INTEGER.to_string()),
-        Kind::Number => writer.push(&compact(&::serde_json::json!(SAMPLE_NUMBER))),
+        Kind::Number => writer.push(&fractional(SAMPLE_NUMBER)),
         Kind::Boolean => writer.push(&SAMPLE_BOOLEAN.to_string()),
         Kind::Null | Kind::Unknown => writer.push("null"),
     }
@@ -503,25 +517,24 @@ fn render_sample(
 /// too large to read is REFUSED on that bound rather than read in part and answered as if
 /// it had been read whole.
 fn composed<'doc>(
-    root: &'doc ::serde_json::Value,
-    schema: &'doc ::serde_json::Value,
+    root: &'doc Document,
+    schema: &'doc Document,
     writer: &mut Writer,
-) -> Result<Vec<&'doc ::serde_json::Value>, Exhausted> {
+) -> Result<Vec<&'doc Document>, Exhausted> {
     let mut sources = vec![schema];
-    let Some(object) = schema.as_object() else {
+    if !schema.is_object() {
         return Ok(sources);
-    };
-    let every = object
+    }
+    let every = schema
         .get("allOf")
-        .and_then(::serde_json::Value::as_array)
-        .map(::std::vec::Vec::as_slice)
+        .and_then(Document::entries)
         .unwrap_or_default()
         .iter();
     let first_branch = ["anyOf", "oneOf"].into_iter().filter_map(|keyword| {
-        object
+        schema
             .get(keyword)
-            .and_then(::serde_json::Value::as_array)
-            .and_then(|branches| branches.first())
+            .and_then(Document::entries)
+            .and_then(<[Document]>::first)
     });
     for subschema in every.chain(first_branch) {
         writer.step()?;
@@ -534,13 +547,13 @@ fn composed<'doc>(
 /// states — the schema's own and those of the subschemas it is composed of — each carrying
 /// an example of its own declared value.
 ///
-/// The properties are emitted in lexicographic order, so one model has ONE generated
-/// document however the schema was written and however a JSON map iterates. A schema that
-/// declares no properties constrains no member, so there is nothing to describe and the
-/// object is rendered empty.
+/// The properties are emitted in the order the SCHEMA DECLARES them, so the generated
+/// document describes the payload member by member as the model's own document lays it out
+/// ([`declared_properties_of`]). A schema that declares no properties constrains no member,
+/// so there is nothing to describe and the object is rendered empty.
 fn render_sample_object(
-    root: &::serde_json::Value,
-    declared: &[&::serde_json::Value],
+    root: &Document,
+    declared: &[&Document],
     indent: usize,
     depth: usize,
     writer: &mut Writer,
@@ -582,8 +595,8 @@ fn render_sample_object(
 /// declaring no `items` constrains no element, so there is no element expression to loop
 /// over and the example is the empty array.
 fn render_sample_array(
-    root: &::serde_json::Value,
-    declared: &[&::serde_json::Value],
+    root: &Document,
+    declared: &[&Document],
     indent: usize,
     depth: usize,
     writer: &mut Writer,
@@ -619,13 +632,13 @@ fn render_sample_array(
 /// many lookups as the reference names, and the reference is the caller's text, so the cost
 /// of resolving one is covered by the budget rather than by the reference's own length.
 fn referenced<'doc>(
-    root: &'doc ::serde_json::Value,
-    schema: &::serde_json::Value,
+    root: &'doc Document,
+    schema: &Document,
     writer: &mut Writer,
-) -> Result<Option<&'doc ::serde_json::Value>, Exhausted> {
+) -> Result<Option<&'doc Document>, Exhausted> {
     let Some(pointer) = schema
         .get("$ref")
-        .and_then(::serde_json::Value::as_str)
+        .and_then(Document::text)
         .and_then(|reference| reference.strip_prefix('#'))
     else {
         return Ok(None);
@@ -639,59 +652,66 @@ fn referenced<'doc>(
 /// The value `schema` itself states for its instance: the first entry of an `enum`, which
 /// restricts the instance to that set (draft-04 section 5.5.1), or the `default` the schema
 /// supplies for it (section 6.2).
-fn stated_value(schema: &::serde_json::Value) -> Option<&::serde_json::Value> {
-    let object = schema.as_object()?;
-    object
+fn stated_value(schema: &Document) -> Option<&Document> {
+    if !schema.is_object() {
+        return None;
+    }
+    schema
         .get("enum")
-        .and_then(::serde_json::Value::as_array)
-        .and_then(|values| values.first())
-        .or_else(|| object.get("default"))
+        .and_then(Document::entries)
+        .and_then(<[Document]>::first)
+        .or_else(|| schema.get("default"))
 }
 
-/// The properties `schema` declares, in the order the document's member map holds them.
+/// The properties `schema` declares, in the order the DOCUMENT declares them.
+///
+/// A JSON object's members have an order — the one the schema's own text wrote them in —
+/// and that is the order the properties are read in, which is what the generated document
+/// describes the payload in ([`crate::ordered_json`] is the reading that keeps it).
 ///
 /// Every name considered charges one step, so building a member list is covered by the same
 /// budget the rendering is: a schema declaring a wide object cannot be re-read for free.
-/// The ORDER is the caller's to settle — [`declared_properties_of`] merges the sources a
-/// composed schema is read from through an ordered map, which is what settles it.
 fn declared_properties<'doc>(
-    schema: &'doc ::serde_json::Value,
+    schema: &'doc Document,
     writer: &mut Writer,
-) -> Result<Vec<(&'doc str, &'doc ::serde_json::Value)>, Exhausted> {
-    let declared = schema
-        .get("properties")
-        .and_then(::serde_json::Value::as_object);
-    let mut properties: Vec<(&'doc str, &'doc ::serde_json::Value)> = Vec::new();
-    for (name, property) in declared.into_iter().flatten() {
+) -> Result<Vec<(&'doc str, &'doc Document)>, Exhausted> {
+    let declared = schema.get("properties").and_then(Document::members);
+    let mut properties: Vec<(&'doc str, &'doc Document)> = Vec::new();
+    for (name, property) in declared.unwrap_or_default() {
         writer.step()?;
         properties.push((name.as_str(), property));
     }
     Ok(properties)
 }
 
-/// The properties every source in `declared` declares together, in lexicographic order.
+/// The properties every source in `declared` declares together, in declaration order: the
+/// schema's own properties as it declares them, then those a subschema it is composed of
+/// declares beside them.
 ///
 /// Where two sources declare one name the FIRST wins, so what a schema declares itself is
 /// what its example carries, whatever the subschemas it is composed of also say about that
-/// member. The names are merged through an ordered MAP, which both settles that order and
-/// keeps the merge's cost proportional to the names considered rather than to their square.
+/// member. A name already taken is recognised through a SET, so the merge's cost stays
+/// proportional to the names considered rather than to their square.
 fn declared_properties_of<'doc>(
-    declared: &[&'doc ::serde_json::Value],
+    declared: &[&'doc Document],
     writer: &mut Writer,
-) -> Result<Vec<(&'doc str, &'doc ::serde_json::Value)>, Exhausted> {
-    let mut merged: BTreeMap<&'doc str, &'doc ::serde_json::Value> = BTreeMap::new();
+) -> Result<Vec<(&'doc str, &'doc Document)>, Exhausted> {
+    let mut merged: Vec<(&'doc str, &'doc Document)> = Vec::new();
+    let mut taken: HashSet<&'doc str> = HashSet::new();
     for source in declared {
         for (name, property) in declared_properties(source, writer)? {
-            merged.entry(name).or_insert(property);
+            if taken.insert(name) {
+                merged.push((name, property));
+            }
         }
     }
-    Ok(merged.into_iter().collect())
+    Ok(merged)
 }
 
 /// The schema an array declares its elements by, for one that declares them.
-fn declared_items(schema: &::serde_json::Value) -> Option<&::serde_json::Value> {
+fn declared_items(schema: &Document) -> Option<&Document> {
     match schema.get("items") {
-        Some(::serde_json::Value::Array(schemas)) => schemas.first(),
+        Some(Document::List(schemas)) => schemas.first(),
         other => other,
     }
 }
@@ -703,10 +723,10 @@ fn declared_items(schema: &::serde_json::Value) -> Option<&::serde_json::Value> 
 /// `type` still declares one implicitly: `properties` only applies to an object and `items`
 /// only to an array (sections 5.4.4, 5.3.1), and every value of an `enum` has the JSON type
 /// its first entry does.
-fn kind(schema: &::serde_json::Value) -> Kind {
-    let Some(object) = schema.as_object() else {
+fn kind(schema: &Document) -> Kind {
+    if !schema.is_object() {
         return Kind::Unknown;
-    };
+    }
     if let Some(declared) = declared_data_type(schema) {
         return match declared {
             "object" => Kind::Object,
@@ -719,26 +739,26 @@ fn kind(schema: &::serde_json::Value) -> Kind {
             _ => Kind::Unknown,
         };
     }
-    if object.contains_key("properties") {
+    if schema.get("properties").is_some() {
         return Kind::Object;
     }
-    if object.contains_key("items") {
+    if schema.get("items").is_some() {
         return Kind::Array;
     }
-    match object.get("enum").and_then(::serde_json::Value::as_array) {
+    match schema.get("enum").and_then(Document::entries) {
         Some(values) => match values.first() {
-            Some(::serde_json::Value::String(_)) => Kind::Str,
-            Some(::serde_json::Value::Object(_)) => Kind::Object,
-            Some(::serde_json::Value::Array(_)) => Kind::Array,
-            Some(::serde_json::Value::Bool(_)) => Kind::Boolean,
-            Some(::serde_json::Value::Number(number)) => {
+            Some(Document::Text(_)) => Kind::Str,
+            Some(Document::Object(_)) => Kind::Object,
+            Some(Document::List(_)) => Kind::Array,
+            Some(Document::Bool(_)) => Kind::Boolean,
+            Some(Document::Number(number)) => {
                 if number.is_f64() {
                     Kind::Number
                 } else {
                     Kind::Integer
                 }
             }
-            Some(::serde_json::Value::Null) => Kind::Null,
+            Some(Document::Null) => Kind::Null,
             None => Kind::Unknown,
         },
         None => Kind::Unknown,
@@ -752,8 +772,15 @@ fn quoted(value: &str) -> String {
 
 /// `value` as its own compact JSON text — how a value the schema states is carried into the
 /// generated document.
-fn compact(value: &::serde_json::Value) -> String {
-    value.to_string()
+fn compact(value: &Document) -> String {
+    value.compact()
+}
+
+/// `value` as the JSON literal a generated document carries a fractional number as, written
+/// by the maintained serializer rather than by a spelling stated here.
+fn fractional(value: f64) -> String {
+    ::serde_json::Number::from_f64(value)
+        .map_or_else(|| "null".to_string(), |number| number.to_string())
 }
 
 #[cfg(test)]
@@ -767,6 +794,194 @@ mod tests {
     const LOOP_OPEN: &str = "#foreach($elem in $inputRoot.TODO)";
     const LOOP_SEPARATOR: &str = "#if($foreach.hasNext),#end";
     const LOOP_CLOSE: &str = "#end";
+
+    /// A row's schema as a STORED one is: the document's text, read with its objects'
+    /// members in the order the text declares them ([`crate::ordered_json`]).
+    fn read(document: &::serde_json::Value) -> Document {
+        Document::read(&document.to_string()).expect("a row states a JSON document")
+    }
+
+    /// A generated object describes the payload property by property in the order the
+    /// schema's own document declares those properties.
+    #[test]
+    fn a_generated_object_lists_its_properties_in_the_order_the_schema_declares_them() {
+        // The schemas are written as TEXT, because what the rule is about is the order the
+        // document declares its members in — a row built through a sorted map would carry
+        // no such order to assert. They span how the declared order relates to a sorted
+        // one (reversed, interleaved, already sorted), where the object sits (at the root,
+        // nested inside a property, inside the items of an array), and a composition whose
+        // subschema declares properties beside the outer schema's own (draft-04 §5.5.3,
+        // read after them).
+        let rows: &[(&str, &str, &[&str])] = &[
+            (
+                "properties declared in reverse of sorted order",
+                r#"{ "type": "object", "properties": {
+                    "zone": { "type": "string" },
+                    "mode": { "type": "string" },
+                    "alias": { "type": "string" }
+                } }"#,
+                &["zone", "mode", "alias"],
+            ),
+            (
+                "properties declared in an order that is neither sorted nor its reverse",
+                r#"{ "type": "object", "properties": {
+                    "n": { "type": "integer" },
+                    "b": { "type": "boolean" },
+                    "inner": { "type": "object", "properties": { "s": { "type": "string" } } }
+                } }"#,
+                &["n", "b", "inner"],
+            ),
+            (
+                "properties already in sorted order",
+                r#"{ "type": "object", "properties": {
+                    "first": { "type": "string" },
+                    "second": { "type": "string" }
+                } }"#,
+                &["first", "second"],
+            ),
+            (
+                "a nested object's own properties",
+                r#"{ "type": "object", "properties": { "outer": { "type": "object",
+                    "properties": {
+                        "third": { "type": "string" },
+                        "second": { "type": "string" },
+                        "first": { "type": "string" }
+                    } } } }"#,
+                &["outer", "third", "second", "first"],
+            ),
+            (
+                "the object an array declares its elements by",
+                r#"{ "type": "array", "items": { "type": "object", "properties": {
+                    "zone": { "type": "string" },
+                    "alias": { "type": "string" }
+                } } }"#,
+                &["zone", "alias"],
+            ),
+            (
+                "a schema composed with allOf of a subschema declaring properties",
+                r#"{ "type": "object",
+                    "properties": { "own": { "type": "string" } },
+                    "allOf": [{ "properties": {
+                        "also": { "type": "string" },
+                        "and": { "type": "string" }
+                    } }] }"#,
+                &["own", "also", "and"],
+            ),
+        ];
+        for (case, schema, declared) in rows {
+            let document =
+                Document::read(schema).unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+            let generated = generate_sample_payload(&document)
+                .unwrap_or_else(|_| panic!("case {case:?}: expected a generated template"));
+            // The order the generated text names the properties in: each name as the
+            // document writes it, in the order it writes them.
+            let named: Vec<&str> = generated
+                .match_indices('"')
+                .map(|(at, _)| at)
+                .collect::<Vec<usize>>()
+                .chunks(2)
+                .filter_map(|quotes| match quotes {
+                    [open, close] => generated.get(open + 1..*close),
+                    _ => None,
+                })
+                .filter(|named| declared.contains(named))
+                .collect();
+            assert_eq!(
+                named, *declared,
+                "case {case:?}: expected the declared order {declared:?}, got {named:?} in \
+                 {generated:?}"
+            );
+        }
+    }
+
+    /// A property's sample is the value the SCHEMA states for it wherever the schema states
+    /// one, and an example of the declared type where it does not.
+    #[test]
+    fn a_propertys_sample_is_the_value_its_schema_states() {
+        // The rows span how a schema states a value (an `enum`'s first entry, draft-04
+        // §5.5.1; a `default`, §6.2), the JSON type that value carries (integer,
+        // fractional, string, boolean, null, object, array), and the types no value is
+        // stated for — whose sample is an example of the declared type.
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "an integer with a default",
+                r#"{ "type": "object", "properties": { "n": { "type": "integer", "default": 42 } } }"#,
+                "42",
+            ),
+            (
+                "a number with a default",
+                r#"{ "type": "object", "properties": { "n": { "type": "number", "default": 1.5 } } }"#,
+                "1.5",
+            ),
+            (
+                "a string with a default",
+                r#"{ "type": "object", "properties": { "s": { "type": "string", "default": "set" } } }"#,
+                "\"set\"",
+            ),
+            (
+                "a boolean with a default of false",
+                r#"{ "type": "object", "properties": { "b": { "type": "boolean", "default": false } } }"#,
+                "false",
+            ),
+            (
+                "an enum restricting the value to one integer",
+                r#"{ "type": "object", "properties": { "n": { "enum": [7, 8] } } }"#,
+                "7",
+            ),
+            (
+                "an enum whose entries are strings",
+                r#"{ "type": "object", "properties": { "s": { "enum": ["one", "two"] } } }"#,
+                "\"one\"",
+            ),
+            (
+                "an enum restricting the value to null",
+                r#"{ "type": "object", "properties": { "nothing": { "enum": [null] } } }"#,
+                "null",
+            ),
+            (
+                "a default that is itself a document, carried whole",
+                r#"{ "type": "object", "properties": { "d": { "default": { "b": 1, "a": 2 } } } }"#,
+                "{\"b\":1,\"a\":2}",
+            ),
+            (
+                "an integer the schema states no value for",
+                r#"{ "type": "object", "properties": { "n": { "type": "integer" } } }"#,
+                "42",
+            ),
+            (
+                "a number the schema states no value for",
+                r#"{ "type": "object", "properties": { "n": { "type": "number" } } }"#,
+                "42.0",
+            ),
+            (
+                "a string the schema states no value for",
+                r#"{ "type": "object", "properties": { "s": { "type": "string" } } }"#,
+                "\"foo\"",
+            ),
+            (
+                "a boolean the schema states no value for",
+                r#"{ "type": "object", "properties": { "b": { "type": "boolean" } } }"#,
+                "true",
+            ),
+        ];
+        for (case, schema, sample) in rows {
+            let document =
+                Document::read(schema).unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+            let generated = generate_sample_payload(&document)
+                .unwrap_or_else(|_| panic!("case {case:?}: expected a generated template"));
+            let rendered = generated
+                .split_once(" : ")
+                .and_then(|(_, value)| value.strip_suffix("\n}"))
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected one property, got {generated:?}")
+                });
+            assert_eq!(
+                rendered, *sample,
+                "case {case:?}: expected the sample {sample:?}, got {rendered:?} in \
+                 {generated:?}"
+            );
+        }
+    }
 
     /// Every array a generated document carries, WHEREVER the schema declares it, is the
     /// loop that maps it rather than a collapsed list of one example.
@@ -821,7 +1036,7 @@ mod tests {
             ),
         ];
         for (case, document) in rows {
-            let generated = generate_sample_payload(document)
+            let generated = generate_sample_payload(&read(document))
                 .unwrap_or_else(|_| panic!("case {case:?}: expected a generated template"));
             for required in [LOOP_COMMENT, LOOP_OPEN, LOOP_SEPARATOR, LOOP_CLOSE] {
                 assert!(
@@ -877,7 +1092,7 @@ mod tests {
             ),
         ];
         for (case, document, loops) in rows {
-            let generated = generate_sample_payload(document)
+            let generated = generate_sample_payload(&read(document))
                 .unwrap_or_else(|_| panic!("case {case:?}: expected a generated template"));
             let counted = generated.matches(LOOP_COMMENT).count();
             assert_eq!(
@@ -967,7 +1182,7 @@ mod tests {
             ),
         ];
         for (case, document, unsupported) in rows {
-            let refused = unsupported_template_data_type(document);
+            let refused = unsupported_template_data_type(&read(document));
             let expected = unsupported.map(unsupported_template_data_type_message);
             assert_eq!(
                 refused.as_deref(),

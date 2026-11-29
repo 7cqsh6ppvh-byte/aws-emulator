@@ -227,7 +227,10 @@ const MAX_FLATTEN_REFERENCES: usize = 16;
 ///
 /// A schema that is not a JSON document, or that resolves no reference at all, is
 /// answered unchanged — so a read reports the caller's own text whenever flattening has
-/// nothing to do.
+/// nothing to do. One that DOES resolve a reference is reported as the document with that
+/// reference inlined, with every object's members where the documents declared them
+/// ([`::service_common::ordered_json`]): what a flatten changes is the references, not the
+/// order a schema states its members in.
 ///
 /// `pub(crate)` because `GetModelTemplate` generates its sample payload from the same
 /// resolved document: a reference names another model of this API by that model's URL,
@@ -237,7 +240,7 @@ pub(crate) fn flattened_schema(
     rest_api_id: &str,
     schema: &str,
 ) -> String {
-    let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(schema) else {
+    let Ok(document) = ::service_common::ordered_json::Document::read(schema) else {
         return schema.to_string();
     };
     let mut budget = MAX_FLATTEN_REFERENCES;
@@ -252,7 +255,7 @@ pub(crate) fn flattened_schema(
     if budget == MAX_FLATTEN_REFERENCES {
         return schema.to_string();
     }
-    ::serde_json::to_string(&flattened).unwrap_or_else(|_| schema.to_string())
+    flattened.compact()
 }
 
 /// One step of [`flattened_schema`]: `value` with the model references under it resolved.
@@ -267,15 +270,17 @@ pub(crate) fn flattened_schema(
 fn resolve_references(
     api: &crate::state::RestApiEntry,
     rest_api_id: &str,
-    value: ::serde_json::Value,
+    value: ::service_common::ordered_json::Document,
     expanding: &mut Vec<String>,
     budget: &mut usize,
-) -> ::serde_json::Value {
+) -> ::service_common::ordered_json::Document {
+    use ::service_common::ordered_json::Document;
     match value {
-        ::serde_json::Value::Object(members) => {
+        Document::Object(members) => {
             if let Some(name) = members
-                .get("$ref")
-                .and_then(::serde_json::Value::as_str)
+                .iter()
+                .find(|(member, _)| member == "$ref")
+                .and_then(|(_, reference)| reference.text())
                 .and_then(|reference| {
                     crate::state::referenced_model(reference, rest_api_id)
                 })
@@ -285,9 +290,7 @@ fn resolve_references(
                         .models
                         .get(name)
                         .and_then(|model| model.schema.as_deref())
-                        .and_then(|schema| {
-                            ::serde_json::from_str::<::serde_json::Value>(schema).ok()
-                        })
+                        .and_then(|schema| Document::read(schema).ok())
                     {
                         *budget -= 1;
                         expanding.push(name.to_string());
@@ -298,7 +301,7 @@ fn resolve_references(
                     }
                 }
             }
-            ::serde_json::Value::Object(
+            Document::Object(
                 members
                     .into_iter()
                     .map(|(key, member)| {
@@ -310,7 +313,7 @@ fn resolve_references(
                     .collect(),
             )
         }
-        ::serde_json::Value::Array(entries) => ::serde_json::Value::Array(
+        Document::List(entries) => Document::List(
             entries
                 .into_iter()
                 .map(|entry| resolve_references(api, rest_api_id, entry, expanding, budget))

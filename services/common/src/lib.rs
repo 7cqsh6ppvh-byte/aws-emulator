@@ -681,6 +681,10 @@ pub mod iso8601_span;
 /// The ONE minification of a JSON document a service takes as an opaque string member and
 /// reports back on every read, so no two services report one document's bytes differently.
 pub mod json_document;
+/// The SHARED reading of a JSON document whose objects keep the ORDER their members were
+/// declared in, for every service that answers something computed from the order a
+/// caller's own document states.
+pub mod ordered_json;
 /// The ONE reading of WHERE a value a caller submitted as a REGULAR EXPRESSION stopped
 /// parsing — what is wrong with it, the index into the caller's own expression it was found
 /// at, and the caret under that index — for every service whose refusal relays the statement

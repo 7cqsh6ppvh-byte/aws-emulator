@@ -112,8 +112,8 @@ fn rows() -> Vec<Row> {
                 "{",
                 "  \"id\" : \"foo\",",
                 "  \"paid\" : true,",
-                "  \"quantity\" : 0,",
-                "  \"total\" : 0.0",
+                "  \"quantity\" : 42,",
+                "  \"total\" : 42.0",
                 "}",
             ]
             .join("\n"),
@@ -147,7 +147,7 @@ fn rows() -> Vec<Row> {
                 "  \"customer\" : {",
                 "    \"name\" : \"foo\"",
                 "  },",
-                "  \"total\" : 0.0",
+                "  \"total\" : 42.0",
                 "}",
             ]
             .join("\n"),
@@ -168,7 +168,7 @@ fn rows() -> Vec<Row> {
                 }
             }),
             expected_body: array_loop(
-                &["{", "  \"class\" : \"foo\",", "  \"number\" : 0", "}"].join("\n"),
+                &["{", "  \"class\" : \"foo\",", "  \"number\" : 42", "}"].join("\n"),
             ),
         },
         Row {
@@ -187,7 +187,7 @@ fn rows() -> Vec<Row> {
                 "type": "array",
                 "items": { "type": "array", "items": { "type": "integer" } }
             }),
-            expected_body: array_loop(&array_loop("0")),
+            expected_body: array_loop(&array_loop("42")),
         },
         Row {
             case: "an object whose property is an array of objects",
@@ -251,7 +251,7 @@ fn rows() -> Vec<Row> {
                     "note": { "type": ["string", "null"] }
                 }
             }),
-            expected_body: ["{", "  \"count\" : 0,", "  \"note\" : \"foo\"", "}"].join("\n"),
+            expected_body: ["{", "  \"count\" : 42,", "  \"note\" : \"foo\"", "}"].join("\n"),
         },
         Row {
             // A schema that RESTRICTS its instance to a set of values (draft-04 section
@@ -283,7 +283,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // draft-04 section 5.5.3: an instance satisfying `allOf` satisfies EVERY
-            // subschema, so the sample describes what all of them declare together.
+            // subschema, so the sample describes what all of them declare together — the
+            // schema's OWN properties first, where it declares them, then those its
+            // subschema declares beside them.
             case: "an object composed with allOf",
             content_type: Some("application/json"),
             schema: json!({
@@ -300,8 +302,8 @@ fn rows() -> Vec<Row> {
             }),
             expected_body: [
                 "{",
-                "  \"createdAt\" : 0,",
-                "  \"sku\" : \"foo\"",
+                "  \"sku\" : \"foo\",",
+                "  \"createdAt\" : 42",
                 "}",
             ]
             .join("\n"),
@@ -319,7 +321,7 @@ fn rows() -> Vec<Row> {
                     "tag": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
                 }
             }),
-            expected_body: ["{", "  \"amount\" : 0.0,", "  \"tag\" : \"foo\"", "}"]
+            expected_body: ["{", "  \"amount\" : 42.0,", "  \"tag\" : \"foo\"", "}"]
                 .join("\n"),
         },
         Row {
@@ -375,7 +377,7 @@ fn rows() -> Vec<Row> {
             case: "an array typed only by declaring items",
             content_type: Some("application/json"),
             schema: json!({ "items": { "type": "number" } }),
-            expected_body: array_loop("0.0"),
+            expected_body: array_loop("42.0"),
         },
         Row {
             // An array declaring no items constrains no element, so there is none to
@@ -1022,13 +1024,13 @@ fn array_rows() -> Vec<ArrayRow> {
         ArrayRow {
             case: "an array of integers",
             schema: json!({ "type": "array", "items": { "type": "integer" } }),
-            element: "0".to_string(),
+            element: "42".to_string(),
             loops: 1,
         },
         ArrayRow {
             case: "an array of numbers",
             schema: json!({ "type": "array", "items": { "type": "number" } }),
-            element: "0.0".to_string(),
+            element: "42.0".to_string(),
             loops: 1,
         },
         ArrayRow {
@@ -1080,7 +1082,7 @@ fn array_rows() -> Vec<ArrayRow> {
                     }
                 }
             }),
-            element: "0".to_string(),
+            element: "42".to_string(),
             loops: 1,
         },
         ArrayRow {
@@ -1117,7 +1119,7 @@ fn array_rows() -> Vec<ArrayRow> {
             // describes the element the template samples.
             case: "an array whose items are declared as a tuple",
             schema: json!({ "type": "array", "items": [{ "type": "integer" }] }),
-            element: "0".to_string(),
+            element: "42".to_string(),
             loops: 1,
         },
         ArrayRow {
@@ -1134,7 +1136,7 @@ fn array_rows() -> Vec<ArrayRow> {
                     }
                 }
             }),
-            element: ["{", "  \"length\" : 0.0", "}"].join("\n"),
+            element: ["{", "  \"length\" : 42.0", "}"].join("\n"),
             loops: 1,
         },
     ]
