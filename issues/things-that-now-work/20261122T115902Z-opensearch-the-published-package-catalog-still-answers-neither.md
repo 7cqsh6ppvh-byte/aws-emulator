@@ -60,3 +60,37 @@ Both clusters: stub_path="", owned_by=[].
 3. Cause 1: fixture opensearch-catalog-get-package-version-history, step task#1 — GET /2021-01-01/packages/{PackageID}/history for a PackageID the service's own DescribePackages publishes. The emulator answers 400 with no PackageID and no PackageVersionHistoryList; AWS answers 200 with the id echoed and the newest-first version history. Then request a well-formed but unresolvable pkg-<hex> id: the refusal must be ResourceNotFoundException with HTTP 409, not 400.
 4. Cause 2: fixture opensearch-catalog-describe-packages, step task#1 — POST /2021-01-01/packages/describe with no filters, and compare PackageDetailsList with the recording: the emulator returns ~93 legacy Elasticsearch_7.10 analysis plugins and omits AvailablePackageConfiguration and ErrorDetails, so no element matches.
 5. Both steps are reported by replay_wire_corpus as mismatches with stub_path="" and owned_by=[].
+
+## Resolution
+
+Fixed (cause 2): WHICH packages the service's own catalog publishes. The catalog carried the
+plugin set the ENGINE's distribution ships — `analysis-icu`, `analysis-kuromoji`,
+`analysis-nori`, `analysis-phonetic`, `analysis-seunjeon`, `analysis-smartcn`,
+`analysis-stempel`, `analysis-ukrainian`, `ingest-attachment`, `mapper-annotated-text`,
+`mapper-murmur3` and `mapper-size` — across hand-listed releases that included retired
+Elasticsearch ones. The service installs those plugins on every domain it runs, so none of
+them is software a client installs as a package. `state/package_catalog.rs` now publishes only
+the packages the service VENDS: separately licensed third-party plugins, owned by their vendor,
+each built against one engine release and so published as one package per (plugin, release)
+pair for every release the service offers from the one the vendor first built it for
+(`PublishedPackage::releases`, derived from `state::SUPPORTED_ENGINE_VERSIONS` through
+`upgrade_rank` rather than listed per row), with `LicenseRequirement` `REQUIRED` and its
+`LicenseFilepath`, `ConfigurationRequirement` `OPTIONAL` and
+`RequiresRestartForConfigurationUpdate` set. Held by
+`tests/all/vended_package_catalog.rs`, beside the updated `tests/all/published_package_catalog.rs`.
+
+Declined, as per-environment values this report itself calls per-environment: the
+server-minted `PackageID`s, the `CreatedAt`/`LastUpdatedAt` instants and
+`UncompressedSizeInBytes` — and, because AWS publishes no machine-readable record of its
+managed catalog, which vendor plugins the table names. So the recorded step's `pkg-<hex>` id
+still names no package here and `GetPackageVersionHistory` of it is still refused (cause 1's
+200): every id this environment publishes IS served, with the recorded entry's class and
+members.
+
+Unchanged, and contradicted by recorded behaviour: the CHANNEL an unresolvable `PackageID` is
+refused on. The model does not settle it — `ValidationException`'s own doc text is "An
+exception for accessing or deleting a resource that doesn't exist", the same sentence as
+`ResourceNotFoundException`'s — and the recorded refusal is `ValidationException` / HTTP 400
+with the whole message `Package not found.`, which
+`20261027T120806Z-opensearch-package-apis-refuse-an-unresolvable-packageid-as.md` resolved and
+`tests/all/unresolvable_package_id.rs` pins across every operation that resolves a `PackageID`.

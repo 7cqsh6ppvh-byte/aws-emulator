@@ -15,10 +15,10 @@
 //!   `PackageDetails` members a plugin package has: a `pkg-` id, its name, type
 //!   `ZIP-PLUGIN`, status `AVAILABLE`, the engine release it is built for, its
 //!   available version, its plugin properties and its package configuration;
-//! * the catalog spans the class it publishes: both engine lines, packages with one
-//!   version and with several, licensed and unlicensed plugins, and one plugin
-//!   published for several releases — whose packages are distinct resources with
-//!   distinct ids and distinct instants;
+//! * every entry is a plugin the service VENDS — a separately licensed third-party
+//!   plugin on the engine line its current releases are on — published for each
+//!   release it is built for, whose packages are distinct resources with distinct ids
+//!   and distinct instants;
 //! * `GetPackageVersionHistory` answers EVERY published id with that package's history,
 //!   newest version first, one entry per version, and the listing's `CreatedAt`,
 //!   `LastUpdatedAt` and `AvailablePackageVersion` agree with it;
@@ -34,9 +34,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    bare_engine_release, catalog_publishes_published_releases, published_package_id,
-    published_packages, DOMAIN_PACKAGE_STATUS_ACTIVE, PACKAGE_STATUS_AVAILABLE,
-    PACKAGE_TYPE_ZIP_PLUGIN, REQUIREMENT_LEVEL_NONE, REQUIREMENT_LEVEL_REQUIRED,
+    bare_engine_release, catalog_publishes_published_releases, package_version_label,
+    published_package_id, published_packages, DOMAIN_PACKAGE_STATUS_ACTIVE,
+    PACKAGE_STATUS_AVAILABLE, PACKAGE_TYPE_ZIP_PLUGIN, PUBLISHED_PACKAGES,
+    REQUIREMENT_LEVEL_REQUIRED,
 };
 
 use super::domain_lifecycle::{
@@ -48,14 +49,14 @@ use super::package_associations::{create_package, PACKAGE_TYPES};
 const DOMAIN: &str = "published-package-domain";
 
 /// `DescribePackages`: `POST /2021-01-01/packages/describe`.
-async fn describe(emulator: &Emulator, body: Value) -> Answer {
+pub(crate) async fn describe(emulator: &Emulator, body: Value) -> Answer {
     emulator
         .call("POST", &format!("{PREFIX}/packages/describe"), Some(body))
         .await
 }
 
 /// `GetPackageVersionHistory`: `GET /2021-01-01/packages/{PackageID}/history`.
-async fn history(emulator: &Emulator, package_id: &str, query: &str) -> Answer {
+pub(crate) async fn history(emulator: &Emulator, package_id: &str, query: &str) -> Answer {
     let suffix = if query.is_empty() {
         String::new()
     } else {
@@ -71,7 +72,7 @@ async fn history(emulator: &Emulator, package_id: &str, query: &str) -> Answer {
 }
 
 /// The `PackageDetailsList` of an answered listing, with the case named on failure.
-fn reported(answer: &Answer, case: &str) -> Vec<Value> {
+pub(crate) fn reported(answer: &Answer, case: &str) -> Vec<Value> {
     assert_eq!(
         answer.status, 200,
         "case {case}: expected HTTP 200, got {} with {:?}",
@@ -90,7 +91,7 @@ fn reported(answer: &Answer, case: &str) -> Vec<Value> {
 
 /// The whole listing, walked through the continuation tokens the operation hands out,
 /// so a catalog larger than one page is still read completely.
-async fn whole_listing(emulator: &Emulator, case: &str) -> Vec<Value> {
+pub(crate) async fn whole_listing(emulator: &Emulator, case: &str) -> Vec<Value> {
     let mut collected: Vec<Value> = Vec::new();
     let mut token: Option<String> = None;
     loop {
@@ -110,7 +111,7 @@ async fn whole_listing(emulator: &Emulator, case: &str) -> Vec<Value> {
 /// The entries of a listing that are packages the SERVICE publishes: a published
 /// package is owned by its publisher, while a package the account created is owned by
 /// the account.
-fn service_published(listing: &[Value]) -> Vec<Value> {
+pub(crate) fn service_published(listing: &[Value]) -> Vec<Value> {
     listing
         .iter()
         .filter(|package| {
@@ -121,7 +122,7 @@ fn service_published(listing: &[Value]) -> Vec<Value> {
 }
 
 /// The `PackageVersionHistoryList` of an answered history read.
-fn version_entries(answer: &Answer, case: &str) -> Vec<Value> {
+pub(crate) fn version_entries(answer: &Answer, case: &str) -> Vec<Value> {
     assert_eq!(
         answer.status, 200,
         "case {case}: expected HTTP 200, got {} with {:?}",
@@ -139,7 +140,7 @@ fn version_entries(answer: &Answer, case: &str) -> Vec<Value> {
 }
 
 /// A timestamp member of a reported record, as epoch seconds.
-fn instant(record: &Value, member: &str, case: &str) -> f64 {
+pub(crate) fn instant(record: &Value, member: &str, case: &str) -> f64 {
     record[member]
         .as_f64()
         .unwrap_or_else(|| panic!("case {case}: expected a {member} timestamp, got {record:?}"))
@@ -176,7 +177,6 @@ async fn the_listing_reports_the_published_plugin_catalog() {
 
     let mut ids: BTreeSet<String> = BTreeSet::new();
     let mut engine_lines: BTreeSet<&str> = BTreeSet::new();
-    let mut version_counts: BTreeSet<usize> = BTreeSet::new();
     let mut license_levels: BTreeSet<String> = BTreeSet::new();
     let mut by_name: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
@@ -295,7 +295,28 @@ async fn the_listing_reports_the_published_plugin_catalog() {
             "case {case}: expected the package's version history, got {:?}",
             read.body
         );
-        version_counts.insert(versions.len());
+        // The history is as long as the catalog DECLARES the plugin's content revisions,
+        // and the version a domain would be given is the newest of them — read off the
+        // published row rather than off the answer, so a projection publishing a revision
+        // too few or too many is caught here.
+        let declared = PUBLISHED_PACKAGES
+            .iter()
+            .find(|row| row.name == name)
+            .unwrap_or_else(|| panic!("case {case}: expected the catalog's row for {name}"))
+            .revisions;
+        assert_eq!(
+            versions.len(),
+            usize::try_from(declared).unwrap_or_default(),
+            "case {case}: expected one entry per published revision ({declared}), got \
+             {versions:?}"
+        );
+        let newest = package_version_label(declared);
+        assert_eq!(
+            package["AvailablePackageVersion"].as_str(),
+            Some(newest.as_str()),
+            "case {case}: expected the newest published revision as the available version, got \
+             {package:?}"
+        );
         assert_eq!(
             package["AvailablePackageVersion"].as_str(),
             versions[0]["PackageVersion"].as_str(),
@@ -326,29 +347,20 @@ async fn the_listing_reports_the_published_plugin_catalog() {
         by_name.entry(name).or_default().push(engine_version);
     }
 
-    // The catalog spans the class it publishes, rather than one corner of it: both
-    // engine lines, packages with one version and with several, and both license
-    // levels — so a client choosing a plugin has the choices the service offers.
+    // What the catalog publishes is the software a domain does NOT already have: a
+    // vended plugin, licensed separately from the service and built for the engine line
+    // the service's current releases are on.
     assert_eq!(
         engine_lines,
-        ["Elasticsearch", "OpenSearch"].into(),
-        "case the published catalog: expected packages for both engine lines, got \
-         {engine_lines:?}"
-    );
-    assert!(
-        version_counts.len() > 1 && version_counts.contains(&1),
-        "case the published catalog: expected packages with one version and with several, got \
-         {version_counts:?}"
+        ["OpenSearch"].into(),
+        "case the published catalog: expected the vended plugins on the engine line the \
+         service's current releases are on, got {engine_lines:?}"
     );
     assert_eq!(
         license_levels,
-        [
-            REQUIREMENT_LEVEL_NONE.to_string(),
-            REQUIREMENT_LEVEL_REQUIRED.to_string()
-        ]
-        .into(),
-        "case the published catalog: expected separately licensed plugins beside unlicensed \
-         ones, got {license_levels:?}"
+        [REQUIREMENT_LEVEL_REQUIRED.to_string()].into(),
+        "case the published catalog: expected every vended plugin to need a license of its own, \
+         got {license_levels:?}"
     );
 
     // A plugin published for several releases is several PACKAGES: one per release,
@@ -372,25 +384,28 @@ async fn the_listing_reports_the_published_plugin_catalog() {
     }
 }
 
-/// The names the catalog publishes a plugin under, and the kind of plugin each is.
-///
-/// Source: the plugin names of the OpenSearch distribution the service publishes
-/// packages of, as the crate's published-package catalog
-/// (`state::PUBLISHED_PACKAGES`) carries them. The rows span the kinds a client picks
-/// between — an analysis plugin, an ingest processor, a field mapper and a separately
-/// licensed third-party analyzer — including names no other case of this suite names.
-const DISCOVERABLE_PLUGINS: [&str; 4] = [
-    "analysis-icu",
-    "ingest-attachment",
-    "mapper-size",
-    "babel-street-match",
-];
+/// Every name the catalog publishes a plugin under, drawn from the catalog itself
+/// (`state::PUBLISHED_PACKAGES`, projected by `state::published_packages`) rather than
+/// written out here — so a plugin the service starts or stops vending is covered by
+/// this case without it being edited.
+fn discoverable_plugins() -> BTreeSet<String> {
+    published_packages()
+        .into_iter()
+        .map(|package| package.package_name)
+        .collect()
+}
 
 #[tokio::test]
 async fn a_published_plugin_is_discoverable_by_name_and_by_id() {
     let emulator = Emulator::new();
 
-    for name in DISCOVERABLE_PLUGINS {
+    let names = discoverable_plugins();
+    assert!(
+        !names.is_empty(),
+        "case the published catalog: expected the service to vend a plugin, got no name"
+    );
+    for name in &names {
+        let name = name.as_str();
         let case = format!("DescribePackages(PackageName={name})");
         let listing = describe(
             &emulator,

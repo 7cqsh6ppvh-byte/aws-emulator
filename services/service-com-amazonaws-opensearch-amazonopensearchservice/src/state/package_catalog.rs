@@ -9,6 +9,21 @@
 //! installable plugin by listing it here, reads its versions with
 //! `GetPackageVersionHistory`, and then associates one with a domain.
 //!
+//! WHICH plugins that is: the ones the service VENDS for a client to install — the
+//! separately licensed third-party plugins it manages on their vendor's behalf, whose
+//! `PackageOwner` is that vendor and whose `AvailablePackageConfiguration` states the
+//! licence the plugin cannot run without. A plugin the ENGINE ships is already on every
+//! domain the service runs, so it is nothing a client can associate and the catalog
+//! publishes no package of one: what the catalog offers is the software a domain does
+//! not already have.
+//!
+//! A ZIP plugin package carries ONE plugin built against ONE engine release, so the
+//! catalog publishes a package per (plugin, release) pair — every release the service
+//! offers from the one the vendor first built the plugin for ([`PublishedPackage::releases`])
+//! — and derives its `PackageID` from both ([`published_package_id`]), since `PackageID`
+//! is "the unique identifier of the package" and so is the service's to mint rather than
+//! something a row lists.
+//!
 //! A published package is the SERVICE's resource, not the account's, so the rows below
 //! are read-only reference data held as a table rather than inserted into the store:
 //! every answer about one is [`PublishedPackage::record`] of the same row, which is
@@ -16,37 +31,30 @@
 //! in every Region and on every call. Nothing here is written, so no read of it can
 //! write.
 //!
-//! A ZIP plugin package carries ONE plugin built against ONE engine release, so the
-//! catalog publishes a package per (plugin, release) pair — the pairs each row
-//! declares — and derives its `PackageID` from both ([`published_package_id`]), since
-//! `PackageID` is "the unique identifier of the package" and so is the service's to
-//! mint rather than something a row lists.
+//! What a ROW declares — the vendor that publishes the plugin, the licence file it needs,
+//! whether it takes configuration of its own, the earliest release it is built for, the
+//! wording of its description, its entry-point class and its uncompressed size, the
+//! publication instants and how many revisions of its content the vendor has shipped — is
+//! this emulator's own statement of published content, exactly as the price table in
+//! [`crate::state`] is: AWS publishes no machine-readable record of its managed package
+//! catalog, and the Smithy model constrains only the shape of these answers. What the
+//! operations guarantee is the shape and the resolution rules above, so a row may be
+//! added or reworded without changing any of them.
 //!
-//! The ROW SET itself — which plugins the table carries, the releases each is
-//! published for, the wording of a description, a plugin's class name and uncompressed
-//! size, and the publication instants — is this emulator's own statement of published
-//! content, exactly as the price table in [`crate::state`] is: AWS publishes no
-//! machine-readable record of its package catalog, and the Smithy model constrains
-//! only the shape of these answers. What the operations guarantee is the shape and the
-//! resolution rules above, so a row may be added or reworded without changing any of
-//! them.
-//!
-//! The SIBLING statement of the same content is
-//! `service-com-amazonaws-elasticsearchservice-amazonelasticsearchservice2015`'s own
-//! `state/package_catalog.rs`: the legacy `es` API version of this service publishes
-//! the same plugin catalog through its own, smaller `PackageDetails` shape (no engine
-//! version, no plugin properties, no package configuration), so the two tables are two
-//! projections of one catalog and an edit to the plugins one of them names belongs in
-//! both.
+//! There is no sibling table to keep these rows in step with: the 2015-01-01 surface of
+//! this service (`service-com-amazonaws-elasticsearchservice-amazonelasticsearchservice2015`)
+//! publishes no catalog of its own — its `DescribePackages` reports the packages an
+//! account created in the Region of the call and nothing else (that crate's
+//! `state::...::visible_packages`) — and its own `PackageDetails` has no member for an
+//! engine version, a plugin's properties or a package configuration, which are the three
+//! things a vended plugin package is described BY. A plugin named below is named here
+//! alone.
 
 use super::*;
 
-/// `PackageDetails$PackageOwner` for a plugin of the engine's own distribution: the
-/// publisher of a package the SERVICE vends, which no account of this emulator created.
-pub const PACKAGE_PUBLISHER_ENGINE: &str = "amazon";
-
 /// `PackageDetails$PackageOwner` for the separately licensed third-party analyzer the
-/// catalog carries: its publisher is the vendor, not the engine distribution.
+/// catalog vends: its publisher is the vendor, not this account and not the engine
+/// distribution.
 pub const PACKAGE_PUBLISHER_BABEL_STREET: &str = "babel-street";
 
 /// `RequirementLevel`'s `NONE`: the package needs nothing of this kind.
@@ -73,11 +81,11 @@ const REVISION_PUBLICATION_SPACING: Duration = Duration::from_secs(30 * 24 * 60 
 /// deployment (`PackageConfiguration$RequiresRestartForConfigurationUpdate`).
 const PLUGIN_REQUIRES_RESTART: bool = true;
 
-/// One plugin of the published catalog: what it is, which engine releases the service
-/// publishes it for, and when each of its content versions was published.
+/// One plugin of the published catalog: what it is, from which engine release the
+/// service publishes it, and when each of its content versions was published.
 #[derive(Debug, Clone, Copy)]
 pub struct PublishedPackage {
-    /// `PackageDetails$PackageName` — the plugin's name in the engine distribution,
+    /// `PackageDetails$PackageName` — the plugin's name in the vendor's distribution,
     /// which is what a ZIP plugin package installs. It satisfies that member's own
     /// constraints (`@length(3, 256)`, `@pattern("^[a-z][a-z0-9\\-]+$")`).
     pub name: &'static str,
@@ -90,7 +98,7 @@ pub struct PublishedPackage {
     /// `PluginProperties$UncompressedSizeInBytes` — how large the plugin's content is
     /// once unpacked.
     pub uncompressed_size_in_bytes: i64,
-    /// `PackageDetails$PackageOwner` — who publishes the plugin.
+    /// `PackageDetails$PackageOwner` — the vendor that publishes the plugin.
     pub publisher: &'static str,
     /// `PackageConfiguration$LicenseFilepath` — the relative path of the license a
     /// separately licensed plugin needs, and `None` for one that needs no license of
@@ -100,11 +108,12 @@ pub struct PublishedPackage {
     /// `PackageConfiguration$ConfigurationRequirement` — whether the plugin needs
     /// configuration of its own, as a `RequirementLevel`.
     pub configuration_requirement: &'static str,
-    /// The engine releases the service publishes this plugin for, oldest first. Each
-    /// one is a package of its own, because a plugin is built against one release.
-    /// Every entry is a release [`SUPPORTED_ENGINE_VERSIONS`] publishes, which
+    /// The EARLIEST engine release the vendor built this plugin for, from which the
+    /// service publishes a package of it for every release it offers
+    /// ([`PublishedPackage::releases`]). It is a release
+    /// [`SUPPORTED_ENGINE_VERSIONS`] publishes, which
     /// [`catalog_publishes_published_releases`] holds.
-    pub engine_versions: &'static [&'static str],
+    pub first_release: &'static str,
     /// The instant, in seconds since the epoch, the FIRST numbered version of this
     /// plugin's content was published for the FIRST release it is published for. Every
     /// other instant of this plugin's packages is that one plus a whole number of
@@ -118,208 +127,28 @@ pub struct PublishedPackage {
     pub revisions: u32,
 }
 
-/// The plugins this service publishes, in name order.
+/// The plugins this service vends, in name order.
 ///
-/// Each row is named for the plugin it installs: the `analysis-*` tokenizers and token
-/// filters a non-English index needs, the `mapper-*` field types, the ingest
-/// processors, and the separately licensed third-party analyzer. The members every row
-/// projects are `PackageDetails`'s and `PluginProperties`'s own:
+/// Each row is a plugin a client cannot get any other way: licensed third-party
+/// software the service publishes as a package so a domain can take it. The members
+/// every row projects are `PackageDetails`'s and `PluginProperties`'s own:
 ///
 /// ```text
 /// smithy_query(query="shape",shape="PackageDetails,PluginProperties",model_path="services/service-com-amazonaws-opensearch-amazonopensearchservice/smithy-model/com-amazonaws-opensearch-amazonopensearchservice.json")
 /// ```
-pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[
-    PublishedPackage {
-        name: "analysis-icu",
-        description: "ICU analysis plugin: Unicode-aware tokenization, normalization, collation \
-                      and transliteration from the International Components for Unicode library.",
-        class_name: "org.opensearch.plugin.analysis.icu.AnalysisICUPlugin",
-        uncompressed_size_in_bytes: 13_421_772,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_NONE,
-        engine_versions: &[
-            "Elasticsearch_7.10",
-            "OpenSearch_1.3",
-            "OpenSearch_2.11",
-            "OpenSearch_2.19",
-            "OpenSearch_3.1",
-        ],
-        first_published_at: 1_600_000_000,
-        revisions: 2,
-    },
-    PublishedPackage {
-        name: "analysis-kuromoji",
-        description: "Kuromoji analysis plugin: Japanese morphological tokenization, \
-                      part-of-speech filtering and reading-form conversion.",
-        class_name: "org.opensearch.plugin.analysis.kuromoji.AnalysisKuromojiPlugin",
-        uncompressed_size_in_bytes: 4_404_019,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_NONE,
-        engine_versions: &[
-            "Elasticsearch_7.10",
-            "OpenSearch_1.3",
-            "OpenSearch_2.11",
-            "OpenSearch_2.19",
-            "OpenSearch_3.1",
-        ],
-        first_published_at: 1_602_000_000,
-        revisions: 1,
-    },
-    PublishedPackage {
-        name: "analysis-nori",
-        description: "Nori analysis plugin: Korean morphological tokenization backed by the \
-                      mecab-ko dictionary.",
-        class_name: "org.opensearch.plugin.analysis.nori.AnalysisNoriPlugin",
-        uncompressed_size_in_bytes: 22_020_096,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_NONE,
-        engine_versions: &["OpenSearch_1.3", "OpenSearch_2.11", "OpenSearch_3.1"],
-        first_published_at: 1_626_048_000,
-        revisions: 2,
-    },
-    PublishedPackage {
-        name: "analysis-phonetic",
-        description: "Phonetic analysis plugin: Soundex, Metaphone, Caverphone and Beider-Morse \
-                      token filters for matching names that sound alike.",
-        class_name: "org.opensearch.plugin.analysis.phonetic.AnalysisPhoneticPlugin",
-        uncompressed_size_in_bytes: 1_258_291,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_NONE,
-        engine_versions: &[
-            "Elasticsearch_7.10",
-            "OpenSearch_1.3",
-            "OpenSearch_2.11",
-            "OpenSearch_3.1",
-        ],
-        first_published_at: 1_604_000_000,
-        revisions: 2,
-    },
-    PublishedPackage {
-        name: "analysis-seunjeon",
-        description: "Seunjeon analysis plugin: Korean tokenization with a user-extensible \
-                      dictionary.",
-        class_name: "org.bitbucket.eunjeon.seunjeon.opensearch.SeunjeonPlugin",
-        uncompressed_size_in_bytes: 31_457_280,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_OPTIONAL,
-        engine_versions: &["Elasticsearch_7.10", "OpenSearch_1.3"],
-        first_published_at: 1_606_000_000,
-        revisions: 1,
-    },
-    PublishedPackage {
-        name: "analysis-smartcn",
-        description: "SmartCN analysis plugin: probabilistic sentence and word segmentation for \
-                      Simplified Chinese.",
-        class_name: "org.opensearch.plugin.analysis.smartcn.AnalysisSmartChinesePlugin",
-        uncompressed_size_in_bytes: 6_291_456,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_NONE,
-        engine_versions: &["OpenSearch_1.3", "OpenSearch_2.11", "OpenSearch_3.1"],
-        first_published_at: 1_608_000_000,
-        revisions: 1,
-    },
-    PublishedPackage {
-        name: "analysis-stempel",
-        description: "Stempel analysis plugin: algorithmic stemming for Polish.",
-        class_name: "org.opensearch.plugin.analysis.stempel.AnalysisStempelPlugin",
-        uncompressed_size_in_bytes: 1_048_576,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_NONE,
-        engine_versions: &["OpenSearch_1.3", "OpenSearch_2.19"],
-        first_published_at: 1_610_000_000,
-        revisions: 1,
-    },
-    PublishedPackage {
-        name: "analysis-ukrainian",
-        description: "Ukrainian analysis plugin: lemmatization through the Morfologik dictionary.",
-        class_name: "org.opensearch.plugin.analysis.ukrainian.AnalysisUkrainianPlugin",
-        uncompressed_size_in_bytes: 3_145_728,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_NONE,
-        engine_versions: &["OpenSearch_2.11", "OpenSearch_3.1"],
-        first_published_at: 1_626_048_000,
-        revisions: 1,
-    },
-    PublishedPackage {
-        name: "babel-street-match",
-        description: "Babel Street Match analysis plugin: multilingual name matching and entity \
-                      extraction, licensed separately from the service.",
-        class_name: "com.babelstreet.match.opensearch.MatchPlugin",
-        uncompressed_size_in_bytes: 268_435_456,
-        publisher: PACKAGE_PUBLISHER_BABEL_STREET,
-        license_filepath: Some("license/babel-street-match.lic"),
-        configuration_requirement: REQUIREMENT_LEVEL_REQUIRED,
-        engine_versions: &["OpenSearch_2.11", "OpenSearch_2.19", "OpenSearch_3.1"],
-        first_published_at: 1_700_000_000,
-        revisions: 2,
-    },
-    PublishedPackage {
-        name: "ingest-attachment",
-        description: "Ingest attachment processor: extracts text and metadata from binary \
-                      attachments with Apache Tika.",
-        class_name: "org.opensearch.ingest.attachment.IngestAttachmentPlugin",
-        uncompressed_size_in_bytes: 41_943_040,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_OPTIONAL,
-        engine_versions: &[
-            "Elasticsearch_7.10",
-            "OpenSearch_1.3",
-            "OpenSearch_2.11",
-            "OpenSearch_2.19",
-            "OpenSearch_3.1",
-        ],
-        first_published_at: 1_650_000_000,
-        revisions: 2,
-    },
-    PublishedPackage {
-        name: "mapper-annotated-text",
-        description: "Annotated-text mapper plugin: a text field type that carries inline entity \
-                      annotations alongside the text it indexes.",
-        class_name: "org.opensearch.plugin.mapper.AnnotatedTextPlugin",
-        uncompressed_size_in_bytes: 524_288,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_NONE,
-        engine_versions: &["OpenSearch_2.11", "OpenSearch_3.1"],
-        first_published_at: 1_672_531_200,
-        revisions: 1,
-    },
-    PublishedPackage {
-        name: "mapper-murmur3",
-        description: "Murmur3 mapper plugin: stores the hash of a field's values at index time, \
-                      for cheaper cardinality aggregations.",
-        class_name: "org.opensearch.plugin.mapper.MapperMurmur3Plugin",
-        uncompressed_size_in_bytes: 262_144,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_NONE,
-        engine_versions: &["Elasticsearch_7.10", "OpenSearch_1.3", "OpenSearch_2.11"],
-        first_published_at: 1_612_000_000,
-        revisions: 1,
-    },
-    PublishedPackage {
-        name: "mapper-size",
-        description: "Size mapper plugin: indexes the byte size of each document's _source in \
-                      the _size field.",
-        class_name: "org.opensearch.plugin.mapper.MapperSizePlugin",
-        uncompressed_size_in_bytes: 196_608,
-        publisher: PACKAGE_PUBLISHER_ENGINE,
-        license_filepath: None,
-        configuration_requirement: REQUIREMENT_LEVEL_NONE,
-        engine_versions: &["Elasticsearch_7.10", "OpenSearch_1.3", "OpenSearch_2.11"],
-        first_published_at: 1_614_000_000,
-        revisions: 1,
-    },
-];
+pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[PublishedPackage {
+    name: "babel-street-match",
+    description: "Babel Street Match analysis plugin: multilingual name matching and entity \
+                  extraction, licensed separately from the service.",
+    class_name: "com.babelstreet.match.opensearch.MatchPlugin",
+    uncompressed_size_in_bytes: 268_435_456,
+    publisher: PACKAGE_PUBLISHER_BABEL_STREET,
+    license_filepath: Some("license/babel-street-match.lic"),
+    configuration_requirement: REQUIREMENT_LEVEL_OPTIONAL,
+    first_release: "OpenSearch_2.11",
+    first_published_at: 1_700_000_000,
+    revisions: 2,
+}];
 
 /// The id the package of one plugin and one engine release is addressed by.
 ///
@@ -339,6 +168,37 @@ pub fn published_package_id(name: &str, engine_version: &str) -> String {
 }
 
 impl PublishedPackage {
+    /// The engine releases the service publishes this plugin for, OLDEST FIRST.
+    ///
+    /// A ZIP plugin is built against ONE release, so one plugin is as many packages as
+    /// there are releases it is published for: every release the service offers
+    /// ([`SUPPORTED_ENGINE_VERSIONS`], which is written in upgrade order) from
+    /// [`Self::first_release`] onwards, compared by [`upgrade_rank`] rather than by
+    /// name so a release is included for being LATER and not for how it is spelled.
+    /// Derived rather than listed per row, so the catalog cannot publish a package for
+    /// a release the service does not offer, and a release the service adds is one the
+    /// vendor's plugin is published for.
+    pub fn releases(&self) -> Vec<&'static str> {
+        let floor = upgrade_rank(self.first_release);
+        SUPPORTED_ENGINE_VERSIONS
+            .iter()
+            .copied()
+            .filter(|release| upgrade_rank(release) >= floor)
+            .collect()
+    }
+
+    /// The index of `engine_version` among the releases this plugin is published for, and
+    /// `None` for a release it is published for none of — [`Self::releases`]'s own order,
+    /// walked rather than collected, since resolving one release needs no list of them.
+    fn release_index(&self, engine_version: &str) -> Option<u32> {
+        let floor = upgrade_rank(self.first_release);
+        let index = SUPPORTED_ENGINE_VERSIONS
+            .iter()
+            .filter(|release| upgrade_rank(release) >= floor)
+            .position(|release| *release == engine_version)?;
+        u32::try_from(index).ok()
+    }
+
     /// Which numbered version of this plugin's content, for `release_index`, was
     /// published when: version `revision` counting from [`FIRST_PACKAGE_VERSION`].
     fn published_at(&self, release_index: u32, revision: u32) -> SystemTime {
@@ -367,11 +227,11 @@ impl PublishedPackage {
     /// The plugin's own properties, as the `PluginProperties` every read of one of its
     /// packages reports.
     ///
-    /// `Version` is the plugin's version, which for a plugin of the engine
-    /// distribution is the release it is built against, stated as that release ALONE
-    /// ([`bare_engine_release`]): the member carries a version value rather than a
-    /// sentence, so it names no engine — unlike the rendering a sentence states a
-    /// version in ([`super::legacy_engine_version`]).
+    /// `Version` is the plugin's version, which for a plugin built against one engine
+    /// release is that release, stated as the release ALONE ([`bare_engine_release`]):
+    /// the member carries a version value rather than a sentence, so it names no engine
+    /// — unlike the rendering a sentence states a version in
+    /// ([`super::legacy_engine_version`]).
     fn plugin_properties(&self, engine_version: &str) -> PluginProperties {
         PluginProperties {
             name: Some(self.name.to_string()),
@@ -391,12 +251,7 @@ impl PublishedPackage {
     /// published already in place, so no status move is owed it and the status every
     /// read reports is [`PACKAGE_STATUS_AVAILABLE`].
     pub fn record(&self, engine_version: &str) -> Option<Package> {
-        let release_index = u32::try_from(
-            self.engine_versions
-                .iter()
-                .position(|release| *release == engine_version)?,
-        )
-        .ok()?;
+        let release_index = self.release_index(engine_version)?;
         let configuration = self.configuration();
         let plugin_properties = self.plugin_properties(engine_version);
         let versions: Vec<PackageVersionRecord> = (FIRST_PACKAGE_VERSION
@@ -468,9 +323,10 @@ fn published_catalog() -> &'static [Package] {
             .iter()
             .flat_map(|published| {
                 published
-                    .engine_versions
-                    .iter()
+                    .releases()
+                    .into_iter()
                     .filter_map(|engine_version| published.record(engine_version))
+                    .collect::<Vec<Package>>()
             })
             .collect();
         packages.sort_by(|left, right| left.package_id.cmp(&right.package_id));
@@ -493,13 +349,16 @@ pub fn published_package(package_id: &str) -> Option<Package> {
 
 /// Whether every release the catalog publishes a plugin for is a release the service
 /// offers at all ([`offers_engine_version`]): a package built against a release nothing
-/// runs could be associated with no domain. Held by this service's package-catalog
-/// suite.
+/// runs could be associated with no domain, and a plugin whose earliest release the
+/// service does not offer would be published for nothing at all. Held by this service's
+/// package-catalog suite.
 pub fn catalog_publishes_published_releases() -> bool {
     PUBLISHED_PACKAGES.iter().all(|published| {
-        published
-            .engine_versions
-            .iter()
-            .all(|engine_version| offers_engine_version(engine_version))
+        let releases = published.releases();
+        offers_engine_version(published.first_release)
+            && !releases.is_empty()
+            && releases
+                .iter()
+                .all(|engine_version| offers_engine_version(engine_version))
     })
 }
