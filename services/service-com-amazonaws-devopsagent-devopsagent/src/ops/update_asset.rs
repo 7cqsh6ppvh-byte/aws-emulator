@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateAsset
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateAsset`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateAsset::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An update changes the parts of a stored asset the request names: the metadata
+//! fields it carries are merged into the asset's own, and the content it carries
+//! replaces what the asset holds. An update moves the asset to its next revision, and
+//! a revision of an asset is a snapshot of its content, so the content the previous
+//! revision was read with stays readable at that version.
 //!
 //! ## Shape of an operation
 //!
@@ -96,13 +93,23 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-devopsagent-devopsagent
 // here — hence the `UpdateAssetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.devopsagent#UpdateAsset")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.devopsagent#UpdateAsset",
+    extra_errors = ["ContentSizeExceededException", "ServiceQuotaExceededException"]
+)]
 #[derive(Debug)]
 pub enum UpdateAssetErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
+    // Widened in through `extra_errors`: the SERVICE declares both of these as common
+    // errors. `ContentSizeExceededException` (HTTP 413) is what content past the size
+    // this service stores for one asset has to answer with, and
+    // `ServiceQuotaExceededException` (HTTP 402) what the files and the metadata
+    // fields one asset holds have to answer with.
+    ContentSizeExceededException(ContentSizeExceededException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
 }
@@ -158,18 +165,448 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateAsset` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateAssetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateAsset"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateAssetErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
+
+        // The asset plane authorises the caller against the named Agent Space before it
+        // can know whether anything inside it exists, so an `agentSpaceId` that names
+        // no space is an authorization failure; only inside a space the caller reaches
+        // is a missing asset reported as one.
+        if !store.agent_spaces.contains_key(&input.agent_space_id) {
+            return Err(UpdateAssetErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // `@idempotencyToken`: a token identifies the REQUEST it was first presented
+        // with, so a repeat of that same request applies nothing a second time and
+        // reports the asset as it stands, while the same token presented with any
+        // other request — another asset, other metadata, other content — is a
+        // different request under an identifier that is already taken and conflicts
+        // with what the token already names. The record IS the digest of the request,
+        // so telling the two apart needs nothing of the request kept beside it.
+        let token_scope = token_scope(&input.agent_space_id);
+        let fingerprint = request_fingerprint(&input);
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(recorded) = store.replayed_id(&token_scope, token, now) {
+                if recorded != fingerprint {
+                    return Err(UpdateAssetErrorModeled::ConflictException(
+                        ConflictException {
+                            message: CLIENT_TOKEN_REUSED_MESSAGE.to_string(),
+                            // `ConflictException$reason` is "absent when no specific
+                            // reason applies", and the one reason the model declares
+                            // (`ConflictExceptionReason`) is about a chat execution,
+                            // not a reused idempotency token.
+                            reason: None,
+                        },
+                    )
+                    .into());
+                }
+                if let Some(asset) = store
+                    .agent_spaces
+                    .get(&input.agent_space_id)
+                    .and_then(|space| space.assets.get(&input.asset_id))
+                {
+                    return Ok(UpdateAssetOutput {
+                        asset: asset.to_api(),
+                    });
+                }
+            }
+        }
+
+        // `metadata` names the fields to update, so a document that is not a set of
+        // members names none: it is refused rather than replacing the asset's metadata
+        // with something that describes no field.
+        let metadata_update = metadata_members(input.metadata)?;
+
+        let asset = store
+            .agent_spaces
+            .get_mut(&input.agent_space_id)
+            .and_then(|space| space.assets.get_mut(&input.asset_id))
+            .ok_or_else(|| {
+                UpdateAssetErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::asset_not_found_message(&input.asset_id),
+                })
+            })?;
+
+        // Everything the update would store is worked out before anything is written,
+        // so a refused request persists nothing and mints no revision.
+        let content_update = match &input.content {
+            Some(content) => Some(content_update(asset, content, now)?),
+            None => None,
+        };
+        let updated_metadata = match metadata_update {
+            Some(members) => Some(merged_asset_metadata(asset, members)?),
+            None => None,
+        };
+
+        // "Optional content update" and "omitted fields retain their current values":
+        // a request that names neither changes nothing, so it reports the stored asset
+        // and mints no revision.
+        if content_update.is_none() && updated_metadata.is_none() {
+            return Ok(UpdateAssetOutput {
+                asset: asset.to_api(),
+            });
+        }
+
+        // Every accepted update moves the asset to its next revision: `Asset$version`
+        // is the asset's own revision counter, and a revision is a snapshot of the
+        // content the asset held at it, so what the previous revision was read with
+        // stays readable at that version while the asset reports the new one.
+        let version = asset.begin_next_version(now);
+        if let Some(update) = content_update {
+            if let Some(files) = update.files {
+                asset.files = files;
+                // `AssetFile$version` is "the asset version this file belongs to", and
+                // every file of the content belongs to the revision the asset is now
+                // at.
+                for file in asset.files.values_mut() {
+                    file.version = version;
+                }
+            }
+            if let Some(source_url) = update.source_url {
+                asset.source_url = Some(source_url);
+            }
+            asset.content_is_one_file = update.content_is_one_file;
+        }
+        if let Some(metadata) = updated_metadata {
+            asset.metadata = metadata;
+        }
+
+        // Read the response back out of the store, so what the caller sees is what was
+        // persisted.
+        let stored = asset.to_api();
+
+        // The token is recorded only once the update IS stored, so a refused request
+        // leaves no record for a repeat to replay or to conflict with.
+        if let Some(token) = input.client_token.as_deref() {
+            store.record_client_token(&token_scope, token, &fingerprint, now);
+        }
+        Ok(UpdateAssetOutput { asset: stored })
     }
+}
+
+/// The scope one `UpdateAsset` idempotency-token record belongs to: this operation in
+/// one agent space, because the asset a request of it names lives in that space and
+/// is reachable nowhere else.
+fn token_scope(agent_space_id: &str) -> String {
+    format!("UpdateAsset@{agent_space_id}")
+}
+
+/// The digest of one `UpdateAsset` request: the asset it updates and the update it
+/// applies, and nothing else.
+///
+/// What one recorded idempotency token remembers, so a repeat is recognised as the
+/// same request and any other request under that token as a different one. Taken
+/// through this tree's one document digest, which is a function of a document's VALUE
+/// rather than of the order its members arrived in; the content's bytes reach it as
+/// their own digest, because a digest is what tells two bundles apart without keeping
+/// either.
+fn request_fingerprint(input: &UpdateAssetInput) -> String {
+    let mut parts: Vec<String> = vec![input.asset_id.clone()];
+    match &input.content {
+        None => parts.push("no-content".to_string()),
+        Some(AssetContent::File(file)) => {
+            parts.push("file".to_string());
+            parts.push(file.path.clone());
+            parts.push(body_digest(&file.body));
+            parts.push(match &file.metadata {
+                Some(metadata) => {
+                    ::service_common::document_fingerprint::document_fingerprint(&[], metadata)
+                }
+                None => "no-file-metadata".to_string(),
+            });
+        }
+        Some(AssetContent::Zip(zip)) => {
+            parts.push("zip".to_string());
+            parts.push(content_digest(&zip.zip_file));
+        }
+        Some(AssetContent::sourceUrl(source)) => {
+            parts.push("source-url".to_string());
+            parts.push(source.url.clone());
+        }
+    }
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    // An omitted `metadata` and an explicitly null one both name no metadata update,
+    // so they are the same request and digest alike.
+    ::service_common::document_fingerprint::document_fingerprint(
+        &parts,
+        input
+            .metadata
+            .as_ref()
+            .unwrap_or(&::aws_smithy_types::Document::Null),
+    )
+}
+
+/// The digest of one file body, for [`request_fingerprint`]: the variant it arrived
+/// in and the digest of the bytes it carries, so text and the same bytes written as
+/// bytes are told apart.
+fn body_digest(body: &AssetFileBody) -> String {
+    let variant = match body {
+        AssetFileBody::Text(_) => "text",
+        AssetFileBody::Bytes(_) => "bytes",
+    };
+    format!(
+        "{variant}:{}",
+        content_digest(crate::state::body_content(body))
+    )
+}
+
+/// The digest of caller content, for [`request_fingerprint`]: the maintained `sha2`
+/// crate's SHA-256, hex-encoded.
+fn content_digest(bytes: &[u8]) -> String {
+    ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(bytes))
+}
+
+/// The refusal message a reused idempotency token answers with.
+///
+/// Wholly FIXED text, with no variable part: the sentence states that the token
+/// already stands for another request, and names nothing of either one — the token
+/// is the caller's own, and the asset it already stands for is not disclosed by a
+/// refusal of a request that was never applied.
+const CLIENT_TOKEN_REUSED_MESSAGE: &str =
+    "A different request was already submitted with this clientToken.";
+
+/// What an update does to the content an asset holds, worked out before anything is
+/// written.
+struct ContentUpdate {
+    /// The files the asset holds once the content is applied, or `None` when the
+    /// content materialises no file of its own.
+    files: Option<::std::collections::BTreeMap<String, crate::state::AssetFileRecord>>,
+    /// The external source the asset's content is imported from, when the update
+    /// re-syncs from one.
+    source_url: Option<String>,
+    /// Whether the asset's content IS one file once the content is applied.
+    content_is_one_file: bool,
+}
+
+/// What one `AssetContent` does to the content of the asset it is applied to.
+///
+/// `UpdateAssetRequest$content` is "a single file adds or replaces one file; a zip
+/// replaces all files; a sourceUrl re-syncs from the original source":
+///
+/// * a single file is stored at the path it names, replacing the file the asset holds
+///   there and leaving every other file alone — and for an asset whose content IS one
+///   file, that one file is the whole of the content, so the file named becomes it;
+/// * a zip bundle's entries become the whole of the asset's content, read with the
+///   `zip` crate, so the content is unpacked here rather than held as an opaque blob,
+///   and the asset's content is then a SET of files however it arrived before;
+/// * a source URL names content outside this emulator, which makes no outbound
+///   connections: the URL is persisted and no file is invented for content nothing
+///   fetched, so the files the asset holds are left as they are.
+///
+/// ONE rule decides what a file of an asset may be called, whichever variant it
+/// arrived in: [`crate::state::names_a_file_of_the_asset`].
+fn content_update(
+    asset: &crate::state::AssetRecord,
+    content: &AssetContent,
+    now: ::std::time::SystemTime,
+) -> Result<ContentUpdate, UpdateAssetError> {
+    let update = match content {
+        AssetContent::File(file) => {
+            if !crate::state::names_a_file_of_the_asset(&file.path) {
+                return Err(invalid_member(
+                    FILE_PATH_MEMBER,
+                    crate::state::not_a_file_of_the_asset_message(&file.path),
+                ));
+            }
+            let mut files = if asset.content_is_one_file {
+                ::std::collections::BTreeMap::new()
+            } else {
+                asset.files.clone()
+            };
+            // The asset still holds a file at this path, so when that file came into
+            // being is not changed by what replaces its content.
+            let created_at = asset
+                .files
+                .get(&file.path)
+                .map_or(now, |stored| stored.created_at);
+            files.insert(
+                file.path.clone(),
+                crate::state::AssetFileRecord {
+                    path: file.path.clone(),
+                    body: file.body.clone(),
+                    // The content describes a whole file, so the file the asset holds
+                    // afterwards carries the metadata the content describes it with.
+                    metadata: file.metadata.clone(),
+                    // Set to the revision this update mints, once it is minted.
+                    version: asset.version,
+                    created_at,
+                    updated_at: now,
+                },
+            );
+            ContentUpdate {
+                files: Some(files),
+                source_url: None,
+                content_is_one_file: asset.content_is_one_file,
+            }
+        }
+        AssetContent::Zip(zip) => ContentUpdate {
+            files: Some(
+                crate::state::archive_files(&zip.zip_file, ZIP_MEMBER, asset.version, now)
+                    .map_err(zip_content_rejected)?,
+            ),
+            source_url: None,
+            content_is_one_file: false,
+        },
+        AssetContent::sourceUrl(source) => ContentUpdate {
+            files: None,
+            source_url: Some(source.url.clone()),
+            content_is_one_file: asset.content_is_one_file,
+        },
+    };
+
+    // The content of one asset is bounded however it arrived, so content that would
+    // take the asset past what this service stores for one is refused rather than
+    // persisted.
+    if let Some(files) = &update.files {
+        if files.len() > crate::state::MAX_ASSET_FILES {
+            return Err(UpdateAssetErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: crate::state::asset_file_quota_message(),
+                },
+            )
+            .into());
+        }
+        let total = files
+            .values()
+            .map(crate::state::AssetFileRecord::content_bytes)
+            .fold(0usize, |total, size| total.saturating_add(size));
+        if total > crate::state::MAX_ASSET_CONTENT_BYTES {
+            return Err(UpdateAssetErrorModeled::ContentSizeExceededException(
+                ContentSizeExceededException {
+                    message: crate::state::asset_content_size_exceeded_message(),
+                },
+            )
+            .into());
+        }
+    }
+    Ok(update)
+}
+
+/// The metadata the asset carries once the fields an update names are merged into it.
+///
+/// "Only the fields present in this document are updated. Omitted fields retain their
+/// current values": a field the update names takes the value it names, and every
+/// other field the asset carries is kept. What metadata an asset MUST carry belongs
+/// to its asset type ([`crate::state::ASSET_TYPE_RULES`]), so an update that would
+/// leave the asset without a field its type requires is refused with HTTP 400
+/// `ValidationException` naming that field — the same requirement the create is held
+/// to, applied to what the asset would hold afterwards. The merged document is
+/// bounded by what one asset's metadata holds
+/// ([`crate::state::MAX_ASSET_METADATA_FIELDS`]), because an update merges into what
+/// earlier ones stored.
+fn merged_asset_metadata(
+    asset: &crate::state::AssetRecord,
+    members: MetadataMembers,
+) -> Result<::aws_smithy_types::Document, UpdateAssetError> {
+    let mut merged = match &asset.metadata {
+        ::aws_smithy_types::Document::Object(stored) => stored.clone(),
+        _ => MetadataMembers::new(),
+    };
+    merged.extend(members);
+    if merged.len() > crate::state::MAX_ASSET_METADATA_FIELDS {
+        return Err(UpdateAssetErrorModeled::ServiceQuotaExceededException(
+            ServiceQuotaExceededException {
+                message: crate::state::asset_metadata_quota_message(),
+            },
+        )
+        .into());
+    }
+    let merged = ::aws_smithy_types::Document::Object(merged);
+    if let Some(rule) = crate::state::asset_type_rule(&asset.asset_type) {
+        for field in rule.required_metadata {
+            if !crate::state::metadata_field_is_provided(&merged, field) {
+                let message =
+                    crate::state::missing_metadata_field_message(field, rule.display_name);
+                return Err(invalid_path(format!("metadata.{field}"), message));
+            }
+        }
+    }
+    Ok(merged)
+}
+
+/// The members an update names, or `None` when it names no metadata update at all.
+///
+/// `UpdateAssetRequest$metadata` is "metadata fields to update. Only the fields
+/// present in this document are updated. Omitted fields retain their current
+/// values", so what matters is which MEMBERS the document carries: a document that is
+/// not a set of members carries none, and no document at all leaves the asset's
+/// metadata as it is.
+type MetadataMembers = ::std::collections::HashMap<String, ::aws_smithy_types::Document>;
+
+fn metadata_members(
+    metadata: Option<::aws_smithy_types::Document>,
+) -> Result<Option<MetadataMembers>, UpdateAssetError> {
+    match metadata {
+        None | Some(::aws_smithy_types::Document::Null) => Ok(None),
+        Some(::aws_smithy_types::Document::Object(members)) => Ok(Some(members)),
+        Some(other) => {
+            let kind = crate::state::document_kind(&other);
+            Err(invalid_member(
+                "metadata",
+                format!(
+                    "metadata must name the fields to update as a set of members, but {kind} was provided"
+                ),
+            ))
+        }
+    }
+}
+
+/// The rejection of an asset's zip content, in this operation's error channel: a
+/// bundle this service cannot store as files is a 400 `ValidationException` naming
+/// the member it arrived in, more entries than one asset holds the service's
+/// `ServiceQuotaExceededException` (HTTP 402), and more content than one asset holds
+/// its `ContentSizeExceededException` (HTTP 413).
+fn zip_content_rejected(rejection: crate::state::AssetContentRejection) -> UpdateAssetError {
+    match rejection {
+        crate::state::AssetContentRejection::Invalid(message) => {
+            invalid_member(ZIP_MEMBER, message)
+        }
+        crate::state::AssetContentRejection::TooManyFiles => {
+            UpdateAssetErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
+                message: crate::state::asset_file_quota_message(),
+            })
+            .into()
+        }
+        crate::state::AssetContentRejection::TooLarge => {
+            UpdateAssetErrorModeled::ContentSizeExceededException(ContentSizeExceededException {
+                message: crate::state::asset_content_size_exceeded_message(),
+            })
+            .into()
+        }
+    }
+}
+
+/// The member a zip bundle arrives in, named by a refusal of one so the caller can
+/// fix the request from the message alone.
+const ZIP_MEMBER: &str = "content.zip.zipFile";
+
+/// The member a single file's path arrives in.
+const FILE_PATH_MEMBER: &str = "content.file.path";
+
+/// Refuse the request as invalid: a 400 `ValidationException` naming the member at
+/// fault, so the caller can fix the request from the message alone.
+fn invalid_member(member: &str, message: String) -> UpdateAssetError {
+    invalid_path(member.to_string(), message)
+}
+
+/// Refuse the request as invalid, naming the path of the member at fault — which for
+/// a member of a document is the field inside it.
+fn invalid_path(path: String, message: String) -> UpdateAssetError {
+    UpdateAssetErrorModeled::ValidationException(ValidationException {
+        message: message.clone(),
+        field_list: Some(vec![ValidationExceptionField { path, message }]),
+    })
+    .into()
 }

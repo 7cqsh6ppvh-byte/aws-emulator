@@ -188,15 +188,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // omitted, the latest is reported. A revision of an asset is a snapshot of its
         // content, so an earlier revision reports the content it was read with. A
         // version the asset does not have — one it never reached, or one no longer
-        // retained — names no revision, so it is reported as missing rather than
-        // answered with a different one.
+        // retained — names no revision, so the asset at that revision does not exist:
+        // it is refused in the words a missing asset is refused in, naming the asset
+        // by the identifier the request carried and stating no version.
         let files = match input.asset_version {
             Some(asset_version) => asset.files_at(asset_version).ok_or_else(|| {
                 GetAssetFileErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::asset_version_not_found_message(
-                        &input.asset_id,
-                        asset_version,
-                    ),
+                    message: crate::state::asset_not_found_message(&input.asset_id),
                 })
             })?,
             None => &asset.files,

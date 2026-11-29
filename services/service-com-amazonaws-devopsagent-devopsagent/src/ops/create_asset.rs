@@ -389,22 +389,13 @@ fn content_files(
             );
         }
         AssetContent::Zip(zip) => {
-            for (path, bytes) in archive_entries(&zip.zip_file)? {
-                files.insert(
-                    path.clone(),
-                    crate::state::AssetFileRecord {
-                        path,
-                        // The archive carries bytes and records nothing about how a
-                        // caller meant them to be read, so each entry is stored as the
-                        // bytes it holds rather than guessed at.
-                        body: AssetFileBody::Bytes(bytes),
-                        metadata: None,
-                        version: crate::state::INITIAL_ASSET_VERSION,
-                        created_at: now,
-                        updated_at: now,
-                    },
-                );
-            }
+            files = crate::state::archive_files(
+                &zip.zip_file,
+                ZIP_MEMBER,
+                crate::state::INITIAL_ASSET_VERSION,
+                now,
+            )
+            .map_err(zip_content_rejected)?;
         }
         AssetContent::sourceUrl(_) => {}
     }
@@ -426,83 +417,29 @@ fn content_files(
     Ok(files)
 }
 
-/// Every file entry of a zip bundle, by the path it is stored at, with its content.
-///
-/// Reading the archive format is the `zip` crate's job; what this function owns is
-/// the BOUNDS, because the archive is caller content: no more entries than one asset
-/// holds ([`crate::state::MAX_ASSET_FILES`]) and no more decompressed content than
-/// one asset carries ([`crate::state::MAX_ASSET_CONTENT_BYTES`]), so a small
-/// compressed stream cannot expand into this process. A directory entry names no
-/// file; an entry whose name is no file of the asset
-/// ([`crate::state::names_a_file_of_the_asset`]) is refused rather than stored under
-/// a name no read can name.
-fn archive_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, CreateAssetError> {
-    let mut archive = ::zip::ZipArchive::new(::std::io::Cursor::new(bytes)).map_err(|err| {
-        invalid_content(
-            ZIP_MEMBER,
-            format!("content.zip.zipFile is not a zip archive this service can read: {err}"),
-        )
-    })?;
-    if archive.len() > crate::state::MAX_ASSET_FILES {
-        return Err(CreateAssetErrorModeled::ServiceQuotaExceededException(
-            ServiceQuotaExceededException {
+/// The rejection of an asset's zip content, in this operation's error channel: a
+/// bundle this service cannot store as files is a 400 `ValidationException` naming
+/// the member it arrived in, more entries than one asset holds the service's
+/// `ServiceQuotaExceededException` (HTTP 402), and more content than one asset holds
+/// its `ContentSizeExceededException` (HTTP 413).
+fn zip_content_rejected(rejection: crate::state::AssetContentRejection) -> CreateAssetError {
+    match rejection {
+        crate::state::AssetContentRejection::Invalid(message) => {
+            invalid_content(ZIP_MEMBER, message)
+        }
+        crate::state::AssetContentRejection::TooManyFiles => {
+            CreateAssetErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
                 message: crate::state::asset_file_quota_message(),
-            },
-        )
-        .into());
+            })
+            .into()
+        }
+        crate::state::AssetContentRejection::TooLarge => {
+            CreateAssetErrorModeled::ContentSizeExceededException(ContentSizeExceededException {
+                message: crate::state::asset_content_size_exceeded_message(),
+            })
+            .into()
+        }
     }
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut total = 0usize;
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|err| {
-            invalid_content(ZIP_MEMBER, format!("an entry could not be read: {err}"))
-        })?;
-        // zip reports an entry's name as a `Result`, because a name that is not valid
-        // UTF-8 can be no file path at all.
-        let name = entry
-            .name()
-            .map_err(|err| {
-                invalid_content(
-                    ZIP_MEMBER,
-                    format!("an entry's name could not be read: {err}"),
-                )
-            })?
-            .to_string();
-        if name.ends_with('/') {
-            continue;
-        }
-        if !crate::state::names_a_file_of_the_asset(&name) {
-            return Err(invalid_content(
-                ZIP_MEMBER,
-                format!("the entry {name} does not name a file of the asset"),
-            ));
-        }
-        // The bound is applied to what is DECOMPRESSED, one byte past the budget at
-        // most: `take` is what stops a stream that claims to be small and is not.
-        let budget = crate::state::MAX_ASSET_CONTENT_BYTES.saturating_sub(total);
-        let mut content: Vec<u8> = Vec::new();
-        ::std::io::Read::read_to_end(
-            &mut ::std::io::Read::take(&mut entry, u64::try_from(budget).unwrap_or(u64::MAX) + 1),
-            &mut content,
-        )
-        .map_err(|err| {
-            invalid_content(
-                ZIP_MEMBER,
-                format!("the entry {name} could not be read: {err}"),
-            )
-        })?;
-        if content.len() > budget {
-            return Err(CreateAssetErrorModeled::ContentSizeExceededException(
-                ContentSizeExceededException {
-                    message: crate::state::asset_content_size_exceeded_message(),
-                },
-            )
-            .into());
-        }
-        total = total.saturating_add(content.len());
-        entries.push((name, content));
-    }
-    Ok(entries)
 }
 
 /// The member a zip bundle arrives in, named by a refusal of one so the caller can

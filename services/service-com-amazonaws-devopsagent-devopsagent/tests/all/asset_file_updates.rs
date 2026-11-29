@@ -459,7 +459,7 @@ async fn an_update_mints_a_revision_and_the_previous_one_keeps_its_content() {
         );
         assert_eq!(
             error_message(&missing),
-            format!("Asset not found: {asset} version {}", expected_version + 1),
+            format!("Asset not found: {asset}"),
             "case {name:?}: the revision refusal said {:?}",
             error_message(&missing)
         );

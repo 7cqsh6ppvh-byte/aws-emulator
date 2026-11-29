@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_devopsagent_devopsagent::state::{
-    asset_not_found_message, asset_version_not_found_message, ACCESS_DENIED_MESSAGE,
+    asset_not_found_message, ACCESS_DENIED_MESSAGE,
 };
 
 /// A SigV4 credential scope naming this service's signing name (`aidevops`), which
@@ -578,7 +578,7 @@ async fn an_unreachable_asset_or_revision_is_refused() {
             query: "?assetVersion=2".to_string(),
             status: 404,
             code: "ResourceNotFoundException",
-            message: asset_version_not_found_message(&asset, 2),
+            message: asset_not_found_message(&asset),
         },
         Refusal {
             case: "a revision far beyond the one the asset is at",
@@ -587,7 +587,7 @@ async fn an_unreachable_asset_or_revision_is_refused() {
             query: "?assetVersion=9999".to_string(),
             status: 404,
             code: "ResourceNotFoundException",
-            message: asset_version_not_found_message(&asset, 9999),
+            message: asset_not_found_message(&asset),
         },
         Refusal {
             case: "a revision below the first one, which the model admits no value of",

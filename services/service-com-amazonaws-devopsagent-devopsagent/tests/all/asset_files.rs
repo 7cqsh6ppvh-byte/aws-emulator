@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_devopsagent_devopsagent::state::{
-    asset_file_not_found_message, asset_not_found_message, asset_version_not_found_message,
+    asset_file_not_found_message, asset_not_found_message,
     not_a_file_of_the_asset_message, ACCESS_DENIED_MESSAGE, MAX_ASSET_CONTENT_BYTES,
     MAX_ASSET_FILE_PATH_LEN,
 };
@@ -1075,7 +1075,7 @@ async fn a_file_read_refuses_what_it_cannot_serve() {
             query: "?assetVersion=2".to_string(),
             status: 404,
             code: "ResourceNotFoundException",
-            message: Some(asset_version_not_found_message(&asset, 2)),
+            message: Some(asset_not_found_message(&asset)),
         },
         Refusal {
             case: "a revision far beyond the one the asset is at",
@@ -1085,7 +1085,7 @@ async fn a_file_read_refuses_what_it_cannot_serve() {
             query: "?assetVersion=9999".to_string(),
             status: 404,
             code: "ResourceNotFoundException",
-            message: Some(asset_version_not_found_message(&asset, 9999)),
+            message: Some(asset_not_found_message(&asset)),
         },
         Refusal {
             case: "a path that starts at a root",
@@ -1201,7 +1201,7 @@ async fn a_file_read_refuses_what_it_cannot_serve() {
             "a revision the asset does not have",
             "bundled.md".to_string(),
             "?assetVersion=2".to_string(),
-            format!("Asset not found: {asset} version 2"),
+            format!("Asset not found: {asset}"),
         ),
     ] {
         let (_, body) = call(

@@ -335,8 +335,7 @@ pub fn recommendation_not_found_message(recommendation_id: &str) -> String {
 
 /// The refusal message a recommendation read answers with when the version it names
 /// is not one the recommendation has: the same form as
-/// [`recommendation_not_found_message`], naming the version that was asked for — as
-/// [`asset_version_not_found_message`] does for an asset revision.
+/// [`recommendation_not_found_message`], naming the version that was asked for.
 pub fn recommendation_version_not_found_message(recommendation_id: &str, version: i64) -> String {
     format!("Recommendation not found: {recommendation_id} version {version}")
 }
@@ -501,21 +500,26 @@ pub fn decode_chat_token(token: &str) -> Option<String> {
 }
 
 /// The refusal message an asset operation answers with when the `assetId` it was
-/// given names no asset in an AgentSpace the caller can reach.
+/// given names no asset in an AgentSpace the caller can reach, or names one at a
+/// revision it does not have.
 ///
 /// The fixed text names the kind of resource and the identifier the request
 /// carried, taken verbatim from the request; the parent space is already known to
-/// the caller, so it is not repeated.
+/// the caller, so it is not repeated. A read that asks for a revision the asset
+/// never reached, or one no longer retained, asks for an asset that does not exist,
+/// so it is refused in these same words and states no version.
 pub fn asset_not_found_message(asset_id: &str) -> String {
     format!("Asset not found: {asset_id}")
 }
 
-/// The refusal message an asset read answers with when the version it names is not
-/// one the asset has: the same form as [`asset_not_found_message`], naming the
-/// revision that was asked for.
-pub fn asset_version_not_found_message(asset_id: &str, asset_version: i32) -> String {
-    format!("Asset not found: {asset_id} version {asset_version}")
-}
+/// The refusal message a file listing answers with when the revision it is asked to
+/// list is one the asset does not have.
+///
+/// Wholly FIXED text, with no variable part: a listing reports what one revision of
+/// an asset holds, and a revision the asset never reached — or one no longer
+/// retained — is no asset to list the files of, which is what these words say
+/// without naming either the asset or the version asked for.
+pub const ASSET_DOES_NOT_EXIST_MESSAGE: &str = "Asset does not exist";
 
 /// The refusal message a file operation answers with when the asset holds no file
 /// at the path the request names: the same form as [`asset_not_found_message`],
@@ -561,6 +565,23 @@ pub fn asset_content_size_exceeded_message() -> String {
 /// more than [`MAX_ASSET_FILES`] files.
 pub fn asset_file_quota_message() -> String {
     format!("The request would exceed the maximum number of files ({MAX_ASSET_FILES}) for one asset")
+}
+
+/// The most metadata fields one stored asset holds.
+///
+/// CHOSEN for the same reason as [`MAX_ASSET_FILE_METADATA_FIELDS`]: the model types
+/// an asset's `metadata` as an open `Document` and bounds neither its fields nor its
+/// size, while an update MERGES the fields it names into the ones the asset already
+/// carries, so this is what keeps the metadata of one asset from growing across
+/// updates without end.
+pub const MAX_ASSET_METADATA_FIELDS: usize = 100;
+
+/// The refusal message an asset operation answers with when one asset's metadata
+/// would hold more than [`MAX_ASSET_METADATA_FIELDS`] fields.
+pub fn asset_metadata_quota_message() -> String {
+    format!(
+        "The request would exceed the maximum number of metadata fields ({MAX_ASSET_METADATA_FIELDS}) for one asset"
+    )
 }
 
 /// The most metadata fields one stored asset file holds.
@@ -1225,6 +1246,107 @@ pub fn body_content(body: &AssetFileBody) -> &[u8] {
 /// carries is measured against what an asset holds before anything is persisted.
 pub fn body_bytes(body: &AssetFileBody) -> usize {
     body_content(body).len()
+}
+
+/// Why one `AssetContent` cannot be stored as the content of an asset.
+///
+/// An asset's content arrives on the create and on the update alike, so what can be
+/// wrong with it is decided in ONE place; each operation answers a rejection with
+/// the error its own model declares for it.
+#[derive(Debug)]
+pub enum AssetContentRejection {
+    /// The content is not something this service can store as files of an asset:
+    /// the message says what is wrong with it, for a refusal naming the member the
+    /// content arrived in.
+    Invalid(String),
+    /// The content carries more files than one asset holds ([`MAX_ASSET_FILES`]).
+    TooManyFiles,
+    /// The content carries more bytes than one asset holds
+    /// ([`MAX_ASSET_CONTENT_BYTES`]).
+    TooLarge,
+}
+
+/// Every file a zip bundle materialises, by the path it is stored at, each belonging
+/// to revision `version` of the asset.
+///
+/// Reading the archive format is the `zip` crate's job; what this function owns is
+/// the BOUNDS, because the archive is caller content: no more entries than one asset
+/// holds ([`MAX_ASSET_FILES`]) and no more decompressed content than one asset
+/// carries ([`MAX_ASSET_CONTENT_BYTES`]), so a small compressed stream cannot expand
+/// into this process. A directory entry names no file; an entry whose name is no
+/// file of the asset ([`names_a_file_of_the_asset`]) is refused rather than stored
+/// under a name no read can name. `member` is the request member the bundle arrived
+/// in, so a refusal of an unreadable one names it.
+pub fn archive_files(
+    bytes: &[u8],
+    member: &str,
+    version: i32,
+    now: SystemTime,
+) -> Result<BTreeMap<String, AssetFileRecord>, AssetContentRejection> {
+    let mut archive =
+        ::zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|err| {
+            AssetContentRejection::Invalid(format!(
+                "{member} is not a zip archive this service can read: {err}"
+            ))
+        })?;
+    if archive.len() > MAX_ASSET_FILES {
+        return Err(AssetContentRejection::TooManyFiles);
+    }
+    let mut files: BTreeMap<String, AssetFileRecord> = BTreeMap::new();
+    let mut total = 0usize;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|err| {
+            AssetContentRejection::Invalid(format!("an entry could not be read: {err}"))
+        })?;
+        // zip reports an entry's name as a `Result`, because a name that is not valid
+        // UTF-8 can be no file path at all.
+        let name = entry
+            .name()
+            .map_err(|err| {
+                AssetContentRejection::Invalid(format!(
+                    "an entry's name could not be read: {err}"
+                ))
+            })?
+            .to_string();
+        if name.ends_with('/') {
+            continue;
+        }
+        if !names_a_file_of_the_asset(&name) {
+            return Err(AssetContentRejection::Invalid(format!(
+                "the entry {name} does not name a file of the asset"
+            )));
+        }
+        // The bound is applied to what is DECOMPRESSED, one byte past the budget at
+        // most: `take` is what stops a stream that claims to be small and is not.
+        let budget = MAX_ASSET_CONTENT_BYTES.saturating_sub(total);
+        let mut content: Vec<u8> = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(&mut entry, u64::try_from(budget).unwrap_or(u64::MAX) + 1),
+            &mut content,
+        )
+        .map_err(|err| {
+            AssetContentRejection::Invalid(format!("the entry {name} could not be read: {err}"))
+        })?;
+        if content.len() > budget {
+            return Err(AssetContentRejection::TooLarge);
+        }
+        total = total.saturating_add(content.len());
+        files.insert(
+            name.clone(),
+            AssetFileRecord {
+                path: name,
+                // The archive carries bytes and records nothing about how a caller
+                // meant them to be read, so each entry is stored as the bytes it
+                // holds rather than guessed at.
+                body: AssetFileBody::Bytes(content),
+                metadata: None,
+                version,
+                created_at: now,
+                updated_at: now,
+            },
+        );
+    }
+    Ok(files)
 }
 
 /// What a document node IS, for a refusal that has to tell the caller what they

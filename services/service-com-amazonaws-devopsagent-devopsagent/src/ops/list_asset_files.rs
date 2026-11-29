@@ -207,15 +207,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `assetVersion` asks for the files as of one specific revision of the asset;
         // omitted, the revision the asset is at is listed. A version the asset does
         // not have — one it never reached, or one no longer retained — names no
-        // revision, so it is reported as missing rather than answered with a
-        // different one.
+        // revision, so there is no asset at that revision to list the files of: the
+        // refusal states that and names neither the asset nor the version.
         let files = match input.asset_version {
             Some(asset_version) => asset.files_at(asset_version).ok_or_else(|| {
                 ListAssetFilesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::asset_version_not_found_message(
-                        &input.asset_id,
-                        asset_version,
-                    ),
+                    message: crate::state::ASSET_DOES_NOT_EXIST_MESSAGE.to_string(),
                 })
             })?,
             None => &asset.files,
