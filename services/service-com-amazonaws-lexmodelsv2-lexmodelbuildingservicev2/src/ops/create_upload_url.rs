@@ -9,11 +9,13 @@
 //! bot or a bot locale": the id is minted here and REGISTERED in [`crate::state`] as an id
 //! this service issued ([`crate::state::ImportUpload`]), which is what `StartImport`
 //! resolves it against — an `importId` no call of this operation handed out resolves to
-//! nothing there and is refused as the resource it is not. The URL is the address this
-//! emulator itself accepts that archive on
+//! nothing there and is refused as the resource it is not. The URL is the archive object's
+//! own address in the Amazon S3 this emulator serves
 //! ([`crate::state::import_upload_url`]), pre-signed for the `PUT` it admits and for the
-//! window it admits one in, so a caller can actually upload the archive the import then
-//! reads.
+//! window it admits one in, so a caller can upload the archive with a plain `PUT` of its
+//! bytes and the import then reads that very object. The bucket it names is stood up by this
+//! call ([`crate::state::create_import_archive_bucket`]), so the address handed out has
+//! somewhere to land.
 //!
 //! ## Shape of an operation
 //!
@@ -162,6 +164,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The archive is uploaded into the object store, so the bucket the address names is
+        // stood up before the address is handed out: a URL this call publishes has somewhere
+        // to land. Awaited with NO state guard held.
+        let region = crate::state::request_region(ctx.parts());
+        crate::state::create_import_archive_bucket(ctx, &region).await;
+
         let mut store = state.lock();
         // The id is minted against the ids this store already holds — the issued uploads and
         // the recorded imports alike — so an id handed out here names this upload and
@@ -172,7 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an id is only ever registered with an address a caller can actually write to: a
         // URL that cannot be signed leaves no issued id behind for a later `StartImport` to
         // resolve.
-        let Some(upload_url) = crate::state::import_upload_url(ctx, &import_id) else {
+        let Some(upload_url) = crate::state::import_upload_url(ctx, &region, &import_id) else {
             return Err(CreateUploadUrlErrorModeled::InternalServerException(
                 InternalServerException {
                     message: Some("the upload URL could not be signed".to_string()),

@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The custom vocabulary of a bot locale: the phrases an import of one creates, and what
+//! the custom-vocabulary reads serve.
+//!
+//! `StartImport` with a `customVocabularyImportSpecification` "starts importing a custom
+//! vocabulary" into one locale of a bot's draft version, and the archive it reads carries
+//! that vocabulary as a delimited file ([`CUSTOM_VOCABULARY_FILE`]) whose rows are the
+//! phrases. So an import that completes leaves the phrases behind: the records written here
+//! are what `ListCustomVocabularyItems` serves and what
+//! `DescribeCustomVocabularyMetadata` reports the status of.
+//!
+//! A locale's vocabulary starts [`CUSTOM_VOCABULARY_STATUS_IMPORTING`] — "the status of a
+//! custom vocabulary Amazon Lex is importing" — and the
+//! [`CUSTOM_VOCABULARY_STATUS_READY`] the clock owes falls due
+//! [`CUSTOM_VOCABULARY_BECOMES_READY_AFTER`] later, materialised by the next read exactly as
+//! the import job's own terminal status is: the two fall due together, so a client that
+//! polls the import to `Completed` finds the vocabulary it created ready.
+//!
+//! What the MERGE STRATEGY means here is what the modelled `mergeStrategy` documents for a
+//! resource whose content is a LIST of items: [`MERGE_STRATEGY_APPEND`] adds the imported
+//! phrases to the ones the locale already holds, [`MERGE_STRATEGY_OVERWRITE`] replaces them,
+//! and [`MERGE_STRATEGY_FAIL_ON_CONFLICT`] refuses to touch a locale that already holds one.
+//!
+//! The map is BOUNDED by the locales the store may hold, and each vocabulary by
+//! [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases, so a caller cannot grow either
+//! without end.
+
+use super::*;
+use crate::ops::types::CustomVocabularyItem;
+
+/// The file inside an uploaded archive that carries a locale's custom vocabulary: the
+/// tab-separated file Amazon Lex documents a custom vocabulary as being prepared and
+/// exported as, one row per phrase under a header row naming the columns.
+pub const CUSTOM_VOCABULARY_FILE: &str = "CustomVocabulary.tsv";
+
+/// `CustomVocabularyStatus` members this crate names. The full modelled set is
+/// `smithy_query(query="shape",shape="CustomVocabularyStatus")`:
+/// Ready | Deleting | Exporting | Importing | Creating. AWS documents this one as the status
+/// of a vocabulary Amazon Lex is still importing.
+pub const CUSTOM_VOCABULARY_STATUS_IMPORTING: &str = "Importing";
+/// See [`CUSTOM_VOCABULARY_STATUS_IMPORTING`]: the status of a vocabulary that can be used,
+/// which is what a completed import leaves behind.
+pub const CUSTOM_VOCABULARY_STATUS_READY: &str = "Ready";
+
+/// How long after the import that created it a locale's vocabulary becomes
+/// [`CUSTOM_VOCABULARY_STATUS_READY`].
+///
+/// The same span the import job itself settles in ([`IMPORT_SETTLES_AFTER`]), and the same
+/// CHOSEN span and reasoning as [`TEST_SET_BECOMES_READY_AFTER`]: the job that imported the
+/// vocabulary and the vocabulary itself become usable at one instant. Nothing sleeps for it.
+pub const CUSTOM_VOCABULARY_BECOMES_READY_AFTER: Duration = IMPORT_SETTLES_AFTER;
+
+/// How many phrases one locale's custom vocabulary holds.
+///
+/// A CHOSEN bound — AWS publishes a custom-vocabulary limit per locale but this model states
+/// none — and the one that keeps an uploaded file from growing this store without end: an
+/// import carrying more phrases than this reports the quota rather than writing them.
+pub const CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA: usize = 500;
+
+/// One locale's custom vocabulary, as an import created it and the custom-vocabulary reads
+/// serve it.
+#[derive(Debug, Clone)]
+pub struct CustomVocabulary {
+    pub bot_id: String,
+    pub bot_version: String,
+    pub locale_id: String,
+    pub status: String,
+    /// The phrases this vocabulary holds, in the order they were created, each under the
+    /// `itemId` this control plane minted for it.
+    pub items: Vec<CustomVocabularyItem>,
+    pub creation_date_time: SystemTime,
+    pub last_updated_date_time: SystemTime,
+    /// The transition the clock owes this vocabulary. `None` once it has reached a status
+    /// nothing further is owed from.
+    pub pending_status: Option<PendingJobStatus>,
+}
+
+impl CustomVocabulary {
+    /// The vocabulary an import creates for one locale: importing from the call that read
+    /// the archive, with the `Ready` the clock owes due
+    /// [`CUSTOM_VOCABULARY_BECOMES_READY_AFTER`] later.
+    #[must_use]
+    pub fn imported(
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        items: Vec<CustomVocabularyItem>,
+        now: SystemTime,
+    ) -> Self {
+        let mut vocabulary = Self {
+            bot_id: bot_id.to_string(),
+            bot_version: bot_version.to_string(),
+            locale_id: locale_id.to_string(),
+            status: CUSTOM_VOCABULARY_STATUS_IMPORTING.to_string(),
+            items,
+            creation_date_time: now,
+            last_updated_date_time: now,
+            pending_status: None,
+        };
+        vocabulary.pending_status = Some(PendingJobStatus {
+            status: CUSTOM_VOCABULARY_STATUS_READY.to_string(),
+            due: Instant::now() + CUSTOM_VOCABULARY_BECOMES_READY_AFTER,
+            due_at: now + CUSTOM_VOCABULARY_BECOMES_READY_AFTER,
+            failure_reasons: Vec::new(),
+        });
+        vocabulary
+    }
+
+    /// Apply the status transition the clock has already made due, if any — the same
+    /// contract as [`Import::settle`].
+    pub fn settle(&mut self) {
+        let Some(pending) = self.pending_status.take() else {
+            return;
+        };
+        if Instant::now() >= pending.due {
+            self.status = pending.status;
+            self.last_updated_date_time = pending.due_at;
+        } else {
+            self.pending_status = Some(pending);
+        }
+    }
+}
+
+impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
+    /// Mint an unused `itemId` for a phrase of a locale's vocabulary.
+    ///
+    /// The modelled `ItemId` states only its length (1..32,
+    /// `smithy_query(query="shape",shape="CustomVocabularyItem")`); the id Amazon Lex V2
+    /// hands out for a phrase is ten UPPERCASE alphanumerics, so this is the same
+    /// ten-character id every other identifier of this control plane is minted as
+    /// ([`render_id`]) in upper case — checked against the phrases that vocabulary already
+    /// holds, so one vocabulary never carries an id twice.
+    fn mint_custom_vocabulary_item_id(&mut self, held: &[CustomVocabularyItem]) -> String {
+        loop {
+            self.id_seq += 1;
+            let candidate = render_id(self.id_seq).to_ascii_uppercase();
+            if !held.iter().any(|item| item.item_id == candidate) {
+                return candidate;
+            }
+        }
+    }
+
+    /// The custom vocabulary of one locale, with any due status transition applied first —
+    /// `None` when the locale holds none.
+    pub fn settled_custom_vocabulary(
+        &mut self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+    ) -> Option<&CustomVocabulary> {
+        let key = bot_locale_key(bot_id, bot_version, locale_id);
+        let vocabulary = self.custom_vocabularies.get_mut(&key)?;
+        vocabulary.settle();
+        Some(vocabulary)
+    }
+
+    /// Import `rows` — the phrases the uploaded file carried, already read — into the locale
+    /// the specification names, and answer what the job reports for it, or the reasons the
+    /// import failed with nothing written.
+    ///
+    /// The resource the job reports is the LOCALE the vocabulary belongs to: a custom
+    /// vocabulary has no identifier of its own in this API (every operation over one names
+    /// the bot, the version and the locale), so `importedResourceId` is the bot's id and
+    /// `importedResourceName` the locale the phrases were imported into.
+    pub fn import_custom_vocabulary(
+        &mut self,
+        rows: &[CustomVocabularyRow],
+        specification: &crate::ops::types::CustomVocabularyImportSpecification,
+        merge_strategy: &str,
+        now: SystemTime,
+    ) -> Result<ImportedResource, Vec<String>> {
+        let key = bot_locale_key(
+            &specification.bot_id,
+            &specification.bot_version,
+            &specification.locale_id,
+        );
+        let held = self.custom_vocabularies.get(&key);
+        if held.is_some_and(|held| !held.items.is_empty())
+            && merge_strategy == MERGE_STRATEGY_FAIL_ON_CONFLICT
+        {
+            return Err(vec![custom_vocabulary_conflict_reason(
+                &specification.locale_id,
+            )]);
+        }
+        // "Append" adds the imported phrases to the ones the locale already holds, and a
+        // phrase it already holds stays as it is: the vocabulary is a list keyed by its
+        // phrases, so one phrase is held once.
+        let appending = merge_strategy == MERGE_STRATEGY_APPEND;
+        let mut items: Vec<CustomVocabularyItem> = match held {
+            Some(held) if appending => held.items.clone(),
+            _ => Vec::new(),
+        };
+        // The phrases held are kept in a set beside the items, so admitting one row costs
+        // one lookup rather than a walk of everything admitted before it.
+        let mut phrases: ::std::collections::HashSet<String> =
+            items.iter().map(|item| item.phrase.clone()).collect();
+        for row in rows {
+            if !phrases.insert(row.phrase.clone()) {
+                continue;
+            }
+            if items.len() >= CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA {
+                return Err(vec![custom_vocabulary_quota_reason(
+                    &specification.locale_id,
+                )]);
+            }
+            let item_id = self.mint_custom_vocabulary_item_id(&items);
+            items.push(CustomVocabularyItem {
+                item_id,
+                phrase: row.phrase.clone(),
+                weight: row.weight,
+                display_as: row.display_as.clone(),
+            });
+        }
+        let vocabulary = CustomVocabulary::imported(
+            &specification.bot_id,
+            &specification.bot_version,
+            &specification.locale_id,
+            items,
+            now,
+        );
+        let imported = ImportedResource {
+            resource_id: vocabulary.bot_id.clone(),
+            resource_name: vocabulary.locale_id.clone(),
+        };
+        self.custom_vocabularies.insert(key, vocabulary);
+        Ok(imported)
+    }
+}
+
+/// One row of the custom-vocabulary file an archive carries: the phrase, the weight it was
+/// given and how it is displayed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomVocabularyRow {
+    pub phrase: String,
+    pub weight: Option<i32>,
+    pub display_as: Option<String>,
+}
+
+/// How many rows one custom-vocabulary file is read out of.
+///
+/// The quota one locale's vocabulary holds ([`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`]),
+/// plus the header row: a file carrying more phrases than the locale can hold is refused as
+/// it is read rather than materialised first and refused after.
+pub const MAX_CUSTOM_VOCABULARY_ROWS: usize = CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA + 1;
+
+/// How many columns one row of such a file may carry.
+///
+/// A CHOSEN bound: the three columns a custom vocabulary is prepared with and room beside
+/// them. It is what keeps the WIDTH of a caller's file off this process's back the way
+/// [`MAX_CUSTOM_VOCABULARY_ROWS`] keeps its length off it.
+pub const MAX_CUSTOM_VOCABULARY_COLUMNS: usize = 16;
+
+/// How many cells one such file is read out of — the product bound the two above leave
+/// open, charged as the rows are read, so the bound precedes the growth.
+pub const MAX_CUSTOM_VOCABULARY_CELLS: usize =
+    MAX_CUSTOM_VOCABULARY_ROWS * MAX_CUSTOM_VOCABULARY_COLUMNS;
+
+/// Why the custom vocabulary an import names could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomVocabularyRefused {
+    /// The uploaded archive carries no custom-vocabulary file at all.
+    Absent,
+    /// The file carries more phrases than one locale's vocabulary holds
+    /// ([`MAX_CUSTOM_VOCABULARY_ROWS`]).
+    TooManyPhrases,
+    /// The file is wider, or holds more cells, than one import reads
+    /// ([`MAX_CUSTOM_VOCABULARY_COLUMNS`], [`MAX_CUSTOM_VOCABULARY_CELLS`]).
+    TooWide,
+}
+
+impl CustomVocabularyRefused {
+    /// The reason an import job reports for a vocabulary that could not be read: what was
+    /// wrong with the file and the bound it was past, and nothing else from the request.
+    #[must_use]
+    pub fn reason(self) -> String {
+        match self {
+            Self::Absent => format!(
+                "The uploaded archive holds no {CUSTOM_VOCABULARY_FILE}. Upload an archive \
+                 holding the custom vocabulary of the locale and start the import again."
+            ),
+            Self::TooManyPhrases => format!(
+                "The uploaded custom vocabulary holds more than the quota of \
+                 {CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA} custom vocabulary items for one \
+                 locale; request a quota increase."
+            ),
+            Self::TooWide => format!(
+                "The uploaded custom vocabulary names more than \
+                 {MAX_CUSTOM_VOCABULARY_COLUMNS} columns, or holds more than \
+                 {MAX_CUSTOM_VOCABULARY_CELLS} cells."
+            ),
+        }
+    }
+}
+
+/// The phrases the tab-separated custom-vocabulary file `text` carries, in the order it
+/// lays them out, or why it could not be read.
+///
+/// The file's first row names the columns — the phrase, its weight and what it is displayed
+/// as — which is how Amazon Lex documents a custom vocabulary to be prepared, and the names
+/// are matched case-insensitively and ignoring anything that is not a letter or a digit, so
+/// a header written `DisplayAs`, `display as` or `Display-As` is the same column. A file
+/// whose first row names none of them carries no header, and every one of its rows is a
+/// phrase read by position: the phrase, then the weight, then what it is displayed as.
+///
+/// A row whose phrase is blank is no phrase and is skipped; a weight outside the modelled
+/// range 0..3 is not a weight this API carries and is left absent rather than clamped.
+///
+/// BOUNDED in every direction a caller's file can grow — its rows
+/// ([`MAX_CUSTOM_VOCABULARY_ROWS`]), its width ([`MAX_CUSTOM_VOCABULARY_COLUMNS`]) and the
+/// cells those two multiply out to ([`MAX_CUSTOM_VOCABULARY_CELLS`]) — each charged as the
+/// rows are read, so a file past any of them costs that bound and nothing more. It is
+/// synchronous CPU work over caller bytes, so a caller runs it on the blocking pool beside
+/// the archive read (see `crate::ops::start_import`).
+pub fn custom_vocabulary_rows(
+    text: &str,
+) -> Result<Vec<CustomVocabularyRow>, CustomVocabularyRefused> {
+    let mut reader = ::csv::ReaderBuilder::new()
+        .delimiter(b'\t')
+        .flexible(true)
+        .has_headers(false)
+        .from_reader(text.as_bytes());
+    let normalise = |cell: &str| -> String {
+        cell.chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    // The columns are read off the FIRST row and every later row is read against them, so
+    // the file is walked once and no copy of the whole of it is held.
+    let mut at = (0usize, 1usize, 2usize);
+    let mut rows: Vec<CustomVocabularyRow> = Vec::new();
+    let mut cells_read: usize = 0;
+    for (index, row) in reader.records().enumerate() {
+        let Ok(row) = row else {
+            continue;
+        };
+        if row.len() > MAX_CUSTOM_VOCABULARY_COLUMNS {
+            return Err(CustomVocabularyRefused::TooWide);
+        }
+        cells_read = cells_read.saturating_add(row.len());
+        if cells_read > MAX_CUSTOM_VOCABULARY_CELLS {
+            return Err(CustomVocabularyRefused::TooWide);
+        }
+        if index >= MAX_CUSTOM_VOCABULARY_ROWS {
+            return Err(CustomVocabularyRefused::TooManyPhrases);
+        }
+        let cell = |column: usize| {
+            row.get(column)
+                .map(|cell| cell.trim().to_string())
+                .filter(|cell| !cell.is_empty())
+        };
+        // The first row is the header where it names one of the columns; otherwise it is a
+        // phrase like every other row, read by position.
+        if index == 0 {
+            let named = |name: &str| {
+                row.iter()
+                    .position(|cell| normalise(cell) == name)
+            };
+            let names_a_column = ["phrase", "weight", "displayas"]
+                .iter()
+                .any(|name| named(name).is_some());
+            if names_a_column {
+                at = (
+                    named("phrase").unwrap_or(0),
+                    named("weight").unwrap_or(1),
+                    named("displayas").unwrap_or(2),
+                );
+                continue;
+            }
+        }
+        let Some(phrase) = cell(at.0) else {
+            continue;
+        };
+        rows.push(CustomVocabularyRow {
+            // The modelled `weight` carries the range 0..3 and no documented default, so a
+            // row that states none, or states a value outside it, leaves the member absent
+            // rather than inventing or clamping a number.
+            weight: cell(at.1)
+                .and_then(|weight| weight.parse::<i32>().ok())
+                .filter(|weight| (0..=3).contains(weight)),
+            display_as: cell(at.2),
+            phrase,
+        });
+    }
+    Ok(rows)
+}
+
+/// Why an import under [`MERGE_STRATEGY_FAIL_ON_CONFLICT`] failed: the locale already holds
+/// a custom vocabulary, and that strategy does not overwrite it.
+fn custom_vocabulary_conflict_reason(locale_id: &str) -> String {
+    format!(
+        "A custom vocabulary already exists for locale {locale_id}. Use the \
+         {MERGE_STRATEGY_OVERWRITE} merge strategy to replace it, or the \
+         {MERGE_STRATEGY_APPEND} merge strategy to add to it."
+    )
+}
+
+/// Why an import carrying more phrases than one locale's vocabulary holds failed.
+fn custom_vocabulary_quota_reason(locale_id: &str) -> String {
+    format!(
+        "The archive defines more than the quota of \
+         {CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA} custom vocabulary items for locale \
+         {locale_id}; request a quota increase."
+    )
+}

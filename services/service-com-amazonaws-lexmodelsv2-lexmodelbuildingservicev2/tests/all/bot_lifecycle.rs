@@ -60,11 +60,20 @@ pub(crate) fn emulator() -> MultiServiceRouter {
 
 /// The same emulator, with the shared engine handed back, for a test that has to reach
 /// the store directly — to age a stored record the way the clock ages it, say.
+///
+/// Amazon S3 is mounted beside this service on that one engine, because part of this
+/// service's own surface is served by the object store: the pre-signed address
+/// `CreateUploadUrl` hands out for an import archive is an address of that store, and
+/// `StartImport` reads the object a caller wrote there. Every other suite is unaffected —
+/// the object store claims only the requests whose credential scope names it.
 pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
     (router, engine)
 }
 

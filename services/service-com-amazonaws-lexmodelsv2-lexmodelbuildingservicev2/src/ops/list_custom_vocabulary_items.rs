@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListCustomVocabularyItems
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListCustomVocabularyItems`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListCustomVocabularyItems::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Serves the phrases the custom vocabulary of the request's locale holds, out of
+//! [`crate::state`]: one `CustomVocabularyItem` per phrase, in the order they were created,
+//! each under the `itemId` this control plane minted for it.
+//!
+//! The order is that creation order, with the `itemId` as the tiebreak, so the `nextToken`
+//! paging is stable across calls. `maxResults` carries the modelled range 1..1000 and a
+//! request that asks for no page size is served the modelled maximum, so no single response
+//! is unbounded and the remainder stays reachable through `nextToken`.
+//!
+//! A locale that holds no custom vocabulary is reported as the resource this service does
+//! not hold ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]).
+//!
+//! Reads only.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +172,96 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListCustomVocabularyItems` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListCustomVocabularyItemsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListCustomVocabularyItems"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListCustomVocabularyItemsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // `maxResults` carries the modelled range 1..1000. A value outside it is refused,
+        // not reinterpreted; a request that asks for no page size is served the modelled
+        // maximum, which keeps every response bounded.
+        let page_size = match input.max_results {
+            Some(max_results) => usize::try_from(max_results)
+                .ok()
+                .filter(|size| (1..=crate::state::MAX_LIST_PAGE).contains(size))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "maxResults must be between 1 and {}; received {max_results}",
+                        crate::state::MAX_LIST_PAGE
+                    ))
+                })?,
+            None => crate::state::MAX_LIST_PAGE,
+        };
+        // The cursor a `nextToken` carries is the `itemId` the page it opens starts at,
+        // resolved against the same creation order.
+        let resume_at = match input.next_token.as_deref() {
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                invalid(format!(
+                    "nextToken {token} is not a token this operation issued; restart the \
+                     listing"
+                ))
+            })?),
+            None => None,
+        };
+
+        let mut store = state.lock();
+        let Some(vocabulary) = store.settled_custom_vocabulary(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+        ) else {
+            return Err(
+                ListCustomVocabularyItemsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // The sentence this service states for a read of a resource it does
+                        // not hold, whatever the resource and whatever identified it.
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let resume_from = match &resume_at {
+            Some(item_id) => vocabulary
+                .items
+                .iter()
+                .position(|item| &item.item_id == item_id)
+                .unwrap_or(vocabulary.items.len()),
+            None => 0,
+        };
+        let mut page: Vec<CustomVocabularyItem> =
+            vocabulary.items.iter().skip(resume_from).cloned().collect();
+        // Whatever is left over is handed back as an opaque token, so the page itself is
+        // always within `page_size`.
+        let next_token = if page.len() > page_size {
+            let remainder = page.split_off(page_size);
+            remainder
+                .first()
+                .map(|item| crate::state::encode_page_token(&item.item_id))
+        } else {
+            None
+        };
+
+        Ok(ListCustomVocabularyItemsOutput {
+            bot_id: Some(vocabulary.bot_id.clone()),
+            bot_version: Some(vocabulary.bot_version.clone()),
+            locale_id: Some(vocabulary.locale_id.clone()),
+            custom_vocabulary_items: Some(page),
+            next_token,
+        })
     }
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> ListCustomVocabularyItemsError {
+    ListCustomVocabularyItemsErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

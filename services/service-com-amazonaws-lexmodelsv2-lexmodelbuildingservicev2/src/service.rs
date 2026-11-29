@@ -69,13 +69,12 @@
 //! ## The import upload plane
 //!
 //! `CreateUploadUrl` hands out `uploadUrl`, "a pre-signed S3 write URL" an archive is
-//! uploaded to before `StartImport` reads it. It is the same pair of seams as the download
-//! plane above, in the other direction: [`Service::can_handle`] claims the upload path space
-//! (`crate::state::import_upload_path`) and [`Service::override_operation`] serves a `PUT`
-//! on it through [`import_upload::ImportUploadRoute`] — which is what puts the write behind
-//! the emulator's own signature verification, since the router authenticates a request that
-//! resolved to an operation and never one answered from `override_routing_error`. See
-//! [`import_upload`] for what authorizes the write.
+//! uploaded to before `StartImport` reads it. A pre-signed S3 URL is an address of the
+//! OBJECT STORE rather than of this control plane, so it needs no seam here at all: the URL
+//! this service signs names the archive object's own path
+//! (`crate::state::import_upload_url`), the emulated Amazon S3 serves the `PUT` that writes
+//! it, and `StartImport` reads that object back
+//! (`crate::state::uploaded_import_archive`).
 
 use service_common::response_media_type::{ResponseMediaType, ResponseMediaTypeOperation};
 use smithy_server_runtime::{
@@ -84,7 +83,6 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 pub(crate) mod export_archive;
-pub(crate) mod import_upload;
 
 /// `refusal` with the clauses of each refused member in the order this service states
 /// them, or `None` when it is not a constraint refusal.
@@ -144,11 +142,6 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// announced for it; [`Service::override_operation`] hands it that request (see
     /// [`export_archive`]).
     export_archive: export_archive::ExportArchiveRoute<Eng>,
-    /// Takes the upload of an import's archive at the pre-signed URL `CreateUploadUrl`
-    /// handed out for it; [`Service::override_operation`] hands it that request, which is
-    /// what puts the write behind the emulator's own signature verification (see
-    /// [`import_upload`]).
-    import_upload: import_upload::ImportUploadRoute<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -159,8 +152,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             media_type: ResponseMediaTypeOperation::new(RESPONSE_MEDIA_TYPE),
-            export_archive: export_archive::ExportArchiveRoute::new(Arc::clone(&engine)),
-            import_upload: import_upload::ImportUploadRoute::new(engine),
+            export_archive: export_archive::ExportArchiveRoute::new(engine),
         }
     }
 }
@@ -191,12 +183,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // And a request addressed to the path space the archive of an export is served
             // from, which no modelled operation of any Lex-family model binds: without
             // this the router answers a URL `DescribeExport` handed out as a request naming
-            // no operation. See the module docs.
+            // no operation. See the module docs. The archive of an IMPORT needs no claim of
+            // its own: the URL `CreateUploadUrl` hands out for it addresses the object
+            // store, which claims and serves that write itself.
             || self.export_archive.claims_path(parts)
-            // And the path space the archive of an import is UPLOADED to, which no modelled
-            // operation of any Lex-family model binds either: a URL `CreateUploadUrl` handed
-            // out is addressed to this endpoint too. See the module docs.
-            || self.import_upload.claims_path(parts)
     }
 
     fn override_operation(
@@ -209,15 +199,6 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // names no modelled operation for the routing table below to resolve.
         if self.export_archive.claims(req).is_some() {
             return Some(&self.export_archive as &dyn ErasedOperation);
-        }
-        // And the upload of an import's archive, which is the same thing in the other
-        // direction: the artifact `CreateUploadUrl` hands out a pre-signed write URL for,
-        // served by the route that owns it (see [`import_upload`]). Naming it HERE rather
-        // than answering it from `override_routing_error` is what puts the write behind the
-        // emulator's own request authentication, which the router reaches only for a request
-        // that resolved to an operation.
-        if self.import_upload.claims(req).is_some() {
-            return Some(&self.import_upload as &dyn ErasedOperation);
         }
         // Every request the generated routing table can serve is served through the
         // shared media-type wrapper, which delegates to that same table entry and then

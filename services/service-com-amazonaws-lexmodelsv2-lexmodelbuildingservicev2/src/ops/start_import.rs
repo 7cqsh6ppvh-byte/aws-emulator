@@ -2,8 +2,8 @@
 
 //! @op StartImport
 //!
-//! Starts the import an issued `importId` names: reads the archive uploaded to the URL
-//! that id was issued with, creates the resource the archive defines, and records the job
+//! Starts the import an issued `importId` names: reads what the import is to apply off the
+//! address its specification names, creates the resource that defines, and records the job
 //! in [`crate::state`] — which is what `DescribeImport` reads back.
 //!
 //! The `importId` is resolved FIRST, against the ids `CreateUploadUrl` issued
@@ -14,20 +14,26 @@
 //! probing a stale or forged id gets the 404 that says the id is gone and no bot is left
 //! behind under the name the import asked for.
 //!
-//! An id that resolves is CONSUMED by the import: the archive is read by this call, the
-//! resource it defines is created under identifiers this control plane mints (see
-//! [`crate::state::imported_resources`]), and the job is recorded
-//! [`crate::state::IMPORT_STATUS_IN_PROGRESS`] with the terminal status the clock owes due
-//! [`crate::state::IMPORT_SETTLES_AFTER`] later — `Completed` for an import that was
-//! applied, `Failed`, carrying the reasons, for one that left the store untouched.
+//! An id that resolves is CONSUMED by the import: what the import applies is read by this
+//! call, the resource it defines is created under identifiers this control plane mints (see
+//! [`crate::state::imported_resources`] and [`crate::state::test_sets`]), and the job is
+//! recorded [`crate::state::IMPORT_STATUS_IN_PROGRESS`] with the terminal status the clock
+//! owes due [`crate::state::IMPORT_SETTLES_AFTER`] later — `Completed` for an import that
+//! was applied, `Failed`, carrying the reasons, for one that left the store untouched.
 //!
-//! Two of the four specifications the modelled `ImportResourceSpecification` carries name a
-//! resource this control plane holds no record of at all — a custom vocabulary of a locale
-//! and a test set — because the operations over both are still scaffolds. An import of one
-//! of those is still answered 501, naming the specification it carries: nobody has written
-//! that import yet, and reporting it as started would report a resource no read of this
-//! service can find. The SCAFFOLDED marker is gone from this file because the operation
-//! itself is implemented; the two specifications above are what the 501 is left for.
+//! WHERE the import reads from is the specification's own: an import of a bot or of one of
+//! its locales reads the zip archive uploaded to the address the `importId` was issued with
+//! ([`crate::state::uploaded_import_archive`]), and an import of a TEST SET reads the CSV
+//! its `importInputLocation` names in the caller's own bucket
+//! ([`crate::state::read_test_set_records`]) — no archive is uploaded for one at all.
+//!
+//! One of the four specifications the modelled `ImportResourceSpecification` carries names
+//! a resource whose own batch operations are still scaffolds — the custom vocabulary of a
+//! locale — but the import of one is written here all the same: the archive carries the
+//! vocabulary as a delimited file and the phrases it states are created in the locale the
+//! specification names (see [`crate::state::custom_vocabularies`]), so every specification
+//! the model declares is a specification this operation serves. The SCAFFOLDED marker is
+//! gone from this file because the operation is implemented, for all four of them.
 //!
 //! ## Shape of an operation
 //!
@@ -190,8 +196,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartImportErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the Lex Models V2 store is unavailable".to_string()),
@@ -214,75 +218,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The strategy that ADDS the archive's content to what the resource already holds
         // applies to a resource whose content is a list of items, which is the custom
-        // vocabulary of a locale; a bot and a bot locale are DEFINED by the archive rather
-        // than accumulated, so appending one to another has no meaning and is refused
-        // rather than treated as one of the other two strategies.
+        // vocabulary of a locale; a bot, a bot locale and a test set are DEFINED by what the
+        // import reads rather than accumulated, so appending one to another has no meaning
+        // and is refused rather than treated as one of the other two strategies.
         if input.merge_strategy == crate::state::MERGE_STRATEGY_APPEND
-            && !matches!(imported, Imported::CustomVocabulary)
+            && !matches!(imported, Imported::CustomVocabulary(_))
         {
             return Err(invalid(crate::state::merge_strategy_not_valid(
                 crate::state::MERGE_STRATEGY_APPEND,
             )));
         }
 
-        // Neither of the two resources this control plane holds no record of can be
-        // imported into it, so neither is reported as started. See the module header.
-        let imported = match imported {
-            Imported::Bot(specification) => ImportedDefinition::Bot(specification),
-            Imported::BotLocale(specification) => ImportedDefinition::BotLocale(specification),
-            Imported::CustomVocabulary | Imported::TestSet => {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                    "StartImport with a {}",
-                    imported.specification_member()
-                )))
-            }
-        };
-
-        // The archive is READ off the issued upload under the first critical section and
-        // the issued id is consumed under the second, with the record it ends up in: an id
-        // whose read never finished is still an id a caller can start an import under, so a
-        // cancelled or interrupted read loses neither the archive nor the id.
-        let archive_bytes = {
+        // The id the import is started under has to be one this service issued, and the
+        // parents the specification names have to be there to be imported into — both
+        // resolved before anything is read or written, so a refusal here leaves no import,
+        // and no resource named after the import's target, behind. The issued id is NOT
+        // consumed yet: an id whose read never finished is still an id a caller can start an
+        // import under.
+        {
             let mut store = state.lock();
-            // The id the import is started under has to be one this service issued, which
-            // is resolved before anything is written: a refusal here leaves no import, and
-            // no resource named after the import's target, behind.
-            let Some(upload) = store.issued_import_upload(&input.import_id) else {
+            if store.issued_import_upload(&input.import_id).is_none() {
                 return Err(not_found());
-            };
-            // The bytes are refcounted, so what is taken out of the critical section is a
-            // handle on the uploaded archive rather than a copy of it.
-            let archive_bytes = upload.archive.clone();
-            // The parents the specification names have to be there to be imported into,
-            // resolved the way every operation of this service naming a resource inside
-            // another resolves them. Refused before the issued id is consumed, so the same
-            // archive can be imported again once the parent exists.
-            if let ImportedDefinition::BotLocale(locale) = imported {
-                if !store.bot_version_exists(&locale.bot_id, &locale.bot_version) {
-                    return Err(not_found());
+            }
+            match imported {
+                Imported::BotLocale(locale) => {
+                    if !store.bot_version_exists(&locale.bot_id, &locale.bot_version) {
+                        return Err(not_found());
+                    }
                 }
+                // A custom vocabulary belongs to one LOCALE of a bot version, which is the
+                // parent it is imported into.
+                Imported::CustomVocabulary(vocabulary) => {
+                    if !store.bot_locale_exists(
+                        &vocabulary.bot_id,
+                        &vocabulary.bot_version,
+                        &vocabulary.locale_id,
+                    ) {
+                        return Err(not_found());
+                    }
+                }
+                Imported::Bot(_) | Imported::TestSet(_) => {}
             }
-            archive_bytes
-        };
+        }
 
-        // Reading the archive is synchronous CPU work over bytes a caller uploaded, bounded
-        // by the two caps one archive has, so it runs on the BLOCKING pool: the worker
-        // serving this request is left free, so a timeout, a cancellation or a graceful
-        // shutdown still lands while an archive is being read.
-        let read = match archive_bytes {
-            Some(bytes) => {
-                ::tokio::task::spawn_blocking(move || crate::state::ImportArchive::read(&bytes))
-                    .await
-            }
-            // The id was issued but nothing was ever uploaded to the URL it was issued
-            // with, so there is no archive to import.
-            None => Ok(Err(crate::state::ImportArchiveRefused::Absent)),
-        };
-        let read = match read {
-            Ok(read) => read,
+        // What the import is to apply, read off the address its own specification names —
+        // with NO state guard held, because it awaits the object store.
+        let region = crate::state::request_region(ctx.parts());
+        let content = read_content(ctx, &region, &input.import_id, imported).await;
+        let content = match content {
+            Ok(content) => Ok(content),
             // The read did not finish at all (the task was cancelled or panicked), so
-            // nothing is known about the archive and no job is recorded for it.
-            Err(_) => {
+            // nothing is known about what was uploaded and no job is recorded for it.
+            Err(ReadFailed::Interrupted) => {
                 return Err(StartImportErrorModeled::InternalServerException(
                     InternalServerException {
                         message: Some("the uploaded archive could not be read".to_string()),
@@ -290,30 +277,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into())
             }
+            Err(ReadFailed::Refused(reasons)) => Err(reasons),
         };
 
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
         // The issued id is CONSUMED here, by the call that records the job: an import reads
-        // one archive, and from now on that id names this job rather than an upload waiting
+        // one upload, and from now on that id names this job rather than an upload waiting
         // for one. A second start that resolved the same id concurrently finds it gone and
-        // is refused as the upload it no longer is, so one archive is imported once.
+        // is refused as the upload it no longer is, so one upload is imported once.
         if store.take_import_upload(&input.import_id).is_none() {
             return Err(not_found());
         }
-        // The archive is applied by the call that records the job, so the job carries the
-        // outcome of that read from the instant it is recorded: either the resource it
-        // created, or the reasons the store was left untouched.
-        let applied = match read {
-            Ok(archive) => match imported {
-                ImportedDefinition::Bot(specification) => {
-                    store.import_bot(&archive, specification, &input.merge_strategy, now)
-                }
-                ImportedDefinition::BotLocale(specification) => {
-                    store.import_bot_locale(&archive, specification, &input.merge_strategy, now)
-                }
-            },
-            Err(refused) => Err(vec![refused.reason()]),
+        // What was read is applied by the call that records the job, so the job carries the
+        // outcome from the instant it is recorded: either the resource it created, or the
+        // reasons the store was left untouched.
+        let applied = match content {
+            Ok(ImportedContent::Bot(specification, archive)) => {
+                store.import_bot(&archive, specification, &input.merge_strategy, now)
+            }
+            Ok(ImportedContent::BotLocale(specification, archive)) => {
+                store.import_bot_locale(&archive, specification, &input.merge_strategy, now)
+            }
+            Ok(ImportedContent::TestSet(specification, records)) => {
+                store.import_test_set(specification, records, &input.merge_strategy, now)
+            }
+            Ok(ImportedContent::CustomVocabulary(specification, rows)) => store
+                .import_custom_vocabulary(&rows, specification, &input.merge_strategy, now),
+            Err(reasons) => Err(reasons),
         };
         let (imported_resource, failure_reasons) = match applied {
             Ok(resource) => (
@@ -361,35 +352,158 @@ enum Imported<'a> {
     Bot(&'a BotImportSpecification),
     /// One locale of the draft version of a bot that already exists.
     BotLocale(&'a BotLocaleImportSpecification),
-    /// The custom vocabulary of such a locale. The specification it carries is not read:
-    /// no import of one is written yet, so such a request is answered 501 (see the module
-    /// header).
-    CustomVocabulary,
-    /// A test set, built from records held outside this service — not read either, for the
-    /// same reason as [`Imported::CustomVocabulary`].
-    TestSet,
+    /// The custom vocabulary of such a locale, whose phrases the archive carries as a
+    /// delimited file.
+    CustomVocabulary(&'a CustomVocabularyImportSpecification),
+    /// A test set, built out of the CSV the specification names in the caller's bucket.
+    TestSet(&'a TestSetImportResourceSpecification),
 }
 
-/// The one resource an import this control plane CAN import creates: the two of
-/// [`Imported`] whose records this store holds, narrowed once the other two have been
-/// answered, so the import itself has no case for a resource it cannot write.
-#[derive(Debug, Clone, Copy)]
-enum ImportedDefinition<'a> {
-    Bot(&'a BotImportSpecification),
-    BotLocale(&'a BotLocaleImportSpecification),
+/// What the import is to apply, read off the address its specification names: the archive
+/// a bot, locale or custom-vocabulary import reads, or the turns a test-set import read out
+/// of its CSV.
+enum ImportedContent<'a> {
+    Bot(&'a BotImportSpecification, crate::state::ImportArchive),
+    BotLocale(
+        &'a BotLocaleImportSpecification,
+        crate::state::ImportArchive,
+    ),
+    CustomVocabulary(
+        &'a CustomVocabularyImportSpecification,
+        Vec<crate::state::CustomVocabularyRow>,
+    ),
+    TestSet(
+        &'a TestSetImportResourceSpecification,
+        Vec<TestSetTurnRecord>,
+    ),
 }
 
-impl Imported<'_> {
-    /// The member of the modelled `ImportResourceSpecification` that names this resource,
-    /// which is what a refusal tells the caller about.
-    fn specification_member(&self) -> &'static str {
-        match self {
-            Self::Bot(_) => IMPORT_SPECIFICATION_MEMBERS[0],
-            Self::BotLocale(_) => IMPORT_SPECIFICATION_MEMBERS[1],
-            Self::CustomVocabulary => IMPORT_SPECIFICATION_MEMBERS[2],
-            Self::TestSet => IMPORT_SPECIFICATION_MEMBERS[3],
+/// Why nothing could be read for an import.
+enum ReadFailed {
+    /// The upload was answered for, and what it holds is not something this import can
+    /// apply: these are the reasons the recorded job reports.
+    Refused(Vec<String>),
+    /// The read itself did not finish — the task was cancelled or panicked — so nothing is
+    /// known about the upload at all and no job is recorded for it.
+    Interrupted,
+}
+
+/// Read what the import is to apply.
+///
+/// A bot, bot locale or custom-vocabulary import reads the zip archive uploaded to the
+/// address the `importId` was issued with; a test-set import reads the CSV its own
+/// `importInputLocation` names, and no archive is uploaded for one. Both reads are over
+/// bytes a caller staged, so both are bounded where they are made, and the parsing of each
+/// — synchronous CPU work over those bytes — runs on the BLOCKING pool: the worker serving
+/// this request is left free, so a timeout, a cancellation or a graceful shutdown still
+/// lands while one is being read.
+///
+/// Call it with NO state guard held — it awaits.
+async fn read_content<'a>(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    import_id: &str,
+    imported: Imported<'a>,
+) -> Result<ImportedContent<'a>, ReadFailed> {
+    match imported {
+        Imported::Bot(specification) => {
+            let archive = read_archive(ctx, region, import_id).await?;
+            Ok(ImportedContent::Bot(specification, archive))
+        }
+        Imported::BotLocale(specification) => {
+            let archive = read_archive(ctx, region, import_id).await?;
+            Ok(ImportedContent::BotLocale(specification, archive))
+        }
+        Imported::CustomVocabulary(specification) => {
+            let rows = read_custom_vocabulary(ctx, region, import_id).await?;
+            Ok(ImportedContent::CustomVocabulary(specification, rows))
+        }
+        Imported::TestSet(specification) => {
+            let records = read_test_set(ctx, region, specification).await?;
+            Ok(ImportedContent::TestSet(specification, records))
         }
     }
+}
+
+/// The archive uploaded for `import_id`, read as the definition documents it carries.
+async fn read_archive(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    import_id: &str,
+) -> Result<crate::state::ImportArchive, ReadFailed> {
+    let bytes = crate::state::uploaded_import_archive(ctx, region, import_id)
+        .await
+        .map_err(|refused| ReadFailed::Refused(vec![refused.reason()]))?;
+    let read = ::tokio::task::spawn_blocking(move || crate::state::ImportArchive::read(&bytes))
+        .await
+        .map_err(|_| ReadFailed::Interrupted)?;
+    read.map_err(|refused| ReadFailed::Refused(vec![refused.reason()]))
+}
+
+/// The phrases the custom-vocabulary file of the archive uploaded for `import_id` states.
+///
+/// Read on the BLOCKING pool beside the archive itself, so neither the inflating nor the
+/// delimited read of caller bytes runs on the worker serving this request, and both are
+/// bounded where they are made.
+async fn read_custom_vocabulary(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    import_id: &str,
+) -> Result<Vec<crate::state::CustomVocabularyRow>, ReadFailed> {
+    let bytes = crate::state::uploaded_import_archive(ctx, region, import_id)
+        .await
+        .map_err(|refused| ReadFailed::Refused(vec![refused.reason()]))?;
+    let read = ::tokio::task::spawn_blocking(move || {
+        let archive = crate::state::ImportArchive::read(&bytes)
+            .map_err(|refused| vec![refused.reason()])?;
+        archive
+            .custom_vocabulary()
+            .map_err(|refused| vec![refused.reason()])
+    })
+    .await
+    .map_err(|_| ReadFailed::Interrupted)?;
+    read.map_err(ReadFailed::Refused)
+}
+
+/// The turns the CSV a test-set import names carries, read out of the caller's own bucket.
+async fn read_test_set(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    specification: &TestSetImportResourceSpecification,
+) -> Result<Vec<TestSetTurnRecord>, ReadFailed> {
+    let location = &specification.import_input_location;
+    let read = ::service_common::s3_object_read::read_object(
+        ctx.callback(),
+        region,
+        &location.s3_bucket_name,
+        &location.s3_path,
+        None,
+        crate::state::TEST_SET_CSV_MAX_BYTES,
+    )
+    .await;
+    let refused = |refused: crate::state::TestSetInputRefused| {
+        ReadFailed::Refused(vec![refused.reason()])
+    };
+    let bytes = match read {
+        ::service_common::s3_object_read::ObjectRead::Served(bytes) => bytes,
+        // The store answered that it holds nothing at that address, or nothing answered at
+        // all: either way no test set file was found where the import pointed.
+        ::service_common::s3_object_read::ObjectRead::Absent
+        | ::service_common::s3_object_read::ObjectRead::Unanswered => {
+            return Err(refused(crate::state::TestSetInputRefused::Absent))
+        }
+        // There is an object at that address and this import cannot read it: it is larger
+        // than one import reads, or the store will not serve it.
+        ::service_common::s3_object_read::ObjectRead::Denied
+        | ::service_common::s3_object_read::ObjectRead::Unreadable => {
+            return Err(refused(crate::state::TestSetInputRefused::Unreadable))
+        }
+    };
+    let read =
+        ::tokio::task::spawn_blocking(move || crate::state::read_test_set_records(&bytes))
+            .await
+            .map_err(|_| ReadFailed::Interrupted)?;
+    read.map_err(refused)
 }
 
 /// Which resource `specification` names, or the refusal for one that names no single
@@ -410,11 +524,11 @@ fn imported(specification: &ImportResourceSpecification) -> Result<Imported<'_>,
         specification
             .custom_vocabulary_import_specification
             .as_ref()
-            .map(|_| Imported::CustomVocabulary),
+            .map(Imported::CustomVocabulary),
         specification
             .test_set_import_resource_specification
             .as_ref()
-            .map(|_| Imported::TestSet),
+            .map(Imported::TestSet),
     ]
     .into_iter()
     .flatten()

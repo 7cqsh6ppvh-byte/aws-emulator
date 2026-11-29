@@ -10,7 +10,8 @@
 //! The status is read SETTLED, so a job whose terminal status the clock has already made due
 //! reports that status here ([`crate::state::IMPORT_SETTLES_AFTER`]); an `importId` the
 //! store holds no job under — one nothing was started under, or one whose retention window
-//! has closed — is reported as the resource this service does not hold.
+//! has closed — is reported as the import this service cannot find, in this read's own
+//! sentence for it ([`crate::state::IMPORT_NOT_FOUND_MESSAGE`]).
 //!
 //! Reads only, beyond the transitions and the retention drop the clock already owed the
 //! stored jobs.
@@ -179,9 +180,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(import) = store.settled_import(&input.import_id) else {
             return Err(DescribeImportErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    // The sentence this service states for a read of a resource it does not
-                    // hold, whatever the resource and whatever identified it.
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    // The sentence the service states for an `importId` no import exists
+                    // under, which is this read's own rather than the crate-wide one the
+                    // bot-scoped reads state.
+                    message: Some(crate::state::IMPORT_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());

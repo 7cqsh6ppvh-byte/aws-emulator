@@ -1176,6 +1176,456 @@ fn locale_import(bot_id: &str, locale_id: &str) -> Value {
     })
 }
 
+/// A `customVocabularyImportSpecification` naming one locale of one bot's draft version.
+fn vocabulary_import(bot_id: &str, locale_id: &str) -> Value {
+    json!({
+        "customVocabularyImportSpecification": {
+            "botId": bot_id,
+            "botVersion": "DRAFT",
+            "localeId": locale_id,
+        },
+    })
+}
+
+/// A zip archive carrying one custom-vocabulary file, as a caller prepares one for an
+/// import of a locale's vocabulary: `rows` is the whole file, header row included.
+fn vocabulary_archive(rows: &str) -> Vec<u8> {
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    archive
+        .start_file(state::CUSTOM_VOCABULARY_FILE, options)
+        .expect("the vocabulary entry starts");
+    std::io::Write::write_all(&mut archive, rows.as_bytes())
+        .expect("the vocabulary entry is written");
+    archive
+        .finish()
+        .expect("the archive is written")
+        .into_inner()
+}
+
+/// The phrases one locale's vocabulary holds, as `ListCustomVocabularyItems` serves them:
+/// one `CustomVocabularyItem` document per entry, in the order the listing serves them.
+async fn listed_vocabulary(
+    router: &MultiServiceRouter,
+    case: &str,
+    bot_id: &str,
+    locale_id: &str,
+) -> (u16, Vec<Value>) {
+    let (status, listed) = call(
+        router,
+        "POST",
+        &format!(
+            "/bots/{bot_id}/botversions/DRAFT/botlocales/{locale_id}/customvocabulary/DEFAULT/list"
+        ),
+        Some(json!({})),
+    )
+    .await;
+    if status != 200 {
+        return (status, Vec::new());
+    }
+    let items = member(&listed, "customVocabularyItems");
+    let items = items
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a list of items, got {listed:?}"))
+        .clone();
+    (status, items)
+}
+
+/// The bucket this suite stages a test set's own CSV file in, as a caller stages one in its
+/// own bucket before importing a test set from it.
+const TEST_SET_BUCKET: &str = "lex-import-suite-test-sets";
+
+/// Stage `document` at one path of the object store this emulator serves, as a caller
+/// staging a file does, and answer the status of the write.
+async fn stage_object(router: &MultiServiceRouter, path: &str, document: &[u8]) -> u16 {
+    let request = http::Request::builder()
+        .method("PUT")
+        .uri(path)
+        .header("host", "s3.us-east-1.amazonaws.com")
+        .header(
+            "authorization",
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/s3/aws4_request, \
+             SignedHeaders=host, Signature=0000",
+        )
+        .header("content-length", document.len().to_string())
+        .body(bytes::Bytes::copy_from_slice(document))
+        .expect("the staging request builds");
+    router.dispatch(request).await.status().as_u16()
+}
+
+/// An import of a TEST SET creates the test set the staged CSV defines, and the test-set
+/// reads of this service serve it: the turns it holds, the rename, the listing and the
+/// delete.
+///
+/// RULE: `StartImport` serves every `resourceSpecification` the model declares, and a
+/// `testSetImportResourceSpecification` is served by reading the CSV its
+/// `importInputLocation` names and creating the test set out of it — so the job completes
+/// reporting that set, and the set holds one turn per row of the file. The table that spans
+/// the class of files that rule generalises over lives beside the router's suites
+/// (`core/router/tests/all/lex_test_set_import_plane.rs`), where the object store the file
+/// is staged in can be mounted beside this service; this case is the round trip through this
+/// crate's own operations.
+#[tokio::test]
+async fn an_imported_test_set_is_served_by_the_test_set_reads() {
+    let router = emulator();
+    let case = "the imported test set";
+    let csv = "Conversation Id,Source,Input,Expected Output Intent\n\
+               c-1,Agent,What can I help you with?,\n\
+               c-1,User,I would like to order flowers,OrderFlowers\n";
+    assert_eq!(
+        stage_object(&router, &format!("/{TEST_SET_BUCKET}"), b"").await,
+        200,
+        "expected the bucket the test set file is staged in to be created"
+    );
+    assert_eq!(
+        stage_object(
+            &router,
+            &format!("/{TEST_SET_BUCKET}/input/turns.csv"),
+            csv.as_bytes()
+        )
+        .await,
+        200,
+        "expected the test set file to be staged"
+    );
+
+    let (import_id, _) = issued_upload(&router, case).await;
+    let specification = json!({
+        "testSetImportResourceSpecification": {
+            "testSetName": "ImportedTurnsSet",
+            "roleArn": role_arn(),
+            "modality": "Text",
+            "storageLocation": {
+                "s3BucketName": TEST_SET_BUCKET,
+                "s3Path": "stored/ImportedTurnsSet",
+            },
+            "importInputLocation": {
+                "s3BucketName": TEST_SET_BUCKET,
+                "s3Path": "input/turns.csv",
+            },
+        },
+    });
+    let (status, started) = start_import(
+        &router,
+        &import_id,
+        specification.clone(),
+        state::MERGE_STRATEGY_FAIL_ON_CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        (status, text(&started, "importStatus")),
+        (202, state::IMPORT_STATUS_IN_PROGRESS.to_string()),
+        "expected StartImport to answer 202 in progress, got {status} {started:?}"
+    );
+
+    let described = settled_import(&router, case, &import_id).await;
+    assert_eq!(
+        (
+            text(&described, "importStatus"),
+            member(&described, "failureReasons"),
+            text(&described, "importedResourceName"),
+        ),
+        (
+            state::IMPORT_STATUS_COMPLETED.to_string(),
+            Value::Null,
+            "ImportedTurnsSet".to_string(),
+        ),
+        "expected the import to complete reporting the set it created, got {described:?}"
+    );
+    let test_set_id = text(&described, "importedResourceId");
+
+    // The test set a read serves holds one turn per row of the staged file.
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    let read = loop {
+        let (status, read) = call(&router, "GET", &format!("/testsets/{test_set_id}"), None).await;
+        assert_eq!(
+            status, 200,
+            "expected DescribeTestSet to answer 200, got {status} {read:?}"
+        );
+        if text(&read, "status") != state::TEST_SET_STATUS_IMPORTING {
+            break read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected the imported test set to become ready, got {read:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+    assert_eq!(
+        (
+            text(&read, "status"),
+            text(&read, "testSetName"),
+            text(&read, "modality"),
+            member(&read, "numTurns"),
+        ),
+        (
+            state::TEST_SET_STATUS_READY.to_string(),
+            "ImportedTurnsSet".to_string(),
+            "Text".to_string(),
+            json!(2),
+        ),
+        "the test set must carry what the import stated and one turn per row, got {read:?}"
+    );
+
+    let (status, listed) = call(
+        &router,
+        "POST",
+        &format!("/testsets/{test_set_id}/records"),
+        Some(json!({})),
+    )
+    .await;
+    let records = member(&listed, "testSetRecords");
+    let records = records.as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        (status, records.len()),
+        (200, 2),
+        "expected one record per row of the staged file, got {listed:?}"
+    );
+    assert_eq!(
+        (
+            text(
+                &member(&member(&records[0], "turnSpecification"), "agentTurn"),
+                "agentPrompt"
+            ),
+            text(
+                &member(
+                    &member(
+                        &member(&member(&records[1], "turnSpecification"), "userTurn"),
+                        "input"
+                    ),
+                    "utteranceInput"
+                ),
+                "textInput"
+            ),
+        ),
+        (
+            "What can I help you with?".to_string(),
+            "I would like to order flowers".to_string(),
+        ),
+        "the records must carry the turns the file states, got {records:?}"
+    );
+
+    // A rename is what the reads serve afterwards, and a delete leaves nothing to read.
+    let (status, renamed) = call(
+        &router,
+        "PUT",
+        &format!("/testsets/{test_set_id}"),
+        Some(json!({ "testSetName": "RenamedTurnsSet" })),
+    )
+    .await;
+    assert_eq!(
+        (status, text(&renamed, "testSetName"), member(&renamed, "numTurns")),
+        (200, "RenamedTurnsSet".to_string(), json!(2)),
+        "expected UpdateTestSet to answer the new name over the same turns, got {status} \
+         {renamed:?}"
+    );
+    let (status, listed) = call(&router, "POST", "/testsets", Some(json!({}))).await;
+    let names: Vec<String> = member(&listed, "testSets")
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .map(|summary| text(summary, "testSetName"))
+        .collect();
+    assert_eq!(
+        (status, names),
+        (200, vec!["RenamedTurnsSet".to_string()]),
+        "expected ListTestSets to serve the renamed set, got {listed:?}"
+    );
+    let (status, deleted) = call(
+        &router,
+        "DELETE",
+        &format!("/testsets/{test_set_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 204,
+        "expected DeleteTestSet to answer 204, got {status} {deleted:?}"
+    );
+    let (status, gone) = call(&router, "GET", &format!("/testsets/{test_set_id}"), None).await;
+    assert_eq!(
+        (status, error_code(&gone)),
+        (404, "ResourceNotFoundException"),
+        "expected the deleted test set to be gone, got {status} {gone:?}"
+    );
+}
+
+/// An import of a locale's CUSTOM VOCABULARY creates the phrases the uploaded archive
+/// carries, and what it created is what a read of this service serves.
+///
+/// RULE: `StartImport` serves every `resourceSpecification` the model declares, and a
+/// `customVocabularyImportSpecification` is served by reading the vocabulary file the
+/// archive carries and creating its phrases in the locale the specification names — under
+/// ids this control plane mints — so `DescribeCustomVocabularyMetadata` reports the
+/// vocabulary and `ListCustomVocabularyItems` serves those very phrases.
+///
+/// The rows differ along what the rule generalises over: the merge strategy the import is
+/// started under (the one that replaces what the locale held, and the one that adds to it),
+/// and the phrases each file carries — one stating a weight and a display form, one stating
+/// neither, and one repeating a phrase the locale already holds.
+#[tokio::test]
+async fn an_imported_custom_vocabulary_is_served_by_the_vocabulary_reads() {
+    let router = emulator();
+    let bot_id = create_bot(&router, &create_body("VocabularyBot", 300, json!({}))).await;
+    let (status, created) = call(
+        &router,
+        "PUT",
+        &locales_uri(&bot_id, "DRAFT"),
+        Some(locale_body(FILLED_LOCALE, 0.4, json!({}))),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "expected the locale the vocabulary is imported into to be created, got {status} \
+         {created:?}"
+    );
+
+    // Before any import, the locale holds no custom vocabulary at all.
+    let (status, _) = listed_vocabulary(&router, "before the import", &bot_id, FILLED_LOCALE).await;
+    assert_eq!(
+        status, 404,
+        "a locale that holds no custom vocabulary must have none to list, got {status}"
+    );
+
+    /// One row of the vocabulary table: the file's rows, the strategy it is imported under,
+    /// and the phrases the locale must then hold — `(phrase, weight, displayAs)` each.
+    struct Vocabulary {
+        case: &'static str,
+        rows: &'static str,
+        merge_strategy: &'static str,
+        expected: Vec<(&'static str, Value, Value)>,
+    }
+    let cases: [Vocabulary; 3] = [
+        Vocabulary {
+            case: "a file stating a weight and a display form",
+            rows: "Phrase\tWeight\tDisplayAs\nTulips\t2\tTulips\n",
+            merge_strategy: state::MERGE_STRATEGY_OVERWRITE,
+            expected: vec![("Tulips", json!(2), json!("Tulips"))],
+        },
+        Vocabulary {
+            case: "a file stating neither, which overwrites what the locale held",
+            rows: "Phrase\tWeight\tDisplayAs\nRoses\t\t\n",
+            merge_strategy: state::MERGE_STRATEGY_OVERWRITE,
+            expected: vec![("Roses", Value::Null, Value::Null)],
+        },
+        Vocabulary {
+            case: "a file appended to what the locale holds, repeating one of its phrases",
+            rows: "Phrase\tWeight\tDisplayAs\nRoses\t3\t\nLilies\t1\tLilies\n",
+            merge_strategy: state::MERGE_STRATEGY_APPEND,
+            expected: vec![
+                ("Roses", Value::Null, Value::Null),
+                ("Lilies", json!(1), json!("Lilies")),
+            ],
+        },
+    ];
+
+    for Vocabulary {
+        case,
+        rows,
+        merge_strategy,
+        expected,
+    } in cases
+    {
+        let archive = vocabulary_archive(rows);
+        let import_id = uploaded_archive(&router, case, &archive).await;
+        let (status, started) = start_import(
+            &router,
+            &import_id,
+            vocabulary_import(&bot_id, FILLED_LOCALE),
+            merge_strategy,
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected StartImport to answer 202, got {status} {started:?}"
+        );
+        let described = settled_import(&router, case, &import_id).await;
+        assert_eq!(
+            (
+                text(&described, "importStatus"),
+                member(&described, "failureReasons")
+            ),
+            (state::IMPORT_STATUS_COMPLETED.to_string(), Value::Null),
+            "case {case:?}: the import must complete, got {described:?}"
+        );
+        // A custom vocabulary has no id of its own, so the job reports the locale it was
+        // imported into, inside the bot that holds it.
+        assert_eq!(
+            (
+                text(&described, "importedResourceId"),
+                text(&described, "importedResourceName")
+            ),
+            (bot_id.clone(), FILLED_LOCALE.to_string()),
+            "case {case:?}: the job must report the locale the phrases landed in, got \
+             {described:?}"
+        );
+
+        // The metadata read reports the vocabulary the import created.
+        let (status, metadata) = call(
+            &router,
+            "GET",
+            &format!(
+                "/bots/{bot_id}/botversions/DRAFT/botlocales/{FILLED_LOCALE}\
+                 /customvocabulary/DEFAULT/metadata"
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, text(&metadata, "localeId")),
+            (200, FILLED_LOCALE.to_string()),
+            "case {case:?}: expected the vocabulary metadata of the locale, got {status} \
+             {metadata:?}"
+        );
+        assert!(
+            [
+                state::CUSTOM_VOCABULARY_STATUS_IMPORTING,
+                state::CUSTOM_VOCABULARY_STATUS_READY
+            ]
+            .contains(&text(&metadata, "customVocabularyStatus").as_str()),
+            "case {case:?}: the vocabulary must report a status of an import, got {metadata:?}"
+        );
+
+        // And the phrases a listing serves are the file's own, each under a minted id.
+        let (status, items) = listed_vocabulary(&router, case, &bot_id, FILLED_LOCALE).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected ListCustomVocabularyItems to answer 200, got {status}"
+        );
+        let served: Vec<(String, Value, Value)> = items
+            .iter()
+            .map(|item| {
+                (
+                    text(item, "phrase"),
+                    member(item, "weight"),
+                    member(item, "displayAs"),
+                )
+            })
+            .collect();
+        let wanted: Vec<(String, Value, Value)> = expected
+            .iter()
+            .map(|(phrase, weight, display_as)| {
+                ((*phrase).to_string(), weight.clone(), display_as.clone())
+            })
+            .collect();
+        assert_eq!(
+            served, wanted,
+            "case {case:?}: the listing must serve the phrases the file carries, got {items:?}"
+        );
+        for item in &items {
+            let item_id = text(item, "itemId");
+            assert!(
+                item_id.len() == 10
+                    && item_id
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()),
+                "case {case:?}: the itemId minted for {:?} must be ten uppercase \
+                 alphanumerics, got {item_id:?}",
+                text(item, "phrase")
+            );
+        }
+    }
+}
+
 /// The slot types one locale holds, as `ListSlotTypes` reports them: `(name, id)` per entry.
 async fn listed_slot_types(
     router: &MultiServiceRouter,
@@ -1683,13 +2133,23 @@ async fn an_import_that_cannot_be_applied_reports_why_and_changes_nothing() {
     );
 }
 
-/// The address `CreateUploadUrl` hands out is one this emulator ANSWERS, and only for the
-/// write it was issued for: two calls issue two ids, a `PUT` of the archive to the address
-/// of an issued id is taken, a `PUT` to the address of an id this service never issued
-/// reaches nothing, and the method the address was signed for is the only one it serves.
+/// The address `CreateUploadUrl` hands out is the archive OBJECT's own address, and the
+/// object written there is what the import under that id reads: two calls issue two ids at
+/// two addresses, a plain `PUT` of the archive to an issued address is taken, a second write
+/// to the same address replaces the first, and an address carrying an id this service never
+/// issued leaves no import to start under it.
 #[tokio::test]
 async fn an_issued_upload_address_takes_the_archive_and_nothing_else() {
     let router = emulator();
+    let source = fixture(&router, "UploadAddressBot").await;
+    let whole_bot = exported_archive(
+        &router,
+        "the source bot",
+        json!({
+            "botExportSpecification": { "botId": source.bot_id, "botVersion": "DRAFT" },
+        }),
+    )
+    .await;
     let (first, first_url) = issued_upload(&router, "the first issued id").await;
     let (second, second_url) = issued_upload(&router, "the second issued id").await;
     assert_ne!(
@@ -1701,37 +2161,75 @@ async fn an_issued_upload_address_takes_the_archive_and_nothing_else() {
         "each issued id must be addressed at its own URL, got {first_url:?} twice"
     );
 
-    // (case, the method the request uses, the address it is sent to, the status expected)
-    let never_issued = first_url.replace(&first, "0123456789");
-    let cases: [(&str, &str, &str, u16); 4] = [
-        ("the archive written to an issued address", "PUT", &first_url, 200),
+    // (case, the bytes written, the address they are written to)
+    let never_issued_id = "0123456789";
+    let never_issued = first_url.replace(&first, never_issued_id);
+    let cases: [(&str, &[u8], &str); 3] = [
+        (
+            "a plain PUT of an archive to an issued address",
+            b"not an archive yet",
+            &first_url,
+        ),
         (
             "a second archive written to the same address, which replaces the first",
-            "PUT",
+            &whole_bot,
             &first_url,
-            200,
         ),
         (
             "an archive written to the address of an id nothing issued",
-            "PUT",
+            &whole_bot,
             &never_issued,
-            404,
-        ),
-        (
-            "a read of an address issued for a write",
-            "GET",
-            &second_url,
-            405,
         ),
     ];
 
-    for (case, method, url, expected) in cases {
-        let (status, body) = upload(&router, method, url, b"an archive").await;
+    for (case, archive, url) in cases {
+        let (status, body) = upload(&router, "PUT", url, archive).await;
         assert_eq!(
-            status, expected,
-            "case {case:?}: expected {expected}, got {status} {body:?}"
+            status, 200,
+            "case {case:?}: a plain PUT of the archive to the address this emulator \
+             announced must be taken, got {status} {body:?}"
         );
     }
+
+    // The import under the issued id reads the object written LAST to its address, so the
+    // bot the archive defines is created and the job completes.
+    let (status, started) = start_import(
+        &router,
+        &first,
+        bot_import("UploadedTwiceBot"),
+        state::MERGE_STRATEGY_FAIL_ON_CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "the start under the issued id must be accepted, got {status} {started:?}"
+    );
+    let described = settled_import(&router, "the replaced archive", &first).await;
+    assert_eq!(
+        (
+            text(&described, "importStatus"),
+            member(&described, "failureReasons")
+        ),
+        (state::IMPORT_STATUS_COMPLETED.to_string(), Value::Null),
+        "the import must read the archive written last to the issued address, got \
+         {described:?}"
+    );
+
+    // And an object written at the address of an id this service never issued is no import:
+    // the id resolves to nothing, so the start is refused and no bot is created for it.
+    let (status, refused) = start_import(
+        &router,
+        never_issued_id,
+        bot_import("NeverIssuedUploadBot"),
+        state::MERGE_STRATEGY_FAIL_ON_CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&refused)),
+        (404, "ResourceNotFoundException"),
+        "an id this service never issued must leave no import to start, got {status} \
+         {refused:?}"
+    );
 }
 
 /// The base URL the verifying router below announces its addresses against, and the host
@@ -1741,7 +2239,9 @@ const VERIFYING_BASE: &str = "https://models-v2-lex.us-east-1.amazonaws.com";
 /// The Region the control-plane calls of that router are signed for.
 const VERIFYING_REGION: &str = "us-east-1";
 
-/// The signing name the emulator verifies a request to this service under.
+/// The signing name the emulator verifies the request behind a pre-signed upload address
+/// under: the address is "a pre-signed S3 write URL", so the service that serves and
+/// verifies the write is the object store.
 const VERIFYING_SIGNING_NAME: &str = "lex";
 
 /// The query field a pre-signed address carries its signature in.
@@ -1755,8 +2255,9 @@ const EXPIRES_FIELD: &str = "X-Amz-Expires";
 /// sends a body (`smithy_server_runtime::SignedUrl::required_headers`).
 const UNSIGNED_PAYLOAD: (&str, &str) = ("x-amz-content-sha256", "UNSIGNED-PAYLOAD");
 
-/// One emulator holding this service, on a router that VERIFIES every request signature —
-/// the `--auth on` path a developer runs the emulator on.
+/// One emulator holding this service and the object store its pre-signed addresses name, on
+/// a router that VERIFIES every request signature — the `--auth on` path a developer runs
+/// the emulator on.
 fn verifying_emulator() -> MultiServiceRouter {
     let engine: std::sync::Arc<engine::InMemoryEngine> =
         std::sync::Arc::new(engine::InMemoryEngine::new());
@@ -1767,8 +2268,13 @@ fn verifying_emulator() -> MultiServiceRouter {
             .expect("the test base URL must parse"),
     );
     router.register_service(
-        service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::EmulatedService::new(engine),
+        service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::EmulatedService::new(
+            std::sync::Arc::clone(&engine),
+        ),
     );
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        engine,
+    ));
     router
 }
 
@@ -1864,20 +2370,17 @@ fn rewritten(url: &str, rewrite: impl Fn(&str, &str) -> Option<String>) -> Strin
 /// What AUTHORIZES the write behind `uploadUrl`, on an emulator that verifies request
 /// signatures.
 ///
-/// RULE: an address an operation hands the caller to write to later is a PRE-SIGNED one —
-/// the signature travels in its query string rather than in an `Authorization` header — so
-/// the plane serving it declares no scheme of its own and the emulator holds the write to
-/// that signature: the address exactly as it was announced, carrying the unsigned-payload
-/// marker the framework's signer requires of a body-sending pre-signed request, takes the
-/// archive; an address whose signature is absent, rewritten, presented over another path or
-/// outside its signed window takes nothing. A path alone is never a credential, however
-/// unguessable it looks.
+/// RULE: `uploadUrl` is "a pre-signed S3 write URL", so following it VERBATIM with a plain
+/// `PUT` of the archive — no signing of the caller's own, no header beyond the body's own
+/// length — is answered 200 and the archive is held for the import; and an address that
+/// differs from the one announced in any part the signature covers takes nothing, however
+/// unguessable the path looks.
 ///
-/// The rows differ along what the rule generalises over: HOW the presented address differs
-/// from the one announced (the signature field dropped, one digit of it rewritten, the signed
-/// window widened, the signature presented over ANOTHER issued id's path) and whether the
-/// required header is sent at all. Every refusal is also shown to have stored nothing: the
-/// import started under that id reports that no archive was uploaded.
+/// The rows differ along what the rule generalises over: whether the address is followed
+/// exactly as announced or differs from it, and HOW it differs (the signature field dropped,
+/// one digit of it rewritten, the signed window widened, the signature presented over
+/// ANOTHER issued id's path). Every refusal is also shown to have stored nothing: the import
+/// started under that id reports that no archive was uploaded.
 #[tokio::test]
 async fn only_the_announced_upload_address_takes_the_archive() {
     let router = verifying_emulator();
@@ -1916,21 +2419,12 @@ async fn only_the_announced_upload_address_takes_the_archive() {
     }
     let refused: Vec<Presented> = vec![
         Presented {
-            case: "the announced address without the required unsigned-payload header",
-            url: announced.clone(),
-            headers: Vec::new(),
-            status: 403,
-        },
-        Presented {
-            // An address carrying no pre-signed credential at all is not an address of this
-            // plane: it names no operation of this service, so the framework answers it as
-            // the unroutable request it is rather than as a refused credential.
             case: "the announced address with its signature dropped",
             url: rewritten(&announced, |field, pair| {
                 (field != SIGNATURE_FIELD).then(|| pair.to_string())
             }),
-            headers: vec![UNSIGNED_PAYLOAD],
-            status: 501,
+            headers: Vec::new(),
+            status: 403,
         },
         Presented {
             case: "the announced address with one digit of its signature rewritten",
@@ -1941,7 +2435,7 @@ async fn only_the_announced_upload_address_takes_the_archive() {
                     pair.to_string()
                 })
             }),
-            headers: vec![UNSIGNED_PAYLOAD],
+            headers: Vec::new(),
             status: 403,
         },
         Presented {
@@ -1953,12 +2447,26 @@ async fn only_the_announced_upload_address_takes_the_archive() {
                     pair.to_string()
                 })
             }),
-            headers: vec![UNSIGNED_PAYLOAD],
+            headers: Vec::new(),
             status: 403,
         },
         Presented {
             case: "this address's signature presented over another issued id's path",
             url: other_url.replace(&other_id, &import_id),
+            headers: Vec::new(),
+            status: 403,
+        },
+        Presented {
+            // A header the signature does not cover cannot turn a request the emulator did
+            // not sign into one it did.
+            case: "the rewritten signature with an unsigned-payload marker beside it",
+            url: rewritten(&announced, |field, pair| {
+                Some(if field == SIGNATURE_FIELD {
+                    format!("{field}={flipped}")
+                } else {
+                    pair.to_string()
+                })
+            }),
             headers: vec![UNSIGNED_PAYLOAD],
             status: 403,
         },
@@ -2019,20 +2527,14 @@ async fn only_the_announced_upload_address_takes_the_archive() {
         "a refused upload must leave the import nothing to read, got {described:?}"
     );
 
-    // And the address exactly as announced, with the header the framework's signer requires,
+    // And the address exactly as announced, followed with a plain `PUT` and nothing else,
     // takes the archive: the issued id was consumed by the import above, so a freshly issued
     // one is what a caller writes to.
     let (status, issued) = signed_control(&router, "POST", UPLOAD_URL_URI, Value::Null).await;
     assert_eq!(status, 200, "expected a third issued address, got {issued:?}");
-    let status = presigned_put(
-        &router,
-        &text(&issued, "uploadUrl"),
-        b"an archive",
-        &[UNSIGNED_PAYLOAD],
-    )
-    .await;
+    let status = presigned_put(&router, &text(&issued, "uploadUrl"), b"an archive", &[]).await;
     assert_eq!(
         status, 200,
-        "the address exactly as announced must take the archive, got {status}"
+        "the address exactly as announced must take a plain PUT of the archive, got {status}"
     );
 }

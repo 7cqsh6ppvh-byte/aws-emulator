@@ -4,13 +4,14 @@
 //! read back out of it.
 //!
 //! `CreateUploadUrl` hands out "a pre-signed S3 write URL. Upload the zip archive file that
-//! contains the definition of your bot or bot locale", and the location this emulator keeps
-//! such an upload at is this emulator itself: the call signs a URL addressing the path
-//! [`import_upload_path`] gives the `importId` it issued, so the URL leads back here and
-//! verifies, and `crate::service`'s upload route takes the archive written to it (see
-//! `crate::service::import_upload`). The path space is read back by the same rule the
-//! address is built from ([`import_upload_id`]), so the URL this service mints and the
-//! request it serves cannot disagree about which upload is named.
+//! contains the definition of your bot or bot locale", and a pre-signed S3 write URL is an
+//! address of the OBJECT STORE: a caller follows it with a plain `PUT` carrying the archive
+//! and no signing of its own, and the store answers 200 and holds the object. So the address
+//! this service signs is the object's own path in the Amazon S3 this emulator serves
+//! ([`import_archive_bucket`] / [`import_archive_key`]), signed for that store's signing
+//! name, and the archive an import reads is the object a caller wrote there
+//! ([`uploaded_import_archive`]). ONE place states the address, so the URL this service
+//! mints and the object an import reads cannot disagree about which upload is named.
 //!
 //! What the archive CARRIES is read here. It is the tree `CreateExport` writes — a manifest
 //! beside one directory per bot, each holding the bot's definition, its locales, each
@@ -18,7 +19,9 @@
 //! — so an archive this emulator exported is an archive it imports, which is the round trip
 //! AWS documents importing and exporting bots as. Reading it yields the DEFINITION
 //! DOCUMENTS; what those documents become in the store is
-//! [`super::imported_resources`].
+//! [`super::imported_resources`]. An archive of a locale's CUSTOM VOCABULARY carries that
+//! vocabulary as a delimited file instead ([`CUSTOM_VOCABULARY_FILE`]), which is read as the
+//! phrases it states (see [`super::custom_vocabularies`]).
 //!
 //! Reading is BOUNDED, because the bytes come from a caller: at most
 //! [`IMPORT_ARCHIVE_MAX_FILES`] entries are visited and at most
@@ -61,72 +64,40 @@ pub const IMPORT_ARCHIVE_MAX_FILES: usize = EXPORT_ARCHIVE_MAX_FILES;
 /// growth.
 pub const IMPORT_ARCHIVE_MAX_BYTES: usize = EXPORT_ARCHIVE_MAX_BYTES;
 
-/// How many bytes of archive one upload accepts.
+/// The signing name of the object store an upload address names, which is the service a
+/// caller following that address reaches: the archive is written there, so the signed
+/// address names the very service that holds it.
 ///
-/// The same bound the READ of an archive is charged against
-/// ([`IMPORT_ARCHIVE_MAX_BYTES`]), so an archive this store holds is one an import can
-/// read: a `PUT` past it is refused by the upload route rather than held for an import that
-/// would refuse it.
-pub const IMPORT_UPLOAD_MAX_BYTES: usize = IMPORT_ARCHIVE_MAX_BYTES;
+/// It is also what makes the published URL FOLLOWABLE as AWS's own is: a pre-signed S3 URL
+/// is honoured on a plain request carrying nothing but the query the URL already has, which
+/// is how the store's own pre-signed requests are authenticated.
+pub const OBJECT_STORE_SIGNING_NAME: &str = "s3";
 
-/// The first path segment every upload address carries, which is what makes a request the
-/// upload route's rather than one of this model's own operations: no operation of this
-/// service binds a URI under it (`smithy_query(query="digest")` lists every bound route).
-pub const IMPORT_UPLOAD_PATH_SEGMENT: &str = "lexv2-import-archives";
+/// The suffix an uploaded archive's object key ends in — the zip archive it addresses.
+const IMPORT_ARCHIVE_KEY_SUFFIX: &str = ".zip";
 
-/// The suffix an uploaded archive's path ends in — the zip archive it addresses.
-const IMPORT_UPLOAD_PATH_SUFFIX: &str = ".zip";
-
-/// The method an archive is uploaded with, which is the method its address is signed for:
-/// the published URL is a WRITE URL, and a pre-signed S3 write URL is followed with `PUT`.
-pub const IMPORT_UPLOAD_METHOD: &str = "PUT";
-
-/// The path an uploaded archive is addressed at: the published segment, the account whose
-/// imports this store holds, and the issued `importId`.
+/// The bucket this service keeps one Region's uploaded import archives in.
 ///
-/// ONE place states the form, so the address [`import_upload_url`] signs and the request
-/// `crate::service` claims back cannot disagree about it (see [`import_upload_id`]).
+/// Per-account and per-region, because an import is a regional job of one account: an
+/// archive uploaded for an `importId` issued in one Region is not an object of another's.
+/// The name satisfies the modelled `S3BucketName` shape (len 3..63, pattern
+/// `^[a-z0-9][\.\-a-z0-9]{1,61}[a-z0-9]$`,
+/// `smithy_query(query="shape",shape="S3BucketName")`).
 #[must_use]
-pub fn import_upload_path(import_id: &str) -> String {
+pub fn import_archive_bucket(region: &str) -> String {
     format!(
-        "/{IMPORT_UPLOAD_PATH_SEGMENT}/{account}/{import_id}{IMPORT_UPLOAD_PATH_SUFFIX}",
+        "lex-import-archives-{account}-{region}",
         account = ::engine::emulator_account_id(),
     )
 }
 
-/// The issued `importId` whose upload `path` addresses, or `None` when it addresses none.
+/// The key the archive of the issued `import_id` is held under.
 ///
-/// Read from the SAME parts [`import_upload_path`] lays out: the published segment, this
-/// emulator's account, and an id of the modelled `Id` shape (len 10..10, pattern
-/// `^[0-9a-zA-Z]+$`, `smithy_query(query="shape",shape="Id")`). Whether the store HOLDS an
-/// issued upload under that id is not decided here but where those records are, so an
-/// address for an id this service never issued is answered as the upload it does not hold.
+/// ONE place states the form, so the address [`import_upload_url`] signs and the object
+/// [`uploaded_import_archive`] reads cannot disagree about it.
 #[must_use]
-pub fn import_upload_id(path: &str) -> Option<String> {
-    let rest = path.strip_prefix(&format!("/{IMPORT_UPLOAD_PATH_SEGMENT}/"))?;
-    let (account, object) = rest.split_once('/')?;
-    if account != ::engine::emulator_account_id() {
-        return None;
-    }
-    let import_id = object.strip_suffix(IMPORT_UPLOAD_PATH_SUFFIX)?;
-    let modelled_id =
-        import_id.len() == 10 && import_id.bytes().all(|byte| byte.is_ascii_alphanumeric());
-    modelled_id.then(|| import_id.to_string())
-}
-
-/// Whether `path` addresses an import upload at all — the published segment it opens with.
-///
-/// The SEGMENT is what makes a request the upload route's: a URL this service announced is
-/// addressed to its own endpoint, which every modelled operation is addressed to as well.
-/// The id is no part of that reading, so an address naming an upload this store does not
-/// hold is answered by the route as the upload it does not hold, rather than by the router
-/// as a request naming no operation.
-#[must_use]
-pub fn addresses_import_upload(path: &str) -> bool {
-    path.trim_start_matches('/')
-        .split('/')
-        .next()
-        .is_some_and(|segment| segment == IMPORT_UPLOAD_PATH_SEGMENT)
+pub fn import_archive_key(import_id: &str) -> String {
+    format!("{import_id}{IMPORT_ARCHIVE_KEY_SUFFIX}")
 }
 
 /// The address `CreateUploadUrl` hands out for one issued `importId`, pre-signed against
@@ -135,20 +106,28 @@ pub fn addresses_import_upload(path: &str) -> bool {
 /// Signed through the framework's own URL signer, exactly as the archive of an export is
 /// announced ([`export_archive_url`]): the signature names the `PUT` and the path it was
 /// minted for and the instant it stops verifying, and the host is the host the caller
-/// reached this service on rather than one only AWS serves. The emulator verifies that
-/// signature before the upload route runs, so the write is admitted by a credential this
-/// emulator issued rather than by possession of the path.
+/// reached this service on rather than one only AWS serves. It is signed for the OBJECT
+/// STORE ([`OBJECT_STORE_SIGNING_NAME`]), which is the service that then serves the write:
+/// the published value is "a pre-signed S3 write URL", so a caller follows it with a plain
+/// `PUT` of the archive and nothing else, and the emulator authenticates that request the
+/// way the store's own pre-signed writes are authenticated.
 #[must_use]
 pub fn import_upload_url(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
     import_id: &str,
 ) -> Option<String> {
-    let path = import_upload_path(import_id);
+    let path = format!(
+        "/{bucket}/{key}",
+        bucket = import_archive_bucket(region),
+        key = import_archive_key(import_id),
+    );
     let request = smithy_server_runtime::SignedUrlRequest::new(
         smithy_server_runtime::http::Method::PUT,
-        ctx.identity().signing_name(),
+        OBJECT_STORE_SIGNING_NAME,
         &path,
-    );
+    )
+    .region(region);
     match ctx.url_signer().sign(request, IMPORT_UPLOAD_URL_EXPIRY) {
         Ok(signed) => Some(signed.as_str().to_string()),
         Err(error) => {
@@ -157,6 +136,103 @@ pub fn import_upload_url(
         }
     }
 }
+
+/// Stand up the bucket an upload address names, so the write that address admits has a
+/// bucket to land in.
+///
+/// Called by `CreateUploadUrl`, the one operation that publishes such an address — a bucket
+/// is stood up for an address that was handed out, never by a read. Idempotent in effect: a
+/// name the one bucket namespace already holds answers [`BUCKET_EXISTS_STATUS`], which is
+/// this bucket already being there. The object store answering nothing says nothing about
+/// this service's own record, so a failure is logged and the call still answers; what a
+/// caller then finds at the address is the store's own answer.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn create_import_archive_bucket(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) {
+    let bucket = import_archive_bucket(region);
+    let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
+    let configuration = (region != UNCONSTRAINED_BUCKET_REGION).then(|| {
+        ::aws_sdk_s3::types::CreateBucketConfiguration::builder()
+            .location_constraint(::aws_sdk_s3::types::BucketLocationConstraint::from(region))
+            .build()
+    });
+    if let Err(error) = client
+        .create_bucket()
+        .bucket(&bucket)
+        .set_create_bucket_configuration(configuration)
+        .send()
+        .await
+    {
+        let status = error
+            .raw_response()
+            .map(|response| response.status().as_u16());
+        if status != Some(BUCKET_EXISTS_STATUS) {
+            ::tracing::warn!(
+                bucket = %bucket,
+                detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the bucket this service keeps uploaded import archives in was not created"
+            );
+        }
+    }
+}
+
+/// The archive uploaded to the address the issued `import_id` was handed out with, or why
+/// there is none to import.
+///
+/// The bytes are the OBJECT's: the address is the object store's own, so what an import
+/// reads is what a caller wrote there, read back through this emulator's Amazon S3 over the
+/// in-process callback ([`::service_common::s3_object_read`], which opens no socket and
+/// reaches nothing outside this process). An address nothing was written to, and one whose
+/// bucket the store does not hold, are both the upload that was never made.
+///
+/// Bounded by [`IMPORT_ARCHIVE_MAX_BYTES`], the same cap the READ of an archive is charged
+/// against: a larger object is refused rather than buffered whole.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn uploaded_import_archive(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    import_id: &str,
+) -> Result<::bytes::Bytes, ImportArchiveRefused> {
+    let read = ::service_common::s3_object_read::read_object(
+        ctx.callback(),
+        region,
+        &import_archive_bucket(region),
+        &import_archive_key(import_id),
+        None,
+        IMPORT_ARCHIVE_MAX_BYTES,
+    )
+    .await;
+    match read {
+        ::service_common::s3_object_read::ObjectRead::Served(bytes) => {
+            Ok(::bytes::Bytes::from(bytes))
+        }
+        // The store answered that it holds nothing at that address: nothing was ever
+        // uploaded to the URL the id was issued with.
+        ::service_common::s3_object_read::ObjectRead::Absent => Err(ImportArchiveRefused::Absent),
+        // There is an object and it cannot be read through as an archive: larger than one
+        // import reads, or an answer no archive arrives in.
+        ::service_common::s3_object_read::ObjectRead::Unreadable => {
+            Err(ImportArchiveRefused::TooLarge)
+        }
+        // Nothing established that the archive is there, so there is none to import.
+        ::service_common::s3_object_read::ObjectRead::Denied
+        | ::service_common::s3_object_read::ObjectRead::Unanswered => {
+            Err(ImportArchiveRefused::Absent)
+        }
+    }
+}
+
+/// The Region whose buckets are created with no location constraint, which is the one
+/// Amazon S3 takes as the absence of one.
+const UNCONSTRAINED_BUCKET_REGION: &str = "us-east-1";
+
+/// What Amazon S3 answers a `CreateBucket` for a name the one bucket namespace already
+/// holds, which is this service's own bucket already being there.
+const BUCKET_EXISTS_STATUS: u16 = 409;
 
 /// Why an uploaded archive could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,14 +291,18 @@ impl ImportArchiveRefused {
 }
 
 /// The definition files one uploaded archive carries, each parsed as the JSON document it
-/// is, keyed by its path in the archive's tree.
+/// is, keyed by its path in the archive's tree — and the custom-vocabulary file, which is a
+/// delimited document rather than a JSON one.
 ///
 /// Only the files this service READS are kept — the bot, locale, intent, slot and slot type
-/// definitions the tree lays out — so an archive carrying anything else costs the bounds
-/// above and nothing more.
+/// definitions the tree lays out, and the custom vocabulary of a locale — so an archive
+/// carrying anything else costs the bounds above and nothing more.
 #[derive(Debug, Clone, Default)]
 pub struct ImportArchive {
     files: BTreeMap<String, Value>,
+    /// The text of the custom-vocabulary file the archive carries
+    /// ([`CUSTOM_VOCABULARY_FILE`]), where it carries one.
+    vocabulary: Option<String>,
 }
 
 /// One definition the archive carries: where it sits in the tree, and the document itself.
@@ -309,6 +389,7 @@ impl ImportArchive {
             return Err(ImportArchiveRefused::TooManyFiles);
         }
         let mut files = BTreeMap::new();
+        let mut vocabulary = None;
         let mut bytes_left = IMPORT_ARCHIVE_MAX_BYTES;
         for index in 0..archive.len() {
             let Ok(entry) = archive.by_index(index) else {
@@ -319,7 +400,8 @@ impl ImportArchive {
             let Ok(name) = entry.name().map(|name| name.to_string()) else {
                 continue;
             };
-            if !is_definition_file(&name) {
+            let vocabulary_file = is_custom_vocabulary_file(&name);
+            if !vocabulary_file && !is_definition_file(&name) {
                 continue;
             }
             let mut document = String::new();
@@ -332,6 +414,13 @@ impl ImportArchive {
             bytes_left = bytes_left
                 .checked_sub(document.len())
                 .ok_or(ImportArchiveRefused::TooLarge)?;
+            // The custom vocabulary is a DELIMITED document, so it is kept as the text it
+            // is rather than parsed as JSON; the first one the archive carries is the
+            // locale's.
+            if vocabulary_file {
+                vocabulary = vocabulary.or(Some(document));
+                continue;
+            }
             let Ok(parsed) = ::serde_json::from_str::<Value>(&document) else {
                 continue;
             };
@@ -339,10 +428,23 @@ impl ImportArchive {
                 files.insert(name, parsed);
             }
         }
-        if files.is_empty() {
+        if files.is_empty() && vocabulary.is_none() {
             return Err(ImportArchiveRefused::NoDefinition);
         }
-        Ok(Self { files })
+        Ok(Self { files, vocabulary })
+    }
+
+    /// The phrases the custom-vocabulary file the archive carries states, or why they could
+    /// not be read — which, for an archive of a bot or a bot locale, is that it carries no
+    /// such file at all.
+    ///
+    /// Bounded where it is read (`super::custom_vocabularies::custom_vocabulary_rows`).
+    pub fn custom_vocabulary(&self) -> Result<Vec<CustomVocabularyRow>, CustomVocabularyRefused> {
+        let text = self
+            .vocabulary
+            .as_deref()
+            .ok_or(CustomVocabularyRefused::Absent)?;
+        super::custom_vocabularies::custom_vocabulary_rows(text)
     }
 
     /// The bot definition the archive carries, and the root directory it sits in — `None`
@@ -425,4 +527,10 @@ fn is_definition_file(name: &str) -> bool {
     DEFINITION_FILES
         .iter()
         .any(|file| name.rsplit('/').next() == Some(*file))
+}
+
+/// Whether an archive entry is the custom-vocabulary file of a locale
+/// ([`CUSTOM_VOCABULARY_FILE`]), wherever in the tree it sits.
+fn is_custom_vocabulary_file(name: &str) -> bool {
+    name.rsplit('/').next() == Some(CUSTOM_VOCABULARY_FILE)
 }

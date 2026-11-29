@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeTestSet
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeTestSet`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeTestSet::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reads back the test set the `testSetId` names, out of [`crate::state`]: the name and
+//! description it carries, the modality and the role the import it came from stated, where
+//! it is stored, how many turns it holds and the status it has reached.
+//!
+//! The status is read SETTLED, so a set whose `Ready` the clock has already made due reports
+//! that status here ([`crate::state::TEST_SET_BECOMES_READY_AFTER`]); `numTurns` is counted
+//! off the turns the set holds, so it is the number of turns a `ListTestSetRecords` of the
+//! same set serves.
+//!
+//! A `testSetId` the store holds no set under is reported as the resource this service does
+//! not hold ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]).
+//!
+//! Reads only, beyond the transition the clock already owed the stored set.
 //!
 //! ## Shape of an operation
 //!
@@ -164,18 +169,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeTestSet` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeTestSetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeTestSet"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeTestSetErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        let mut store = state.lock();
+        let Some(test_set) = store.settled_test_set(&input.test_set_id) else {
+            return Err(DescribeTestSetErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    // The sentence this service states for a read of a resource it does not
+                    // hold, whatever the resource and whatever identified it.
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        Ok(DescribeTestSetOutput {
+            test_set_id: Some(test_set.test_set_id.clone()),
+            test_set_name: Some(test_set.test_set_name.clone()),
+            description: test_set.description.clone(),
+            modality: Some(test_set.modality.clone()),
+            status: Some(test_set.status.clone()),
+            role_arn: Some(test_set.role_arn.clone()),
+            // "The total number of agent and user turn in the test set": counted off the
+            // turns the set holds, so it cannot disagree with what a listing of them serves.
+            num_turns: Some(test_set.num_turns()),
+            storage_location: Some(test_set.storage_location.clone()),
+            creation_date_time: Some(crate::state::to_date_time(test_set.creation_date_time)),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                test_set.last_updated_date_time,
+            )),
+        })
     }
 }

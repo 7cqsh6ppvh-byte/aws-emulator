@@ -57,20 +57,28 @@
 //! `CreateUploadUrl` issues an `importId` with the write URL an archive is uploaded to,
 //! `StartImport` reads that archive and creates the bot or locale it defines, and the job it
 //! records is what `DescribeImport` reads back — see [`imports`], [`import_archive`] and
-//! [`imported_resources`].
+//! [`imported_resources`]. An import of a TEST SET reads the CSV its specification names
+//! instead, and the set it creates is served out of `test_sets` — see [`test_sets`] and
+//! [`test_set_records`].
 
+mod custom_vocabularies;
 mod export_archive;
 mod exports;
 mod import_archive;
 mod imported_resources;
 mod imports;
 mod prompt_defaults;
+mod test_set_records;
+mod test_sets;
 
+pub use custom_vocabularies::*;
 pub use export_archive::*;
 pub use exports::*;
 pub use import_archive::*;
 pub use imported_resources::*;
 pub use imports::*;
+pub use test_set_records::*;
+pub use test_sets::*;
 pub use prompt_defaults::{
     normalize_intent_confirmation_setting, normalize_slot_value_elicitation_setting,
     normalize_sub_slot_setting,
@@ -1284,11 +1292,11 @@ pub struct ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// is in [`Export`].
     pub exports: HashMap<String, Export>,
     /// Every `importId` this emulator has issued a write URL for and still holds, keyed by
-    /// that id: `CreateUploadUrl` records one, the upload plane holds the archive written to
-    /// its URL against it, and `StartImport` consumes it. An issued id is held for the
-    /// window its URL verifies in ([`IMPORT_UPLOAD_RETENTION`]) and the archives they hold
-    /// together are capped ([`IMPORT_UPLOAD_ARCHIVES_HELD_BYTES`]), so a caller cannot grow
-    /// this map or the bytes it holds past either.
+    /// that id: `CreateUploadUrl` records one and `StartImport` consumes it. The archive
+    /// itself is held by the object store the issued URL addresses (see
+    /// [`import_archive`]), and an issued id is held for the window its URL verifies in
+    /// ([`IMPORT_UPLOAD_RETENTION`]), so a caller cannot grow this map past what it asked
+    /// for inside one window.
     pub import_uploads: HashMap<String, ImportUpload>,
     /// Every import job this emulator holds, keyed by the `importId` the start consumed. A
     /// job is recorded by `StartImport`, kept for the window AWS documents
@@ -1296,6 +1304,17 @@ pub struct ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// caller submitted inside one window and no more. What a job holds and how it settles
     /// is in [`Import`].
     pub imports: HashMap<String, Import>,
+    /// Every test set this emulator holds, keyed by the `testSetId` minted for it. A set is
+    /// created by an import of one ([`Self::import_test_set`]) and the map is bounded by
+    /// [`TEST_SETS_PER_ACCOUNT_QUOTA`], so a caller cannot grow it past that. What a set
+    /// holds and how it becomes usable is in [`TestSet`].
+    pub test_sets: HashMap<String, TestSet>,
+    /// The custom vocabulary of each bot locale that holds one, keyed by [`bot_locale_key`].
+    /// One locale holds at most one, so this map is bounded the way [`Self::bot_locales`] is
+    /// and each vocabulary by [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases: a caller
+    /// cannot grow it past that. What one holds and how it becomes usable is in
+    /// [`CustomVocabulary`].
+    pub custom_vocabularies: HashMap<BotLocaleKey, CustomVocabulary>,
     /// The monotonic source the minted ids are derived from.
     id_seq: u64,
 }
@@ -1569,9 +1588,9 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
 
     /// Copy one locale of one version of a bot into another version of the same bot, the
     /// way creating a version snapshots the version it is taken from: the locale record
-    /// itself and every intent, slot type and slot defined in it, each keeping the id it
-    /// already has, so one id names the same resource in the source version and in the
-    /// snapshot.
+    /// itself and every intent, slot type, slot and custom vocabulary phrase defined in it,
+    /// each keeping the id it already has, so one id names the same resource in the source
+    /// version and in the snapshot.
     ///
     /// Answers whether there was a source locale to copy.
     pub fn snapshot_locale(
@@ -1631,6 +1650,22 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             slot.bot_version = target_version.to_string();
             self.slots
                 .insert(versioned_key(target_version, &slot.slot_id), slot);
+        }
+
+        // The custom vocabulary is part of the LOCALE — every operation over one names the
+        // bot, the version and the locale, and `DescribeCustomVocabularyMetadata` takes any
+        // version — so a snapshot of the locale carries the phrases it holds, each under the
+        // `itemId` it already has. The copy has settled on the status the source had.
+        if let Some(mut vocabulary) = self
+            .settled_custom_vocabulary(bot_id, source_version, locale_id)
+            .cloned()
+        {
+            vocabulary.bot_version = target_version.to_string();
+            vocabulary.pending_status = None;
+            self.custom_vocabularies.insert(
+                bot_locale_key(bot_id, target_version, locale_id),
+                vocabulary,
+            );
         }
 
         true
@@ -2113,6 +2148,29 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         });
         unordered
     }
+}
+
+/// The Region a request that names none is served in, which is the one AWS SDKs and the
+/// CLI fall back to and the one this emulator's own signed URLs default to.
+pub const DEFAULT_REGION: &str = "us-east-1";
+
+/// The Region this request was signed for, defaulting to [`DEFAULT_REGION`].
+///
+/// Read off the SigV4 credential scope, which is where a request states the Region it is
+/// for; a scope outside the grammar of a Region name (lowercase letters, digits and
+/// hyphens) names none, so nothing of a caller's own text reaches a bucket name or a
+/// signature from here.
+#[must_use]
+pub fn request_region(parts: &::http::request::Parts) -> String {
+    ::emulator_server::sigv4_credential_scope(&parts.headers)
+        .map(|scope| scope.region)
+        .filter(|region| {
+            !region.is_empty()
+                && region
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+        .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
 /// Nanoseconds in one millisecond, the resolution [`to_date_time`] reports an instant at.

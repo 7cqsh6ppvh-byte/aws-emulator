@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTestSetRecords
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTestSetRecords`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTestSetRecords::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Serves the turns the test set the `testSetId` names holds, out of [`crate::state`]: one
+//! `TestSetTurnRecord` per turn the import read out of the test set's file, in the order
+//! that file laid them out.
+//!
+//! The order is the `recordNumber` the import gave each turn, which is its position in the
+//! file — a total order, so the `nextToken` paging is stable across calls. `maxResults`
+//! carries the modelled range 1..1000 and a request that asks for no page size is served the
+//! modelled maximum, so no single response is unbounded and the remainder stays reachable
+//! through `nextToken`.
+//!
+//! A `testSetId` the store holds no set under is reported as the resource this service does
+//! not hold ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]).
+//!
+//! Reads only.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +163,93 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTestSetRecords` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTestSetRecordsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTestSetRecords"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListTestSetRecordsErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // `maxResults` carries the modelled range 1..1000. A value outside it is refused,
+        // not reinterpreted; a request that asks for no page size is served the modelled
+        // maximum, which keeps every response bounded.
+        let page_size = page_size(input.max_results)?;
+        // The cursor a `nextToken` carries is the `recordNumber` the page it opens starts
+        // at, resolved against the same total order.
+        let resume_at = match input.next_token.as_deref() {
+            Some(token) => Some(cursor(token).ok_or_else(|| {
+                invalid(format!(
+                    "nextToken {token} is not a token this operation issued; restart the \
+                     listing"
+                ))
+            })?),
+            None => None,
+        };
+
+        let mut store = state.lock();
+        let Some(test_set) = store.settled_test_set(&input.test_set_id) else {
+            return Err(ListTestSetRecordsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    // The sentence this service states for a read of a resource it does not
+                    // hold, whatever the resource and whatever identified it.
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        let mut page: Vec<TestSetTurnRecord> = test_set
+            .records
+            .iter()
+            .filter(|record| resume_at.is_none_or(|from| record.record_number >= from))
+            .cloned()
+            .collect();
+        // Whatever is left over is handed back as an opaque token, so the page itself is
+        // always within `page_size`.
+        let next_token = if page.len() > page_size {
+            let remainder = page.split_off(page_size);
+            remainder
+                .first()
+                .map(|record| crate::state::encode_page_token(&record.record_number.to_string()))
+        } else {
+            None
+        };
+
+        Ok(ListTestSetRecordsOutput {
+            test_set_records: Some(page),
+            next_token,
+        })
     }
+}
+
+/// How many turns one page carries: the size the request asked for, inside the modelled
+/// range, or the modelled maximum for a request that asked for none.
+fn page_size(max_results: Option<i32>) -> Result<usize, ListTestSetRecordsError> {
+    let Some(max_results) = max_results else {
+        return Ok(crate::state::MAX_LIST_PAGE);
+    };
+    usize::try_from(max_results)
+        .ok()
+        .filter(|size| (1..=crate::state::MAX_LIST_PAGE).contains(size))
+        .ok_or_else(|| {
+            invalid(format!(
+                "maxResults must be between 1 and {}; received {max_results}",
+                crate::state::MAX_LIST_PAGE
+            ))
+        })
+}
+
+/// The `recordNumber` a `nextToken` resumes at, or `None` when it is not a token this
+/// operation issued.
+fn cursor(token: &str) -> Option<i64> {
+    crate::state::decode_page_token(token)?.parse().ok()
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> ListTestSetRecordsError {
+    ListTestSetRecordsErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTestSet
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTestSet`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTestSet::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Renames the test set the `testSetId` names, and replaces its description: the record in
+//! [`crate::state`] is updated and the updated record is reported back, so what
+//! `DescribeTestSet` and `ListTestSets` serve afterwards is what this call wrote.
+//!
+//! Only the two members the model carries change — `testSetName` and `description`. The
+//! modality, the role, the storage location and the turns the set holds are the import's and
+//! are untouched, so a rename changes a name and nothing else.
+//!
+//! A `testSetId` no stored set carries is refused with the modelled
+//! `PreconditionFailedException` (HTTP 412): this operation does not declare
+//! `ResourceNotFoundException`
+//! (`smithy_query(query="operation",operation="UpdateTestSet")`). A name another set already
+//! carries is refused with the modelled `ConflictException` (HTTP 409), since the name has
+//! to identify one set.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +178,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTestSet` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTestSetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTestSet"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateTestSetErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        let mut store = state.lock();
+        // The name has to identify one test set, so a name another set already carries is
+        // the conflict this operation models — resolved before anything is written, so a
+        // refused rename leaves the stored set exactly as it was.
+        if store
+            .test_set_named(&input.test_set_name, Some(&input.test_set_id))
+            .is_some()
+        {
+            return Err(UpdateTestSetErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::name_already_exists(
+                        crate::state::TEST_SET_RESOURCE_LABEL,
+                        &input.test_set_name,
+                    )),
+                },
+            )
+            .into());
+        }
+        let now = ::std::time::SystemTime::now();
+        // Read SETTLED, so the transition the clock already owed the set is applied before
+        // the update: an update never reports a status the clock had moved on from.
+        let Some(test_set) = store.settled_test_set_mut(&input.test_set_id) else {
+            return Err(no_such_test_set());
+        };
+        test_set.test_set_name = input.test_set_name;
+        test_set.description = input.description;
+        test_set.last_updated_date_time = now;
+
+        // Read back off the record that was just written, so what this answers is what a
+        // later read answers.
+        Ok(UpdateTestSetOutput {
+            test_set_id: Some(test_set.test_set_id.clone()),
+            test_set_name: Some(test_set.test_set_name.clone()),
+            description: test_set.description.clone(),
+            modality: Some(test_set.modality.clone()),
+            status: Some(test_set.status.clone()),
+            role_arn: Some(test_set.role_arn.clone()),
+            num_turns: Some(test_set.num_turns()),
+            storage_location: Some(test_set.storage_location.clone()),
+            creation_date_time: Some(crate::state::to_date_time(test_set.creation_date_time)),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                test_set.last_updated_date_time,
+            )),
+        })
     }
+}
+
+/// The refusal for a `testSetId` no stored test set carries.
+///
+/// `PreconditionFailedException` (HTTP 412) and not `ResourceNotFoundException`: this
+/// operation does not declare the latter
+/// (`smithy_query(query="operation",operation="UpdateTestSet")`). The sentence is this
+/// service's one sentence for a resource it does not hold, as the sibling test-set write
+/// (`DeleteTestSet`) states it: the id is not interpolated.
+fn no_such_test_set() -> UpdateTestSetError {
+    UpdateTestSetErrorModeled::PreconditionFailedException(PreconditionFailedException {
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
 }

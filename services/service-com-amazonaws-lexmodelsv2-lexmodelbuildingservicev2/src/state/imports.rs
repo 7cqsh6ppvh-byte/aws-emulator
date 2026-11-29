@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The import side of this control plane: the upload ids `CreateUploadUrl` issues, the
-//! archive each of them accepts, and the import jobs `StartImport` records.
+//! archive each of them names, and the import jobs `StartImport` records.
 //!
 //! An import is started against an id this service ISSUED: `CreateUploadUrl` "gets a
 //! pre-signed S3 write URL that you use to upload the zip archive when importing a bot or
 //! a bot locale", and the `importId` it hands out with that URL is what `StartImport`
 //! takes. So an issued id is a record of its own here ([`ImportUpload`]) from the call that
-//! minted it: the archive uploaded to the URL is held against it, and an `importId` the
-//! store holds no such record for is an id this service never issued (or no longer holds),
-//! which is what `StartImport` refuses as the resource it cannot find
-//! ([`super::RESOURCE_NOT_FOUND_MESSAGE`]) before any state is written.
+//! minted it, and an `importId` the store holds no such record for is an id this service
+//! never issued (or no longer holds), which is what `StartImport` refuses as the resource
+//! it cannot find ([`super::RESOURCE_NOT_FOUND_MESSAGE`]) before any state is written. The
+//! archive itself is NOT held here: the address issued with the id is the object store's
+//! own (see [`super::import_archive`]), so what an import reads is the object a caller
+//! wrote there.
 //!
 //! Starting the import CONSUMES that issued id: the archive is read by the call that
 //! records the job, so the job carries the outcome of that read from the instant it is
@@ -23,10 +25,9 @@
 //! applied, and [`IMPORT_STATUS_FAILED`], carrying the reasons, for one that was not.
 //!
 //! Both maps are BOUNDED. A job is kept for the window `ListImports` documents
-//! ([`IMPORT_RETENTION`]), an issued upload for the window its URL can be written through
-//! ([`IMPORT_UPLOAD_RETENTION`]), and the archives the issued uploads hold together are
-//! capped ([`IMPORT_UPLOAD_ARCHIVES_HELD_BYTES`]), so a caller cannot grow either past what
-//! it asked for inside one window.
+//! ([`IMPORT_RETENTION`]) and an issued upload for the window its URL can be written
+//! through ([`IMPORT_UPLOAD_RETENTION`]), so a caller cannot grow either past what it
+//! asked for inside one window.
 
 use super::*;
 
@@ -107,27 +108,26 @@ pub const IMPORT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// already owes, materialised by the next call.
 pub const IMPORT_UPLOAD_RETENTION: Duration = IMPORT_UPLOAD_URL_EXPIRY;
 
-/// How many bytes of uploaded archives this store keeps across every issued upload it
-/// holds.
+/// What this control plane says when a read of an IMPORT names a job it does not hold.
 ///
-/// A CHOSEN bound, and the one that keeps the uploads off the host's back: an issued upload
-/// carries whatever was written to its URL until the import consumes it or its window
-/// closes, so the archives alone are what the issued uploads can grow without one. Once the
-/// archives held pass this, the OLDEST issued uploads are dropped until they fit again
-/// ([`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::fit_import_upload_archives`]),
-/// which is the same drop [`IMPORT_UPLOAD_RETENTION`] makes, only sooner: an id that was
-/// dropped is reported exactly as one whose window has closed.
-pub const IMPORT_UPLOAD_ARCHIVES_HELD_BYTES: usize = 64 * 1024 * 1024;
+/// `DescribeImport` models `ResourceNotFoundException` with `httpError` 404
+/// (`smithy_query(query="operation",operation="DescribeImport")`), and the sentence the
+/// service states for an `importId` no import exists under is this one: fixed text in its
+/// entirety, every word constant, with no part taken from the request or from state — the
+/// id is not interpolated. It is the import read's own sentence rather than the crate-wide
+/// [`super::RESOURCE_NOT_FOUND_MESSAGE`], which the bot-scoped reads state.
+pub const IMPORT_NOT_FOUND_MESSAGE: &str =
+    "Unable to describe the specified Resource because it couldn't be found";
 
 /// An issued upload: the `importId` [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::mint_import_id`]
-/// handed out with a write URL, and the archive written to that URL.
+/// handed out with a write URL.
+///
+/// The archive is not here: the URL issued with the id addresses the object store
+/// ([`super::import_archive`]), so the bytes live where the caller's `PUT` put them and an
+/// import reads them from there.
 #[derive(Debug, Clone)]
 pub struct ImportUpload {
     pub import_id: String,
-    /// The archive written to the URL this id was issued with, or `None` while nothing has
-    /// been written to it. Held as refcounted bytes, so handing it to the import copies
-    /// nothing.
-    pub archive: Option<::bytes::Bytes>,
     pub issued_at: SystemTime,
     /// The instant this issued id falls out of the window it is held for
     /// ([`IMPORT_UPLOAD_RETENTION`]).
@@ -141,16 +141,9 @@ impl ImportUpload {
     pub fn issued(import_id: String, now: SystemTime) -> Self {
         Self {
             import_id,
-            archive: None,
             issued_at: now,
             kept_until: Instant::now() + IMPORT_UPLOAD_RETENTION,
         }
-    }
-
-    /// How many bytes this issued upload holds.
-    #[must_use]
-    pub fn held_bytes(&self) -> usize {
-        self.archive.as_ref().map_or(0, ::bytes::Bytes::len)
     }
 
     /// Is this issued upload past the window it is held for?
@@ -356,23 +349,6 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .clone()
     }
 
-    /// Hold `archive` against the issued upload `import_id` names, and answer whether this
-    /// store holds such an issued id.
-    ///
-    /// An issued id accepts ONE archive, so a second write replaces the first, exactly as a
-    /// second write to an object's URL replaces the object. The issued uploads the service
-    /// no longer holds go first, so a write to an id whose window has closed is reported
-    /// exactly as one to an id nothing was ever issued for.
-    pub fn store_import_archive(&mut self, import_id: &str, archive: ::bytes::Bytes) -> bool {
-        self.drop_expired_import_uploads();
-        let Some(upload) = self.import_uploads.get_mut(import_id) else {
-            return false;
-        };
-        upload.archive = Some(archive);
-        self.fit_import_upload_archives();
-        true
-    }
-
     /// The issued upload `import_id` names, or `None` when this store holds no such issued
     /// id — an id this service never issued, one whose window has closed, and one a
     /// `StartImport` has already consumed are all that.
@@ -437,35 +413,5 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         let now = Instant::now();
         self.import_uploads
             .retain(|_, upload| !upload.expired(now));
-    }
-
-    /// Drop the OLDEST issued uploads until the archives they hold fit inside
-    /// [`IMPORT_UPLOAD_ARCHIVES_HELD_BYTES`], and answer how many went.
-    pub fn fit_import_upload_archives(&mut self) -> usize {
-        let mut held: usize = self
-            .import_uploads
-            .values()
-            .map(ImportUpload::held_bytes)
-            .sum();
-        if held <= IMPORT_UPLOAD_ARCHIVES_HELD_BYTES {
-            return 0;
-        }
-        let mut by_age: Vec<(SystemTime, String)> = self
-            .import_uploads
-            .values()
-            .map(|upload| (upload.issued_at, upload.import_id.clone()))
-            .collect();
-        by_age.sort();
-        let mut dropped = 0;
-        for (_, import_id) in by_age {
-            if held <= IMPORT_UPLOAD_ARCHIVES_HELD_BYTES {
-                break;
-            }
-            if let Some(upload) = self.import_uploads.remove(&import_id) {
-                held = held.saturating_sub(upload.held_bytes());
-                dropped += 1;
-            }
-        }
-        dropped
     }
 }

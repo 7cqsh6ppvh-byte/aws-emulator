@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeCustomVocabularyMetadata
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeCustomVocabularyMetadata`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeCustomVocabularyMetadata::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reads back the metadata of the custom vocabulary the request's locale holds, out of
+//! [`crate::state`]: the bot, the version and the locale it belongs to, the status it has
+//! reached and the instants it was created and last updated at.
+//!
+//! The status is read SETTLED, so a vocabulary whose `Ready` the clock has already made due
+//! reports that status here ([`crate::state::CUSTOM_VOCABULARY_BECOMES_READY_AFTER`]). A
+//! locale that holds no custom vocabulary — and a locale this control plane does not hold at
+//! all — is reported as the resource this service does not hold
+//! ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]).
+//!
+//! Reads only, beyond the transition the clock already owed the stored vocabulary.
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +165,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeCustomVocabularyMetadata` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeCustomVocabularyMetadataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeCustomVocabularyMetadata"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeCustomVocabularyMetadataErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        let mut store = state.lock();
+        let Some(vocabulary) = store.settled_custom_vocabulary(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+        ) else {
+            return Err(
+                DescribeCustomVocabularyMetadataErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // The sentence this service states for a read of a resource it does
+                        // not hold, whatever the resource and whatever identified it.
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(DescribeCustomVocabularyMetadataOutput {
+            bot_id: Some(vocabulary.bot_id.clone()),
+            bot_version: Some(vocabulary.bot_version.clone()),
+            locale_id: Some(vocabulary.locale_id.clone()),
+            custom_vocabulary_status: Some(vocabulary.status.clone()),
+            creation_date_time: Some(crate::state::to_date_time(vocabulary.creation_date_time)),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                vocabulary.last_updated_date_time,
+            )),
+        })
     }
 }

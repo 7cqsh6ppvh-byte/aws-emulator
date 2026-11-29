@@ -7,7 +7,9 @@ publish = false
 build = "build.rs"
 
 [dependencies]
-# The shared request-claim rule for a SigV4 signing name several services share.
+# The shared request-claim rule for a SigV4 signing name several services share, the one
+# in-process Amazon S3 client an emulated service reads and writes an object through, and
+# the one reading of what that store's answer established about an object.
 service-common = { path = "../common" }
 engine = { workspace = true }
 smithy-macros = { workspace = true }
@@ -27,6 +29,12 @@ tracing = { workspace = true }
 hex = { workspace = true }
 # The zip archive `CreateExport` assembles for a bot or bot locale export.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# `aws-sdk-s3`: the archive an import reads and the CSV a test-set import reads are objects
+# of the emulated Amazon S3, reached over the in-process callback transport.
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# `csv`: the test set an import creates IS the delimited file its `importInputLocation`
+# names, so the turns are read with a real CSV reader rather than split by hand.
+csv = "1"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -37,6 +45,10 @@ sha2 = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # `time` is enabled for the tests only: they wait past a status transition's due instant.
 tokio = { workspace = true, features = ["time"] }
+# Amazon S3 is mounted beside this service on ONE engine by the import suites: the archive
+# an import reads is written to the pre-signed address `CreateUploadUrl` hands out, which is
+# an address of that store.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 
 [lints]
 workspace = true
