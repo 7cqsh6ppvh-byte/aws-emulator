@@ -129,6 +129,8 @@ use super::template::{
     GLUE_TABLE_OPTIMIZER,
     HEALTHLAKE_DATA_TRANSFORMATION_PROFILE, HEALTHLAKE_FHIR_DATASTORE,
     IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION, MEDIACONVERT_CERTIFICATE_ASSOCIATION,
+    IVS_ENCODER_CONFIGURATION, IVS_INGEST_CONFIGURATION, IVS_PUBLIC_KEY, IVS_STAGE,
+    IVS_STORAGE_CONFIGURATION,
     KINESISVIDEO_SIGNALING_CHANNEL, KINESISVIDEO_STREAM,
     MWAA_ENVIRONMENT, NEPTUNE_GRAPH_GRAPH,
     NEPTUNE_GRAPH_GRAPH_SNAPSHOT,
@@ -811,6 +813,16 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::IVS::PlaybackKeyPair",
     "AWS::IVS::RecordingConfiguration",
     "AWS::IVS::StreamKey",
+    // Amazon IVS real-time streaming (stages). The encoder configuration, the public key, the
+    // stage, the ingest configuration and the storage configuration are each created in the
+    // owning service (`super::provisioner`), which is the real-time control plane that
+    // publishes resource types under this same `IVS` namespace (its model's own
+    // `awsService.cloudFormationName`).
+    IVS_ENCODER_CONFIGURATION,
+    IVS_PUBLIC_KEY,
+    IVS_STAGE,
+    IVS_INGEST_CONFIGURATION,
+    IVS_STORAGE_CONFIGURATION,
     // Amazon Kendra
     "AWS::Kendra::DataSource",
     "AWS::Kendra::Faq",

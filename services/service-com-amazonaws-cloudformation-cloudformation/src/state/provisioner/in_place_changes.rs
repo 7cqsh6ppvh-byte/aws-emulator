@@ -568,6 +568,25 @@ impl Provisioner {
                     .map(Some)
             }
             Self::SmsVoiceResource(_) => Ok(None),
+            // `UpdateStage` changes the stage a stack created by the ARN that service minted,
+            // taking a new name and a new auto-participant-recording configuration, and
+            // `UpdateIngestConfiguration` changes the stage an ingest configuration is
+            // attached to — so a changed declaration of one of those reaches the resource
+            // rather than replacing it. The other three real-time kinds answer `Ok(None)`:
+            // that service publishes no update of an encoder configuration, a public key or a
+            // storage configuration at all, so a changed declaration of one is reported as NOT
+            // applied rather than as a success that dropped it. Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::IvsRealTimeResource(resource_kind) => {
+                Box::pin(update_ivs_realtime_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                ))
+                .await
+            }
             // `UpdateInvestigationGroup` "updates the configuration of the specified
             // investigation group" by the ARN Amazon CloudWatch investigations minted, taking
             // the role it gathers data as, its encryption configuration, its tag key

@@ -564,6 +564,17 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         SES_MAILMANAGER_RELAY => SES_MAILMANAGER_RELAY_ATTRIBUTES,
         SES_MAILMANAGER_RULE_SET => SES_MAILMANAGER_RULE_SET_ATTRIBUTES,
         SES_MAILMANAGER_TRAFFIC_POLICY => SES_MAILMANAGER_TRAFFIC_POLICY_ATTRIBUTES,
+        // Each Amazon IVS real-time resource publishes the ARN that service minted, which is
+        // the one return value these naming rules compute a stand-in for before the resource
+        // exists; a public key's `Fingerprint`, a stage's `ActiveSessionId` and an ingest
+        // configuration's `ParticipantId`, `State` and `StreamKey` stand beside it, each
+        // being that service's own and reaching the resource off its report of the resource
+        // rather than from here.
+        IVS_ENCODER_CONFIGURATION => IVS_ENCODER_CONFIGURATION_ATTRIBUTES,
+        IVS_PUBLIC_KEY => IVS_PUBLIC_KEY_ATTRIBUTES,
+        IVS_STAGE => IVS_STAGE_ATTRIBUTES,
+        IVS_INGEST_CONFIGURATION => IVS_INGEST_CONFIGURATION_ATTRIBUTES,
+        IVS_STORAGE_CONFIGURATION => IVS_STORAGE_CONFIGURATION_ATTRIBUTES,
         // A Direct Connect gateway and a resiliency group each publish the identifier AWS
         // Direct Connect minted for them, which is the one return value these naming rules
         // compute a stand-in for before the resource exists.
@@ -1448,6 +1459,21 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == SES_MAILMANAGER_RELAY
         || resource_type == SES_MAILMANAGER_RULE_SET
         || resource_type == SES_MAILMANAGER_TRAFFIC_POLICY
+        // The five AMAZON IVS REAL-TIME types are five more: none of their creates takes an
+        // ARN or an id for the resource — a template declares an encoder configuration's
+        // video settings, a public key's material, a stage's recording configuration, an
+        // ingest configuration's protocol and a storage configuration's bucket — and each
+        // create answers the ARN that service minted (an `EncoderConfigurationArn`, a
+        // `PublicKeyArn`, a `StageArn`, an `IngestConfigurationArn`, a
+        // `StorageConfigurationArn`). That ARN is what the type's `Ref` returns and the
+        // handle every later call of that service on the resource takes, so no name
+        // CloudFormation decides is the identity and the one in force is what that service
+        // answered.
+        || resource_type == IVS_ENCODER_CONFIGURATION
+        || resource_type == IVS_PUBLIC_KEY
+        || resource_type == IVS_STAGE
+        || resource_type == IVS_INGEST_CONFIGURATION
+        || resource_type == IVS_STORAGE_CONFIGURATION
         // The two Amazon VPC LATTICE types are two more: `CreateServiceNetwork` takes the
         // network's name and answers the `sn-` id it drew with the ARN built around it, and
         // `CreateAccessLogSubscription` takes no identifier at all and answers the `als-` id

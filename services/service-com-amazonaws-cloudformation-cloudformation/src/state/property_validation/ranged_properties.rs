@@ -126,6 +126,28 @@ pub const BATCH_MAX_SHARE_DECAY_SECONDS: i64 = 604_800;
 /// `Maximum` for either.
 pub const APIGATEWAY_MIN_QUOTA_REQUESTS: i64 = 0;
 
+/// The bounds the `AWS::IVS::EncoderConfiguration` schema admits the four members of its
+/// `Video` property in.
+///
+/// Source: the `Minimum`/`Maximum` that type's entry in the "AWS resource and property types
+/// reference" publishes for each member of `Video`, which are the bounds the owning service
+/// states on the members they are passed to — `Video$bitrate` ("Bitrate for generated output,
+/// in bps", `@range 1..8500000`), `Video$framerate` ("Video frame rate, in fps", `@range
+/// 1..60`) and `Video$width`/`Video$height` (`@range 2..1920`), from
+/// `smithy_query(query="shape", shape="Video")` of the ivsrealtime model — and which that
+/// type's registry schema carries as its `minimum`/`maximum`.
+pub const IVS_MIN_VIDEO_BITRATE: i64 = 1;
+/// See [`IVS_MIN_VIDEO_BITRATE`].
+pub const IVS_MAX_VIDEO_BITRATE: i64 = 8_500_000;
+/// See [`IVS_MIN_VIDEO_BITRATE`].
+pub const IVS_MIN_VIDEO_FRAMERATE: i64 = 1;
+/// See [`IVS_MIN_VIDEO_BITRATE`].
+pub const IVS_MAX_VIDEO_FRAMERATE: i64 = 60;
+/// See [`IVS_MIN_VIDEO_BITRATE`].
+pub const IVS_MIN_VIDEO_RESOLUTION: i64 = 2;
+/// See [`IVS_MIN_VIDEO_BITRATE`].
+pub const IVS_MAX_VIDEO_RESOLUTION: i64 = 1_920;
+
 /// The properties this stage knows a schema-stated numeric bound of.
 ///
 /// Source for each row: the bound the resource type's REGISTRY SCHEMA states for the property,
@@ -174,6 +196,33 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["Quota", "Offset"],
         minimum: Some(APIGATEWAY_MIN_QUOTA_REQUESTS),
         maximum: None,
+    },
+    // The four bounded members of an `AWS::IVS::EncoderConfiguration`'s `Video`, each nested
+    // one level down inside that structured property: the bitrate the transcoded output is
+    // generated at, the frame rate it is generated at, and the resolution it is generated in.
+    RangedProperty {
+        resource_type: crate::state::template::IVS_ENCODER_CONFIGURATION,
+        property: &["Video", "Bitrate"],
+        minimum: Some(IVS_MIN_VIDEO_BITRATE),
+        maximum: Some(IVS_MAX_VIDEO_BITRATE),
+    },
+    RangedProperty {
+        resource_type: crate::state::template::IVS_ENCODER_CONFIGURATION,
+        property: &["Video", "Framerate"],
+        minimum: Some(IVS_MIN_VIDEO_FRAMERATE),
+        maximum: Some(IVS_MAX_VIDEO_FRAMERATE),
+    },
+    RangedProperty {
+        resource_type: crate::state::template::IVS_ENCODER_CONFIGURATION,
+        property: &["Video", "Height"],
+        minimum: Some(IVS_MIN_VIDEO_RESOLUTION),
+        maximum: Some(IVS_MAX_VIDEO_RESOLUTION),
+    },
+    RangedProperty {
+        resource_type: crate::state::template::IVS_ENCODER_CONFIGURATION,
+        property: &["Video", "Width"],
+        minimum: Some(IVS_MIN_VIDEO_RESOLUTION),
+        maximum: Some(IVS_MAX_VIDEO_RESOLUTION),
     },
 ];
 

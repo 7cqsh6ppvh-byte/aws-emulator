@@ -1118,6 +1118,23 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Every `AWS::IVS::*` real-time type publishes `Tags` as the `[{Key, Value}]` list
+            // CloudFormation spells a tag set with, while each create of that service takes a
+            // tag MAP of its own — so each resource a stack creates carries the tags
+            // CloudFormation gives it, in that shape, beside the ones its declaration asks
+            // for. Boxed, as the arms that reach a service through another of this emulator's
+            // own are, so this arm's future does not widen the one every create is polled
+            // through.
+            Self::IvsRealTimeResource(resource_kind) => {
+                Box::pin(create_ivs_realtime_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // `AWS::AIOps::InvestigationGroup` publishes `Tags` as the usual `[{Key, Value}]`
             // list while `CreateInvestigationGroup` takes a tag MAP, so the tags
             // CloudFormation gives the group travel beside the declaration's own in that
@@ -1609,6 +1626,12 @@ impl Provisioner {
                 // validation makes — so an investigation group carries the stack's own tags
                 // without the three.
                 | Self::AiOpsInvestigationGroup
+                // The Amazon IVS real-time control plane refuses a tag key in the reserved
+                // namespace on every call that takes tags — the `tags` map of each of its five
+                // creates, `TagResource` and `UntagResource` alike, in the one check its own
+                // crate's tag validation makes — so each of those resources carries the
+                // stack's own tags without the three.
+                | Self::IvsRealTimeResource(_)
         );
         // ...and a type whose registry SCHEMA states that it does not take CloudFormation's own
         // system tags is in the same position for a different reason: a resource type's schema

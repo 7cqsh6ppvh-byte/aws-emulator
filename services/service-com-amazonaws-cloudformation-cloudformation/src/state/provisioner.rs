@@ -1524,6 +1524,16 @@ pub(super) enum Provisioner {
     /// names which of the five the declaration is, so the one set of arms serves them all
     /// ([`ses_mail_manager`]).
     MailManagerResource(ses_mail_manager::Resource),
+    /// The five `AWS::IVS::*` real-time resources the Amazon IVS real-time (stages) control
+    /// plane makes: the transcoding settings `CreateEncoderConfiguration` makes, the signing
+    /// key `ImportPublicKey` records, the stage `CreateStage` makes, the ingest endpoint
+    /// `CreateIngestConfiguration` makes for a stage and the Amazon S3 destination
+    /// `CreateStorageConfiguration` makes, each removed by that service's own `Delete…`.
+    /// Every one of the five carries the ARN that service MINTED, read off the create's own
+    /// answer, which is the identity a `Ref` resolves to and the handle every later call on
+    /// the resource takes. Each value names which of the five the declaration is, so the one
+    /// set of arms serves them all ([`ivs_realtime`]).
+    IvsRealTimeResource(ivs_realtime::Resource),
     /// `AWS::AIOps::InvestigationGroup`: the per-Region investigation group Amazon CloudWatch
     /// investigations' own `CreateInvestigationGroup` makes, `UpdateInvestigationGroup`
     /// reconfigures and `DeleteInvestigationGroup` removes. That service MINTS the `arn` the
@@ -2278,6 +2288,10 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
             .or_else(|| {
                 mail_manager_provisioner_for(resource_type)
                     .map(Provisioner::MailManagerResource)
+            })
+            .or_else(|| {
+                ivs_realtime_provisioner_for(resource_type)
+                    .map(Provisioner::IvsRealTimeResource)
             })
             .or_else(|| {
                 vpc_lattice_provisioner_for(resource_type)
@@ -3193,6 +3207,18 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Each delete addresses the real-time resource by the ARN that service minted for
+            // it, which is this resource's physical id. Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::IvsRealTimeResource(resource_kind) => {
+                Box::pin(delete_ivs_realtime_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // The investigation group is removed by the ARN Amazon CloudWatch investigations
             // minted for it, which is this resource's physical id and the `identifier` that
             // delete takes.
@@ -3638,6 +3664,10 @@ mod ses_email_identities;
 /// resource-type names, the error code its providers re-class and the identity of the service
 /// they call live beside those arms.
 pub(in crate::state) mod ses_mail_manager;
+/// The Amazon IVS REAL-TIME arms: the five `AWS::IVS::*` resources of the real-time (stages)
+/// control plane. Visible to the rest of this service's state because this family's own
+/// resource-type names and the identity of the service they call live beside those arms.
+pub(in crate::state) mod ivs_realtime;
 /// The AWS X-Ray GROUP arms, beside the sampling-rule arms of the same service in
 /// [`platform_services`]: a group's identity is an ARN X-Ray draws per group, so its create,
 /// delete and read are their own concern.
@@ -3868,6 +3898,7 @@ use s3_table_buckets::*;
 use platform_services::*;
 use ses_email_identities::*;
 use ses_mail_manager::*;
+use ivs_realtime::*;
 use xray_groups::*;
 use route53_policies::*;
 pub(crate) use application_services::*;

@@ -216,6 +216,28 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // the limit's amount and its period and no device at all, so a declaration naming
         // another device asks for a different limit.
         BRAKET_SPENDING_LIMIT => &["DeviceArn"],
+        // An Amazon IVS real-time ENCODER CONFIGURATION keeps the video settings its create
+        // fixed: that service publishes no update of one at all — `CreateEncoderConfiguration`
+        // takes the name and the `video` settings, and the only calls on a configuration
+        // afterwards are its read, its delete and the tagging calls — so a declaration
+        // restating the settings asks for a DIFFERENT configuration, which CloudFormation
+        // replaces. (Its `Name` is in that same position through [`name_is_create_only`].)
+        IVS_ENCODER_CONFIGURATION => &["Video"],
+        // A PUBLIC KEY keeps the material it was imported with, for the same reason: that
+        // service publishes no update of one, so a declaration restating the material asks
+        // for a different key.
+        IVS_PUBLIC_KEY => &["PublicKeyMaterial"],
+        // A STORAGE CONFIGURATION keeps the Amazon S3 destination its create fixed, for the
+        // same reason: that service publishes no update of one, and the bucket IS the
+        // destination recordings are written to.
+        IVS_STORAGE_CONFIGURATION => &["S3"],
+        // An INGEST CONFIGURATION keeps everything but the STAGE it is attached to:
+        // `UpdateIngestConfiguration` takes that configuration's `arn` with a new `stageArn`
+        // and nothing else ("only the stage ARN attached to the IngestConfiguration can be
+        // updated"), so a declaration restating its protocol, its ingest security or the user
+        // it identifies asks for a DIFFERENT configuration. (Its `Name` is in that same
+        // position through [`name_is_create_only`], that call taking no name either.)
+        IVS_INGEST_CONFIGURATION => &["IngestProtocol", "InsecureIngest", "UserId"],
         // An investigation group keeps the RETENTION its create fixed: `retentionInDays` is a
         // member of `CreateInvestigationGroup` and of no member of `UpdateInvestigationGroup`
         // — which takes the group's role, encryption configuration, tag key boundaries, chat

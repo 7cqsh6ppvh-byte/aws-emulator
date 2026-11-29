@@ -872,6 +872,18 @@ impl Provisioner {
                 ))
                 .await
             }
+            // That service's own read of the real-time resource this physical id names — its
+            // `Get…` of the one kind the declaration is. Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::IvsRealTimeResource(resource_kind) => {
+                Box::pin(describe_ivs_realtime_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Amazon CloudWatch investigations' own read of ONE investigation group, by the
             // ARN it minted for the group — this resource's physical id.
             Self::AiOpsInvestigationGroup => {

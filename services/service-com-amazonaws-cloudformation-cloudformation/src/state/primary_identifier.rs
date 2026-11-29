@@ -181,6 +181,15 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         SES_MAILMANAGER_RELAY => "RelayId",
         SES_MAILMANAGER_RULE_SET => "RuleSetId",
         SES_MAILMANAGER_TRAFFIC_POLICY => "TrafficPolicyId",
+        // Each Amazon IVS real-time resource is identified by the ARN that service minted for
+        // it ("Ref returns the Arn") — the handle every later call of that service on the
+        // resource takes. A resource's own `Name`, where its declaration states one, is only
+        // what the resource is called, and no call of that service addresses one by it.
+        IVS_ENCODER_CONFIGURATION
+        | IVS_PUBLIC_KEY
+        | IVS_STAGE
+        | IVS_INGEST_CONFIGURATION
+        | IVS_STORAGE_CONFIGURATION => "Arn",
         // The two Amazon VPC Lattice types, each identified by the ARN that service minted for
         // the resource ("Ref returns the ARN") — one of the two forms every call of that
         // service on the resource takes as its identifier. A network's own `Name` is only what

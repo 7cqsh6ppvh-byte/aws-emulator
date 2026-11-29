@@ -2815,3 +2815,74 @@ pub(super) const SES_MAILMANAGER_RELAY_ATTRIBUTES: &[&str] = &["RelayArn", "Rela
 pub(super) const SES_MAILMANAGER_RULE_SET_ATTRIBUTES: &[&str] = &["RuleSetArn", "RuleSetId"];
 pub(super) const SES_MAILMANAGER_TRAFFIC_POLICY_ATTRIBUTES: &[&str] =
     &["TrafficPolicyArn", "TrafficPolicyId"];
+
+/// The five resource types the Amazon Interactive Video Service real-time (stages) control
+/// plane publishes, which a template declares under the `IVS` namespace that model's own
+/// `awsService.cloudFormationName` fixes:
+///
+/// * an ENCODER CONFIGURATION — the transcoding settings `CreateEncoderConfiguration` makes.
+///   "Ref returns the EncoderConfiguration ARN", and `Fn::GetAtt` reads `Arn`;
+/// * a PUBLIC KEY — the key `ImportPublicKey` records for signing participant tokens. "Ref
+///   returns the PublicKey ARN", and `Fn::GetAtt` reads `Arn` and `Fingerprint`;
+/// * a STAGE — the real-time stage `CreateStage` makes. "Ref returns the Stage ARN", and
+///   `Fn::GetAtt` reads `Arn` and `ActiveSessionId`;
+/// * an INGEST CONFIGURATION — the ingest endpoint `CreateIngestConfiguration` makes for a
+///   stage. "Ref returns the IngestConfiguration ARN", and `Fn::GetAtt` reads `Arn`,
+///   `ParticipantId`, `State` and `StreamKey`;
+/// * a STORAGE CONFIGURATION — the Amazon S3 destination `CreateStorageConfiguration` makes.
+///   "Ref returns the StorageConfiguration ARN", and `Fn::GetAtt` reads `Arn`.
+///
+/// Every one of the five identities is MINTED by the owning service — none of those creates
+/// takes an ARN or an id, and each answers the ARN it drew — so
+/// [`identity_is_service_assigned`] names all five and the values these naming rules compute
+/// for one are only stand-ins until its create has answered.
+pub const IVS_ENCODER_CONFIGURATION: &str = "AWS::IVS::EncoderConfiguration";
+pub const IVS_PUBLIC_KEY: &str = "AWS::IVS::PublicKey";
+pub const IVS_STAGE: &str = "AWS::IVS::Stage";
+pub const IVS_INGEST_CONFIGURATION: &str = "AWS::IVS::IngestConfiguration";
+pub const IVS_STORAGE_CONFIGURATION: &str = "AWS::IVS::StorageConfiguration";
+
+/// That service's ARN namespace, which its model carries as `awsService.arnNamespace`
+/// (`ivs`) and all five resources' ARNs are named under — the namespace it SHARES with the
+/// low-latency streaming surface, whose own types are catalogued but not provisioned here.
+pub(super) const IVS_ARN_NAMESPACE: &str = "ivs";
+
+/// The resource path each of those ARNs carries before the identifier that service minted.
+///
+/// Source: each resource's own ARN pattern in that model — `EncoderConfigurationArn`
+/// (`^arn:aws:ivs:[a-z0-9-]+:[0-9]+:encoder-configuration/[a-zA-Z0-9-]+$`), `PublicKeyArn`,
+/// `StageArn`, `IngestConfigurationArn` and `StorageConfigurationArn` — which fix the
+/// segment before the id.
+pub(super) const IVS_ENCODER_CONFIGURATION_PATH: &str = "encoder-configuration";
+pub(super) const IVS_PUBLIC_KEY_PATH: &str = "public-key";
+pub(super) const IVS_STAGE_PATH: &str = "stage";
+pub(super) const IVS_INGEST_CONFIGURATION_PATH: &str = "ingest-configuration";
+pub(super) const IVS_STORAGE_CONFIGURATION_PATH: &str = "storage-configuration";
+
+/// How many characters the identifier inside one of those ARNs carries, and the salt that
+/// keeps the five labels of one resource distinct.
+///
+/// The patterns above admit `[a-zA-Z0-9-]+` after the path and cap the whole ARN at 128
+/// characters, and that service mints twelve id characters
+/// (`::service_com_amazonaws_ivsrealtime_amazoninteractivevideoservicerealtime::state::STAGE_ID_LEN`
+/// and the constants beside it), so a STAND-IN computed before the create has the same form
+/// the create's own answer will.
+pub(super) const IVS_ID_CHARACTERS: usize = 12;
+pub(super) const IVS_ENCODER_CONFIGURATION_ID_SALT: &str = "ivs/encoder-configuration";
+pub(super) const IVS_PUBLIC_KEY_ID_SALT: &str = "ivs/public-key";
+pub(super) const IVS_STAGE_ID_SALT: &str = "ivs/stage";
+pub(super) const IVS_INGEST_CONFIGURATION_ID_SALT: &str = "ivs/ingest-configuration";
+pub(super) const IVS_STORAGE_CONFIGURATION_ID_SALT: &str = "ivs/storage-configuration";
+
+/// Every `Fn::GetAtt` attribute each of the five types publishes, in the sorted order a
+/// resource's own attribute map holds them in: the ARN that service minted, plus the
+/// read-only values the owning service decides — a public key's `Fingerprint`, a stage's
+/// `ActiveSessionId`, and an ingest configuration's `ParticipantId`, `State` and
+/// `StreamKey` — which are not computed here and reach the resource off that service's own
+/// report of it.
+pub(super) const IVS_ENCODER_CONFIGURATION_ATTRIBUTES: &[&str] = &["Arn"];
+pub(super) const IVS_PUBLIC_KEY_ATTRIBUTES: &[&str] = &["Arn", "Fingerprint"];
+pub(super) const IVS_STAGE_ATTRIBUTES: &[&str] = &["ActiveSessionId", "Arn"];
+pub(super) const IVS_INGEST_CONFIGURATION_ATTRIBUTES: &[&str] =
+    &["Arn", "ParticipantId", "State", "StreamKey"];
+pub(super) const IVS_STORAGE_CONFIGURATION_ATTRIBUTES: &[&str] = &["Arn"];

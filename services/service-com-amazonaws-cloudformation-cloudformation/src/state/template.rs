@@ -2979,6 +2979,14 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // with a new `Name`, the manager being identified by that ARN rather than by what
             // it is called — so renaming one is a modification of it, not a recreation.
             | SSM_QUICKSETUP_CONFIGURATION_MANAGER
+            // An Amazon IVS real-time STAGE is in that same position: `UpdateStage` takes
+            // the `arn` that service minted together with a new `name`, the stage being
+            // identified by that ARN rather than by what it is called — so renaming one is a
+            // modification of it, not a recreation. (The other four real-time types are NOT
+            // here: no call of that service renames an encoder configuration, a public key,
+            // an ingest configuration or a storage configuration, so a declaration stating
+            // another name asks for a different resource.)
+            | IVS_STAGE
     )
 }
 
@@ -3325,6 +3333,14 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     SES_MAILMANAGER_RELAY,
     SES_MAILMANAGER_RULE_SET,
     SES_MAILMANAGER_TRAFFIC_POLICY,
+    // The five Amazon IVS real-time types: each publishes the ARN that service minted for
+    // the resource, and a public key, a stage and an ingest configuration the read-only
+    // values that service decides beside it.
+    IVS_ENCODER_CONFIGURATION,
+    IVS_PUBLIC_KEY,
+    IVS_STAGE,
+    IVS_INGEST_CONFIGURATION,
+    IVS_STORAGE_CONFIGURATION,
     IAM_ACCESS_KEY,
     "AWS::IAM::Role",
     // The AWS IoT Core Device Advisor suite definition, publishing the id that service mints
