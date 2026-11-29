@@ -42,9 +42,13 @@
 //! 5. the cluster must hold a pod identity association for the (namespace, service
 //!    account) pair the token names — otherwise `ResourceNotFoundException` (404), the
 //!    answer a token whose association was deleted, or never created, gets;
-//! 6. the credentials are minted through the emulator's credential store, so the
-//!    session they identify is one the emulator will accept, and the session record is
-//!    stored under its access key id with the instant it expires.
+//! 6. the credentials are a session of the role the association binds that pair to — of
+//!    the TARGET role it chains into where it names one, which that role's trust policy
+//!    must admit the association's own role with the association's external id for,
+//!    otherwise there is no credential to vend and the answer is the modelled
+//!    `AccessDeniedException` (400). They are minted through the emulator's credential
+//!    store, so the session they identify is one the emulator will accept, and the
+//!    session record is stored under its access key id with the instant it expires.
 //!
 //! A value that fails a constraint the MODEL declares never reaches this handler at all:
 //! the framework refuses it first, and `crate::service` words that refusal as this
@@ -53,9 +57,13 @@
 //! Nor does a request IAM does not allow: the caller's own identity-based policies are
 //! judged against `eks-auth:AssumeRoleForPodIdentity` on the cluster the request addresses
 //! BEFORE either of those, in `crate::service::identity_authorization`, which answers the
-//! modelled `AccessDeniedException` (400) itself. So the `AccessDeniedException` this file
-//! constructs is only the other thing that shape says — the cluster holds no pod identity
-//! association for the service account the token names (step 5).
+//! modelled `AccessDeniedException` (400) itself. The `AccessDeniedException` this file
+//! constructs is the OTHER permission the exchange needs: the target role an association
+//! chains into does not admit the association's own role, so no session of it may be
+//! vended (step 6, [`target_role_not_trusted`]). What the request addresses and is not
+//! there — the cluster the label names, or an association for the identity the token names
+//! — is the modelled `ResourceNotFoundException` (404) instead (steps 3 and 5), since a
+//! resource that is missing is not a permission that is withheld.
 //!
 //! ## Reaching this service's state
 //!

@@ -75,7 +75,7 @@ const INVALID_PARAMETER: &str = "InvalidParameterException";
 /// The access-key id standing for the account's own published credential: neither STS nor IAM
 /// holds a record for it, so it resolves to the account's ambient identity, which holds no IAM
 /// policies — the position AWS account root credentials are in. Every fixture is made with it.
-const ACCOUNT_KEY: &str = "AKIDEXAMPLE";
+pub(crate) const ACCOUNT_KEY: &str = "AKIDEXAMPLE";
 
 /// The `RoleSessionName` every `AssumeRole` here asks for — the last segment of the
 /// assumed-role ARN a refusal names as the principal.
@@ -251,7 +251,11 @@ impl Emulator {
 
 /// A SigV4 `Authorization` header carrying nothing but the credential scope: the access key id
 /// a service reads the caller from, and the Region a resource ARN is spelled in.
-fn credential_scope(access_key_id: &str, signing_name: &str) -> String {
+///
+/// `pub(crate)` because a sibling suite makes its IAM fixtures with IAM's own operations too —
+/// every module of `tests/all.rs` is one test binary, so the request shape is shared rather
+/// than copied.
+pub(crate) fn credential_scope(access_key_id: &str, signing_name: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/{signing_name}/\
          aws4_request, SignedHeaders=host, Signature=0123456789abcdef"
@@ -260,8 +264,8 @@ fn credential_scope(access_key_id: &str, signing_name: &str) -> String {
 
 /// Percent-encode one `application/x-www-form-urlencoded` component, leaving only RFC 3986's
 /// unreserved characters literal — so a policy document's braces and quotes survive the round
-/// trip.
-fn form_encode(value: &str) -> String {
+/// trip. `pub(crate)` for the same reason as [`credential_scope`].
+pub(crate) fn form_encode(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {

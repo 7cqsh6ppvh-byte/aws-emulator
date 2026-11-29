@@ -3,7 +3,7 @@
 //! The REJECTION surface of `AssumeRoleForPodIdentity`: which modeled error shape each
 //! class of bad request is answered with, and in which order the classes are decided.
 //!
-//! Three rules are pinned here, each over a TABLE of inputs rather than over one
+//! Four rules are pinned here, each over a TABLE of inputs rather than over one
 //! recorded request:
 //!
 //! 1. whether the presented value is a JSON Web Token at all is decided from the VALUE,
@@ -18,7 +18,13 @@
 //!    framework's `ValidationException`, which this service's model does not declare;
 //! 3. such a refusal states the member and the constraint, and echoes the offending
 //!    value only for a member that is not `@sensitive`: the value of a `@sensitive`
-//!    member never reaches the response.
+//!    member never reaches the response;
+//! 4. a precondition of the exchange that fails is answered with the modelled error for
+//!    the CLASS of thing that failed — something the request addresses and is not there
+//!    (the cluster, or an association for the identity the token names) is the modelled
+//!    `ResourceNotFoundException` (404), while a permission the exchange needs and does
+//!    not have (the target role an association chains into refusing the association's own
+//!    role) is the modelled `AccessDeniedException` (400).
 //!
 //! Every test drives the real request path (`MultiServiceRouter::dispatch` over
 //! `POST /clusters/{clusterName}/assume-role-for-pod-identity`), through the seeded
@@ -27,12 +33,16 @@
 //! copied — so the protocol binding, the modeled constraints, the error serializer and
 //! the handler are all exercised.
 
+use std::sync::Arc;
+
 use service_com_amazonaws_eksauth_eksauthfrontend::state::{
-    decode_jwt_segment, encode_jwt_segment, parse_service_account_token, TokenMalformation,
+    decode_jwt_segment, encode_jwt_segment, parse_service_account_token, service_state,
+    ProgrammedAssociation, ServiceAccountTokenRequest, TokenMalformation, DEFAULT_REGION,
     TOKEN_SIGNING_ALGORITHM,
 };
 
 use crate::assume_role_for_pod_identity::{Harness, SEEDS};
+use crate::identity_authorization::{credential_scope, form_encode, ACCOUNT_KEY};
 
 /// One segment of a JWT, PADDED — base64url with the `=` RFC 7515 §2 omits, which the
 /// modelled `JwtToken` pattern admits and a client may really send. The unpadded form is
@@ -999,5 +1009,326 @@ async fn a_pattern_clause_quotes_what_the_shared_anchor_renderer_produces() {
              produces ({quoted:?}), got {stated:?} from {:?}",
             reply.message
         );
+    }
+}
+
+/// The association's OWN role, which every chaining row below binds its service account
+/// to, and the target roles those rows chain into: one admitting that role outright, one
+/// admitting it only with an external id, one admitting a different role, and one the
+/// account does not hold at all.
+const ASSOCIATION_ROLE: &str = "eks-pod-identity-chain-role";
+const OPEN_TARGET_ROLE: &str = "chain-target-open";
+const EXTERNAL_ID_TARGET_ROLE: &str = "chain-target-external-id";
+const OTHER_PRINCIPAL_TARGET_ROLE: &str = "chain-target-other-principal";
+const UNHELD_TARGET_ROLE: &str = "chain-target-no-such-role";
+/// The role `OTHER_PRINCIPAL_TARGET_ROLE` trusts instead of the association's — held by
+/// the account, so that trust policy is one IAM accepts, and not the one the chain assumes
+/// from.
+const UNRELATED_ROLE: &str = "chain-unrelated-role";
+
+/// The external id the control plane generated for the chain of the rows that carry one
+/// (`PodIdentityAssociation$externalId`), and a second one no row's target role admits.
+const EXTERNAL_ID: &str = "eks-pod-identity-5f1c3b8a";
+const OTHER_EXTERNAL_ID: &str = "eks-pod-identity-0a9b8c7d";
+
+/// The two verdicts rule 4 splits the failures between, each `<status> <shape>` as the
+/// model binds the shape (`AccessDeniedException` `@httpError(400)`,
+/// `ResourceNotFoundException` `@httpError(404)`:
+/// `smithy_query(query="shape",shape="AccessDeniedException,ResourceNotFoundException")`).
+const ACCESS_DENIED_VERDICT: &str = "400 AccessDeniedException";
+const NOT_FOUND_VERDICT: &str = "404 ResourceNotFoundException";
+
+/// What one row's exchange must be answered with.
+#[derive(Debug, Clone, Copy)]
+enum Expected {
+    /// Served, with a session of the role named here — the END of the chain, which is the
+    /// target role where the association chains into one.
+    SessionOf(&'static str),
+    /// Refused with this verdict and this message.
+    Refused(&'static str, &'static str),
+}
+
+/// One row of the error-class table: a (namespace, service account) pair, the association
+/// the cluster holds for it, and what an exchange of that pair's token must be answered
+/// with.
+#[derive(Debug, Clone, Copy)]
+struct ClassRow {
+    case: &'static str,
+    /// The service account the row's token names — one per row, so no row is answered from
+    /// a neighbouring pair's association.
+    service_account: &'static str,
+    /// The target role the row's association chains into, by name. `None` leaves the
+    /// association with no chain at all.
+    target_role: Option<&'static str>,
+    /// The external id that association carries for the chain.
+    external_id: Option<&'static str>,
+    /// Whether the cluster holds an association for the pair at all: the row that holds
+    /// none is the missing-resource half of the rule.
+    associated: bool,
+    expected: Expected,
+}
+
+/// The rows span what rule 4 generalises over: whether the association chains at all,
+/// whether the account HOLDS the target role it chains into, whether that role's trust
+/// policy admits the association's role or another one, whether it narrows the grant with
+/// an external id and whether the association carries the id it narrows to — and, on the
+/// other side of the split, a pair the cluster holds no association for.
+const CLASS_ROWS: &[ClassRow] = &[
+    ClassRow {
+        case: "no target role: the association's own role is the end of the chain",
+        service_account: "chain-plain-sa",
+        target_role: None,
+        external_id: None,
+        associated: true,
+        expected: Expected::SessionOf(ASSOCIATION_ROLE),
+    },
+    ClassRow {
+        case: "a target role the account does not hold",
+        service_account: "chain-unheld-target-sa",
+        target_role: Some(UNHELD_TARGET_ROLE),
+        external_id: None,
+        associated: true,
+        expected: Expected::Refused(ACCESS_DENIED_VERDICT, TARGET_ROLE_REFUSAL),
+    },
+    ClassRow {
+        case: "a target role whose trust policy admits the association's role",
+        service_account: "chain-open-target-sa",
+        target_role: Some(OPEN_TARGET_ROLE),
+        external_id: None,
+        associated: true,
+        expected: Expected::SessionOf(OPEN_TARGET_ROLE),
+    },
+    ClassRow {
+        case: "a target role whose trust policy admits a different role",
+        service_account: "chain-other-principal-sa",
+        target_role: Some(OTHER_PRINCIPAL_TARGET_ROLE),
+        external_id: None,
+        associated: true,
+        expected: Expected::Refused(ACCESS_DENIED_VERDICT, TARGET_ROLE_REFUSAL),
+    },
+    ClassRow {
+        case: "a target role narrowed to the external id the association carries",
+        service_account: "chain-external-id-sa",
+        target_role: Some(EXTERNAL_ID_TARGET_ROLE),
+        external_id: Some(EXTERNAL_ID),
+        associated: true,
+        expected: Expected::SessionOf(EXTERNAL_ID_TARGET_ROLE),
+    },
+    ClassRow {
+        case: "a target role narrowed to another external id",
+        service_account: "chain-other-external-id-sa",
+        target_role: Some(EXTERNAL_ID_TARGET_ROLE),
+        external_id: Some(OTHER_EXTERNAL_ID),
+        associated: true,
+        expected: Expected::Refused(ACCESS_DENIED_VERDICT, TARGET_ROLE_REFUSAL),
+    },
+    ClassRow {
+        case: "a target role narrowed to an external id the association does not carry",
+        service_account: "chain-no-external-id-sa",
+        target_role: Some(EXTERNAL_ID_TARGET_ROLE),
+        external_id: None,
+        associated: true,
+        expected: Expected::Refused(ACCESS_DENIED_VERDICT, TARGET_ROLE_REFUSAL),
+    },
+    ClassRow {
+        case: "a pair the cluster holds no association for",
+        service_account: "chain-unassociated-sa",
+        target_role: None,
+        external_id: None,
+        associated: false,
+        expected: Expected::Refused(NOT_FOUND_VERDICT, NO_ASSOCIATION_REFUSAL),
+    },
+];
+
+/// The two refusal sentences rule 4 pins: what is missing names nothing of the request,
+/// and what is forbidden names the grant the target role's trust policy withholds.
+const TARGET_ROLE_REFUSAL: &str = "The target role of the EKS Pod Identity association \
+                                   cannot be assumed by the association's role with the \
+                                   association's external ID.";
+const NO_ASSOCIATION_REFUSAL: &str =
+    "The token included in the request has no service account role association for it.";
+
+/// The ARN of the role `name` in the account this emulator keeps IAM records for.
+fn chain_role_arn(name: &str) -> String {
+    format!("arn:aws:iam::{}:role/{name}", engine::emulator_account_id())
+}
+
+/// A trust policy admitting `sts:AssumeRole` to `principal`, narrowed to one
+/// `sts:ExternalId` where `external_id` names one — the condition key the external id the
+/// control plane generates for a pod identity chain is answered for.
+fn chain_trust_policy(principal: &str, external_id: Option<&str>) -> String {
+    let mut statement = serde_json::json!({
+        "Effect": "Allow",
+        "Principal": { "AWS": principal },
+        "Action": "sts:AssumeRole",
+    });
+    if let Some(external_id) = external_id {
+        statement["Condition"] =
+            serde_json::json!({ "StringEquals": { "sts:ExternalId": external_id } });
+    }
+    serde_json::json!({ "Version": "2012-10-17", "Statement": [statement] }).to_string()
+}
+
+/// Create the IAM role `name` with `trust` as its trust policy, through IAM's OWN
+/// `CreateRole` over the same engine — so the document this exchange reads is the one IAM
+/// wrote, not one a test planted.
+async fn create_chain_role(harness: &Harness, name: &str, trust: &str) {
+    let body = format!(
+        "Action=CreateRole&Version=2010-05-08&RoleName={}&AssumeRolePolicyDocument={}",
+        form_encode(name),
+        form_encode(trust)
+    );
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("https://iam.amazonaws.com/")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("authorization", credential_scope(ACCOUNT_KEY, "iam"))
+        .body(bytes::Bytes::from(body))
+        .expect("a well-formed awsQuery request");
+    let response = harness.router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let text = String::from_utf8_lossy(response.body()).to_string();
+    assert_eq!(
+        status, 200,
+        "setup: CreateRole {name:?} must succeed, got {status} {text}"
+    );
+}
+
+/// RULE 4: a failed precondition is answered with the modelled error for the class of
+/// thing that failed. A resource the request addresses that is not there is the modelled
+/// `ResourceNotFoundException` (404); a permission the exchange needs and does not have —
+/// the target role an association chains into refusing the association's own role — is the
+/// modelled `AccessDeniedException` (400), and an admitted chain is served with a session
+/// of the TARGET role.
+#[tokio::test]
+async fn each_failed_precondition_gets_the_modelled_error_of_its_class() {
+    let mut harness = Harness::seeded();
+    // IAM beside this service on the SAME engine: the roles below are made with IAM's own
+    // operation, which is where the trust policy a chain is decided by lives.
+    harness.router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
+            &harness.engine,
+        )),
+    );
+
+    // The account's own principal, for the two roles a chain assumes FROM rather than
+    // into: a trust policy naming a role the account does not hold is one IAM refuses.
+    let root = format!("arn:aws:iam::{}:root", engine::emulator_account_id());
+    create_chain_role(&harness, ASSOCIATION_ROLE, &chain_trust_policy(&root, None)).await;
+    create_chain_role(&harness, UNRELATED_ROLE, &chain_trust_policy(&root, None)).await;
+
+    let association_role_arn = chain_role_arn(ASSOCIATION_ROLE);
+    create_chain_role(
+        &harness,
+        OPEN_TARGET_ROLE,
+        &chain_trust_policy(&association_role_arn, None),
+    )
+    .await;
+    create_chain_role(
+        &harness,
+        EXTERNAL_ID_TARGET_ROLE,
+        &chain_trust_policy(&association_role_arn, Some(EXTERNAL_ID)),
+    )
+    .await;
+    create_chain_role(
+        &harness,
+        OTHER_PRINCIPAL_TARGET_ROLE,
+        &chain_trust_policy(&chain_role_arn(UNRELATED_ROLE), None),
+    )
+    .await;
+
+    // What the EKS control plane holds for the cluster: one association per row that has
+    // one. The row that has none is simply absent from the set.
+    let account = engine::emulator_account_id();
+    let programmed: Vec<ProgrammedAssociation> = CLASS_ROWS
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.associated)
+        .map(|(index, row)| {
+            let association_id = format!("a-errorclass{index:04}");
+            ProgrammedAssociation {
+                association_arn: format!(
+                    "arn:aws:eks:{DEFAULT_REGION}:{account}:podidentityassociation/{CLUSTER}\
+                     /{association_id}"
+                ),
+                association_id,
+                namespace: NAMESPACE.to_string(),
+                service_account: row.service_account.to_string(),
+                role_arn: association_role_arn.clone(),
+                policy: None,
+                target_role_arn: row.target_role.map(chain_role_arn),
+                external_id: row.external_id.map(str::to_string),
+                disable_session_tags: None,
+                workload_identity_provider_arn: None,
+            }
+        })
+        .collect();
+    let state = service_state(&*harness.engine).expect("the in-memory engine carries this state");
+    let count = state
+        .lock()
+        .program_pod_identity_associations(CLUSTER, DEFAULT_REGION, &programmed);
+    assert_eq!(
+        count,
+        programmed.len(),
+        "setup: every association must be programmed, got {count}"
+    );
+
+    for row in CLASS_ROWS {
+        let token = harness.token_request(
+            CLUSTER,
+            ServiceAccountTokenRequest::for_pod(
+                NAMESPACE,
+                row.service_account,
+                &format!("{}-pod", row.service_account),
+            ),
+        );
+        let reply = assume(&harness, CLUSTER, &token).await;
+        match row.expected {
+            Expected::Refused(verdict, message) => {
+                assert_eq!(
+                    reply.verdict(),
+                    verdict,
+                    "case {:?}: expected {verdict}, got {reply:?}",
+                    row.case
+                );
+                assert_eq!(
+                    reply.message, message,
+                    "case {:?}: expected the modelled sentence {message:?}, got {:?}",
+                    row.case, reply.message
+                );
+            }
+            Expected::SessionOf(role_name) => {
+                assert_eq!(
+                    reply.status, 200,
+                    "case {:?}: expected the exchange to be served, got {reply:?}",
+                    row.case
+                );
+                let body: serde_json::Value =
+                    serde_json::from_str(&reply.body).unwrap_or(serde_json::Value::Null);
+                // The vended session is a session of the END of the chain, so its ARN
+                // names that role — which is how a chain that silently fell back to the
+                // association's own role would be caught.
+                let expected_prefix = format!("arn:aws:sts::{account}:assumed-role/{role_name}/");
+                let reported = body["assumedRoleUser"]["arn"].as_str().unwrap_or_default();
+                assert!(
+                    reported.starts_with(&expected_prefix),
+                    "case {:?}: expected a session of {role_name} ({expected_prefix}…), got \
+                     {reported:?}",
+                    row.case
+                );
+                // The access key id alone: the secret and the session token the body also
+                // carries are credentials, and a test's failure message is not where they
+                // belong.
+                let access_key_id = body["credentials"]["accessKeyId"]
+                    .as_str()
+                    .unwrap_or_default();
+                assert!(
+                    !access_key_id.is_empty(),
+                    "case {:?}: a served exchange carries credentials, got \
+                     accessKeyId={access_key_id:?}",
+                    row.case
+                );
+            }
+        }
     }
 }
