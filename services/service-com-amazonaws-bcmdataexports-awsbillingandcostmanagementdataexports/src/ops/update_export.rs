@@ -82,6 +82,8 @@
 //! * `ValidationException` (HTTP 400) — The input fails to satisfy the constraints specified
 //!   by an Amazon Web Services service.
 
+use std::collections::BTreeSet;
+
 #[allow(unused_imports)]
 use super::types::*;
 
@@ -169,35 +171,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // The miss goes through `crate::state::export_not_found_error`, the one place that
         // states the status this service answers the not-found condition with.
-        let stored_name = {
+        let (stored_name, stored_statement) = {
             let store = state.lock();
-            store
-                .exports
-                .get(&input.export_arn)
-                .ok_or_else(|| {
-                    crate::state::export_not_found_error(
-                        &input.export_arn,
-                        UpdateExportErrorModeled::ResourceNotFoundException,
-                    )
-                })?
-                .export
-                .name
-                .clone()
+            let stored = store.exports.get(&input.export_arn).ok_or_else(|| {
+                crate::state::export_not_found_error(
+                    &input.export_arn,
+                    UpdateExportErrorModeled::ResourceNotFoundException,
+                )
+            })?;
+            (
+                stored.export.name.clone(),
+                stored.export.data_query.query_statement.clone(),
+            )
         };
 
         if input.export.name != stored_name {
-            // The echoed values are stated whole rather than clipped: both names are
-            // `Export$Name`, bounded at 128 characters, and the ARN is one this service
-            // minted for the export the lookup above resolved — so the sentence cannot
-            // reach the bound `field_validation_failed` holds it inside, while clipping
-            // the ARN would shorten an ordinary one.
+            // An export's NAME is fixed when it is created, like the table its query reads:
+            // an update overwrites the export's parameters, and the name the ARN was minted
+            // for is not one of them. The refusal is therefore the one sentence this service
+            // answers every change to a fixed member with.
             return Err(UpdateExportErrorModeled::ValidationException(
-                crate::state::field_validation_failed(
+                crate::state::immutable_member(
                     "Export.Name",
-                    format!(
-                        "Export.Name is {}, but the export {} is named {}; an export name cannot be changed.",
-                        input.export.name, input.export_arn, stored_name
-                    ),
+                    "Name",
                     "Must match the name of the export the ExportArn identifies.".to_string(),
                 ),
             )
@@ -219,7 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with, the same way a create's is, so the stored query carries each published
         // property of the tables it names and a definition read back through `GetExport`
         // and handed straight to this operation keeps them. See `crate::state::query`.
-        let table_configurations = crate::state::resolve_data_query(&input.export.data_query, true)
+        let resolved = crate::state::resolve_data_query(&input.export.data_query, true)
             .map_err(|refusal| match refusal {
                 crate::state::QueryRefusal::Invalid(invalid) => {
                     UpdateExportErrorModeled::ValidationException(invalid)
@@ -230,6 +226,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     UpdateExportErrorModeled::InternalServerException(fault)
                 }
             })?;
+
+        // WHICH TABLES the export reads is fixed when it is created: an update "[overwrites]
+        // all export parameters" (smithy_query operation `UpdateExport`) of the export the
+        // ARN identifies, and the dataset it delivers is that export's identity rather than
+        // one of its parameters — so a replacement statement reading tables other than the
+        // stored one's is refused with the modelled `ValidationException` and nothing is
+        // written, exactly as a replacement renaming the export is above. The tables are
+        // read off the PARSED statements on both sides, so the comparison is over the
+        // relations each one names and not over its text: a rewrite over the same tables is
+        // accepted however it is written.
+        let stored_tables: BTreeSet<String> = crate::state::queried_tables(&stored_statement)
+            .map_err(|refusal| match refusal {
+                // The stored statement was accepted when it was stored, so it is readable;
+                // a reading that fails here is this process failing, never the caller's
+                // replacement being wrong.
+                crate::state::QueryRefusal::Invalid(invalid) => {
+                    UpdateExportErrorModeled::InternalServerException(InternalServerException {
+                        message: invalid.message,
+                    })
+                }
+                crate::state::QueryRefusal::Internal(fault) => {
+                    UpdateExportErrorModeled::InternalServerException(fault)
+                }
+            })?
+            .into_iter()
+            .collect();
+        let replacement_tables: BTreeSet<String> = resolved.tables.iter().cloned().collect();
+        if replacement_tables != stored_tables {
+            return Err(UpdateExportErrorModeled::ValidationException(
+                crate::state::queried_table_may_not_change(),
+            )
+            .into());
+        }
 
         // The REPLACEMENT destination is judged exactly as a create's is, for the same
         // reason the replacement query is: "all export parameters must be provided in the
@@ -297,7 +326,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which clears the stored one.
         stored.export.description = input.export.description;
         stored.export.data_query = DataQuery {
-            table_configurations,
+            table_configurations: resolved.table_configurations,
             ..input.export.data_query
         };
         stored.export.destination_configurations = input.export.destination_configurations;

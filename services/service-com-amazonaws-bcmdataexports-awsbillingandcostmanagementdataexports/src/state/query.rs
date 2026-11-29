@@ -66,6 +66,15 @@
 //! refuses what no data export could deliver, not everything the documentation does not
 //! spell out.
 //!
+//! The subset governs WHAT A STATEMENT PROJECTS as well as what it reads: an export file
+//! carries the columns of the tables the catalog publishes, so each position the outermost
+//! select list answers with is a column reference (bare, qualified or behind an alias) or a
+//! wildcard over those tables. A position the statement COMPUTES — an aggregate or other
+//! function call, an operator, a literal, a scalar sub-query — is a value no published
+//! table holds, so it is refused with the same sentence as every other statement outside
+//! the subset ([`shape_of`]). A column reference INSIDE such an expression is still a
+//! reference and is resolved like any other, wherever the expression stands.
+//!
 //! A common table expression is outside the subset for the relation rule rather than the
 //! statement rule: `WITH t AS (…) SELECT * FROM t` names `t`, the catalog publishes no
 //! `t`, and the statement is refused like any other naming an unpublished table (a row of
@@ -106,7 +115,10 @@ use sqlparser::ast::{
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
 
-use super::{clip_for_message, field_validation_failed, table_spec, TableSpec};
+use super::{
+    clip_for_message, clip_list_for_message, field_validation_failed, table_spec, TableSpec,
+    MESSAGE_LENGTH_LIMIT,
+};
 use crate::ops::types::{DataQuery, InternalServerException, ValidationException};
 
 /// Why a submitted `DataQuery` was refused: because of the REQUEST, or because this
@@ -315,9 +327,15 @@ pub enum Projected {
     /// published column is the column this position carries (see [`resolve_data_query`]
     /// for why a reference's other parts are not columns).
     Reference(Vec<String>),
-    /// A position whose name the statement itself states: the alias of a select item, or an
-    /// unaliased expression, named as the statement writes it.
+    /// A position whose name the statement itself states: the alias a select item gives a
+    /// column reference.
     Named(String),
+    /// A position whose value the statement COMPUTES rather than reads — a function or
+    /// aggregate call, an operator, a literal, a `CASE` — named by its alias where the
+    /// statement gives one and as the statement writes it otherwise. Outside the published
+    /// subset (see [`shape_of`]), so a statement projecting one is refused rather than
+    /// stored.
+    Computed(String),
 }
 
 /// One column reference a statement makes.
@@ -392,7 +410,7 @@ pub fn query_shape(statement: &str) -> Result<QueryShape, QueryRefusal> {
 /// [`query_shape`] sets up; the bounds it states are already applied.
 fn shape_of(statement: &str) -> Result<QueryShape, QueryRefusal> {
     let parsed = Parser::parse_sql(&GenericDialect {}, statement)
-        .map_err(|_| unreadable_query(statement))?;
+        .map_err(|_| unreadable_query())?;
     // THE PUBLISHED SUBSET, checked on the parsed statement: a data query says which rows
     // of the catalog's tables an export delivers, so it is ONE statement and that
     // statement is a query. Anything else the generic dialect happens to read — a `DELETE`
@@ -401,7 +419,7 @@ fn shape_of(statement: &str) -> Result<QueryShape, QueryRefusal> {
     // two ask it to CHANGE the catalog, which no data export does), so it is refused here
     // rather than persisted.
     let [Statement::Query(query)] = parsed.as_slice() else {
-        return Err(not_a_single_query(statement).into());
+        return Err(not_a_single_query().into());
     };
     // ONE walk over the parsed tree reports the relations, the column references and the
     // names the statement defines itself, so nothing is read out of the statement's text.
@@ -413,12 +431,21 @@ fn shape_of(statement: &str) -> Result<QueryShape, QueryRefusal> {
     // own literals, not over the catalog: there is no table for the export to deliver, so
     // it is outside the subset too.
     if walk.shape.tables.is_empty() {
-        return Err(reads_no_table(statement).into());
+        return Err(reads_no_table().into());
     }
     // WHAT THE STATEMENT PROJECTS, read off the outermost query body rather than off the
     // walk: the walk reports every select list the statement writes, while the file a
     // delivery produces carries the columns of the one the statement ANSWERS with.
     walk.shape.projection = projection_of(&query.body);
+    // THE PROJECTION'S SHAPE, judged against the same published subset as the statement's:
+    // a data query says which ROWS of the catalog's tables an export delivers, so each
+    // position it answers with is a column of those tables or a wildcard over them. A
+    // position the statement COMPUTES — an aggregate or other function call, an operator, a
+    // literal — is a value no published table holds, so no export file could carry it and
+    // the definition is refused here rather than persisted.
+    if !projects_only_published_columns(&walk.shape.projection) {
+        return Err(computed_projection().into());
+    }
     Ok(walk.shape)
 }
 
@@ -443,18 +470,31 @@ fn projected_item(item: &SelectItem) -> Projected {
         // A wildcard, qualified or not, selects the columns themselves.
         SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..) => Projected::AllColumns,
         // An alias NAMES the position: "SELECT c AS total" answers a column called `total`.
-        SelectItem::ExprWithAlias { alias, .. } => Projected::Named(alias.value.clone()),
+        // What stands UNDER the alias still decides whether the position reads a column or
+        // computes a value, so the alias does not hide an expression from [`shape_of`].
+        SelectItem::ExprWithAlias { expr, alias } => match identifier_parts(expr) {
+            Some(_) => Projected::Named(alias.value.clone()),
+            None => Projected::Computed(alias.value.clone()),
+        },
         SelectItem::UnnamedExpr(expr) => match identifier_parts(expr) {
             Some(parts) => Projected::Reference(parts),
-            // An unaliased EXPRESSION — `SUM(c)`, `a + b` — is a position the statement
-            // names only by writing it, which is also how SQL labels such a column, so that
-            // is what the delivered file calls it. It is not refused: the definition
-            // carrying it was accepted (every column reference inside it resolves, which is
-            // what [`resolve_data_query`] judges), and a definition this service persisted
-            // has to be deliverable.
-            None => Projected::Named(expr.to_string()),
+            // An EXPRESSION — `SUM(c)`, `a + b`, a literal — is a position the statement
+            // names only by writing it, which is also how SQL labels such a column.
+            None => Projected::Computed(expr.to_string()),
         },
     }
+}
+
+/// Does `projection` project only what a data export delivers: columns of the tables the
+/// statement reads?
+///
+/// The published subset projects the catalog's columns — a column list or a wildcard — so a
+/// position whose value the statement computes ([`Projected::Computed`]) selects data no
+/// published table holds and no export file could carry.
+fn projects_only_published_columns(projection: &[Projected]) -> bool {
+    !projection
+        .iter()
+        .any(|projected| matches!(projected, Projected::Computed(_)))
 }
 
 /// The most columns one delivered export file carries.
@@ -518,7 +558,7 @@ pub fn delivered_columns(query: &DataQuery) -> Result<Vec<String>, QueryRefusal>
         // the walk stops at the first item that would pass it.
         let contributes = match projected {
             Projected::AllColumns => published.len(),
-            Projected::Named(_) | Projected::Reference(_) => 1,
+            Projected::Named(_) | Projected::Reference(_) | Projected::Computed(_) => 1,
         };
         if columns.len() + contributes > MAX_DELIVERED_COLUMNS {
             return Err(too_many_delivered_columns().into());
@@ -527,7 +567,10 @@ pub fn delivered_columns(query: &DataQuery) -> Result<Vec<String>, QueryRefusal>
             Projected::AllColumns => {
                 columns.extend(published.iter().map(|column| (*column).to_string()));
             }
-            Projected::Named(name) => columns.push(name.clone()),
+            // A computed position is refused where the statement is read, so a stored
+            // definition never carries one; it is named as the statement wrote it for the
+            // same reason an unresolved reference below is.
+            Projected::Named(name) | Projected::Computed(name) => columns.push(name.clone()),
             Projected::Reference(parts) => columns.push(
                 parts
                     .iter()
@@ -746,6 +789,20 @@ impl Visitor for SelectItemReferences {
 /// `DataQuery`, member `TableConfigurations`).
 pub type TableConfigurations = HashMap<String, HashMap<String, String>>;
 
+/// What one reading of a submitted `DataQuery` reports: the tables its statement reads and
+/// the `TableConfigurations` the definition is STORED with.
+///
+/// Both come off the SAME resolution, so a caller cannot be told a definition is
+/// acceptable and then read its tables from a second, differing reading of the statement.
+#[derive(Debug)]
+pub struct ResolvedDataQuery {
+    /// Every table the statement reads, in the order it names them, each once.
+    pub tables: Vec<String>,
+    /// The table configuration in force for the definition, or `None` when no table it
+    /// names publishes any property.
+    pub table_configurations: Option<TableConfigurations>,
+}
+
 /// Judge `query` and report what it is STORED with, from ONE read of its statement: the
 /// verdict on the definition and the `TableConfigurations` in force for it.
 ///
@@ -779,9 +836,9 @@ pub type TableConfigurations = HashMap<String, HashMap<String, String>>;
 /// `UpdateExport` keeps those properties (which is also what satisfies the restatement
 /// rule above for such a round trip).
 ///
-/// `Ok(None)` when no table the definition names publishes any property — there is no
-/// configuration to report then ("tables are not required to have any TableProperties" —
-/// the modelled doc for `CreateExport`).
+/// The reported `table_configurations` is `None` when no table the definition names
+/// publishes any property — there is no configuration to report then ("tables are not
+/// required to have any TableProperties" — the modelled doc for `CreateExport`).
 ///
 /// ONE pass, because the verdict and the stored configuration are read off the same
 /// resolved tables: each table is resolved exactly once, by [`resolve_table`], so the
@@ -790,7 +847,7 @@ pub type TableConfigurations = HashMap<String, HashMap<String, String>>;
 pub fn resolve_data_query(
     query: &DataQuery,
     require_table_configurations: bool,
-) -> Result<Option<TableConfigurations>, QueryRefusal> {
+) -> Result<ResolvedDataQuery, QueryRefusal> {
     let shape = query_shape(&query.query_statement)?;
     let requested = query.table_configurations.as_ref();
     let mut effective: TableConfigurations = HashMap::new();
@@ -809,21 +866,31 @@ pub fn resolve_data_query(
         published.extend(spec.columns_in_force(&properties).map(|column| column.name));
         record_configuration(table, properties, &mut effective);
     }
+    // EVERY offending reference, in the order the statement writes them, each name once:
+    // the refusal below states the whole set of columns the queried tables do not publish,
+    // so one round trip tells the caller about all of them rather than the first. A name
+    // the walk read in more than one scope is ONE offending column of the request, so it is
+    // stated once.
+    let mut offending: Vec<&str> = Vec::new();
     for reference in &shape.columns {
         // A reference resolves when one of its parts is a published column, or a name the
         // statement defines that is IN SCOPE where the reference stands: the other parts
         // qualify a relation or index into the column's value, and the catalog publishes
-        // neither. A select list's own aliases are out of scope in that list's
-        // expressions, so an unpublished name aliased to itself does not resolve against
-        // its own definition.
+        // neither. A select list's own aliases are out of scope in that list's expressions,
+        // so an unpublished name aliased to itself does not resolve against its own
+        // definition.
         let resolved = reference.parts.iter().any(|part| {
             published.contains(part.as_str())
                 || (shape.defined.contains(part.as_str())
                     && shape.defined_name_in_scope(reference, part))
         });
-        if !resolved {
-            return Err(invalid_query_column(&reference.written).into());
+        let written = reference.written.as_str();
+        if !resolved && !offending.contains(&written) {
+            offending.push(written);
         }
+    }
+    if !offending.is_empty() {
+        return Err(columns_not_a_subset(&shape.tables, &offending).into());
     }
     // A table the request configures but the statement does not name is still the
     // caller's, so its table and its properties are resolved — and therefore checked and
@@ -846,7 +913,10 @@ pub fn resolve_data_query(
         )?;
         record_configuration(table, properties, &mut effective);
     }
-    Ok((!effective.is_empty()).then_some(effective))
+    Ok(ResolvedDataQuery {
+        tables: shape.tables,
+        table_configurations: (!effective.is_empty()).then_some(effective),
+    })
 }
 
 /// Resolve ONE table of a submitted definition: the catalog entry its name names, and the
@@ -902,45 +972,58 @@ fn record_configuration(
     into.insert(table.to_string(), properties.into_iter().collect());
 }
 
+/// The Message every refusal of a `QueryStatement` outside the published subset carries.
+///
+/// FIXED text, with nothing of the request interpolated. RECORDED AWS behaviour for this
+/// class of refusal: a statement whose projection is outside the published data-query
+/// subset is answered with exactly this sentence, and the statement is in the request the
+/// caller already sent, so the sentence states the member at fault rather than echoing it.
+const INVALID_QUERY_STATEMENT_MESSAGE: &str = "Invalid QueryStatement";
+
 /// The modelled 400 for a `QueryStatement` this service cannot read as a data query,
 /// naming `Export.DataQuery.QueryStatement` and what that member must carry.
 ///
-/// The sentence is built from the request — it echoes the statement, clipped to the
-/// message's own modelled bound — because the statement is the only part of the request
-/// the caller has to change. RECORDED AWS wording for the same class of refusal, from the
-/// unpublished-table rule next door: `Table name <name> is invalid`.
-fn invalid_query_statement(statement: &str, requirement: &str) -> ValidationException {
+/// Every statement outside the published subset — text the parser cannot read, a statement
+/// that is not one query, a query reading no published table, a projection the statement
+/// computes — is one class of refusal and carries the one sentence AWS words it with
+/// ([`INVALID_QUERY_STATEMENT_MESSAGE`]); `requirement` is what the named field must
+/// carry, which is where the reason this particular statement is outside the subset is
+/// stated.
+fn invalid_query_statement(requirement: &str) -> ValidationException {
     field_validation_failed(
         QUERY_STATEMENT_FIELD,
-        format!("QueryStatement {} is invalid", clip_for_message(statement)),
+        INVALID_QUERY_STATEMENT_MESSAGE.to_string(),
         requirement.to_string(),
     )
 }
 
 /// The modelled 400 for a `QueryStatement` that is not readable SQL.
-fn unreadable_query(statement: &str) -> ValidationException {
-    invalid_query_statement(
-        statement,
-        "Must be an SQL statement over the tables data exports publishes.",
-    )
+fn unreadable_query() -> ValidationException {
+    invalid_query_statement("Must be an SQL statement over the tables data exports publishes.")
 }
 
 /// The modelled 400 for a `QueryStatement` that parses but is not ONE query: a statement
 /// of another kind (`DELETE`, `DROP`, `INSERT`, `EXPLAIN`, …), several statements, or no
 /// statement at all.
-fn not_a_single_query(statement: &str) -> ValidationException {
+fn not_a_single_query() -> ValidationException {
     invalid_query_statement(
-        statement,
         "Must be a single SELECT statement over the tables data exports publishes.",
     )
 }
 
 /// The modelled 400 for a query that reads no relation, so it names no table of the
 /// catalog for the export to deliver.
-fn reads_no_table(statement: &str) -> ValidationException {
+fn reads_no_table() -> ValidationException {
     invalid_query_statement(
-        statement,
         "Must select from at least one table data exports publishes; call ListTables for them.",
+    )
+}
+
+/// The modelled 400 for a query projecting a position it COMPUTES rather than a column of
+/// the tables it reads.
+fn computed_projection() -> ValidationException {
+    invalid_query_statement(
+        "Must project columns of the tables data exports publishes, or a wildcard over them.",
     )
 }
 
@@ -993,20 +1076,54 @@ fn invalid_query_table(field: &str, table: &str) -> ValidationException {
     )
 }
 
-/// The modelled 400 for a `QueryStatement` naming a column no table it reads publishes
+/// The modelled 400 for a `QueryStatement` naming columns no table it reads publishes
 /// under the table configuration the request states.
 ///
-/// The sentence is built from the request and names the offending column, which is the
-/// only part of the request the caller has to change; the columns it must be one of are
-/// what `GetTable` reports for the queried table under the same table properties. It is
-/// worded as the unpublished-table refusal beside it, whose recorded AWS form is `Table
-/// name <name> is invalid`.
-fn invalid_query_column(column: &str) -> ValidationException {
+/// The sentence is built from the request: it names the TABLES the columns were checked
+/// against — the ones the statement reads, which is the set their published columns are the
+/// union of — and then every offending column, so a caller is told what was judged and
+/// against what. RECORDED AWS wording for this rule: the fixed clauses below with the
+/// queried table and the offending columns from the request. The values are budgeted
+/// ([`clip_list_for_message`]) because both the number of columns a statement names and
+/// the number of tables it reads are the caller's, while the message is bounded by
+/// `ValidationException$Message` (`GenericString`, `@length(0, 1024)`).
+fn columns_not_a_subset(tables: &[String], columns: &[&str]) -> ValidationException {
+    let named: Vec<&str> = tables.iter().map(String::as_str).collect();
+    let queried = clip_list_for_message(&named, ", ", MESSAGE_LENGTH_LIMIT / 2);
+    let opening =
+        format!("The columns in the query provided are not a subset of the table {queried}: [");
+    let budget = MESSAGE_LENGTH_LIMIT.saturating_sub(opening.len() + "]".len());
+    let offenders = clip_list_for_message(columns, ", ", budget);
     field_validation_failed(
         QUERY_STATEMENT_FIELD,
-        format!("Column name {} is invalid", clip_for_message(column)),
-        "Must name a column the queried table publishes under the table properties the \
+        format!("{opening}{offenders}]"),
+        "Must name columns the queried table publishes under the table properties the \
          request states; call GetTable for them."
+            .to_string(),
+    )
+}
+
+/// The distinct tables `statement` reads, in the order it names them — read off the parsed
+/// statement, so a table named in a join, a sub-query or behind an alias is reported like
+/// one in a bare `FROM`.
+///
+/// `Err` is what [`query_shape`] refuses, under the same bounds: a statement this service
+/// already accepted is read here exactly as it was read then.
+pub fn queried_tables(statement: &str) -> Result<Vec<String>, QueryRefusal> {
+    Ok(query_shape(statement)?.tables)
+}
+
+/// The modelled 400 for a replacement definition whose statement reads tables other than
+/// the stored definition's.
+///
+/// The sentence is the one every refusal of a change to a member fixed at creation carries
+/// ([`super::immutable_member`]), naming the table the export reads as AWS names it.
+pub fn queried_table_may_not_change() -> ValidationException {
+    super::immutable_member(
+        QUERY_STATEMENT_FIELD,
+        "TableName",
+        "Must read the tables the export was created against; create a new export to query \
+         another table."
             .to_string(),
     )
 }

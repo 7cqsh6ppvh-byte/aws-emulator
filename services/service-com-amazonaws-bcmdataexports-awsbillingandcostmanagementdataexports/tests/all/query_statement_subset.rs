@@ -18,15 +18,21 @@
 //! a statement of a kind that is not a query (`DELETE`, `DROP`, `INSERT`, `UPDATE`,
 //! `TRUNCATE`, `CREATE … AS SELECT`, `CREATE VIEW`, `EXPLAIN`) — each of them over a
 //! PUBLISHED table, so the statement's kind is the only thing that can refuse it — more
-//! than one statement, no statement at all, and a query that reads no table.
+//! than one statement, no statement at all, a query that reads no table, and a query whose
+//! select list projects a position it COMPUTES (an aggregate or other function call, an
+//! operator, a literal, a scalar sub-query) rather than a column of the tables it reads.
+//!
+//! Every one of them carries the same FIXED `Message`, with nothing of the request
+//! interpolated: they are one class of refusal, and the statement is in the request the
+//! caller already sent.
 //!
 //! The acceptance rows are the other half, and they are what keeps the refusal from being
 //! wider than the service: every table the catalog publishes, and the shapes a data query
 //! is written in — a projection, a `WHERE`, a join, a sub-query, a quoted name, keywords
-//! in lower case, an `ORDER BY`/`LIMIT`, a `GROUP BY` and a set operation. The last two
-//! are shapes the generic dialect reads and the published subset does not name: this
-//! service refuses what no data export could deliver, not everything the documentation
-//! leaves unsaid.
+//! in lower case, an `ORDER BY`/`LIMIT`, an aliased column, a `GROUP BY` and a set
+//! operation. The last two are shapes the generic dialect reads and the published subset
+//! does not name: this service refuses what no data export could deliver, not everything
+//! the documentation leaves unsaid.
 //!
 //! WHICH table names are published is `export_definition_validation`'s rule, not this
 //! suite's; the rows here vary the statement's FORM over published tables.
@@ -162,6 +168,48 @@ fn statements_outside_the_subset() -> Vec<(&'static str, String)> {
             "SELECT 'literal' AS value".to_string(),
         ),
         ("a VALUES list", "VALUES (1)".to_string()),
+        // A projection the statement COMPUTES rather than reads: the published subset
+        // projects the catalog's columns, so a position carrying a value no table holds is
+        // outside it. Each row reads a published table and names published columns, so the
+        // projection's SHAPE is the only ground of refusal.
+        (
+            "an aggregate over a published column",
+            format!("SELECT SUM(line_item_unblended_cost) FROM {PUBLISHED_TABLE}"),
+        ),
+        (
+            "an aggregate beside a published column",
+            format!(
+                "SELECT line_item_usage_account_id, SUM(line_item_unblended_cost) \
+                 FROM {PUBLISHED_TABLE} GROUP BY line_item_usage_account_id"
+            ),
+        ),
+        (
+            "an aliased aggregate",
+            format!(
+                "SELECT SUM(line_item_unblended_cost) AS total FROM {PUBLISHED_TABLE}"
+            ),
+        ),
+        (
+            "a scalar function over a published column",
+            format!("SELECT LOWER(identity_line_item_id) FROM {PUBLISHED_TABLE}"),
+        ),
+        (
+            "an arithmetic expression over published columns",
+            format!(
+                "SELECT line_item_unblended_cost + line_item_blended_cost FROM {PUBLISHED_TABLE}"
+            ),
+        ),
+        (
+            "a literal beside a published column",
+            format!("SELECT identity_line_item_id, 1 FROM {PUBLISHED_TABLE}"),
+        ),
+        (
+            "a scalar sub-query as a select item",
+            format!(
+                "SELECT (SELECT identity_line_item_id FROM {PUBLISHED_TABLE}) \
+                 FROM {PUBLISHED_TABLE}"
+            ),
+        ),
     ];
     // A row per catalog table whose statement asks to DROP it, so the statement rule is
     // asserted over every published table and not only the one cited above.
@@ -227,13 +275,22 @@ fn statements_inside_the_subset() -> Vec<(&'static str, String)> {
                  ORDER BY identity_line_item_id LIMIT 10"
             ),
         ),
-        // The last two are shapes the generic dialect reads and the published subset does
-        // not name: they are served because every relation they read is published.
+        // A `GROUP BY` is a shape the generic dialect reads and the published subset does
+        // not name: it is served because every relation it reads is published and every
+        // position it projects is a column.
         (
             "a GROUP BY",
             format!(
-                "SELECT line_item_usage_account_id, SUM(line_item_unblended_cost) \
-                 FROM {PUBLISHED_TABLE} GROUP BY line_item_usage_account_id"
+                "SELECT line_item_usage_account_id FROM {PUBLISHED_TABLE} \
+                 GROUP BY line_item_usage_account_id"
+            ),
+        ),
+        // A column behind an ALIAS is still a column the table publishes, so the position
+        // it names is deliverable.
+        (
+            "an aliased column",
+            format!(
+                "SELECT line_item_unblended_cost AS total_cost FROM {PUBLISHED_TABLE}"
             ),
         ),
         (
@@ -251,9 +308,13 @@ fn statements_inside_the_subset() -> Vec<(&'static str, String)> {
     rows
 }
 
+/// The `Message` every refusal of a statement outside the published subset carries: FIXED
+/// text, with nothing of the request interpolated, as AWS words this class of refusal.
+const INVALID_QUERY_STATEMENT: &str = "Invalid QueryStatement";
+
 /// Assert that `body` is the modelled refusal of `statement`: HTTP 400,
-/// `ValidationException`, a `Message` built from the request that echoes the statement,
-/// the field-failure reason, and `Export.DataQuery.QueryStatement` as the named field.
+/// `ValidationException`, the fixed `Message` this class of refusal carries, the
+/// field-failure reason, and `Export.DataQuery.QueryStatement` as the named field.
 fn assert_refused(case: &str, status: u16, body: &Value, statement: &str) {
     assert_eq!(
         (status, error_code(body).as_str()),
@@ -262,8 +323,15 @@ fn assert_refused(case: &str, status: u16, body: &Value, statement: &str) {
     );
     assert_eq!(
         body["Message"].as_str(),
-        Some(format!("QueryStatement {statement} is invalid").as_str()),
-        "case {case:?}: the refusal must be built from the submitted statement, got {body}"
+        Some(INVALID_QUERY_STATEMENT),
+        "case {case:?}: expected the fixed sentence for a statement outside the subset, got {body}"
+    );
+    assert!(
+        !body["Message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(statement),
+        "case {case:?}: the sentence must interpolate nothing of the request, got {body}"
     );
     assert_eq!(
         body["Reason"].as_str(),

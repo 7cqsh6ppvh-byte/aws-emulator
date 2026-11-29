@@ -75,8 +75,8 @@ pub use delivery::{
 // The query reader is reached as `crate::state::…` by the two operations that accept an
 // export definition, for the same reason the catalog is: both of them read it.
 pub use query::{
-    delivered_columns, resolve_data_query, Projected, QueryRefusal, TableConfigurations,
-    MAX_DELIVERED_COLUMNS,
+    delivered_columns, queried_table_may_not_change, queried_tables, resolve_data_query,
+    Projected, QueryRefusal, ResolvedDataQuery, TableConfigurations, MAX_DELIVERED_COLUMNS,
 };
 
 // The destination reader is reached as `crate::state::…` by those same two operations:
@@ -1399,6 +1399,23 @@ pub fn field_validation_failed(
             message: clip_to_budget(&requirement, MESSAGE_LENGTH_LIMIT),
         }]),
     }
+}
+
+/// The modelled 400 for a replacement that would change a member fixed when the resource
+/// was created: `field` is the member path of the submitted input the change arrived at,
+/// `member` the member AWS names in the sentence, and `requirement` what that member must
+/// carry.
+///
+/// One builder for the whole class, because the sentence is the same whichever member is
+/// fixed: FIXED text naming the member, quoted as AWS quotes it, with nothing of the
+/// request interpolated — what the caller has to change is in the request they already
+/// sent. RECORDED AWS wording for this class, from the table a submitted query reads.
+pub fn immutable_member(field: &str, member: &str, requirement: String) -> ValidationException {
+    field_validation_failed(
+        field,
+        format!("'{member}' may not change after creation"),
+        requirement,
+    )
 }
 
 /// The most a value reported in a modelled `GenericString` member may run to, in bytes.

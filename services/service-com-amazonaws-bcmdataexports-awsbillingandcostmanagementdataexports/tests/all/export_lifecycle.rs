@@ -838,18 +838,11 @@ async fn an_export_round_trips_through_persisted_state() {
         // UPDATE — every settable parameter is overwritten.
         let updated_case = Case {
             description: Some(format!("updated {}", case.label)),
-            query_statement: "SELECT line_item_resource_id FROM COST_AND_USAGE_REPORT".to_string(),
-            queried_tables: vec!["COST_AND_USAGE_REPORT"],
-            // `line_item_resource_id` is one of the columns the table publishes only while
-            // INCLUDE_RESOURCES is TRUE, so the update that selects it states that value:
-            // a query may only name the columns in force under the configuration it
-            // states (`query_column_selection`).
-            table_configurations: Some(json!({
-                "COST_AND_USAGE_REPORT": {
-                    "TIME_GRANULARITY": "MONTHLY",
-                    "INCLUDE_RESOURCES": "TRUE",
-                }
-            })),
+            // The tables an export reads are fixed when it is created
+            // (`export_definition_validation`'s third rule), so the replacement statement
+            // is a REWRITE over this case's own tables rather than a move onto another
+            // one; the configuration it restates is this case's own for the same reason.
+            query_statement: format!("SELECT * FROM {}", case.queried_tables.join(", ")),
             bucket_owner: Some("210987654321"),
             output: (
                 S3_OUTPUT_TYPE_VALUES[S3_OUTPUT_TYPE_VALUES.len() - 1],
@@ -1276,6 +1269,86 @@ async fn one_name_is_one_export_whatever_region_the_call_is_signed_for() {
     );
 }
 
+/// The sentence a second create under a live export's name carries: the WHOLE sentence is
+/// fixed text, with no name, ARN or other request value interpolated, so a client can tell
+/// a name collision from any other `ValidationException`.
+const DUPLICATE_NAME_MESSAGE: &str = "Cannot create duplicate export name.";
+
+/// RULE: a create reusing the name an export currently holds is refused with the modelled
+/// 400 and that fixed sentence, the live export is untouched, and the name becomes usable
+/// again once the export holding it is deleted.
+///
+/// Asserted over names that differ along what the sentence would have interpolated had it
+/// been built from the request: a short name, a name at `Export.Name`'s `@length(1, 128)`
+/// ceiling, a name of digits only, and one carrying both characters its `@pattern
+/// ^[0-9A-Za-z\-_]+$` admits beside letters.
+#[tokio::test]
+async fn a_duplicate_export_name_is_refused_with_the_fixed_sentence() {
+    let client = Client::new();
+
+    let names = [
+        "collision".to_string(),
+        "N".repeat(NAME_MAX_LEN),
+        "0123456789".to_string(),
+        "mixed-name_with-both_0".to_string(),
+    ];
+    for name in names {
+        let mut case = cases().remove(0);
+        case.set_name(&name);
+        let created = client.ok("CreateExport", &case.create_request()).await;
+        let arn = created["ExportArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {name:?}: CreateExport must return an ExportArn"))
+            .to_string();
+        let before = client.ok("GetExport", &json!({ "ExportArn": arn })).await;
+
+        let (status, body) = client.call("CreateExport", &case.create_request()).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {name:?}: a name in use must be refused, got {status} with {body}"
+        );
+        assert_eq!(
+            body["Message"].as_str(),
+            Some(DUPLICATE_NAME_MESSAGE),
+            "case {name:?}: expected the fixed duplicate-name sentence, got {body}"
+        );
+        assert!(
+            !body["Message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(&name),
+            "case {name:?}: the sentence must interpolate nothing of the request, got {body}"
+        );
+        assert!(
+            body.get("ExportArn").is_none(),
+            "case {name:?}: a refused create must mint no export, got {body}"
+        );
+
+        // The live export is untouched, and the refused create minted nothing.
+        let after = client.ok("GetExport", &json!({ "ExportArn": arn })).await;
+        assert_eq!(
+            after, before,
+            "case {name:?}: a refused create must leave the live export exactly as it was"
+        );
+
+        // And the name is usable again once the export holding it is deleted.
+        client.ok("DeleteExport", &json!({ "ExportArn": arn })).await;
+        let recreated = client.ok("CreateExport", &case.create_request()).await;
+        assert!(
+            recreated["ExportArn"].is_string(),
+            "case {name:?}: a freed name must be usable again, got {recreated}"
+        );
+        let freed_arn = recreated["ExportArn"]
+            .as_str()
+            .expect("the re-created export carries an ARN")
+            .to_string();
+        client
+            .ok("DeleteExport", &json!({ "ExportArn": freed_arn }))
+            .await;
+    }
+}
+
 /// The refusals the lifecycle owes a client, over the inputs that trigger them.
 #[tokio::test]
 async fn unknown_arns_and_duplicate_names_are_refused() {
@@ -1348,7 +1421,8 @@ async fn unknown_arns_and_duplicate_names_are_refused() {
         }
     }
 
-    // An export's name is part of its ARN, so UpdateExport cannot rename it.
+    // An export's name is fixed when it is created, so UpdateExport cannot rename it: the
+    // refusal is the one sentence a change to a fixed member earns, naming the member.
     let renamed = Case {
         name: "renamed_export".to_string(),
         ..case.clone()
@@ -1363,6 +1437,11 @@ async fn unknown_arns_and_duplicate_names_are_refused() {
         (status, error_code(&body).as_str()),
         (400, "ValidationException"),
         "renaming an export through UpdateExport must be refused, got {body}"
+    );
+    assert_eq!(
+        body["Message"].as_str(),
+        Some("'Name' may not change after creation"),
+        "a rename must earn the fixed-member sentence, got {body}"
     );
 
     // Deleting twice: the second call finds nothing to delete.

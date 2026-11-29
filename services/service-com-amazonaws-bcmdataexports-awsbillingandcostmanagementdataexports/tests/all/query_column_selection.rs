@@ -52,6 +52,11 @@ const FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
 /// the SAME unpublished column rather than growing a second spelling of it.
 pub(crate) const UNPUBLISHED_COLUMN: &str = "not_a_real_column";
 
+/// The most characters `ValidationException$Message` admits (smithy_query shape
+/// `GenericString`: `@length(0, 1024)`), which every refusal this service words is held
+/// inside.
+const MESSAGE_MAX_CHARS: usize = 1024;
+
 /// The `Export` a row submits: a definition that satisfies every modelled constraint, with
 /// the name, the query statement and the table configurations substituted.
 ///
@@ -152,7 +157,12 @@ fn statements_naming(table: &str, column: &str, anchor: &str) -> Vec<(String, St
         ),
         (
             "a function argument".to_string(),
-            format!("SELECT COUNT({column}) FROM {table}"),
+            // A function stands OUTSIDE the select list: the published subset projects
+            // columns, so a computed select item is refused for its shape whatever column
+            // it names (`tests/all/query_statement_subset.rs`).
+            format!(
+                "SELECT {anchor} FROM {table} GROUP BY {anchor} HAVING COUNT({column}) > 0"
+            ),
             column.to_string(),
         ),
         (
@@ -168,10 +178,29 @@ fn statements_naming(table: &str, column: &str, anchor: &str) -> Vec<(String, St
     ]
 }
 
-/// Assert `body` is the modelled refusal of a statement naming `column`: HTTP 400,
-/// `ValidationException`, a `Message` built from the request that names the column, the
-/// field-failure reason, and `Export.DataQuery.QueryStatement` as the named field.
-pub(crate) fn assert_column_refused(case: &str, status: u16, body: &Value, column: &str) {
+/// The sentence a refusal of columns the queried table does not publish carries: the fixed
+/// clauses AWS words this rule with, the table the columns were checked against, and every
+/// offending column as the statement wrote it.
+///
+/// `pub(crate)` so every suite that asserts this refusal states the sentence once.
+pub(crate) fn columns_not_a_subset_message(table: &str, columns: &[&str]) -> String {
+    format!(
+        "The columns in the query provided are not a subset of the table {table}: [{}]",
+        columns.join(", ")
+    )
+}
+
+/// Assert `body` is the modelled refusal of a statement naming `columns` over `table`: HTTP
+/// 400, `ValidationException`, a `Message` built from the request that names the queried
+/// table and every offending column, the field-failure reason, and
+/// `Export.DataQuery.QueryStatement` as the named field.
+pub(crate) fn assert_column_refused(
+    case: &str,
+    status: u16,
+    body: &Value,
+    table: &str,
+    columns: &[&str],
+) {
     assert_eq!(
         (status, error_code(body).as_str()),
         (400, "ValidationException"),
@@ -179,8 +208,8 @@ pub(crate) fn assert_column_refused(case: &str, status: u16, body: &Value, colum
     );
     assert_eq!(
         body["Message"].as_str(),
-        Some(format!("Column name {column} is invalid").as_str()),
-        "case {case:?}: the refusal must name the offending column, got {body}"
+        Some(columns_not_a_subset_message(table, columns).as_str()),
+        "case {case:?}: the refusal must name the queried table and the offending columns, got {body}"
     );
     assert_eq!(
         body["Reason"].as_str(),
@@ -296,7 +325,7 @@ async fn a_create_accepts_the_published_columns_and_refuses_the_rest() {
                     &json!({ "Export": export_body(&name, &statement, None) }),
                 )
                 .await;
-            assert_column_refused(&case, status, &body, &written);
+            assert_column_refused(&case, status, &body, table.name, &[&written]);
             assert_eq!(
                 export_count(&client).await,
                 stored,
@@ -376,7 +405,7 @@ async fn a_gated_column_needs_the_configuration_that_publishes_it() {
                     }),
                 )
                 .await;
-            assert_column_refused(&case, status, &body, column);
+            assert_column_refused(&case, status, &body, table.name, &[column]);
 
             // And with no configuration at all, the answer follows the property's PUBLISHED
             // DEFAULT, which is the value in force then.
@@ -403,7 +432,7 @@ async fn a_gated_column_needs_the_configuration_that_publishes_it() {
                     "case {case:?}: the default publishes the column, got {status} with {body}"
                 );
             } else {
-                assert_column_refused(&case, status, &body, column);
+                assert_column_refused(&case, status, &body, table.name, &[column]);
             }
         }
     }
@@ -495,7 +524,7 @@ async fn an_update_refuses_an_unservable_replacement_and_keeps_the_stored_defini
         let (status, body) = client
             .call("UpdateExport", &replacement(&statement, configuration))
             .await;
-        assert_column_refused(&case, status, &body, &column);
+        assert_column_refused(&case, status, &body, table, &[&column]);
 
         let after = client.ok("GetExport", &json!({ "ExportArn": arn })).await;
         assert_eq!(
@@ -556,8 +585,8 @@ async fn a_statement_may_name_what_it_defines_itself() {
             format!("SELECT {anchor} AS picked FROM {table} ORDER BY picked"),
         ),
         (
-            "an alias of an aggregate, named by an ORDER BY",
-            format!("SELECT COUNT({anchor}) AS rows_counted FROM {table} ORDER BY rows_counted"),
+            "an alias named by a GROUP BY",
+            format!("SELECT {anchor} AS picked FROM {table} GROUP BY picked"),
         ),
         (
             "a column qualified by a relation alias",
@@ -598,6 +627,139 @@ async fn a_statement_may_name_what_it_defines_itself() {
         "an alias beside an unpublished column",
         status,
         &body,
-        UNPUBLISHED_COLUMN,
+        table,
+        &[UNPUBLISHED_COLUMN],
+    );
+}
+
+/// RULE, the SENTENCE the refusal carries: it names the table the columns were checked
+/// against and EVERY column that table does not publish, so one round trip tells a caller
+/// about all of them.
+///
+/// The rows differ along what the rule generalises over: how many offending columns the
+/// statement names (one, two, three), where in the statement they sit, how many tables it
+/// reads, and a list long enough that the message's modelled bound (`GenericString`,
+/// `@length(0, 1024)`) cannot spell it whole — where the sentence states what it quoted and
+/// counts the rest.
+#[tokio::test]
+async fn a_column_refusal_names_the_queried_table_and_every_offending_column() {
+    let client = Client::new();
+    let table = "COST_AND_USAGE_REPORT";
+    let second = "COST_OPTIMIZATION_RECOMMENDATIONS";
+    let columns = published_columns(&client, table, None).await;
+    let anchor = columns[0].clone();
+
+    // `(the case, the statement, the table name the sentence must carry, the offending
+    // columns in the order the statement writes them)`.
+    let rows: Vec<(String, String, String, Vec<String>)> = vec![
+        (
+            "one offending column".to_string(),
+            format!("SELECT {UNPUBLISHED_COLUMN} FROM {table}"),
+            table.to_string(),
+            vec![UNPUBLISHED_COLUMN.to_string()],
+        ),
+        (
+            "two offending columns in the select list".to_string(),
+            format!("SELECT {UNPUBLISHED_COLUMN}, also_not_a_column FROM {table}"),
+            table.to_string(),
+            vec![UNPUBLISHED_COLUMN.to_string(), "also_not_a_column".to_string()],
+        ),
+        (
+            "offending columns in a select list and a filter".to_string(),
+            format!(
+                "SELECT {anchor}, {UNPUBLISHED_COLUMN} FROM {table} \
+                 WHERE also_not_a_column IS NOT NULL"
+            ),
+            table.to_string(),
+            vec![UNPUBLISHED_COLUMN.to_string(), "also_not_a_column".to_string()],
+        ),
+        (
+            "three offending columns".to_string(),
+            format!(
+                "SELECT {UNPUBLISHED_COLUMN}, also_not_a_column, third_ghost_column FROM {table}"
+            ),
+            table.to_string(),
+            vec![
+                UNPUBLISHED_COLUMN.to_string(),
+                "also_not_a_column".to_string(),
+                "third_ghost_column".to_string(),
+            ],
+        ),
+        (
+            "a statement reading two tables".to_string(),
+            format!(
+                "SELECT {UNPUBLISHED_COLUMN} FROM {table} a JOIN {second} b ON 1 = 1"
+            ),
+            format!("{table}, {second}"),
+            vec![UNPUBLISHED_COLUMN.to_string()],
+        ),
+    ];
+
+    for (index, (case, statement, named_table, offending)) in rows.into_iter().enumerate() {
+        let quoted: Vec<&str> = offending.iter().map(String::as_str).collect();
+        let (status, body) = client
+            .call(
+                "CreateExport",
+                &json!({
+                    "Export": export_body(
+                        &export_name(&format!("offenders_{index}")),
+                        &statement,
+                        None,
+                    ),
+                }),
+            )
+            .await;
+        assert_column_refused(&case, status, &body, &named_table, &quoted);
+    }
+
+    // A list no message can spell whole: the sentence still names the table, quotes the
+    // leading offenders and accounts for every one it did not quote, inside the modelled
+    // bound of `ValidationException$Message`.
+    let many: Vec<String> = (0..200).map(|index| format!("ghost_column_{index:03}")).collect();
+    let statement = format!("SELECT {} FROM {table}", many.join(", "));
+    let (status, body) = client
+        .call(
+            "CreateExport",
+            &json!({
+                "Export": export_body(&export_name("many_offenders"), &statement, None),
+            }),
+        )
+        .await;
+    let case = "two hundred offending columns";
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: expected HTTP 400 ValidationException, got {status} with {body}"
+    );
+    let message = body["Message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the refusal must carry a Message, got {body}"))
+        .to_string();
+    assert!(
+        message.chars().count() <= MESSAGE_MAX_CHARS,
+        "case {case:?}: the message must stay inside its modelled {MESSAGE_MAX_CHARS}-character bound, got {} characters: {message:?}",
+        message.chars().count()
+    );
+    assert!(
+        message.starts_with(&format!(
+            "The columns in the query provided are not a subset of the table {table}: ["
+        )),
+        "case {case:?}: the sentence must name the queried table, got {message:?}"
+    );
+    let spelled = many.iter().filter(|column| message.contains(*column)).count();
+    let counted: usize = message
+        .rsplit_once("and ")
+        .and_then(|(_, tail)| tail.trim_end_matches(']').strip_suffix(" more"))
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0);
+    assert!(
+        spelled >= 1,
+        "case {case:?}: the sentence must quote at least one offending column, got {message:?}"
+    );
+    assert_eq!(
+        spelled + counted,
+        many.len(),
+        "case {case:?}: the sentence must account for all {} offending columns, quoting {spelled} and counting {counted}: {message:?}",
+        many.len()
     );
 }

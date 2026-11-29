@@ -1463,7 +1463,8 @@ async fn a_published_column_is_reported_for_every_configuration_that_does_not_ga
         &format!("{COST_AND_USAGE_REPORT} selecting {UNPUBLISHED_COLUMN}"),
         status,
         &body,
-        UNPUBLISHED_COLUMN,
+        COST_AND_USAGE_REPORT,
+        &[UNPUBLISHED_COLUMN],
     );
 }
 

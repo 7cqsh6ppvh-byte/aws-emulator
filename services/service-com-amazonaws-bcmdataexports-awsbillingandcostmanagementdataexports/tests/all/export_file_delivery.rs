@@ -148,18 +148,17 @@ pub(crate) fn rows() -> Vec<Row> {
             overwrite: OVERWRITE_REPORT,
             prefix: "focus/",
         },
-        // An unaliased EXPRESSION is a position the statement names by writing it, which is
-        // what the delivered header calls it — the definition is accepted because the
-        // column reference inside the expression resolves, so it has to be deliverable.
+        // A QUALIFIED WILDCARD projects the published schema of the relation it qualifies,
+        // exactly as a bare `*` does, so the header is cross-checked against `GetTable`.
         Row {
-            label: "an unaliased expression, gzipped CSV, overwritten",
-            statement: "SELECT SUM(line_item_unblended_cost) FROM COST_AND_USAGE_REPORT",
-            header: Some(&["SUM(line_item_unblended_cost)"]),
+            label: "a qualified wildcard, gzipped CSV, overwritten",
+            statement: "SELECT a.* FROM COST_AND_USAGE_REPORT a",
+            header: None,
             table: "COST_AND_USAGE_REPORT",
             encoding: ("TEXT_OR_CSV", "GZIP"),
             extension: "csv.gz",
             overwrite: OVERWRITE_REPORT,
-            prefix: "aggregates",
+            prefix: "qualified",
         },
         Row {
             label: "two columns of a second table, Parquet, a new report each delivery",

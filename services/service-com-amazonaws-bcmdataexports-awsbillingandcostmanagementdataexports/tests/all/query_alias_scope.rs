@@ -76,8 +76,10 @@ fn statements_aliasing_to_itself(
             name.to_string(),
         ),
         (
-            "a function argument under the same alias".to_string(),
-            format!("SELECT COUNT({name}) AS {name} FROM {table}"),
+            "a self-aliased select item beside a filter naming the alias".to_string(),
+            // The alias IS in scope in the `WHERE` that comes after the select list, and
+            // still does not excuse the select item that defines it.
+            format!("SELECT {name} AS {name} FROM {table} WHERE {name} IS NOT NULL"),
             name.to_string(),
         ),
         (
@@ -93,11 +95,9 @@ fn statements_aliasing_to_itself(
             ),
             name.to_string(),
         ),
-        (
-            "a scalar sub-query's select item aliased to itself".to_string(),
-            format!("SELECT (SELECT {name} AS {name} FROM {table}) AS {anchor} FROM {table}"),
-            name.to_string(),
-        ),
+        // A select item the published subset refuses for its SHAPE — a computed position,
+        // aliased or not — is refused before the column check reaches it
+        // (`tests/all/query_statement_subset.rs`), so every row here projects a reference.
         (
             "two select items aliased to each other".to_string(),
             format!("SELECT {anchor} AS {name}, {name} AS {anchor} FROM {table}"),
@@ -187,7 +187,7 @@ async fn a_self_alias_does_not_define_away_the_column_check() {
                     }),
                 )
                 .await;
-            assert_column_refused(&case, status, &body, &written);
+            assert_column_refused(&case, status, &body, table.name, &[&written]);
             assert_eq!(
                 export_count(&client).await,
                 stored,
@@ -276,7 +276,7 @@ async fn a_self_alias_of_a_gated_column_follows_the_configuration() {
                     }),
                 )
                 .await;
-            assert_column_refused(&case, status, &body, column);
+            assert_column_refused(&case, status, &body, table.name, &[column]);
         }
     }
 
@@ -368,7 +368,7 @@ async fn an_update_refuses_a_self_aliased_unservable_replacement_and_keeps_the_s
         let (status, body) = client
             .call("UpdateExport", &replacement(&statement, configuration))
             .await;
-        assert_column_refused(&case, status, &body, &column);
+        assert_column_refused(&case, status, &body, table, &[&column]);
 
         let after = client.ok("GetExport", &json!({ "ExportArn": arn })).await;
         assert_eq!(

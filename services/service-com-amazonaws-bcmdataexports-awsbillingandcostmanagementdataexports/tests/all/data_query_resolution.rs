@@ -41,9 +41,16 @@ use service_com_amazonaws_bcmdataexports_awsbillingandcostmanagementdataexports:
 };
 
 use crate::export_lifecycle::{cases, effective_table_configurations, error_code, Client};
+use crate::query_column_selection::columns_not_a_subset_message;
 
 /// The statement the baseline export an update replaces is created with, over a published
 /// table with the properties it publishes left to their defaults.
+///
+/// A row whose own statement reads OTHER tables needs a baseline reading those same
+/// tables, because the tables an export reads are fixed when it is created
+/// (`export_definition_validation`'s third rule): the baseline is therefore derived from
+/// the row's own queried tables ([`Row::baseline_statement`]), and this statement is what
+/// a row that names no published table at all is created from.
 const BASELINE_STATEMENT: &str = "SELECT line_item_usage_account_id FROM COST_AND_USAGE_REPORT";
 
 /// What a row expects of the resolution pass.
@@ -66,6 +73,18 @@ struct Row {
     queried_tables: Vec<&'static str>,
     configurations: Option<Value>,
     expected: Expected,
+}
+
+impl Row {
+    /// The statement the baseline export this row's update replaces is created with: one
+    /// over the very tables the row's own statement reads, so what the update is judged on
+    /// is this row's definition and not the change of table a create cannot make twice.
+    fn baseline_statement(&self) -> String {
+        if self.queried_tables.is_empty() {
+            return BASELINE_STATEMENT.to_string();
+        }
+        format!("SELECT * FROM {}", self.queried_tables.join(", "))
+    }
 }
 
 /// The `Export` a row submits: a definition that satisfies every modelled constraint,
@@ -148,7 +167,7 @@ fn unsupported_property_message(table: &str, property: &str) -> String {
 }
 
 /// The refusal a value outside a property's published values is owed, with the valid list
-/// read off the catalog entry itself.
+/// read off the catalog entry itself and the table the entry was judged for.
 fn unsupported_value_message(table: &str, property: &str, value: &str) -> String {
     let valid = spec_of(table)
         .property(property)
@@ -156,7 +175,8 @@ fn unsupported_value_message(table: &str, property: &str, value: &str) -> String
         .valid_values
         .join(", ");
     format!(
-        "Value {value} is not supported for table property {property}. Valid values: [{valid}]."
+        "Invalid parameters: Value {value} does not match valid values [{valid}] \
+         for table {table} and table property {property}"
     )
 }
 
@@ -200,7 +220,7 @@ fn rows() -> Vec<Row> {
         // effective configuration.
         Row {
             label: "two queried tables".to_string(),
-            statement: "SELECT 1 FROM COST_AND_USAGE_REPORT a JOIN CARBON_EMISSIONS b ON 1 = 1"
+            statement: "SELECT * FROM COST_AND_USAGE_REPORT a JOIN CARBON_EMISSIONS b ON 1 = 1"
                 .to_string(),
             queried_tables: vec!["COST_AND_USAGE_REPORT", "CARBON_EMISSIONS"],
             configurations: Some(json!({
@@ -238,7 +258,10 @@ fn rows() -> Vec<Row> {
             statement: format!("SELECT {gated_column} FROM {gated_table}"),
             queried_tables: vec![gated_table],
             configurations: Some(json!({ gated_table: { gate: switched_off } })),
-            expected: Expected::Refused(format!("Column name {gated_column} is invalid")),
+            expected: Expected::Refused(columns_not_a_subset_message(
+                gated_table,
+                &[gated_column],
+            )),
         },
         // A queried table the catalog does not publish.
         Row {
@@ -293,7 +316,10 @@ fn rows() -> Vec<Row> {
             statement: "SELECT not_a_real_column FROM COST_AND_USAGE_REPORT".to_string(),
             queried_tables: vec!["COST_AND_USAGE_REPORT"],
             configurations: Some(json!({ "COST_AND_USAGE_REPORT": {} })),
-            expected: Expected::Refused("Column name not_a_real_column is invalid".to_string()),
+            expected: Expected::Refused(columns_not_a_subset_message(
+                "COST_AND_USAGE_REPORT",
+                &["not_a_real_column"],
+            )),
         },
     ]
 }
@@ -330,15 +356,15 @@ async fn one_resolution_pass_answers_create_and_update_alike() {
         // THE UPDATE PATH: an export created from the baseline definition, then the row's
         // definition submitted to `UpdateExport` as the whole replacement.
         let update_name = format!("updated_{index}");
+        // The baseline is created with no TableConfigurations at all — a create owes none,
+        // and the row's own map may be the very thing under test — so every property of
+        // the tables it reads is in force at its published default.
+        let baseline_statement = row.baseline_statement();
         let baseline = client
             .ok(
                 "CreateExport",
                 &json!({
-                    "Export": export_body(
-                        &update_name,
-                        BASELINE_STATEMENT,
-                        Some(json!({ "COST_AND_USAGE_REPORT": {} })),
-                    ),
+                    "Export": export_body(&update_name, &baseline_statement, None),
                 }),
             )
             .await;

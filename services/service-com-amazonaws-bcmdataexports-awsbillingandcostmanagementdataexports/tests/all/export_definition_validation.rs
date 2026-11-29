@@ -20,6 +20,13 @@
 //!    properties. A `CreateExport` has no prior definition to overwrite, so it does not
 //!    owe them.
 //!
+//! 3. The TABLE an export reads is fixed when it is created: an update overwrites the
+//!    export's parameters, and which dataset the export delivers is not one of them — so a
+//!    replacement whose statement reads tables other than the stored definition's is
+//!    refused with `ValidationException` (400) naming the member that may not change, and
+//!    the stored definition (statement and `TableConfigurations`) is left exactly as it
+//!    was, while a rewrite over the SAME tables is accepted.
+//!
 //! Both are asserted over TABLES of inputs that differ along what the rules generalise
 //! over: every table the catalog publishes (not only the one the issue cited), table
 //! names that miss the catalog in several ways, and the places a statement can name a
@@ -71,6 +78,21 @@ fn configurations_for(table: &str) -> Value {
         properties.insert(property.name.to_string(), json!(value));
     }
     json!({ table: Value::Object(properties) })
+}
+
+/// The `TableConfigurations` naming every table of `tables` with the catalog's own first
+/// property for each, so a replacement reading several tables restates each one's entry.
+fn configurations_for_all(tables: &[&str]) -> Value {
+    let mut merged = Map::new();
+    for table in tables {
+        let Value::Object(entry) = configurations_for(table) else {
+            panic!("a table configuration is a JSON object");
+        };
+        for (name, properties) in entry {
+            merged.insert(name, properties);
+        }
+    }
+    Value::Object(merged)
 }
 
 /// Statements that name a table this service does not publish, paired with the table the
@@ -270,7 +292,7 @@ async fn a_create_accepts_only_a_query_over_published_tables() {
         ),
     ] {
         let relations: Vec<String> = (0..count).map(|index| format!("t{index}")).collect();
-        let statement = format!("SELECT 1 FROM {}", relations.join(", "));
+        let statement = format!("SELECT * FROM {}", relations.join(", "));
         let (status, body) = client
             .call(
                 "CreateExport",
@@ -306,10 +328,10 @@ async fn a_create_accepts_only_a_query_over_published_tables() {
             "QueryStatement must not be nested more than 32 levels deep".to_string(),
         ),
     ] {
-        // `SELECT 1 FROM COST_AND_USAGE_REPORT_DEEP WHERE 1 IN ((((…1…))))`, bracketed to
+        // `SELECT * FROM COST_AND_USAGE_REPORT_DEEP WHERE 1 IN ((((…1…))))`, bracketed to
         // exactly `depth`.
         let statement = format!(
-            "SELECT 1 FROM COST_AND_USAGE_REPORT_DEEP WHERE 1 IN {}1{}",
+            "SELECT * FROM COST_AND_USAGE_REPORT_DEEP WHERE 1 IN {}1{}",
             "(".repeat(depth),
             ")".repeat(depth)
         );
@@ -358,7 +380,7 @@ async fn a_create_accepts_only_a_query_over_published_tables() {
     // the point being that a deep tree is handled rather than left to the worker thread's
     // ordinary stack.
     let chained = format!(
-        "SELECT 1 FROM COST_AND_USAGE_REPORT WHERE {}1=1",
+        "SELECT * FROM COST_AND_USAGE_REPORT WHERE {}1=1",
         "1=1 AND ".repeat(500)
     );
     client
@@ -372,7 +394,7 @@ async fn a_create_accepts_only_a_query_over_published_tables() {
     // And a statement past the TOKEN bound is refused before the parser is entered, which
     // is what bounds the depth of a chain like the one above.
     let over_token_bound = format!(
-        "SELECT 1 FROM COST_AND_USAGE_REPORT WHERE {}1=1",
+        "SELECT * FROM COST_AND_USAGE_REPORT WHERE {}1=1",
         "1=1 AND ".repeat(2000)
     );
     let (status, body) = client
@@ -520,6 +542,147 @@ async fn an_update_must_restate_the_table_configurations_it_overwrites() {
             body["Message"].as_str(),
             Some("Table name NOT_A_REAL_TABLE_XYZ is invalid"),
             "case {name:?}: the refusal must name the offending table, got {body}"
+        );
+    }
+}
+
+/// The sentence a refusal of a replacement that would move the export onto other tables
+/// carries: FIXED text naming the member that may not change, quoted as AWS quotes it.
+const TABLE_MAY_NOT_CHANGE: &str = "'TableName' may not change after creation";
+
+/// RULE 3: the tables an export's query reads are fixed at creation, so a replacement
+/// definition reading other tables is refused and changes nothing — while a rewrite over
+/// the same tables is accepted.
+///
+/// Asserted over every table the catalog publishes as the one the export was created
+/// against, and over the ways a replacement can change the set it reads: another table in
+/// a bare `FROM`, another table ADDED beside the stored one in a join, and another table
+/// inside a sub-query.
+#[tokio::test]
+async fn an_update_may_not_change_the_tables_the_export_reads() {
+    let client = Client::new();
+
+    for (index, table) in TABLE_CATALOG.iter().enumerate() {
+        // The next table of the catalog, wrapping: a published table the export was NOT
+        // created against.
+        let other = TABLE_CATALOG[(index + 1) % TABLE_CATALOG.len()].name;
+        assert_ne!(
+            other, table.name,
+            "the catalog must publish more than one table to assert the rule on"
+        );
+
+        let name = export_name(&format!("fixed_{}", table.name));
+        let statement = format!("SELECT * FROM {}", table.name);
+        let created = client
+            .ok(
+                "CreateExport",
+                &json!({
+                    "Export": export_body(
+                        &name,
+                        &statement,
+                        Some(configurations_for(table.name)),
+                    ),
+                }),
+            )
+            .await;
+        let arn = created["ExportArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {name:?}: CreateExport must return an ExportArn"))
+            .to_string();
+        let before = client.ok("GetExport", &json!({ "ExportArn": arn })).await;
+
+        let replacements = [
+            (
+                "another table in a bare FROM".to_string(),
+                format!("SELECT * FROM {other}"),
+                configurations_for_all(&[other]),
+            ),
+            (
+                "another table added in a join".to_string(),
+                format!(
+                    "SELECT a.* FROM {} a JOIN {other} b ON 1 = 1",
+                    table.name
+                ),
+                configurations_for_all(&[table.name, other]),
+            ),
+            (
+                "another table inside a sub-query".to_string(),
+                format!(
+                    "SELECT * FROM {} WHERE 1 IN (SELECT 1 FROM {other})",
+                    table.name
+                ),
+                configurations_for_all(&[table.name, other]),
+            ),
+        ];
+        for (label, replacement, configurations) in replacements {
+            let case = format!("{} updated with {label}", table.name);
+            let (status, body) = client
+                .call(
+                    "UpdateExport",
+                    &json!({
+                        "ExportArn": arn,
+                        "Export": export_body(&name, &replacement, Some(configurations)),
+                    }),
+                )
+                .await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: expected HTTP 400 ValidationException, got {status} with {body}"
+            );
+            assert_eq!(
+                body["Message"].as_str(),
+                Some(TABLE_MAY_NOT_CHANGE),
+                "case {case:?}: expected the fixed member sentence, got {body}"
+            );
+            let after = client.ok("GetExport", &json!({ "ExportArn": arn })).await;
+            assert_eq!(
+                after, before,
+                "case {case:?}: a refused update must leave the stored definition untouched"
+            );
+        }
+
+        // The other half: a rewrite over the SAME table is accepted and observable, so the
+        // refusal is about the tables the statement reads and not about updating at all.
+        let rewritten = format!("SELECT * FROM {} LIMIT 7", table.name);
+        client
+            .ok(
+                "UpdateExport",
+                &json!({
+                    "ExportArn": arn,
+                    "Export": export_body(
+                        &name,
+                        &rewritten,
+                        Some(configurations_for(table.name)),
+                    ),
+                }),
+            )
+            .await;
+        let after = client.ok("GetExport", &json!({ "ExportArn": arn })).await;
+        assert_eq!(
+            after["Export"]["DataQuery"]["QueryStatement"].as_str(),
+            Some(rewritten.as_str()),
+            "case {:?}: a rewrite over the same table must be observable, got {after}",
+            table.name
+        );
+
+        // And an export created DIRECTLY against the other table is legal: the table is
+        // published, it is only this export's that is fixed.
+        let direct = client
+            .ok(
+                "CreateExport",
+                &json!({
+                    "Export": export_body(
+                        &export_name(&format!("direct_{}_{other}", table.name)),
+                        &format!("SELECT * FROM {other}"),
+                        Some(configurations_for(other)),
+                    ),
+                }),
+            )
+            .await;
+        assert!(
+            direct["ExportArn"].is_string(),
+            "case {other:?}: an export created against the other table must be accepted, got {direct}"
         );
     }
 }

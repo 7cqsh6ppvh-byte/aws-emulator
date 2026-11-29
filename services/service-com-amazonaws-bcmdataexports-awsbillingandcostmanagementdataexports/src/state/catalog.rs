@@ -452,7 +452,7 @@ impl TableSpec {
                 .property(name)
                 .ok_or_else(|| unknown_table_property(field, self, name))?;
             if !property.accepts(value) {
-                return Err(invalid_table_property_value(field, property, value));
+                return Err(invalid_table_property_value(field, self, property, value));
             }
             effective.insert(name.to_string(), value.to_string());
         }
@@ -545,8 +545,14 @@ fn unknown_table_property(
 /// The modelled 400 for a table-property value outside the property's valid values,
 /// naming the caller's own member path `field` as the place the invalid entry was
 /// detected. Only an enumerated property refuses a value: a free-form one accepts any.
+///
+/// The sentence is built from the request and from the published dictionary: the rejected
+/// value, the property's valid values, the TABLE the entry was judged for and the property
+/// name. RECORDED AWS wording for this rule: the fixed clauses below in this order, so a
+/// reader is told which table's property dictionary the value was checked against.
 fn invalid_table_property_value(
     field: &str,
+    table: &TableSpec,
     property: &TablePropertySpec,
     value: &str,
 ) -> ValidationException {
@@ -554,8 +560,9 @@ fn invalid_table_property_value(
     field_validation_failed(
         field,
         format!(
-            "Value {} is not supported for table property {}. Valid values: [{valid}].",
+            "Invalid parameters: Value {} does not match valid values [{valid}] for table {} and table property {}",
             clip_for_message(value),
+            table.name,
             property.name
         ),
         format!("{} accepts the values [{valid}].", property.name),

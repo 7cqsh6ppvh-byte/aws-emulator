@@ -236,8 +236,8 @@ async fn every_refusal_this_service_words_stays_inside_the_modelled_bound() {
 }
 
 /// The two refusals a request can only reach once something is stored: a second export
-/// under a name in use, and an update that would rename one. Both echo caller-supplied
-/// values, and both are bounded like every other refusal.
+/// under a name in use, and an update that would rename one. Both are bounded like every
+/// other refusal this service words.
 #[tokio::test]
 async fn a_stored_export_refuses_a_duplicate_name_and_a_rename_within_the_bound() {
     let client = Client::new();

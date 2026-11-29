@@ -360,7 +360,7 @@ async fn a_query_may_name_an_included_column_exactly_when_the_configuration_incl
                     }),
                 )
                 .await;
-            assert_column_refused(&case, status, &body, column);
+            assert_column_refused(&case, status, &body, table, &[column]);
         }
     }
 }

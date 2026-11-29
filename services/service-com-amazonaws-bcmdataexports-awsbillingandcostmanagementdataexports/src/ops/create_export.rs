@@ -222,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the statement, so this handler cannot accept a definition whose stored form would
         // then be refused. See `crate::state::query`.
         let mut export = input.export;
-        let table_configurations = crate::state::resolve_data_query(&export.data_query, false)
+        let resolved = crate::state::resolve_data_query(&export.data_query, false)
             .map_err(|refusal| match refusal {
                 crate::state::QueryRefusal::Invalid(invalid) => {
                     CreateExportErrorModeled::ValidationException(invalid)
@@ -265,7 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(CreateExportErrorModeled::ValidationException)?;
 
         // The definition is persisted with the configuration the pass above read in force.
-        export.data_query.table_configurations = table_configurations;
+        export.data_query.table_configurations = resolved.table_configurations;
         // ONE instant answers the rest of the request: the `CreatedAt`/`LastUpdatedAt` this
         // create reports, the instant it materialises what the clock already owed, and the
         // instant the delivery it owes is scheduled from are all this one, so the stored
@@ -290,10 +290,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateExportErrorModeled::ValidationException(
                 crate::state::field_validation_failed(
                     "Export.Name",
-                    format!(
-                        "An export named {} already exists; export names must be unique.",
-                        crate::state::clip_for_message(&export.name)
-                    ),
+                    // FIXED text, with nothing of the request interpolated: RECORDED AWS
+                    // behaviour for this refusal is this whole sentence, which is what lets
+                    // a caller tell a name collision from any other ValidationException.
+                    // The name it refused is the one the caller sent.
+                    "Cannot create duplicate export name.".to_string(),
                     "An export with this name already exists.".to_string(),
                 ),
             )
