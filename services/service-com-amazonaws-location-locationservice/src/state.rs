@@ -29,6 +29,21 @@ mod linear_rings;
 /// a question about one function, so it is asked beside it rather than through a request.
 mod ring_geometry;
 
+/// What a forecast of geofence events measures: where a device's position lies in
+/// relation to one stored geofence's geometry, how far it travels inside the
+/// forecast's time horizon, and which event that pair of facts is. Kept beside this
+/// module because every part of it is a question about a STORED geofence and the
+/// units a request asks it in.
+mod geofence_forecast;
+pub use geofence_forecast::{
+    forecasted_events_page_size, forecasted_reach, geofence_reach, metres_per_distance_unit,
+    new_forecast_event_id, same_measurement_system, DeviceMovement, ForecastedReach, GeofenceReach,
+    DISTANCE_UNIT_KILOMETERS, DISTANCE_UNIT_MILES, FORECASTED_EVENTS_CURSOR,
+    FORECASTED_EVENT_ENTER, FORECASTED_EVENT_EXIT, FORECASTED_EVENT_IDLE,
+    MAX_FORECASTED_EVENTS_PER_PAGE, MEASUREMENT_SYSTEMS_MUST_MATCH,
+    SPEED_UNIT_KILOMETERS_PER_HOUR, SPEED_UNIT_MILES_PER_HOUR,
+};
+
 /// The resource a tag operation's `ResourceArn` names, and the tag map it reads and
 /// writes on it, kept beside this module because the three tag operations and the
 /// resources' own reads all reach the same per-resource tag map.
@@ -776,6 +791,17 @@ pub fn encode_next_token(kind: &str, key: &str) -> String {
     format!("{kind}:{key}")
 }
 
+/// The `ValidationException` sentence an unreadable pagination cursor is refused
+/// with: the member in single quotes and the requirement it broke, which is the form
+/// every other member refusal of this service states.
+///
+/// Source: recorded behaviour of `ForecastGeofenceEvents`, where a `NextToken` the
+/// service never issued answers a `ValidationException` carrying this sentence. It is
+/// fixed text and names no value read from the request — the token is already the
+/// request's own `NextToken` — so every paginated read of this service states it for
+/// every way a cursor can fail to name a page.
+pub const NEXT_TOKEN_NOT_VALID: &str = "'NextToken' must be a valid token.";
+
 /// The inclusive start key a cursor carries, or `Err` with the reason it is
 /// malformed. `kind` is the collection the caller is paging. A key whose item has
 /// since been deleted still names the right page: the next item in key order
@@ -784,10 +810,8 @@ pub fn decode_next_token(kind: &str, token: &str) -> Result<String, String> {
     let key = token
         .strip_prefix(kind)
         .and_then(|rest| rest.strip_prefix(':'))
-        .ok_or_else(|| format!("NextToken is not a valid pagination token for {kind}"))?;
-    if key.is_empty() {
-        return Err("NextToken is not a valid pagination token: it names no page".to_string());
-    }
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| NEXT_TOKEN_NOT_VALID.to_string())?;
     Ok(key.to_string())
 }
 
@@ -816,9 +840,8 @@ pub fn encode_device_positions_token(sample_time: EpochMillis) -> String {
 /// client is never silently handed the wrong page.
 pub fn decode_device_positions_token(token: &str) -> Result<EpochMillis, String> {
     let key = decode_next_token(DEVICE_POSITIONS_CURSOR, token)?;
-    key.parse::<EpochMillis>().map_err(|_| {
-        format!("NextToken is not a valid pagination token for {DEVICE_POSITIONS_CURSOR}")
-    })
+    key.parse::<EpochMillis>()
+        .map_err(|_| NEXT_TOKEN_NOT_VALID.to_string())
 }
 
 /// How far back a position-history read looks when the request names no

@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ForecastGeofenceEvents
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ForecastGeofenceEvents`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports one page of the events the geofences STORED in the named
+//! collection forecast for the device state the request describes. Each stored
+//! geofence is measured against the device's position
+//! ([`crate::state::geofence_reach`]) and classified by whether the device can reach
+//! its boundary inside the time horizon at its reported speed
+//! ([`crate::state::forecasted_reach`]): a boundary within reach is a crossing —
+//! `EXIT` from inside it, `ENTER` from outside it, timed by how long covering that
+//! ground takes — a boundary beyond reach leaves a device inside it `IDLE` and a
+//! device outside it with no event at all, and a request naming no speed or no time
+//! horizon is the containment check the model documents. Distances are reported in
+//! the request's `DistanceUnit`, the events are paged in `GeofenceId` order under a
+//! cursor this service minted, and an unknown collection is a
+//! `ResourceNotFoundException`.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ForecastGeofenceEvents::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! REPORTING ONLY: a forecast is computed from the stored geofences and the request's
+//! own device state and persists nothing, so the next caller finds the collection
+//! exactly as this one did.
+//!
+//! The ranges the clipped contract below does not show, read from the model
+//! (`smithy_query(query="closure",operation="ForecastGeofenceEvents")`): `MaxResults`
+//! is `range 1..20`, `TimeHorizonMinutes` is `range min 0` and
+//! `ForecastGeofenceEventsDeviceState$Speed` is `range min 0`, so a value outside any
+//! of them is refused by the request boundary before this handler runs — what this
+//! handler checks is what the model cannot state: the device position's coordinate
+//! domain, the two units' measurement systems and the pagination cursor.
 //!
 //! ## Shape of an operation
 //!
@@ -187,18 +203,159 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ForecastGeofenceEvents` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ForecastGeofenceEventsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ForecastGeofenceEvents"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ForecastGeofenceEventsErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // `Position` is `len 2..2` at the request boundary but carries no coordinate
+        // domain, so the device's position is read against the WGS 84 domain here,
+        // the same check every other position this service reads passes.
+        let device = crate::state::wgs84_position(&input.device_state.position)
+            .map_err(|why| validation_failed(why, DEVICE_POSITION_MEMBER))?;
+
+        // Both units are modelled enums with a documented default, so the request
+        // boundary already refused a value outside either enum and what is left is
+        // the pair: a forecast measures distance and speed in one measurement
+        // system.
+        let distance_unit = input
+            .distance_unit
+            .unwrap_or_else(|| crate::state::DISTANCE_UNIT_KILOMETERS.to_string());
+        let speed_unit = input
+            .speed_unit
+            .unwrap_or_else(|| crate::state::SPEED_UNIT_KILOMETERS_PER_HOUR.to_string());
+        if !crate::state::same_measurement_system(&distance_unit, &speed_unit) {
+            return Err(validation_failed(
+                crate::state::MEASUREMENT_SYSTEMS_MUST_MATCH.to_string(),
+                SPEED_UNIT_MEMBER,
+            ));
+        }
+
+        // A cursor this service did not mint is refused rather than read as a page
+        // key, so a client cannot be silently handed the wrong page.
+        let resume = match input.next_token.as_deref() {
+            Some(token) => Some(
+                crate::state::decode_next_token(crate::state::FORECASTED_EVENTS_CURSOR, token)
+                    .map_err(|why| validation_failed(why, NEXT_TOKEN_MEMBER))?,
+            ),
+            None => None,
+        };
+        let limit = crate::state::forecasted_events_page_size(input.max_results);
+        let movement = crate::state::DeviceMovement::new(
+            input.device_state.speed,
+            &speed_unit,
+            input.time_horizon_minutes,
+        );
+        // The horizon is measured from the instant the forecast was made, read from
+        // the clock once so every event of one page is forecast against one instant.
+        let forecast_at = crate::state::now_millis();
+        let metres_per_unit = crate::state::metres_per_distance_unit(&distance_unit);
+
+        let store = state.lock();
+        let collection = store
+            .geofence_collections
+            .get(&input.collection_name)
+            .ok_or_else(|| {
+                ForecastGeofenceEventsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::resource_not_found(
+                            crate::state::GEOFENCE_COLLECTION_RESOURCE,
+                            &input.collection_name,
+                        ),
+                    },
+                )
+            })?;
+
+        // The collection's geofences are keyed in `GeofenceId` order, so a page is a
+        // range of that order and a cursor is the inclusive id its next page starts
+        // at. One geofence contributes at most one event — heading is not
+        // considered, so a geofence is either crossed, stayed inside or not reported
+        // — which is what makes the id a page key.
+        let start = resume.unwrap_or_default();
+        let mut forecasted_events: Vec<ForecastedEvent> = Vec::new();
+        let mut next_token = None;
+        for (geofence_id, geofence) in collection.geofences.range(start..) {
+            let Some(reach) = crate::state::geofence_reach(device, &geofence.geometry) else {
+                // A geofence whose stored geometry names no coordinates this
+                // service can measure against — a Geobuf encoding, which is stored
+                // and reported back byte for byte and decoded nowhere — cannot be
+                // forecast against, so it contributes no event. Logged with the id
+                // rendered through `Debug` so a value carrying control characters
+                // cannot forge a line of the emulator's log.
+                ::tracing::warn!(
+                    collection = ?input.collection_name,
+                    geofence_id = ?geofence_id,
+                    "skipping a geofence whose stored geometry names no boundary to forecast against"
+                );
+                continue;
+            };
+            let Some(forecast) = crate::state::forecasted_reach(&reach, &movement) else {
+                continue;
+            };
+            if forecasted_events.len() >= limit {
+                // One event beyond the page: its geofence is the next page's
+                // inclusive start key. Nothing beyond it means this is the last
+                // page, so the member stays absent.
+                next_token = Some(crate::state::encode_next_token(
+                    crate::state::FORECASTED_EVENTS_CURSOR,
+                    geofence_id,
+                ));
+                break;
+            }
+            forecasted_events.push(ForecastedEvent {
+                event_id: crate::state::new_forecast_event_id(),
+                geofence_id: geofence_id.clone(),
+                is_device_in_geofence: reach.inside,
+                // The stored distance is in metres; the response states it in the
+                // unit the request asked for.
+                nearest_distance: reach.boundary_metres / metres_per_unit,
+                event_type: forecast.event_type.to_string(),
+                forecasted_breach_time: forecast
+                    .breach_after_millis
+                    .map(|after| crate::state::to_date_time(forecast_at.saturating_add(after))),
+                geofence_properties: if geofence.properties.is_empty() {
+                    // A geofence put without properties reports an absent member,
+                    // not an empty map, as every other read of one does.
+                    None
+                } else {
+                    Some(
+                        geofence
+                            .properties
+                            .iter()
+                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .collect(),
+                    )
+                },
+            });
+        }
+
+        Ok(ForecastGeofenceEventsOutput {
+            forecasted_events,
+            next_token,
+            distance_unit,
+            speed_unit,
+        })
     }
+}
+
+/// The input member a refusal about the device's position names.
+const DEVICE_POSITION_MEMBER: &str = "DeviceState.Position";
+
+/// The input member a refusal about the two units' measurement systems names: the
+/// one that has to follow the other.
+const SPEED_UNIT_MEMBER: &str = "SpeedUnit";
+
+/// The input member a refusal about the pagination cursor names.
+const NEXT_TOKEN_MEMBER: &str = "NextToken";
+
+/// The modelled `ValidationException` this read refuses a bad request with: the
+/// sentence stated once, and the member it concerns named in `FieldList` so a client
+/// can tell which input to correct.
+fn validation_failed(why: String, member: &str) -> ForecastGeofenceEventsError {
+    ForecastGeofenceEventsErrorModeled::ValidationException(
+        crate::state::field_validation_exception(member, why),
+    )
+    .into()
 }

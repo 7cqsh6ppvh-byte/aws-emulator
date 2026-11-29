@@ -39,6 +39,9 @@ png = "0.17"
 # vector tile read answers through — the same codec the Maps V2 plane's tiles are
 # built with, rather than a second copy of that wire format here.
 vector-tile = { path = "../vector-tile" }
+# The `EventId` of a forecasted geofence event: the modelled `Uuid` form, minted by
+# the maintained crate that owns both the random bits and that text layout.
+uuid = { version = "1", features = ["v4"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
