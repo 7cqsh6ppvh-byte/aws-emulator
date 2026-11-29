@@ -27,9 +27,15 @@
 //!   the ends of a connected pair the run opened inside this process
 //!   ([`super::guest_pipes`], which is what `socket.socketpair()` answers and what the
 //!   standard library's own event loop watches) are reported readable when the bytes their
-//!   peer wrote are standing in them and writable while they can take a write. An invocation
-//!   runs on ONE thread, so a descriptor that is not ready cannot become ready while the wait
-//!   sleeps: the wait is the time it was given, and then nothing;
+//!   peer wrote are standing in them and writable while they can take a write; and a SOCKET of
+//!   this runtime ([`super::guest_socket`]) is reported readable when the bytes the plane at
+//!   the other end of its connection wrote have arrived on it, or that plane has closed its
+//!   end;
+//! * such a wait is WAITED: the plane a socket of this runtime reaches is served BESIDE the
+//!   invocation, so it writes while the guest waits and the wait ends when it does. A wait
+//!   watching only pair ends is the time it was given and nothing more — an invocation runs on
+//!   ONE thread, so the only code that could write to a pair end is the code that is waiting
+//!   on it;
 //! * a wait on any OTHER descriptor is not served, and no call here pretends otherwise: a
 //!   Lambda function in this emulator holds no host descriptor at all — its sockets reach only
 //!   this emulator's own planes ([`super::guest_http`]) and its files are refused
@@ -39,7 +45,7 @@
 //!   `EBADF`. A negative descriptor is the language's own `ValueError`, as it is in
 //!   CPython.
 //!
-//! Nothing here invents readiness: a descriptor is reported ready only when the pair end it
+//! Nothing here invents readiness: a descriptor is reported ready only when the holder it
 //! names really has something for the call that asked.
 
 use super::package::PackageModule;
@@ -174,15 +180,24 @@ def _milliseconds(timeout):
     return int(timeout)
 
 
-def _waited(seconds):
-    """Wait `seconds`, or spend what is left of the invocation when nothing bounds the wait.
+def _waited(seconds, watched=()):
+    """Spend the wait this call was given, on the descriptors `watched`.
 
-    `seconds` of `None` is a wait nothing can end: no descriptor is being watched, so no
-    event is ever going to arrive. It is ONE sleep, which the runtime clamps to what is left
-    of the invocation — so the call waits exactly as long as the invocation had, and then
-    says what it is: there was nothing to wait for and the time is up. It never loops and
-    never reports a readiness it did not see.
+    A descriptor whose holder CAN become ready while this call waits is waited ON: a socket of
+    this runtime reaches a plane that is served BESIDE this invocation, so that plane writes
+    while the guest waits and the wait really ends when it does (`_lambda_pipes.wait`, which
+    the socket half of the runtime registered how to serve).
+
+    Where nothing watched can become ready — no descriptor at all, or only the ends of a
+    connected pair, whose only possible writer is the code that is waiting — the wait is the
+    time it was given and nothing more. `seconds` of `None` is then a wait nothing can end: it
+    is ONE sleep, which the runtime clamps to what is left of the invocation, after which the
+    call says what it is. It never loops and never reports a readiness it did not see.
     """
+    if watched and _pipes.wait(
+        list(watched), _UNBOUNDED_WAIT if seconds is None else seconds
+    ):
+        return
     if seconds is None:
         time.sleep(_UNBOUNDED_WAIT)
         raise TimeoutError(errno.ETIMEDOUT, _NOTHING_TO_WAIT_FOR)
@@ -193,9 +208,10 @@ def _waited(seconds):
 def select(rlist, wlist, xlist, timeout=None):
     """Wait until one of the named descriptors is ready, or until `timeout` passes.
 
-    A descriptor this runtime holds — one end of a connected pair opened inside this process —
-    is answered from what it has; any other is a descriptor that is not open, which is the
-    `EBADF` a `select` call answers for it. The three empty sets are a wait for the time alone.
+    A descriptor this runtime holds — one end of a connected pair opened inside this process, or
+    a socket of this runtime — is answered from what it has; any other is a descriptor that is
+    not open, which is the `EBADF` a `select` call answers for it. The three empty sets are a
+    wait for the time alone.
     """
     sets = []
     for named in (rlist, wlist, xlist):
@@ -216,10 +232,12 @@ def select(rlist, wlist, xlist, timeout=None):
     ready_write = [entry for entry in sets[1] if _pipes.writable(_descriptor(entry))]
     if ready_read or ready_write:
         return ready_read, ready_write, []
-    # Nothing is ready, and an invocation runs on ONE thread: no descriptor can become ready
-    # while this call sleeps, so the wait is the time it was given and then nothing.
-    _waited(waited)
-    return [], [], []
+    # Nothing is ready yet: the wait is spent on the descriptors being watched for a read,
+    # which are the ones that can become ready, and what they have is read again afterwards.
+    _waited(waited, [_descriptor(entry) for entry in sets[0]])
+    ready_read = [entry for entry in sets[0] if _pipes.readable(_descriptor(entry))]
+    ready_write = [entry for entry in sets[1] if _pipes.writable(_descriptor(entry))]
+    return ready_read, ready_write, []
 
 
 class poll(object):
@@ -255,13 +273,15 @@ class poll(object):
         answered = _reported(self._watched, POLLIN, POLLOUT, POLLNVAL)
         if answered:
             return answered
+        watched = [fd for fd, mask in self._watched.items() if mask & POLLIN]
         if timeout is not None:
             milliseconds = _milliseconds(timeout)
             if milliseconds >= 0:
-                _waited(milliseconds / 1000.0)
-                return []
+                _waited(milliseconds / 1000.0, watched)
+                return _reported(self._watched, POLLIN, POLLOUT, POLLNVAL)
         # Nothing is ready and nothing bounds the wait.
-        _waited(None)
+        _waited(None, watched)
+        return _reported(self._watched, POLLIN, POLLOUT, POLLNVAL)
 
 
 def _reported(watched, read_bit, write_bit, invalid_bit):
@@ -358,17 +378,24 @@ class epoll(object):
         """What the registered descriptors answer, where `timeout` is SECONDS and `None` or a
         negative value means nothing bounds the wait."""
         self._open()
-        answered = _reported(self._watched, EPOLLIN, EPOLLOUT, EPOLLHUP)
         held = int(maxevents)
-        if held >= 0:
-            answered = answered[:held]
+        answered = self._answered(held)
         if answered:
             return answered
+        watched = [fd for fd, mask in self._watched.items() if mask & EPOLLIN]
         if timeout is not None:
             seconds = _seconds(timeout)
             if seconds >= 0:
-                _waited(seconds)
-                return []
+                _waited(seconds, watched)
+                return self._answered(held)
         # Nothing is ready and nothing bounds the wait.
-        _waited(None)
+        _waited(None, watched)
+        return self._answered(held)
+
+    def _answered(self, maxevents):
+        """What the registrations answer right now, no more than `maxevents` of them."""
+        answered = _reported(self._watched, EPOLLIN, EPOLLOUT, EPOLLHUP)
+        if maxevents >= 0:
+            return answered[:maxevents]
+        return answered
 "#;

@@ -20,16 +20,23 @@
 //! * the DESCRIPTOR of each end, allocated from this environment's own table — the numbers past
 //!   the three streams an execution environment already has — so the waiting interface
 //!   ([`super::guest_select`]) reports readiness on a descriptor this runtime really holds and
-//!   answers every other descriptor the way it answers one that is not open;
+//!   answers every other descriptor the way it answers one that is not open. That table is
+//!   this environment's whole descriptor table, not only the pairs': the SOCKETS of this
+//!   runtime are watched by a descriptor out of it too ([`super::guest_socket`], which attaches
+//!   each of them here), so one number never names two holders and the waiting interface has
+//!   one table to ask;
 //! * the BOUNDS of a pair: how many an invocation may hold open and how many bytes may stand
 //!   unread in one direction, so a program cannot turn a pair into an unbounded write, and a
 //!   read that cannot be satisfied answers rather than holding the invocation's one thread.
 //!
 //! Nothing here invents readiness: an end is readable when the bytes its peer wrote are
 //! standing in it or its peer has closed (which is the end-of-file a read sees), and writable
-//! while it is open and its peer's queue is inside the bound. Nothing here waits, either: an
-//! invocation runs on ONE thread, so a read with nothing standing is a read nothing can
-//! satisfy, and it says so at once instead of holding that thread.
+//! while it is open and its peer's queue is inside the bound. Nothing a PAIR does here waits,
+//! either: an invocation runs on ONE thread, so a read with nothing standing is a read nothing
+//! can satisfy, and it says so at once instead of holding that thread. A descriptor whose
+//! holder CAN become ready while the code watching it waits — a socket, whose plane is served
+//! beside the invocation — is waited on by that holder's own code, registered with this
+//! module's own `register_waiter` and used by the waiting interface.
 
 use super::package::PackageModule;
 
@@ -65,6 +72,13 @@ _FIRST_DESCRIPTOR = 3
 # how many pairs it opens. It is far above the one pair an event loop opens for itself.
 MAX_OPEN_ENDS = 256
 
+# How many descriptors of ANOTHER holder's kind this table may hand out at a time — the sockets
+# of this runtime, which are watched by a descriptor out of this same table. CHOSEN for the same
+# reason the bound above is: the entry is this process's memory and a program decides how many
+# sockets it makes. Far above what a client library holds, and the resource behind a socket is
+# bounded where it lives (the host's own connection bounds).
+MAX_ATTACHED_DESCRIPTORS = 1024
+
 # How many bytes may stand unread in ONE direction of a pair, which is what a host's own socket
 # buffer bounds. A write that would pass it is refused the way a write to a full buffer is.
 MAX_QUEUED_BYTES = 1024 * 1024
@@ -81,6 +95,87 @@ _HELD = {}
 # The next descriptor to hand out. A descriptor is never handed out twice, so a call on an end
 # a program closed is answered for a descriptor that is not open rather than reaching another.
 _NEXT = [_FIRST_DESCRIPTOR]
+
+# The code that WAITS for one of its own descriptors to become ready, registered by the half of
+# this runtime that holds such descriptors ([`register_waiter`]).
+_WAITERS = []
+
+
+def next_descriptor():
+    """The next descriptor this environment hands out.
+
+    One counter for every holder in this table, so no two holders are watched by the same
+    number and a descriptor is never handed out twice.
+    """
+    fd = _NEXT[0]
+    _NEXT[0] += 1
+    return fd
+
+
+def attach(holder):
+    """Put `holder` in this environment's descriptor table and answer the descriptor it is
+    watched by.
+
+    A holder answers `readable()` and `writable()`, which is what the waiting interface reads
+    off it, and `stale()` where it can say that whatever it was handed to is gone — which is
+    how a descriptor a program never gave back is reclaimed before the table is full. Past the
+    table's own bound the call is refused the way a host out of descriptors refuses one.
+    """
+    if len(_HELD) >= MAX_ATTACHED_DESCRIPTORS:
+        _reclaim()
+    if len(_HELD) >= MAX_ATTACHED_DESCRIPTORS:
+        raise OSError(
+            errno.EMFILE,
+            "one invocation may hold %d descriptors open at a time"
+            % (MAX_ATTACHED_DESCRIPTORS,),
+        )
+    fd = next_descriptor()
+    _HELD[fd] = holder
+    return fd
+
+
+def detach(fd):
+    """Take the holder `fd` names out of the table, which is what giving a descriptor back is.
+
+    The number itself is not handed out again, so a call on a descriptor a program gave back is
+    answered for one that is not open rather than reaching another holder.
+    """
+    return _HELD.pop(fd, None) is not None
+
+
+def _reclaim():
+    """Drop every holder that says what it was handed to is gone."""
+    gone = []
+    for fd, holder in _HELD.items():
+        stale = getattr(holder, "stale", None)
+        if stale is not None and stale():
+            gone.append(fd)
+    for fd in gone:
+        _HELD.pop(fd, None)
+
+
+def register_waiter(waiter):
+    """Register the code that WAITS for one of its own descriptors to become ready.
+
+    A pair end can never become ready while the code watching it waits — an invocation runs on
+    one thread, so the only code that could write to it is the code that is waiting. A SOCKET
+    can: the plane at the other end of its connection is served beside this invocation. So the
+    half of this runtime that holds such descriptors registers how to wait on them here, and
+    the waiting interface ([`wait`]) uses it.
+    """
+    _WAITERS.append(waiter)
+
+
+def wait(fds, seconds):
+    """Wait until one of `fds` becomes ready, no longer than `seconds`.
+
+    Answers whether the wait was really waited: `False` where none of the descriptors watched
+    can become ready at all, which leaves the caller to spend the wait as time.
+    """
+    for waiter in _WAITERS:
+        if waiter(fds, seconds):
+            return True
+    return False
 
 
 def held(fd):
@@ -139,8 +234,7 @@ class _End(object):
         self._shut_write = False
         self._blocking = True
         self._timeout = None
-        self._fd = _NEXT[0]
-        _NEXT[0] += 1
+        self._fd = next_descriptor()
         _HELD[self._fd] = self
 
     # The calls a program makes on one end of a pair.

@@ -41,3 +41,39 @@ Cause 1 — kafka.msk-transactional-abort-invisible-to-read-committed-visible-to
 4. Abort that transaction, then begin a second one, produce 5 more records and commit. Assert the aborted batch was acked at offsets 0-4, the committed batch at 6-10 (the ABORT control batch holds offset 5), read_committed reads exactly the 5 committed values at 6-10, read_uncommitted reads all 10 at 0-4 and 6-10 with a gap at 5, and LATEST is 12 under both isolation levels.
 5. On the second topic, append and ack one record from a transactional producer, then run a second InitProducerId with the SAME transactional id; assert the first producer's commit_transaction() is refused with PRODUCER_FENCED (errno 90), that the fenced record is absent from read_committed yet still present in read_uncommitted, and that a control producer on a fresh transactional id commits successfully.
 6. Re-replay kafka.msk-transactional-abort-invisible-to-read-committed-visible-to-read-uncommitted and confirm it passes.
+
+## Resolution
+
+The missing capability was the SOCKET this emulator's Python runtime hands a running function. A
+socket of it held NO descriptor — `socket.fileno()` answered -1 — so `selectors.DefaultSelector()`
+refused to register one (`ValueError: Invalid file descriptor: -1`), `select`/`poll`/`epoll`
+answered `EBADF`/`POLLNVAL` for it, and a socket a program put in non-blocking mode blocked for the
+rest of the invocation instead of answering at once. That is the whole I/O shape of every
+maintained Kafka client library — register the connection with the platform's selector, wait for it
+to have something, read it without blocking — so no such client could complete a handshake on an
+address this emulator published, whatever the broker behind it served. This check's two-phase
+readiness barrier (`_await_data_plane`: a TCP accept on the advertised SASL/IAM address, then a
+Kafka metadata request the broker must answer over SASL_SSL/AWS_MSK_IAM) therefore never cleared:
+the accept succeeded and the metadata request could not be made at all.
+
+A socket of the runtime is now watched by a descriptor of the execution environment's own
+descriptor table (`guest_pipes`, shared with the connected pairs a run opens in process), the
+waiting interface reports its readiness from the connection behind it and WAITS on it — the plane
+at the other end is served beside the invocation, so such a wait really ends — and a non-blocking
+call answers with what has arrived or raises `BlockingIOError`:
+`services/service-com-amazonaws-lambda-awsgirapiservice/src/state/execution/{guest_pipes,guest_select,guest_socket,xray_daemon}.rs`.
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/handler_multiplexed_plane_sockets.rs`
+asserts the rule over a table of multiplexers and socket modes, and
+`.../tests/all/handler_msk_sasl_iam_multiplexed_session.rs` plus
+`core/router/tests/all/msk_bootstrap_multiplexed_by_an_in_vpc_client.rs` drive exactly this
+check's barrier — a serverless cluster's advertised `bootstrapBrokerStringSaslIam`, reached by a
+non-blocking multiplexed client (from inside the cluster's VPC in the cross-service suite) that
+completes TLS, `ApiVersions`, `SaslHandshake`, `SaslAuthenticate` under both IAM mechanisms and
+`Metadata` — in about three and four seconds in process.
+
+What is NOT this issue's and remains open: the recorded check drives a TRANSACTIONAL PRODUCER after
+that barrier, and a producer of that kind keeps its data path on a background thread. The threads
+of this runtime are cooperative by design (`state/execution/guest_thread.rs`: a body runs inside
+the call that started it, and two threads never run at one instant), so a client whose sender loop
+must interleave with the caller is not served by it. That is a design question for that module, not
+a defect of the socket seam fixed here.

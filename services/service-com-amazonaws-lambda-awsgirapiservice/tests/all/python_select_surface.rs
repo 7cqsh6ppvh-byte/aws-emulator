@@ -360,9 +360,11 @@ async fn a_wait_with_nothing_to_wait_for_is_served(
 /// A wait on a DESCRIPTOR is refused where it is asked for, with the error the system call
 /// it stands for gives — and never by the import.
 ///
-/// The rows differ along which call is made, along how the descriptor is named (an integer,
-/// a socket of this runtime, a negative number, a value that is no descriptor at all), along
-/// which of the three sets of `select` holds it, and along what the timeout is.
+/// The rows differ along which call is made, along how the descriptor is named (an integer
+/// this runtime holds nothing under, a socket of this runtime — which IS watchable, since it
+/// is watched by a descriptor of this runtime's own table — a negative number, a value that is
+/// no descriptor at all), along which of the three sets of `select` holds it, and along what
+/// the timeout is.
 ///
 /// Source of each expected refusal: the errors these calls raise in CPython — `OSError` with
 /// `EBADF` for a `select` or an `epoll_ctl` naming a descriptor that is not open, `POLLNVAL`
@@ -386,9 +388,11 @@ async fn a_wait_on_a_descriptor_is_refused_where_it_is_asked_for(
         "read_set": ["OSError", "EBADF"],
         "write_set": ["OSError", "EBADF"],
         "exception_set": ["OSError", "EBADF"],
-        // A socket of this runtime holds no descriptor at all, and a negative descriptor is
-        // the language's own error.
-        "runtime_socket": ["ValueError", null],
+        // A socket of this runtime IS watchable: it holds a descriptor of this runtime's own
+        // table, so the wait is served from what that socket has — a socket connected to
+        // nothing has nothing, which is a wait that answers that nothing became ready. A
+        // negative descriptor is the language's own error.
+        "runtime_socket": ["", null],
         "negative": ["ValueError", null],
         // What is no descriptor, and what is no sequence of them.
         "not_a_descriptor": ["TypeError", null],
@@ -397,10 +401,12 @@ async fn a_wait_on_a_descriptor_is_refused_where_it_is_asked_for(
         "negative_timeout": ["ValueError", null],
         "unreadable_timeout": ["TypeError", null],
         // `poll` is told about a descriptor without being told to look at it, so it reports
-        // the one that is not open as invalid, every registration of it, in order.
-        "poll_one": [[3, 32]],
-        "poll_two": [[3, 32], [4, 32]],
-        "poll_modified": [[3, 32]],
+        // the one that is not open as invalid, every registration of it, in order. Each is
+        // named by the role it plays, because the NUMBER a descriptor has is this
+        // environment's own to hand out.
+        "poll_one": [["first", 32]],
+        "poll_two": [["first", 32], ["second", 32]],
+        "poll_modified": [["first", 32]],
         "poll_after_unregister": [],
         // `poll.modify` of a descriptor it does not hold is the `ENOENT` the system call
         // answers, which Python raises as that error number's own class.
@@ -443,9 +449,10 @@ async fn the_default_selector_is_the_platforms_own(
         "default": "EpollSelector",
         "empty_select": [],
         "no_registration": {},
-        // A socket of this runtime holds no descriptor for a selector to watch, and a
-        // descriptor that is not open is refused by the multiplexer underneath.
-        "register_socket": "ValueError",
+        // A socket of this runtime is watched by a descriptor of this runtime's own table, so
+        // the platform's own selector takes it; a descriptor the table holds nothing under is
+        // refused by the multiplexer underneath.
+        "register_socket": "",
         "register_descriptor": "OSError",
         // The names a library reads off the selector module.
         "event_read": 1,
@@ -554,28 +561,54 @@ def _waits(event):
     }
 
 
+def _roles(answered, names):
+    """One `poll` answer, with each descriptor named by the role it plays here."""
+    return [[names.get(fd, fd), events] for fd, events in answered]
+
+
+def _not_open(count):
+    """`count` descriptors this runtime holds NOTHING under.
+
+    They are the numbers sockets were watched by, given back before anything names them: a
+    descriptor is never handed out twice, so each of these is permanently not open — which no
+    literal number is, since a socket of this runtime is watched by a descriptor out of the
+    same table.
+    """
+    taken = []
+    for _each in range(count):
+        held = socket.socket()
+        taken.append(held.fileno())
+        held.close()
+    return taken
+
+
 def _descriptors(event):
+    first, second = _not_open(2)
+    names = {first: "first", second: "second"}
     poller = select.poll()
-    poller.register(3)
-    one = poller.poll(0)
-    poller.register(4, select.POLLOUT)
-    two = poller.poll(0)
-    poller.unregister(4)
-    poller.modify(3, select.POLLIN | select.POLLOUT)
-    modified = poller.poll(0)
-    poller.unregister(3)
-    emptied = poller.poll(0)
+    poller.register(first)
+    one = _roles(poller.poll(0), names)
+    poller.register(second, select.POLLOUT)
+    two = _roles(poller.poll(0), names)
+    poller.unregister(second)
+    poller.modify(first, select.POLLIN | select.POLLOUT)
+    modified = _roles(poller.poll(0), names)
+    poller.unregister(first)
+    emptied = _roles(poller.poll(0), names)
     epoller = select.epoll()
-    register = _refused(lambda: epoller.register(3, select.EPOLLIN))
-    modify = _refused(lambda: epoller.modify(3, select.EPOLLOUT))
+    register = _refused(lambda: epoller.register(first, select.EPOLLIN))
+    modify = _refused(lambda: epoller.modify(first, select.EPOLLOUT))
     negative = _refused(lambda: epoller.register(-1))
     epoller.close()
     closed = _refused(lambda: epoller.poll(0))
+    watched = socket.socket()
+    runtime_socket = _refused(lambda: select.select([watched], [], [], 0))
+    watched.close()
     return {
-        "read_set": _refused(lambda: select.select([3], [], [], 0)),
-        "write_set": _refused(lambda: select.select([], [3], [], 0)),
-        "exception_set": _refused(lambda: select.select([], [], [3], 0)),
-        "runtime_socket": _refused(lambda: select.select([socket.socket()], [], [], 0)),
+        "read_set": _refused(lambda: select.select([first], [], [], 0)),
+        "write_set": _refused(lambda: select.select([], [first], [], 0)),
+        "exception_set": _refused(lambda: select.select([], [], [first], 0)),
+        "runtime_socket": runtime_socket,
         "negative": _refused(lambda: select.select([-1], [], [], 0)),
         "not_a_descriptor": _refused(lambda: select.select([object()], [], [], 0)),
         "not_a_sequence": _refused(lambda: select.select(3, [], [], 0)),
@@ -585,8 +618,8 @@ def _descriptors(event):
         "poll_two": two,
         "poll_modified": modified,
         "poll_after_unregister": emptied,
-        "poll_modify_unknown": _refused(lambda: poller.modify(9, select.POLLIN)),
-        "poll_unregister_unknown": _refused(lambda: poller.unregister(9)),
+        "poll_modify_unknown": _refused(lambda: poller.modify(second, select.POLLIN)),
+        "poll_unregister_unknown": _refused(lambda: poller.unregister(second)),
         "poll_negative": _refused(lambda: poller.register(-1)),
         "epoll_register": register,
         "epoll_modify": modify,
@@ -600,11 +633,12 @@ def _selectors(event):
     selector = selectors.DefaultSelector()
     empty = selector.select(0)
     registration = dict(selector.get_map())
-    register_socket = _named(
-        lambda: selector.register(socket.socket(), selectors.EVENT_READ)
-    )
-    register_descriptor = _named(lambda: selector.register(3, selectors.EVENT_READ))
+    watched = socket.socket()
+    register_socket = _named(lambda: selector.register(watched, selectors.EVENT_READ))
+    unheld = _not_open(1)[0]
+    register_descriptor = _named(lambda: selector.register(unheld, selectors.EVENT_READ))
     selector.close()
+    watched.close()
     return {
         "default": selectors.DefaultSelector.__name__,
         "empty_select": empty,

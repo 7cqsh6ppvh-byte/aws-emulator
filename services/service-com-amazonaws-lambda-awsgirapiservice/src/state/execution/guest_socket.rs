@@ -32,11 +32,15 @@
 //!   connect to. An address neither answers at is answered the way a host answers one — a
 //!   refused connection for an address of this machine, no route for an address of another
 //!   host, an unresolvable name for a name — and nothing is opened for it.
-//! * The guest holds no descriptor and no socket object of the host: what it is handed is a
+//! * The guest holds no descriptor and no socket object OF THE HOST: what it is handed is a
 //!   HANDLE, which is valid for the invocation that opened it and names a connection this
-//!   module owns. Every connection an invocation opened is closed when that invocation ends
-//!   ([`Sockets::release`]), so no connection outlives the run that opened it and no later
-//!   invocation of the same execution environment can read one.
+//!   module owns. A socket of the guest is watched by a descriptor of THIS RUNTIME's own table
+//!   instead ([`super::guest_pipes`], shared with the connected pairs a run opens in process),
+//!   so the waiting interface a client library multiplexes its connections with
+//!   ([`super::guest_select`]) can watch one — and what it reports readiness from is this
+//!   module's own connections. Every connection an invocation opened is closed when that
+//!   invocation ends ([`Sockets::release`]), so no connection outlives the run that opened it
+//!   and no later invocation of the same execution environment can read one.
 //! * Every bound is the host's: how many connections one invocation may open, how many bytes
 //!   it may carry each way, how much one read may return, and how long any one call may wait
 //!   — which is clamped to what the RUN has left of its deadline, so no socket call outlasts
@@ -53,7 +57,7 @@
 
 use ::std::collections::BTreeMap;
 use ::std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use ::std::time::Duration;
+use ::std::time::{Duration, Instant};
 
 use ::base64::Engine as _;
 use ::emulator_server::ListenerConn;
@@ -68,13 +72,18 @@ use super::vpc_network::VpcAttachment;
 
 /// How many connections ONE invocation may hold open at a time.
 ///
-/// A handler opens a session per data plane it talks to, and a few at once is what a client
-/// pool holds; a run that asks for more is refused as a host out of descriptors refuses one.
-const MAX_OPEN_CONNECTIONS: usize = 8;
+/// A handler opens a session per data plane it talks to, and a CLIENT LIBRARY holds one
+/// connection per node of the cluster it was pointed at beside the one it bootstrapped on —
+/// so a handler driving a producer, a consumer and an administrative client of the same
+/// cluster holds several at once. A run that asks for more is refused as a host out of
+/// descriptors refuses one.
+const MAX_OPEN_CONNECTIONS: usize = 32;
 
 /// How many connections ONE invocation may open in total, held where no guest code can reach
-/// it: a run cannot open connections without end, however many it closes.
-const MAX_CONNECTIONS_PER_RUN: usize = 64;
+/// it: a run cannot open connections without end, however many it closes. Sized above
+/// [`MAX_OPEN_CONNECTIONS`] by the same reasoning, because a client library that loses a
+/// connection opens another rather than failing.
+const MAX_CONNECTIONS_PER_RUN: usize = 256;
 
 /// How many bytes ONE invocation may carry in each direction, across every connection it
 /// opened. The same ceiling as the answer one AWS SDK call may read back
@@ -110,6 +119,21 @@ const EPHEMERAL_PORT_LAST: u16 = 60999;
 /// besides ([`clamped`]).
 const WAIT_CEILING: Duration = Duration::from_secs(30);
 
+/// How much of a connection's wire ONE look at it takes off, while readiness is being read or
+/// waited for ([`Sockets::ready`]): what is taken comes off the wire and STANDS on the
+/// connection until the guest reads it, so this is how much one look may buffer per
+/// connection.
+const READY_CHUNK_BYTES: usize = 64 * 1024;
+
+/// How long ONE look at a connection waits for a byte to arrive on it, while a wait for
+/// readiness is being spent.
+///
+/// A wait names several connections and this host reads one at a time, so the wait is spent in
+/// slices of this length across them: short enough that a byte arriving on the LAST connection
+/// of a wait is seen about as soon as one arriving on the first, long enough that a wait of a
+/// second is a few hundred looks rather than tens of thousands.
+const READY_SLICE: Duration = Duration::from_millis(10);
+
 /// How many bytes may be in flight on each half of the pipe a query to the VPC's own DNS runs
 /// on ([`dns_connection`]): one whole DNS message and the two-byte length prefix framing it
 /// (RFC 1035 §4.2.2), which is the largest message that prefix can count — so neither end has
@@ -119,6 +143,7 @@ const DNS_PIPE_BYTES: usize = u16::MAX as usize + 2;
 // The numbers a host answers these failures with, as a Python program reads them off
 // `errno`: what a client branches on to tell a refused connection from a reset one.
 const EBADF: i32 = 9;
+const EAGAIN: i32 = 11;
 const EMFILE: i32 = 24;
 const ENETUNREACH: i32 = 101;
 const ECONNRESET: i32 = 104;
@@ -180,6 +205,19 @@ struct Connection {
     wire: Option<ListenerConn>,
     /// Whether a TLS session is negotiated on it.
     secured: bool,
+    /// What has come off the wire and the guest has NOT read yet, oldest byte first.
+    ///
+    /// A client that multiplexes its connections asks which of them has something for a read
+    /// before it reads one ([`Sockets::ready`]), and the only way to learn that of a byte
+    /// stream is to take what has arrived off it — so what a readiness reading takes stands
+    /// here until the read that asked for it, and a read is served from here before the wire
+    /// is touched. Nothing is lost and nothing is read twice: the bytes a reading took are the
+    /// bytes the next read is given.
+    standing: Vec<u8>,
+    /// Whether the plane has closed its end of this connection, which is the end of file a
+    /// read sees. Kept, because that end of file is reached once and every later read of the
+    /// connection sees it too.
+    ended: bool,
     /// The task answering the OTHER end, for a connection this seam itself serves — the DNS of
     /// the function's own VPC ([`dns_connection`]) — and `None` for a connection whose other end
     /// a data plane's own handler serves. It is ABORTED when the connection is dropped
@@ -200,6 +238,38 @@ impl Drop for Connection {
 }
 
 impl Connection {
+    /// Whether this connection has something for a read RIGHT NOW: bytes standing on it, or
+    /// the end of file the plane closing its end left.
+    fn arrived(&self) -> bool {
+        !self.standing.is_empty() || self.ended
+    }
+
+    /// Take at most `size` of the bytes standing on this connection.
+    fn take(&mut self, size: usize) -> Vec<u8> {
+        let taken = size.min(self.standing.len());
+        self.standing.drain(..taken).collect()
+    }
+
+    /// Take what has arrived off the WIRE and leave it standing on this connection, waiting no
+    /// longer than `waiting`, and answer how many bytes that was.
+    ///
+    /// Zero bytes is the plane's end of file, which is recorded rather than read again: every
+    /// later read of the connection sees that same end of file.
+    fn fill(
+        &mut self,
+        runtime: &Handle,
+        waiting: Duration,
+        size: usize,
+    ) -> Result<usize, Failure> {
+        let mut buffer = vec![0_u8; size];
+        let read = self.read(runtime, &mut buffer, waiting)?;
+        match read {
+            0 => self.ended = true,
+            read => self.standing.extend_from_slice(&buffer[..read]),
+        }
+        Ok(read)
+    }
+
     /// Read what has arrived, up to `buffer`'s length, waiting no longer than `waiting`.
     ///
     /// Zero bytes is the plane's end of file, which is what a client of a closed connection
@@ -363,6 +433,17 @@ impl Failure {
         }
     }
 
+    /// A NON-BLOCKING call with nothing to answer yet: the socket the guest made it on is one
+    /// a program put in non-blocking mode, so the call says there is nothing right now instead
+    /// of waiting for there to be. The wording a host answers one with.
+    fn would_block() -> Self {
+        Self {
+            kind: "wouldblock",
+            errno: Some(EAGAIN),
+            message: "Resource temporarily unavailable".to_string(),
+        }
+    }
+
     /// A name nothing resolves: no resolver of this runtime holds an address for it.
     ///
     /// The wording a host answers one with, which names neither the name asked about nor this
@@ -512,6 +593,7 @@ impl Sockets {
                 "datagram" => self.delivered(reach, &asked),
                 "send" => self.sent(runtime, &asked, within),
                 "recv" => self.received(runtime, &asked, within),
+                "ready" => self.ready(runtime, &asked, within),
                 "close" => self.closed(&asked),
                 "shutdown" => self.shut(runtime, &asked, within),
                 "tls" => self.secured(runtime, &asked, within),
@@ -660,6 +742,8 @@ impl Sockets {
             Connection {
                 wire: Some(wire),
                 secured: false,
+                standing: Vec::new(),
+                ended: false,
                 answering,
             },
         );
@@ -827,6 +911,13 @@ impl Sockets {
     }
 
     /// Read what has arrived on one connection.
+    ///
+    /// Served from what is already STANDING on the connection first, because a readiness
+    /// reading that found this connection ready left it there ([`Self::ready`]). A connection
+    /// with nothing on it is read from the wire, waiting as long as the call was given — and
+    /// where that call is a NON-BLOCKING one (`waiting` of zero, which is what a socket a
+    /// program put in non-blocking mode asks for) it is answered the way a non-blocking read
+    /// with nothing to read is, instead of waiting at all.
     fn received(
         &self,
         runtime: &Handle,
@@ -839,7 +930,7 @@ impl Sockets {
             .and_then(Value::as_u64)
             .map_or(0, |size| usize::try_from(size).unwrap_or(MAX_BYTES_PER_CALL))
             .min(MAX_BYTES_PER_CALL);
-        let waiting = clamped(asked, within);
+        let waiting = waited(asked, within);
         let mut held = self.locked();
         let Open {
             connections, read, ..
@@ -849,18 +940,113 @@ impl Sockets {
                 "one invocation may read {MAX_BYTES_EACH_WAY} bytes from its connections"
             )));
         }
+        // Never past the ceiling: what is left of the invocation's read budget bounds this
+        // read, as what is left of its write budget bounds a write.
+        let room = size.min(MAX_BYTES_EACH_WAY - *read);
         let connection = connections
             .get_mut(&handle)
             .ok_or_else(Failure::not_connected)?;
-        // Never past the ceiling: what is left of the invocation's read budget bounds this
-        // read, as what is left of its write budget bounds a write.
-        let size = size.min(MAX_BYTES_EACH_WAY - *read);
-        let mut buffer = vec![0_u8; size];
-        let arrived = connection.read(runtime, &mut buffer, waiting)?;
-        *read += arrived;
+        if !connection.arrived() {
+            // ONE look at the wire even where the call does not wait: a non-blocking read
+            // answers with what has ALREADY arrived, and says there is nothing only when
+            // nothing has.
+            match connection.fill(runtime, waiting, room.max(1)) {
+                Ok(took) => *read += took,
+                Err(failed) if waiting.is_zero() && failed.kind == "timeout" => {
+                    return Err(Failure::would_block())
+                }
+                Err(failed) => return Err(failed),
+            }
+        }
+        let taken = connection.take(size);
         Ok(json!({
-            "data": ::base64::engine::general_purpose::STANDARD.encode(&buffer[..arrived]),
+            "data": ::base64::engine::general_purpose::STANDARD.encode(&taken),
         }))
+    }
+
+    /// WHICH of the connections a call names have something for a read, which is what a client
+    /// that multiplexes its connections asks before it reads one.
+    ///
+    /// A connection is reported ready when bytes it has not been read of are standing on it,
+    /// when the plane has closed its end (the end of file a read then sees) or when the
+    /// connection is gone (the failure that read then raises). Nothing else is reported: a
+    /// connection nothing has arrived on is left out, which is what a wait that found nothing
+    /// answers.
+    ///
+    /// `wait` asks this call to WAIT for the first of them to become ready, no longer than the
+    /// timeout it carries — a wait that CAN end, because the plane at the other end of these
+    /// connections is served beside this invocation and writes while the guest waits.
+    fn ready(&self, runtime: &Handle, asked: &Value, within: Duration) -> Result<Value, Failure> {
+        let handles: Vec<u64> = asked
+            .get("handles")
+            .and_then(Value::as_array)
+            .map(|named| named.iter().filter_map(Value::as_u64).collect())
+            .unwrap_or_default();
+        let waiting = match asked.get("wait").and_then(Value::as_bool).unwrap_or(false) {
+            true => clamped(asked, within),
+            false => Duration::ZERO,
+        };
+        let deadline = Instant::now() + waiting;
+        loop {
+            let (ready, looked) = self.ready_now(runtime, &handles, deadline)?;
+            // A wait with nothing to look at ends where it began: there is no connection of
+            // this invocation among the handles, so nothing is ever going to arrive on one.
+            if !ready.is_empty() || looked == 0 || Instant::now() >= deadline {
+                return Ok(json!({ "ready": ready }));
+            }
+        }
+    }
+
+    /// ONE look at each of `handles`: the ones that have something for a read, having given a
+    /// connection with nothing on it a slice of the wait to let a byte arrive on it — beside
+    /// HOW MANY of the handles named a connection of this invocation at all.
+    fn ready_now(
+        &self,
+        runtime: &Handle,
+        handles: &[u64],
+        deadline: Instant,
+    ) -> Result<(Vec<u64>, usize), Failure> {
+        let mut ready: Vec<u64> = Vec::new();
+        let mut looked = 0_usize;
+        let mut held = self.locked();
+        let Open {
+            connections, read, ..
+        } = &mut *held;
+        for handle in handles {
+            let Some(connection) = connections.get_mut(handle) else {
+                // A handle naming no connection of this invocation is no connection to wait
+                // on; the read a program makes on it answers for one that is not connected.
+                continue;
+            };
+            looked += 1;
+            if connection.arrived() {
+                ready.push(*handle);
+                continue;
+            }
+            // A connection whose read budget is spent has nothing more to take off the wire,
+            // and the read that follows says so rather than waiting here.
+            let room = MAX_BYTES_EACH_WAY.saturating_sub(*read);
+            if room == 0 {
+                ready.push(*handle);
+                continue;
+            }
+            // One look at the wire per connection, given what is left of the wait in slices:
+            // a wait of nothing at all is still a look, because a byte already standing on
+            // the wire is one the caller is ready for.
+            let slice = READY_SLICE.min(deadline.saturating_duration_since(Instant::now()));
+            match connection.fill(runtime, slice, READY_CHUNK_BYTES.min(room)) {
+                Ok(took) => {
+                    *read += took;
+                    ready.push(*handle);
+                }
+                // Nothing arrived inside this slice, which is a connection that is not ready.
+                Err(failed) if failed.kind == "timeout" => {}
+                // A connection that is GONE has something for a read: the failure the read
+                // raises, which is how a program learns its peer went away.
+                Err(_failed) => ready.push(*handle),
+            }
+        }
+        Ok((ready, looked))
     }
 
     /// Close one connection, which ends the plane's own side of it.
@@ -1138,6 +1324,22 @@ fn clamped(asked: &Value, within: Duration) -> Duration {
     bounded.max(Duration::from_millis(1))
 }
 
+/// How long one call may wait where the socket it was made on may be a NON-BLOCKING one: zero
+/// for a call the guest made on a socket a program put in non-blocking mode, and what
+/// [`clamped`] allows for every other.
+///
+/// Kept apart from [`clamped`] because the two answer different questions: a call that waits is
+/// bounded, and a call on a non-blocking socket does not wait at all — it is answered with
+/// what the socket has, or with the error a non-blocking call with nothing to answer raises
+/// ([`Failure::would_block`]). A call that says nothing about its blocking mode is a call that
+/// waits, so every existing caller of this seam is unchanged.
+fn waited(asked: &Value, within: Duration) -> Duration {
+    match asked.get("blocking").and_then(Value::as_bool) {
+        Some(false) => Duration::ZERO,
+        _ => clamped(asked, within),
+    }
+}
+
 /// The name a session this seam negotiates is verified under.
 ///
 /// The certificate this emulator's core presents on every listener it opens is issued for this
@@ -1245,8 +1447,11 @@ pub const STREAM_SOURCE: &str = r#"
 import base64 as _base64
 import io as _io
 
+import _lambda_pipes as _pipes
+
 # The numbers a host answers these failures with, which a program reads off `errno`.
 _EBADF = 9
+_EAGAIN = 11
 _EPIPE = 32
 _ECONNRESET = 104
 _EISCONN = 106
@@ -1287,6 +1492,8 @@ def _stream_failure(failed):
         return ConnectionRefusedError(number, message)
     if kind == "reset":
         return ConnectionResetError(number, message)
+    if kind == "wouldblock":
+        return BlockingIOError(number or _EAGAIN, message)
     if kind == "tls":
         return _TlsFailed(message)
     if number is not None:
@@ -1394,6 +1601,17 @@ def _stream_send(sock, data):
     return int(answered.get("sent") or 0)
 
 
+def _stream_blocking(sock):
+    """Whether a call on this socket WAITS for its answer.
+
+    A socket a program put in NON-BLOCKING mode (`setblocking(False)`, or a timeout of zero)
+    does not wait: a call on it is answered with what the socket has, or with the error a
+    non-blocking call that has nothing to answer raises. Every other socket waits — as long as
+    its own timeout allows, and the runtime bounds that by what is left of the invocation.
+    """
+    return sock._timeout != 0.0
+
+
 def _stream_recv(sock, size):
     """Read what has arrived, up to `size` bytes. An empty answer is the peer's end of file."""
     handle = _stream_handle(sock)
@@ -1407,9 +1625,116 @@ def _stream_recv(sock, size):
         return b""
     answered = _stream_asked(
         "recv",
-        {"handle": handle, "size": size, "timeout": _stream_seconds(sock._timeout)},
+        {
+            "handle": handle,
+            "size": size,
+            "timeout": _stream_seconds(sock._timeout),
+            "blocking": _stream_blocking(sock),
+        },
     )
     return _base64.b64decode(answered.get("data") or "")
+
+
+def _stream_ready(handles, seconds, waiting):
+    """Which of `handles` have something for a read: the bytes their plane wrote standing on
+    them, the end of file it closed its end with, or the failure a gone connection raises.
+
+    `waiting` asks the host to WAIT for the first of them, no longer than `seconds`. Such a
+    wait can really end: the plane at the other end of these connections is served beside this
+    invocation, so it writes while the guest waits.
+    """
+    answered = _stream_asked(
+        "ready",
+        {"handles": list(handles), "timeout": seconds, "wait": bool(waiting)},
+    )
+    return list(answered.get("ready") or ())
+
+
+class _Descriptor(object):
+    """The DESCRIPTOR one socket of this invocation is watched by.
+
+    A program that multiplexes its connections registers each socket with the waiting
+    interface, which reads the socket's descriptor off `fileno()` and asks this environment's
+    own descriptor table what that descriptor has (`_lambda_pipes`, where the connected pairs
+    a run opens in process are held too). So a socket of this runtime holds one of those
+    descriptors, and the readings the waiting interface takes off it are these.
+
+    Nothing here invents readiness: a stream socket is readable when the bytes its plane wrote
+    are standing on its connection or the plane has closed it, and a datagram socket when a
+    reply it has not read yet has arrived.
+    """
+
+    def __init__(self, sock):
+        self._sock = sock
+        self._fd = _pipes.attach(self)
+
+    def fileno(self):
+        """The descriptor this socket is watched by, and -1 once it has given it up."""
+        return -1 if self._fd is None else self._fd
+
+    def release(self):
+        """Give this descriptor back to the table, and answer what it was."""
+        held = self.fileno()
+        if self._fd is not None:
+            _pipes.detach(self._fd)
+            self._fd = None
+        return held
+
+    def stale(self):
+        """Whether the socket this descriptor was handed to is closed, which is what lets the
+        table reclaim a descriptor a program never gave back."""
+        return bool(self._sock._closed)
+
+    def handle(self):
+        """The connection this descriptor's socket holds, which is what a wait names; `None`
+        for a socket holding none and for a datagram socket, which holds no connection."""
+        sock = self._sock
+        if sock._closed or not sock._is_stream():
+            return None
+        return sock._handle
+
+    def readable(self):
+        sock = self._sock
+        if sock._closed:
+            return False
+        if not sock._is_stream():
+            return bool(sock._arrived)
+        if sock._handle is None:
+            return False
+        return bool(_stream_ready([sock._handle], 0.0, False))
+
+    def writable(self):
+        """Whether a write on this socket would not wait.
+
+        A connection of this runtime is carried by the host as the call is made, and a write on
+        a socket holding none is answered where it is made rather than waiting — so an open
+        socket takes a write, and one a program closed takes none.
+        """
+        return not self._sock._closed
+
+
+def _stream_wait(fds, seconds):
+    """Wait until one of the STREAM SOCKETS among `fds` has something for a read.
+
+    This is what the waiting interface calls for the descriptors it is watching
+    (`_lambda_pipes.wait`): the sockets among them are waited on together, so a wait ends as
+    soon as the first of them has something. `False` where none of them is a socket holding a
+    connection, which leaves the wait to whatever else is watching.
+    """
+    handles = []
+    for fd in fds:
+        holder = _pipes.held(fd)
+        if isinstance(holder, _Descriptor):
+            handle = holder.handle()
+            if handle is not None and handle not in handles:
+                handles.append(handle)
+    if not handles:
+        return False
+    _stream_ready(handles, seconds, True)
+    return True
+
+
+_pipes.register_waiter(_stream_wait)
 
 
 def _stream_recv_into(sock, buffer, nbytes=None):

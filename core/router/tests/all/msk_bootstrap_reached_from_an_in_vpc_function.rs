@@ -40,7 +40,13 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::query_wire::{element, elements, form_encode, opt_element, physical_ids_of};
 
 /// The Region every request here is signed for.
-const REGION: &str = "us-west-2";
+/// The Region every request here is signed for.
+///
+/// `pub(crate)` here and below: the sibling suite that drives the same published addresses with a
+/// MULTIPLEXED, non-blocking client
+/// (`msk_bootstrap_multiplexed_by_an_in_vpc_client.rs`) stands its network, its cluster and its
+/// in-VPC function up through these same calls rather than writing a second copy of them.
+pub(crate) const REGION: &str = "us-west-2";
 
 /// The EC2 API version an ec2Query form body names.
 const EC2_API_VERSION: &str = "2016-11-15";
@@ -71,25 +77,25 @@ const EXEC_ROLE: &str = "xsvc-msk-invpc-exec";
 const FUNCTION: &str = "xsvc-msk-invpc-probe-fn";
 
 /// The `StackStatus` the probe stack must reach.
-const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
+pub(crate) const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
 /// How long one invocation is given, as the function's own `Timeout`: well past what a run
 /// needs on any host, because what is under test is what the handler can reach and not how fast
 /// an interpreter gets through one.
-const FUNCTION_TIMEOUT: u64 = 120;
+pub(crate) const FUNCTION_TIMEOUT: u64 = 120;
 
 /// The memory the probe function is configured for. No row here tests a memory limit, so the
 /// limit is given generous room: an interpreter standing up on a loaded host must not be the
 /// thing that decides the outcome.
-const FUNCTION_MEMORY: u64 = 3_008;
+pub(crate) const FUNCTION_MEMORY: u64 = 3_008;
 
 /// How often to look while waiting for work a service's own clock owes — a cluster reaching
 /// `ACTIVE`, a stack completing, a function reaching `Active` — and how many looks to take.
 /// Nothing here sleeps for a fixed span: every wait is for the CONDITION, and the deadline is
 /// generous so a loaded host cannot decide the outcome.
-const LOOK: Duration = Duration::from_millis(50);
+pub(crate) const LOOK: Duration = Duration::from_millis(50);
 /// See [`LOOK`].
-const LOOKS: usize = 2_400;
+pub(crate) const LOOKS: usize = 2_400;
 
 /// A port of this machine no plane of this emulator answers at, which the row for an address
 /// with nothing behind it dials. The core hands its listeners ephemeral ports, so this one is
@@ -287,7 +293,7 @@ def handler(event, context):
 
 /// The emulator as it is ASSEMBLED, on one engine: the cluster the handler dials is the one this
 /// suite created, and the socket it opens is a connection to that cluster's own brokers.
-fn build_router() -> MultiServiceRouter {
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine = std::sync::Arc::new(engine::InMemoryEngine::new());
     let mut router = aws_emulator_router::build_router(engine);
     // The signature is never checked here, as in every other suite of this crate; the
@@ -336,7 +342,7 @@ async fn form_call(
 }
 
 /// One EC2 action that must succeed, answered with its XML body.
-async fn ec2(router: &MultiServiceRouter, action: &str, members: &[(&str, &str)]) -> String {
+pub(crate) async fn ec2(router: &MultiServiceRouter, action: &str, members: &[(&str, &str)]) -> String {
     let (status, body) = form_call(router, "ec2", EC2_API_VERSION, action, members).await;
     assert_eq!(
         status, 200,
@@ -346,7 +352,7 @@ async fn ec2(router: &MultiServiceRouter, action: &str, members: &[(&str, &str)]
 }
 
 /// One CloudFormation action.
-async fn cloudformation(
+pub(crate) async fn cloudformation(
     router: &MultiServiceRouter,
     action: &str,
     members: &[(&str, &str)],
@@ -355,7 +361,7 @@ async fn cloudformation(
 }
 
 /// One Amazon MSK `restJson1` call, as its status and its parsed body.
-async fn kafka(
+pub(crate) async fn kafka(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -379,7 +385,7 @@ async fn kafka(
 }
 
 /// One Lambda `restJson1` call, as its status, its headers and its parsed body.
-async fn lambda(
+pub(crate) async fn lambda(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -405,14 +411,14 @@ async fn lambda(
 }
 
 /// The network the cluster and the function share, minted by EC2 itself.
-struct Network {
+pub(crate) struct Network {
     vpc: String,
-    subnets: Vec<String>,
-    group: String,
+    pub(crate) subnets: Vec<String>,
+    pub(crate) group: String,
 }
 
 /// Create that network through EC2's own operations.
-async fn ec2_network(router: &MultiServiceRouter) -> Network {
+pub(crate) async fn ec2_network(router: &MultiServiceRouter) -> Network {
     let vpc = element(
         &ec2(router, "CreateVpc", &[("CidrBlock", VPC_CIDR)]).await,
         "vpcId",

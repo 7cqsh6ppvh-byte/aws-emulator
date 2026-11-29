@@ -244,6 +244,11 @@ class socket(object):
         # The datagrams that have arrived on this socket and have not been read yet, oldest
         # first, each with the address it came from.
         self._arrived = []
+        # The DESCRIPTOR this socket is watched by, out of this environment's own table: what
+        # a program that multiplexes its connections registers with the waiting interface, and
+        # what that interface reads this socket's readiness off ([`_Descriptor`], the stream
+        # half of this module).
+        self._descriptor = _Descriptor(self)
 
     def __enter__(self):
         return self
@@ -267,13 +272,17 @@ class socket(object):
             _stream_close(self)
         self._arrived = []
         self._closed = True
+        self._descriptor.release()
 
     def detach(self):
+        """Give up this socket's descriptor without closing the connection, as the standard
+        library's own socket does: the descriptor is answered and this object holds none."""
         self._closed = True
-        return -1
+        return self._descriptor.release()
 
     def fileno(self):
-        return -1
+        """The descriptor this socket is watched by, and -1 once it has given it up."""
+        return self._descriptor.fileno()
 
     def settimeout(self, value):
         self._timeout = value
