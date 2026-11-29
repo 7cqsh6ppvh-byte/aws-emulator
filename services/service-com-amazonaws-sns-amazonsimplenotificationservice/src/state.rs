@@ -2254,13 +2254,17 @@ pub const REPLAY_WITHOUT_ARCHIVE_REFUSAL: &str =
 
 /// The delivery protocols a FIFO topic can be subscribed over.
 ///
-/// "The following attributes apply only to FIFO topics" (`SubscribeInput$Attributes`
-/// doc) names the FIFO-only settings; the protocols are the other half of the same
-/// division — a FIFO topic delivers in order to the endpoint kinds Amazon SNS publishes
-/// FIFO delivery for (Amazon SQS, Lambda, Amazon Data Firehose and HTTP/S), and the
-/// endpoint kinds that carry no ordering at all (an email address, a phone number, a
-/// mobile push endpoint) are not among them.
-pub const FIFO_TOPIC_PROTOCOLS: &[&str] = &["sqs", "lambda", "firehose", "http", "https"];
+/// A FIFO topic's whole point is that a subscriber receives the topic's messages in the
+/// order they were published, and the only endpoint Amazon SNS can hand an ordered
+/// stream to is an Amazon SQS queue: a queue is READ by its consumer, one message after
+/// the next, so the order SNS delivered in survives. Every other endpoint kind is PUSHED
+/// to — a function invocation, an HTTP POST, a delivery-stream record, an email, an SMS,
+/// a mobile push — and a push carries no order, so SNS has no ordered delivery for it at
+/// all and refuses the subscription outright rather than creating one it could not honour.
+/// Recorded evidence: `Subscribe` over `firehose` on a FIFO topic answers `400
+/// InvalidParameter` with `Invalid parameter: Invalid protocol type: firehose`, while the
+/// same stream, role and attributes on a STANDARD topic are accepted.
+pub const FIFO_TOPIC_PROTOCOLS: &[&str] = &["sqs"];
 
 /// The suffix the name of a FIFO Amazon SQS queue carries, as a FIFO topic's name does.
 pub const FIFO_QUEUE_SUFFIX: &str = FIFO_SUFFIX;

@@ -16,10 +16,15 @@
 //! 3. `Subscribe` is idempotent only in a request that asks for what the subscription
 //!    already holds: one asking for any other attribute set is refused, the stored
 //!    subscription keeps its attributes and keeps delivering in the format they state,
-//!    and the identical request answers the original subscription's ARN.
+//!    and the identical request answers the original subscription's ARN;
+//! 4. a FIFO topic is subscribed over the ONE protocol SNS has an ordered delivery for —
+//!    the Amazon SQS queue — so every other protocol is refused `InvalidParameter` (HTTP
+//!    400) naming the protocol it was asked for, nothing is written, and the same
+//!    protocol, endpoint and attributes on a STANDARD topic are accepted.
 //!
 //! The rows differ along what the rules generalise over: the kind of queue and the kind
-//! of topic each pairing names, which value a flag is refused for, and which way a
+//! of topic each pairing names, which value a flag is refused for, which protocol (and
+//! so which form of endpoint) the subscription is asked for, and which way a
 //! re-subscribe differs from the subscription that already exists (a value of its own, an
 //! attribute the subscription does not hold, the removal of one it does).
 //!
@@ -460,4 +465,194 @@ async fn a_conflicting_re_subscribe_is_refused_and_the_original_is_unchanged() {
              {held:?}"
         );
     }
+}
+
+/// The account every ARN below belongs to: the one this emulator serves.
+const ACCOUNT: &str = "000000000000";
+
+/// The protocol SNS has an ordered delivery for, so the one a FIFO topic is subscribed
+/// over.
+const ORDERED_PROTOCOL: &str = "sqs";
+
+/// EVERY protocol `SubscribeInput$Protocol` lists — "Supported protocols include: http,
+/// https, email, email-json, sms, sqs, application, lambda, firehose" — beside an endpoint
+/// in the form `SubscribeInput$Endpoint` gives for it (a URL under the protocol's own
+/// scheme, an email address, a phone number of an SMS-enabled device, or the ARN of the
+/// resource the protocol names). The whole catalog, so the rule is asserted on the
+/// protocols a FIFO topic refuses as well as on the one it takes.
+fn protocol_catalog() -> Vec<(&'static str, String)> {
+    vec![
+        ("http", "http://subscriber.test/hook".to_string()),
+        ("https", "https://subscriber.test/hook".to_string()),
+        ("email", "ops@subscriber.test".to_string()),
+        ("email-json", "ops@subscriber.test".to_string()),
+        ("sms", "+15550100".to_string()),
+        (
+            ORDERED_PROTOCOL,
+            format!("arn:aws:sqs:us-east-1:{ACCOUNT}:catalog-queue"),
+        ),
+        (
+            "application",
+            format!(
+                "arn:aws:sns:us-east-1:{ACCOUNT}:endpoint/GCM/catalog-app/\
+                 00000000-0000-4000-8000-000000000000"
+            ),
+        ),
+        (
+            "lambda",
+            format!("arn:aws:lambda:us-east-1:{ACCOUNT}:function:catalog-function"),
+        ),
+        (
+            "firehose",
+            format!("arn:aws:firehose:us-east-1:{ACCOUNT}:deliverystream/catalog-stream"),
+        ),
+    ]
+}
+
+/// The sentence SNS refuses a protocol a FIFO topic has no delivery for with: fixed text
+/// whose one variable part is the protocol the request asked for.
+fn protocol_refusal(protocol: &str) -> String {
+    format!("Invalid parameter: Invalid protocol type: {protocol}")
+}
+
+/// A FIFO topic takes a subscription over the queue protocol and over no other: every
+/// other protocol the model lists is refused `InvalidParameter` naming that protocol,
+/// with neither a subscription nor a counter written — while the SAME protocol, endpoint
+/// and attributes on a standard topic are accepted, so the refusal is the topic's kind
+/// and nothing else.
+#[tokio::test]
+async fn a_fifo_topic_subscribes_only_over_the_ordered_protocol() {
+    let sns = Sns::new();
+    // "Specifying a valid ARN for this attribute is required for Firehose delivery stream
+    // subscriptions": the one protocol of the catalog that carries an attribute of its own.
+    let role = format!("arn:aws:iam::{ACCOUNT}:role/sns-delivery");
+
+    for (index, (protocol, endpoint)) in protocol_catalog().into_iter().enumerate() {
+        let attributes: Vec<(&str, &str)> = if protocol == "firehose" {
+            vec![("SubscriptionRoleArn", role.as_str())]
+        } else {
+            Vec::new()
+        };
+
+        let case = format!("{protocol:?} on a FIFO topic");
+        let fifo = topic(&sns, &format!("catalog-{index:02}"), true).await;
+        let before = counters(&sns, &fifo).await;
+        let answer = subscribe(&sns, &fifo, protocol, &endpoint, &attributes).await;
+
+        if protocol == ORDERED_PROTOCOL {
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: expected 200, got {} / {}",
+                answer.status, answer.body
+            );
+            let arn = answer.element("SubscriptionArn").unwrap_or_default();
+            assert_eq!(
+                listed(&sns, &fifo).await,
+                vec![arn],
+                "case {case:?}: the FIFO topic must hold the subscription it accepted"
+            );
+        } else {
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?}: expected 400, got {} / {}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.code(),
+                "InvalidParameter",
+                "case {case:?}: expected the InvalidParameter code, got {}",
+                answer.body
+            );
+            assert_eq!(
+                answer.element("Message").unwrap_or_default(),
+                protocol_refusal(protocol),
+                "case {case:?}: expected {:?}, got {}",
+                protocol_refusal(protocol),
+                answer.body
+            );
+            assert!(
+                listed(&sns, &fifo).await.is_empty(),
+                "case {case:?}: the refused protocol must leave the FIFO topic with no \
+                 subscriber, got {:?}",
+                listed(&sns, &fifo).await
+            );
+            let after = counters(&sns, &fifo).await;
+            assert_eq!(
+                after, before,
+                "case {case:?}: the refused protocol must move no counter, got {after:?} \
+                 after {before:?}"
+            );
+        }
+
+        // The control: the same protocol, the same endpoint and the same attributes on a
+        // STANDARD topic, which SNS accepts — so what the FIFO topic refused above is the
+        // kind of the topic rather than the protocol, the endpoint or the attributes.
+        let standard_case = format!("{protocol:?} on a standard topic");
+        let standard = topic(&sns, &format!("catalog-standard-{index:02}"), false).await;
+        let accepted = subscribe(&sns, &standard, protocol, &endpoint, &attributes).await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {standard_case:?}: expected 200, got {} / {}",
+            accepted.status, accepted.body
+        );
+        let arn = accepted.element("SubscriptionArn").unwrap_or_default();
+        assert!(
+            arn.starts_with(&format!("{standard}:")),
+            "case {standard_case:?}: expected a subscription ARN of the topic, got {arn:?}"
+        );
+        assert_eq!(
+            listed(&sns, &standard).await.len(),
+            1,
+            "case {standard_case:?}: the standard topic must hold the subscription it \
+             accepted, got {:?}",
+            listed(&sns, &standard).await
+        );
+        // And it reads back as what was asked for: "If the endpoint type is HTTP/S or
+        // email … the endpoint owner must run the ConfirmSubscription action to confirm
+        // the subscription" (`Subscribe`), so those protocols alone are pending — every
+        // other one addresses a resource of the caller's own and is confirmed at once.
+        let held = attribute_map(
+            &sns.call("GetSubscriptionAttributes", &[("SubscriptionArn", &arn)])
+                .await,
+        );
+        let pending = matches!(protocol, "http" | "https" | "email" | "email-json");
+        assert_eq!(
+            (
+                held.get("Protocol").map(String::as_str),
+                held.get("Endpoint").map(String::as_str),
+                held.get("PendingConfirmation").map(String::as_str),
+            ),
+            (
+                Some(protocol),
+                Some(endpoint.as_str()),
+                Some(if pending { "true" } else { "false" }),
+            ),
+            "case {standard_case:?}: the subscription must read back as the one asked \
+             for, got {held:?}"
+        );
+    }
+
+    // The topic's kind is judged BEFORE the attributes the protocol itself requires, so a
+    // Firehose subscription of a FIFO topic is answered the protocol sentence whether or
+    // not it carries the role that protocol cannot be subscribed without.
+    let case = "\"firehose\" with no subscription role on a FIFO topic";
+    let fifo = topic(&sns, "catalog-roleless", true).await;
+    let stream = format!("arn:aws:firehose:us-east-1:{ACCOUNT}:deliverystream/roleless-stream");
+    let answer = subscribe(&sns, &fifo, "firehose", &stream, &[]).await;
+    assert_eq!(
+        answer.status, 400,
+        "case {case:?}: expected 400, got {} / {}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.element("Message").unwrap_or_default(),
+        protocol_refusal("firehose"),
+        "case {case:?}: expected {:?}, got {}",
+        protocol_refusal("firehose"),
+        answer.body
+    );
+    assert!(
+        listed(&sns, &fifo).await.is_empty(),
+        "case {case:?}: the refused protocol must leave the FIFO topic with no subscriber"
+    );
 }

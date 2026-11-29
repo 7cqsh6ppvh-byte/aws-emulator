@@ -206,9 +206,16 @@ async fn an_empty_policy_value_removes_the_policy_unless_its_document_requires_a
     ];
 
     for (index, (case, protocol, endpoint, name, document, removes)) in rows.iter().enumerate() {
-        // Every subscription is of an ARCHIVING FIFO topic, so a replay policy has a
-        // window to name whichever row is being written.
-        let topic = archiving_topic(&sns, &format!("empty-value-{index:02}")).await;
+        // A FIFO topic is subscribed over the queue protocol alone, so a row whose
+        // attribute belongs to an HTTP/S subscription is of a STANDARD topic — it names no
+        // replay window, so it needs no message archive either. Every other row is of an
+        // ARCHIVING FIFO topic, so a replay policy has a window to name whichever row is
+        // being written.
+        let topic = if *protocol == "sqs" {
+            archiving_topic(&sns, &format!("empty-value-{index:02}")).await
+        } else {
+            sns.topic(&format!("empty-value-{index:02}")).await
+        };
         let arn = subscribe(&sns, &topic, protocol, endpoint).await;
         // A sibling attribute whose value is not a policy document at all: the refused
         // write below must leave it exactly as it is.
