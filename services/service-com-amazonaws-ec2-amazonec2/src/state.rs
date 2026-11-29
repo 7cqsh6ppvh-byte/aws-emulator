@@ -3239,6 +3239,11 @@ mod ipam;
 mod regional_internet_registries;
 pub use regional_internet_registries::*;
 mod ipam_deletion;
+/// Deleting an IPAM RESOURCE DISCOVERY — which discovery a delete may be asked of, the move it
+/// leaves the discovery in and the terminal state the clock owes it — in a file of its own
+/// rather than as more lines here. Everything it declares is re-exported below, so a handler
+/// reaches these as `crate::state::<item>` like any primitive of this module.
+mod ipam_resource_discovery_deletion;
 /// The IPAM external resource verification TOKEN store — the random value a mint draws, how
 /// long it stays usable, the states a token takes and the removal a delete owes it — in a file
 /// of its own rather than as more lines here. Everything it declares is re-exported below, so a
@@ -3505,6 +3510,7 @@ pub use host_reservations::*;
 pub use vpc_endpoints_and_transit_gateway_attachments::*;
 pub use ipam::*;
 pub use ipam_deletion::*;
+pub use ipam_resource_discovery_deletion::*;
 pub use ipam_verification_tokens::*;
 pub use ipam_policy_enablement::*;
 pub use ipam_prefix_list_resolver_deletion::*;
