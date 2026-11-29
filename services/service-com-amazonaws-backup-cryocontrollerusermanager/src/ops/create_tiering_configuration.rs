@@ -156,6 +156,42 @@ impl<Eng> CreateTieringConfiguration<Eng> {
     }
 }
 
+/// The schema of the error shape this operation's parameter-value refusal serializes as, so
+/// the gated refusal below renders exactly as the same shape returned from the handler does:
+/// the generated static the operation's own error channel names that variant by.
+static INVALID_PARAMETER_VALUE_EXCEPTION_SCHEMA: &::aws_smithy_schema::Schema =
+    &SCHEMA_INVALID_PARAMETER_VALUE_EXCEPTION;
+
+/// The wire error code that shape carries (`__type` / `x-amzn-errortype`): its own Smithy
+/// shape name, which is what the framework names a modelled error by.
+const INVALID_PARAMETER_VALUE_EXCEPTION: &str = "InvalidParameterValueException";
+
+/// What `CreateTieringConfiguration` answers the violations that refuse a request before its
+/// handler runs, asked BEFORE the framework's boundary answers them
+/// (`crate::service::pre_handler`).
+///
+/// A selection's `TieringDownSettingsInDays` carries a MODELLED `@range`, so the boundary
+/// would refuse a day count outside it with the constraint report it builds — which quotes
+/// the member's path inside the request and the value submitted. AWS Backup refuses it with
+/// this service's own sentence instead (`crate::state::tiering_down_settings_outside_the_span`),
+/// which names the member and the span's two limits and nothing of the request, and stores
+/// nothing either way.
+///
+/// Every other refusal is left to the boundary: an absent `TieringConfiguration` is a
+/// parameter the request is missing, and a value outside another modelled constraint is that
+/// member's value.
+pub fn refused_at_the_boundary(
+    violations: &[::aws_smithy_schema_server::constraints::Violation],
+) -> Option<crate::service::pre_handler::Answer> {
+    let refusal = crate::state::tiering_down_settings_outside_the_span(violations)?;
+    Some(crate::service::pre_handler::Answer {
+        body: Box::new(refusal),
+        schema: INVALID_PARAMETER_VALUE_EXCEPTION_SCHEMA,
+        code: INVALID_PARAMETER_VALUE_EXCEPTION,
+        status: crate::service::pre_handler::REFUSAL_STATUS,
+    })
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateTieringConfiguration<Eng>
 {

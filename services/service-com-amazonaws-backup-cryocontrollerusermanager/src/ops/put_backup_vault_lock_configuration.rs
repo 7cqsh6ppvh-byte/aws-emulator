@@ -124,6 +124,17 @@ const RETENTION_DAYS_REFUSAL: &str = "Backup vault Lock configuration retention 
                                       between 1 and 36,500, and minimum must be less than or \
                                       equal to maximum.";
 
+/// The one sentence AWS answers for the WHOLE cooling-off rule class: a
+/// `ChangeableForDays` outside the span the model documents
+/// ([`crate::state::MIN_CHANGEABLE_FOR_DAYS`] ..=
+/// [`crate::state::MAX_CHANGEABLE_FOR_DAYS`]), on either side of it. It is fixed
+/// in full, worded as the retention span's sentence above is: it states the span
+/// in the service's own spelling (a thousands separator and a closing period) and
+/// names neither the member nor the value the request carried, so no row of the
+/// class can be told from another by its message.
+const CHANGEABLE_FOR_DAYS_REFUSAL: &str = "Backup vault Lock configuration changeable days must \
+                                           be between 3 and 36,500.";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -244,11 +255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     PutBackupVaultLockConfigurationErrorModeled::InvalidParameterValueException(
                         InvalidParameterValueException {
-                            message: Some(format!(
-                                "ChangeableForDays must be between {} and {} days, got {days}",
-                                crate::state::MIN_CHANGEABLE_FOR_DAYS,
-                                crate::state::MAX_CHANGEABLE_FOR_DAYS,
-                            )),
+                            message: Some(CHANGEABLE_FOR_DAYS_REFUSAL.to_string()),
                             ..Default::default()
                         },
                     )
@@ -303,9 +310,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "On and after the lock date, the Vault Lock becomes immutable and
         // cannot be changed or deleted" (model doc for `ChangeableForDays`), so
-        // a vault whose lock date has passed refuses a new configuration. The
-        // instant comes from the stored lock date, so the refusal is owed by the
-        // clock rather than by this call.
+        // a vault whose lock date has passed refuses a new configuration, and
+        // the bounds it already carries are left untouched. The instant comes
+        // from the stored lock date, so the refusal is owed by the clock rather
+        // than by this call. The sentence is this PATH's own, held beside the
+        // delete path's in `crate::state::vault_lock`.
         if vault
             .lock
             .as_ref()
@@ -313,13 +322,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(
                 PutBackupVaultLockConfigurationErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(format!(
-                            "Backup vault {} has an immutable Vault Lock configuration",
-                            input.backup_vault_name
-                        )),
-                        ..Default::default()
-                    },
+                    crate::state::vault_lock_immutable_for_update(),
                 )
                 .into(),
             );

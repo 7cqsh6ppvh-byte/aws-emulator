@@ -1148,21 +1148,21 @@ async fn a_member_typed_as_an_arn_must_be_one() {
             "case {case:?} ({value:?}) as EncryptionKeyArn: expected 400 InvalidParameterValueException, got {status} {response:?}"
         );
 
-        // StartBackupJob's ResourceArn and IamRoleArn.
-        for member in ["ResourceArn", "IamRoleArn"] {
-            let mut payload = serde_json::json!({
-                "BackupVaultName": "arn-vault",
-                "ResourceArn": resource,
-                "IamRoleArn": role,
-            });
-            payload[member] = serde_json::Value::String((*value).to_string());
-            let (status, response) = start_job(&router, &payload.to_string()).await;
-            assert_eq!(
-                (status, error_code(&response).as_str()),
-                (400, "InvalidParameterValueException"),
-                "case {case:?} ({value:?}) as {member}: expected 400 InvalidParameterValueException, got {status} {response:?}"
-            );
-        }
+        // StartBackupJob's IamRoleArn: the role the backup would be performed UNDER is a
+        // parameter of the request. Its ResourceArn is the resource the request ADDRESSES,
+        // so a value that is not an ARN is refused at the authorization layer instead —
+        // `start_backup_job_resource_addressing.rs` covers that rule.
+        let payload = serde_json::json!({
+            "BackupVaultName": "arn-vault",
+            "ResourceArn": resource,
+            "IamRoleArn": value,
+        });
+        let (status, response) = start_job(&router, &payload.to_string()).await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "InvalidParameterValueException"),
+            "case {case:?} ({value:?}) as IamRoleArn: expected 400 InvalidParameterValueException, got {status} {response:?}"
+        );
 
         // ListRecoveryPointsByBackupVault's ByResourceArn filter.
         let path = format!(

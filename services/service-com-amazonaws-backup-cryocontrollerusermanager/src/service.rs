@@ -89,7 +89,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// * `StartCopyJob`, each of whose `@required` members is a CONDITION of the copy that AWS
 ///   Backup states its own class, token and fixed sentence for;
 /// * `StartScanJob`, which is fronted by AWS's request validator, so its boundary refusals
-///   carry that validator's envelope and error type.
+///   carry that validator's envelope and error type;
+/// * `CreateTieringConfiguration` and `UpdateTieringConfiguration`, whose selection carrying
+///   a transition day count outside the modelled span is refused with this service's own
+///   sentence rather than with the constraint report the boundary builds.
 ///
 /// Every other operation resolves through the generated routing table, and so does a gated
 /// one whose request the decision passes on — the gate delegates to it rather than serving
@@ -116,6 +119,8 @@ fn pre_handler_gates<Eng: Send + Sync + 'static>() -> HashMap<&'static str, Box<
         start_copy_job::StartCopyJob,
         start_report_job::StartReportJob,
         start_scan_job::StartScanJob,
+        create_tiering_configuration::CreateTieringConfiguration,
+        update_tiering_configuration::UpdateTieringConfiguration,
     );
     gates
 }

@@ -30,7 +30,11 @@
 //! * the selections a create or an update carries may only name the one type of
 //!   resource tiering supports ([`super::TIERING_RESOURCE_TYPE`]), and a body
 //!   naming any other is refused as a bad parameter value
-//!   ([`unsupported_tiering_resource_type`]) before anything is stored.
+//!   ([`unsupported_tiering_resource_type`]) before anything is stored;
+//! * a selection transitions after a day count inside the span the model
+//!   declares, and a body carrying one outside it is refused with this service's
+//!   OWN sentence ([`tiering_down_settings_outside_the_span`]) rather than with
+//!   the constraint report the framework's boundary builds, with nothing stored.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -134,6 +138,63 @@ pub fn unsupported_tiering_resource_type(
         .then(|| InvalidParameterValueException {
             code: Some(super::ERROR_CODE_TIERING_RESOURCE_TYPE_UNSUPPORTED.to_string()),
             message: Some(super::MESSAGE_TIERING_RESOURCE_TYPE_UNSUPPORTED.to_string()),
+            ..Default::default()
+        })
+}
+
+/// The least days a selection may transition after, and the most, as the model's `@range`
+/// on `ResourceSelection$TieringDownSettingsInDays` declares it: "must be a positive
+/// integer between 60 and 36500 days" (that member's own doc).
+pub const MIN_TIERING_DOWN_SETTINGS_IN_DAYS: i64 = 60;
+/// The upper end of that same span.
+pub const MAX_TIERING_DOWN_SETTINGS_IN_DAYS: i64 = 36_500;
+
+/// The member whose day count a tiering selection transitions after, spelled as the model
+/// declares it — which is also the last segment of the path a violation of its `@range`
+/// reports ([`tiering_down_settings_outside_the_span`] reads it there, lowerCamel as the
+/// validation walk spells a member).
+pub const TIERING_DOWN_SETTINGS_IN_DAYS_MEMBER: &str = "TieringDownSettingsInDays";
+
+/// The sentence AWS states for a transition day count outside that span — fixed text: it
+/// names the member and the two limits of the span, and nothing of the request (no member
+/// PATH, no submitted value), so every violation of the span on either side reads the same.
+/// No `Code`: this condition has no observed token.
+pub fn message_tiering_down_settings_in_days() -> String {
+    format!(
+        "Invalid {TIERING_DOWN_SETTINGS_IN_DAYS_MEMBER}. Days must be between \
+         {MIN_TIERING_DOWN_SETTINGS_IN_DAYS} and {MAX_TIERING_DOWN_SETTINGS_IN_DAYS}"
+    )
+}
+
+/// The modelled refusal for a tiering body carrying a transition day count outside the span
+/// the model declares, read off the violations the pre-handler walk collected, or `None`
+/// when no selection's day count is what refused the request.
+///
+/// The member's span is MODELLED, so the framework's own boundary would refuse it with the
+/// constraint report it builds for any `@range` — which quotes the member's path inside the
+/// request and the value submitted. AWS refuses it with the sentence above instead, so the
+/// decision is taken ahead of that boundary (`crate::service::pre_handler`) and this is the
+/// ONE reading of it, shared by every operation that takes a selection, exactly as
+/// [`unsupported_tiering_resource_type`] is shared by the same pair.
+pub fn tiering_down_settings_outside_the_span(
+    violations: &[::aws_smithy_schema_server::constraints::Violation],
+) -> Option<InvalidParameterValueException> {
+    use ::aws_smithy_schema_server::constraints::ViolationKind;
+
+    let member = ::aws_smithy_schema_server::constraints::path::member(
+        TIERING_DOWN_SETTINGS_IN_DAYS_MEMBER,
+    );
+    violations
+        .iter()
+        .any(|violation| {
+            violation.path.rsplit('.').next() == Some(member.as_str())
+                && matches!(
+                    violation.kind,
+                    ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
+                )
+        })
+        .then(|| InvalidParameterValueException {
+            message: Some(message_tiering_down_settings_in_days()),
             ..Default::default()
         })
 }

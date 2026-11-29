@@ -196,7 +196,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Vault Lock using API operations, and you will receive an
         // InvalidRequestException if you attempt to do so" (this operation's
         // model doc). Immutability is owed by the clock reaching the stored lock
-        // date, not by this call.
+        // date, not by this call, and the stored configuration is left standing.
+        // The sentence is this PATH's own, held beside the update path's in
+        // `crate::state::vault_lock`.
         if vault
             .lock
             .as_ref()
@@ -204,13 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(
                 DeleteBackupVaultLockConfigurationErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(format!(
-                            "Backup vault {} has an immutable Vault Lock configuration",
-                            input.backup_vault_name
-                        )),
-                        ..Default::default()
-                    },
+                    crate::state::vault_lock_immutable_for_delete(),
                 )
                 .into(),
             );

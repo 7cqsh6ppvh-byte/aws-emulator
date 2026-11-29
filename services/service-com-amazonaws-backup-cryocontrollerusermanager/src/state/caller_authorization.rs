@@ -47,6 +47,14 @@
 //! carries no such dependency, so it is read through the shared
 //! [`::service_common::iam_role`] rather than parsed again here.
 //!
+//! ## When the resource cannot be addressed at all
+//!
+//! The decision above is taken over the ARN of the resource the request ADDRESSES, because
+//! that is what a policy statement grants an action on. A request whose value for that
+//! resource is not an ARN names none, so no statement could ever cover it and the same
+//! refusal is the answer — [`addressable_resource`], asked at this same layer and so still
+//! ahead of the request's own parameter rules.
+//!
 //! ## The callers this gate does not bound
 //!
 //! * **The account's own published credential.** A request whose access key id neither STS
@@ -154,6 +162,26 @@ fn not_authorized(
     crate::scaffolded::AccessDeniedException {
         message: iam::not_authorized_by_identity_policy(principal, action, resource, reason),
     }
+}
+
+/// Whether the authorization layer can ADDRESS the resource a request names: `Ok(())` when
+/// `resource` is an ARN, and the access-denied refusal when it is not.
+///
+/// A request is authorized over the resource it ADDRESSES, at the IAM layer and so ahead of
+/// the service reading the request's own input — the same place [`authorized_call`] is asked
+/// — and a policy grants an action on a resource by its ARN. A value that is not an ARN
+/// ([`super::is_arn`]) names no resource any statement could cover, so no grant can reach
+/// it and the call is refused for lack of privileges rather than reported back as a bad
+/// parameter value: the class is this service's own channel for an authorization refusal
+/// ([`crate::scaffolded::Scaffolded::AccessDenied`]) and the sentence is that class's fixed
+/// one ([`crate::scaffolded::AccessDeniedException::insufficient_privileges`]), which names
+/// nothing of the request. Call it before anything is read or written, so a refused call
+/// performs nothing.
+pub fn addressable_resource(resource: &str) -> Result<(), crate::scaffolded::AccessDeniedException> {
+    if super::is_arn(resource) {
+        return Ok(());
+    }
+    Err(crate::scaffolded::AccessDeniedException::insufficient_privileges())
 }
 
 /// The ARN of the principal THIS request speaks for, as `sts:GetCallerIdentity` reports it

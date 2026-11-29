@@ -281,19 +281,20 @@ async fn a_visible_vault_still_takes_and_drops_its_lock() {
 /// hold together; each is sent to a vault that exists and to one that never did.
 /// The third column is the text each refusal must carry: the cooling-off span and
 /// the retention bounds are separate rule classes, each with its own sentence —
-/// `vault_lock_retention_bounds.rs` pins the retention one in full.
+/// `vault_lock_retention_bounds.rs` pins the retention one in full, and
+/// `vault_lock_refusal_sentences.rs` the cooling-off one.
 #[tokio::test]
 async fn a_parameter_refusal_is_the_same_for_a_visible_and_an_invisible_vault() {
     let refused: Vec<(&str, &str, &str)> = vec![
         (
             "a cooling-off span below the 3-day minimum",
             r#"{"ChangeableForDays":2}"#,
-            "ChangeableForDays",
+            "changeable days must be between",
         ),
         (
             "a cooling-off span past the 36500-day maximum",
             r#"{"ChangeableForDays":36501}"#,
-            "ChangeableForDays",
+            "changeable days must be between",
         ),
         (
             "a minimum retention below 1 day",

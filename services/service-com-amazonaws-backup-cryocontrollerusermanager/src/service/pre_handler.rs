@@ -25,7 +25,10 @@
 //!   carrying the sentence that states the grammar in its `Message` member;
 //! * a `StartScanJob` refused at the boundary is answered by the REQUEST VALIDATOR in front
 //!   of that operation, in its envelope and under its error type, rather than by one of this
-//!   service's own parameter errors.
+//!   service's own parameter errors;
+//! * a tiering selection's transition day count outside the modelled span is answered with
+//!   this service's own parameter-value shape, carrying the sentence that states the member
+//!   and the span's limits in its `Message` member.
 //!
 //! So each of those operations is served behind a [`PreHandlerGate`], wired through
 //! [`Service::override_operation`](smithy_server_runtime::Service::override_operation) ahead
@@ -211,9 +214,16 @@ impl<O: Operation> ErasedOperation for PreHandlerGate<O> {
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // The gate is not an operation of its own: the request is signed (or not) as the
-        // MODEL says for the operation it names, so authentication is decided by the
-        // modelled operation this gate stands in front of.
+        // The gate is not an operation of its own, and it must not be able to widen or narrow
+        // what the model requires: `None` is the value the framework reads as "defer to the
+        // modelled operation the request's routing key names"
+        // ([`ErasedOperation::auth_schemes`]). The router resolves that operation from the
+        // generated routing table and takes ITS schemes first, whatever
+        // [`Service::override_operation`] returned, and this gate is registered under exactly
+        // that key ([`Operation::NAME`]) — so a request reaching a gated operation is
+        // authenticated against the schemes the model declares for it, and an unverifiable
+        // caller is refused before `answer_for` runs
+        // (`tests/all/gated_operations_require_a_verified_caller.rs` pins that from the wire).
         None
     }
 }

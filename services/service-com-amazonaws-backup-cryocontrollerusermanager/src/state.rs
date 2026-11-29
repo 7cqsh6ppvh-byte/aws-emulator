@@ -205,6 +205,12 @@ pub use authorization::*;
 mod caller_authorization;
 pub use caller_authorization::*;
 
+/// What each vault-lock action answers once the lock it addresses has become
+/// immutable — one sentence per action. Re-exported for the reason given on
+/// `events`.
+mod vault_lock;
+pub use vault_lock::*;
+
 /// Which KMS key a vault created with no `EncryptionKeyArn` is encrypted under:
 /// the Amazon Web Services managed key of this service, resolved against the
 /// shared KMS store. Re-exported for the reason given on `events`.

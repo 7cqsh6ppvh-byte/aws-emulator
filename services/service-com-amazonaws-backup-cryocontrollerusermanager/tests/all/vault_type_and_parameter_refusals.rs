@@ -118,6 +118,11 @@ fn not_vault_arns() -> Vec<(&'static str, String)> {
 
 /// Every (operation, member) pair that takes a member typed as a plain `ARN`,
 /// each sent `value`.
+///
+/// `StartBackupJob`'s `ResourceArn` is NOT one of them: that member names the resource the
+/// request ADDRESSES, which the authorization layer decides over before any parameter rule
+/// runs, so a value that is not an ARN earns the access-denied refusal instead
+/// (`start_backup_job_resource_addressing.rs`).
 fn plain_arn_rows(case: &str, value: &str) -> Vec<Rejected> {
     let job = |member: &str| {
         let mut payload = json!({
@@ -149,13 +154,6 @@ fn plain_arn_rows(case: &str, value: &str) -> Vec<Rejected> {
                 })
                 .to_string(),
             ),
-        },
-        Rejected {
-            case: format!("StartBackupJob ResourceArn, {case}"),
-            member: "ResourceArn",
-            method: "PUT",
-            path: "/backup-jobs".to_string(),
-            body: Some(job("ResourceArn")),
         },
         Rejected {
             case: format!("StartBackupJob IamRoleArn, {case}"),

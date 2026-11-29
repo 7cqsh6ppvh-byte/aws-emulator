@@ -150,6 +150,21 @@ impl<Eng> UpdateTieringConfiguration<Eng> {
     }
 }
 
+/// What `UpdateTieringConfiguration` answers the violations that refuse a request before its
+/// handler runs: the SAME decision the create takes, for the same member of the same
+/// selection shape, so it is that one function
+/// ([`crate::ops::create_tiering_configuration::refused_at_the_boundary`]) rather than a
+/// second copy of it — a day count outside the span the model declares earns this service's
+/// own sentence on either call rather than the constraint report the framework's boundary
+/// builds.
+///
+/// Every other refusal is left to the boundary.
+pub fn refused_at_the_boundary(
+    violations: &[::aws_smithy_schema_server::constraints::Violation],
+) -> Option<crate::service::pre_handler::Answer> {
+    super::create_tiering_configuration::refused_at_the_boundary(violations)
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for UpdateTieringConfiguration<Eng>
 {
@@ -171,7 +186,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `TieringConfiguration` is `@required`, as are its `BackupVaultName`
         // and `ResourceSelection` and each selection's members, and the
         // `TieringDownSettingsInDays` range is modelled, so an absent or
-        // out-of-range body is refused before this handler runs. The type of
+        // out-of-range body is refused before this handler runs — the range with
+        // this service's own sentence ([`refused_at_the_boundary`]). The type of
         // resource a selection may name is stated in prose rather than in a
         // trait, so it is read here — before the store is reached, so a refused
         // update rewrites nothing.

@@ -8,6 +8,13 @@
 //! stored pair. A replayed `IdempotencyToken` returns the job it already
 //! created rather than minting a second one.
 //!
+//! The call is AUTHORIZED first, over the vault the backup is taken into and the
+//! resource it is taken of, before any of the request's own parameter rules run:
+//! a caller the IAM policies in force do not allow, and a `ResourceArn` that is
+//! not an ARN and so names no resource a grant could cover, are both refused in
+//! the access-denied class with nothing stored
+//! ([`crate::state::authorized_call`], [`crate::state::addressable_resource`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -271,6 +278,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Self::NAME,
             &crate::state::backup_vault_arn(&region, &input.backup_vault_name),
         )?;
+        // WHETHER THE RESOURCE THE BACKUP WOULD BE TAKEN OF CAN BE ADDRESSED AT
+        // ALL, asked at that same layer and so still ahead of the request's own
+        // parameter rules: authorization is decided over the resource the request
+        // names, and a value that is not an ARN names no resource a grant could
+        // cover (`crate::state::addressable_resource`). The refusal is the
+        // access-denied class's, with nothing stored.
+        crate::state::addressable_resource(&input.resource_arn)?;
         // WHETHER THERE IS A ROLE TO PERFORM THE BACKUP UNDER AT ALL, settled
         // before anything is minted: the backup is performed by ASSUMING the role
         // the request named, so a value naming no role this account holds leaves
@@ -426,20 +440,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
             .into());
         }
 
-        // The model types these members as `ARN` with no pattern, so the
-        // framework cannot refuse a malformed one; AWS does. Refusing here keeps
-        // a value the service could never have resolved out of stored state. The
-        // check and its sentence are `crate::state`'s, shared with every other
-        // member this service types as an ARN.
-        for (member, value) in [
-            ("ResourceArn", input.resource_arn.as_str()),
-            ("IamRoleArn", input.iam_role_arn.as_str()),
-        ] {
-            if let Some(refusal) = crate::state::rejected_arn(member, value) {
-                return Err(
-                    StartBackupJobErrorModeled::InvalidParameterValueException(refusal).into(),
-                );
-            }
+        // The model types this member as `ARN` with no pattern, so the framework
+        // cannot refuse a malformed one; AWS does. Refusing here keeps a value
+        // the service could never have resolved out of stored state. The check
+        // and its sentence are `crate::state`'s, shared with every other member
+        // this service types as an ARN.
+        //
+        // `ResourceArn` is NOT among them: the resource a backup is taken OF is
+        // what the authorization layer addresses, so a value that is not an ARN
+        // is refused there — ahead of this handler and of every parameter rule
+        // in it (`crate::state::addressable_resource`).
+        if let Some(refusal) = crate::state::rejected_arn("IamRoleArn", &input.iam_role_arn) {
+            return Err(StartBackupJobErrorModeled::InvalidParameterValueException(refusal).into());
         }
 
         // Both backup windows carry a documented range; a value outside it is a
