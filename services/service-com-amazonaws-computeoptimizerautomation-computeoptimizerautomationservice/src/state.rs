@@ -2146,11 +2146,31 @@ fn savings_for_criteria(savings: &EstimatedMonthlySavings) -> f64 {
     }
 }
 
-/// The EBS volume type of `details`, for the
-/// `CurrentResourceDetailsEbsVolumeType` filter. `None` when the action carries
-/// no such configuration.
-fn ebs_volume_type(details: Option<&ResourceDetails>) -> Option<String> {
-    ebs_configuration(details)?.r#type.clone()
+/// The fields of `details` the `CurrentResourceDetailsEbsVolumeType` filter
+/// searches: "the volume type, size, IOPS, and throughput"
+/// (`smithy_query(query="doc",shape="RecommendedActionFilter",member="values")`),
+/// each as the text it goes on the wire as, so a numeric field is searched by its
+/// decimal rendering.
+///
+/// A field the stored configuration does not carry contributes nothing to search,
+/// and an action carrying no such configuration contributes no field at all, so
+/// no value matches it.
+fn ebs_detail_fields(details: Option<&ResourceDetails>) -> Vec<String> {
+    let Some(configuration) = ebs_configuration(details) else {
+        return Vec::new();
+    };
+    let mut fields: Vec<String> = configuration.r#type.clone().into_iter().collect();
+    fields.extend(
+        [
+            configuration.size_in_gib,
+            configuration.iops,
+            configuration.throughput,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|number| number.to_string()),
+    );
+    fields
 }
 
 /// The steps an automation event of `event_type` performs, in the order it
@@ -4288,7 +4308,18 @@ pub fn rule_matches_filters(rule: &StoredRule, filters: &[Filter]) -> bool {
 /// A filter matches when the action's corresponding member equals any of the
 /// filter's values; several filters are ANDed, exactly as for
 /// [`rule_matches_filters`]. A member the stored action does not carry matches
-/// nothing. The names are the model's `RecommendedActionFilterName` value set,
+/// nothing.
+///
+/// Three of the names are documented NOT as equality against one field but as
+/// matching "anywhere in" a COMPOSITE of the action — the current resource
+/// details for `CurrentResourceDetailsEbsVolumeType`, every tag key and tag
+/// value for `ResourceTagsKey` and `ResourceTagsValue` — case sensitively and
+/// with a partial value matching too
+/// (`smithy_query(query="doc",shape="RecommendedActionFilter",member="values")`),
+/// so each of those holds when a requested value occurs as a substring of ANY
+/// field that composite comprises.
+///
+/// The names are the model's `RecommendedActionFilterName` value set,
 /// and a name outside it never gets this far: the member is typed on that set,
 /// so the generated request walk refuses the request before the handler runs.
 /// Neither does a filter carrying no value, which selects nothing and is refused
@@ -4303,8 +4334,15 @@ pub fn recommended_action_matches_filters(
             "RecommendedActionType" => action.recommended_action_type.clone(),
             "ResourceId" => action.resource_id.clone(),
             "AccountId" => action.account_id.clone(),
+            // Matched "anywhere in the current resource details ... which
+            // include the volume type, size, IOPS, and throughput", so every one
+            // of those fields is searched ([`ebs_detail_fields`]) and a value
+            // occurring inside one of them — `gp` in `gp2`, `100` in a size,
+            // IOPS or throughput — selects the action.
             "CurrentResourceDetailsEbsVolumeType" => {
-                ebs_volume_type(action.current_resource_details.as_ref())
+                return ebs_detail_fields(action.current_resource_details.as_ref())
+                    .iter()
+                    .any(|field| contains_any(field, &filter.values));
             }
             // An integer member: the filter carries its decimal rendering, so
             // the comparison is numeric and a value that is not a number
@@ -4331,16 +4369,12 @@ pub fn recommended_action_matches_filters(
                     .filter_map(|value| value.trim().to_ascii_lowercase().parse::<bool>().ok())
                     .any(|wanted| wanted == restart_needed);
             }
-            // The resource's tags are a LIST, so the filter matches when any
-            // requested key (or value) occurs among them.
-            "ResourceTagsKey" => {
+            // Both names search EVERY tag key and tag value of the resource, so
+            // the two select alike: a requested value occurring inside any key
+            // or any value of the resource's tags selects the action.
+            "ResourceTagsKey" | "ResourceTagsValue" => {
                 return action.resource_tags.iter().flatten().any(|tag| {
-                    filter.values.contains(&tag.key)
-                });
-            }
-            "ResourceTagsValue" => {
-                return action.resource_tags.iter().flatten().any(|tag| {
-                    filter.values.contains(&tag.value)
+                    contains_any(&tag.key, &filter.values) || contains_any(&tag.value, &filter.values)
                 });
             }
             // An unknown name never reaches here: the request walk refuses it.
@@ -4348,6 +4382,15 @@ pub fn recommended_action_matches_filters(
         };
         field.is_some_and(|value| filter.values.contains(&value))
     })
+}
+
+/// Does `field` carry any of `values` inside it, case sensitively?
+///
+/// The substring test the filter names documented as matching "anywhere in" a
+/// composite are evaluated by. Wildcards aren't supported, so a value is taken
+/// literally: an asterisk or a question mark in it matches only that character.
+fn contains_any(field: &str, values: &[String]) -> bool {
+    values.iter().any(|wanted| field.contains(wanted.as_str()))
 }
 
 /// Is `priority` the form the member documents?
