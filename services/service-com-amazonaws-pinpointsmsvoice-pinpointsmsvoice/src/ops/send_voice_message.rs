@@ -205,6 +205,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             + usize::from(content.ssml_message.is_some())
             + usize::from(content.call_instructions_message.is_some());
 
+        // The `Text` of the body the request chose is read the same way every other member
+        // of this request is: by the form ITS SHAPE admits. All three body shapes declare
+        // that member against `NonEmptyString`, so a `Text` the request BOUND carrying no
+        // content is a value the shape does not hold — nothing to speak, and a parameter
+        // this service's validation cannot use, named in the one refusal like any other.
+        // A body that bound no `Text` at all made no such choice and is served, which is
+        // what `member_form::unusable_optional_member` answers for an absent member (see
+        // [`unusable_body_text`]).
+        let unusable_text = unusable_body_text(&content);
+
         let unusable: Vec<(&str, super::types::refusal_wording::Unusable)> = [
             super::types::member_form::unusable_optional_member(
                 input.configuration_set_name.as_deref(),
@@ -215,6 +225,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "Content",
                 super::types::refusal_wording::Unusable::Worded(UNUSABLE_CONTENT_MESSAGE),
             )),
+            // Bound inside `Content`, so it is reported where `Content` binds — before both
+            // phone numbers — and under the member name the model gives it, which is the
+            // same `Text` in all three bodies.
+            unusable_text.map(|why| ("Text", why)),
             destination.is_none().then_some((
                 "DestinationPhoneNumber",
                 super::types::refusal_wording::Unusable::Unreadable,
@@ -298,6 +312,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             message_id: Some(message_id),
         })
     }
+}
+
+/// Why the `Text` a request bound inside the message body it carried cannot be served, or
+/// `None` when every body it carried bound either nothing at all or a value the member's
+/// shape admits.
+///
+/// `CallInstructionsMessageType`, `PlainTextMessageType` and `SSMLMessageType` each declare
+/// a `Text` member targeting `NonEmptyString`
+/// (`smithy_query(query="shape",shape="CallInstructionsMessageType,PlainTextMessageType,SSMLMessageType",model_path="services/service-com-amazonaws-pinpointsmsvoice-pinpointsmsvoice/smithy-model/com-amazonaws-pinpointsmsvoice-pinpointsmsvoice.json")`),
+/// the shape `DestinationPhoneNumber` and `OriginationPhoneNumber` also target — so the form
+/// it admits is `super::types::member_form`'s to state and is the same here as there: a
+/// request cannot be told a blank number is unusable and have a blank message body recorded
+/// as spoken. Every member of all three body shapes is optional, so a body carrying no
+/// `Text` bound no value and is served.
+///
+/// The bodies are read in the order `VoiceMessageContent` binds them
+/// (`CallInstructionsMessage`, `PlainTextMessage`, `SSMLMessage`), and the ONE finding they
+/// share is what the refusal reports: all three spell this member `Text`, so a request that
+/// bound an unusable one in more than one body names it once rather than repeating a name in
+/// the list of the parameters the refusal names.
+fn unusable_body_text(
+    content: &VoiceMessageContent,
+) -> Option<super::types::refusal_wording::Unusable> {
+    [
+        content
+            .call_instructions_message
+            .as_ref()
+            .and_then(|body| body.text.as_deref()),
+        content
+            .plain_text_message
+            .as_ref()
+            .and_then(|body| body.text.as_deref()),
+        content
+            .ssml_message
+            .as_ref()
+            .and_then(|body| body.text.as_deref()),
+    ]
+    .into_iter()
+    .find_map(|text| {
+        super::types::member_form::unusable_optional_member(
+            text,
+            super::types::member_form::is_non_empty_string,
+        )
+    })
 }
 
 /// Mint the opaque `MessageId` for a message this emulator accepted.
