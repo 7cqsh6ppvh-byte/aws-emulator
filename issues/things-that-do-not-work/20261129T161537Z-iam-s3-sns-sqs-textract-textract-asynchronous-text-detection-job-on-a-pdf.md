@@ -1,0 +1,52 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: iam__s3__sns__sqs__textract.textract-notification-channel-naming-a-queue-instead-of-a-topic-rejected
+Issue-Key: iam__s3__sns__sqs__textract.textract-notification-channel-naming-a-queue-instead-of-a-topic-rejected|run#41|AssertionError|assert note.get("Status") == "SUCCEEDED", f"notified status {note.get('Status')!r}"
+Issue-Commit: 259a1ee5799adb6ee52427bf957aa9c19d887a41
+
+# Textract asynchronous text-detection job on a PDF settles FAILED, so the SNS completion status published to the NotificationChannel carries Status 'FAILED' where AWS publishes 'SUCCEEDED'
+
+> _Note: this issue was identified against the code base at commit `259a1ee5799adb6ee52427bf957aa9c19d887a41`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StartDocumentTextDetection
+
+## Description
+This issue reports 1 root cause, grounded in 1 failing cross-service behavioral check.
+
+Cause 1 of 1 — an asynchronous Textract text-detection job whose DocumentLocation names a PDF object in Amazon S3 is accepted (HTTP 200 with a JobId) and then settles in the terminal FAILED outcome, so the completion status the emulator now does publish to the NotificationChannel SNS topic carries Status 'FAILED'. Failing check: iam__s3__sns__sqs__textract.textract-notification-channel-naming-a-queue-instead-of-a-topic-rejected.
+
+AWS: Smithy (services/service-com-amazonaws-textract-textract/smithy-model/com-amazonaws-textract-textract.json): StartDocumentTextDetection input {DocumentLocation required, ClientRequestToken, JobTag, NotificationChannel, OutputConfig, KMSKeyId} / output {JobId}; its own documentation states it "can analyze text in documents that are in JPEG, PNG, TIFF, and PDF format" stored in an Amazon S3 bucket, and that "[w]hen text detection is finished, Amazon Textract publishes a completion status to the Amazon Simple Notification Service (Amazon SNS) topic that you specify in NotificationChannel". UnsupportedDocumentException (client, HTTP 400) is documented "The format of the input document isn't supported. Documents for operations can be in PNG, JPEG, PDF, or TIFF format" — PDF is a SUPPORTED format, so it is never the unreadable case. GetDocumentTextDetection output carries JobStatus (enum IN_PROGRESS/SUCCEEDED/FAILED/PARTIAL_SUCCESS), StatusMessage, DocumentMetadata and Blocks. Recorded behavior: for a one-page PDF staged in S3 the job leaves IN_PROGRESS as SUCCEEDED; the single message published to the topic is a JSON document whose Status is 'SUCCEEDED', API is 'StartDocumentTextDetection', JobId is the id the Start* call returned, JobTag is echoed from the request and DocumentLocation is {'S3Bucket': <the request's bucket>, 'S3ObjectName': <the request's key>} — all variable parts taken from the request and the job's own outcome — and GetDocumentTextDetection(JobId) then reports JobStatus 'SUCCEEDED' with PAGE/LINE/WORD blocks whose LINE Text spells the text drawn on the page. No status code or error code is involved: both calls are HTTP 200.
+
+Emulator: the publish path works now (a status message does reach the subscribed queue), but the status it carries is 'FAILED'. The check fails on `assert note.get("Status") == "SUCCEEDED"` with `AssertionError: notified status 'FAILED'`. The cause is upstream of the notification: the submit path reads the document before minting the job, and any PDF comes back unreadable, which is mapped onto a FAILED job rather than a read page. In services/service-com-amazonaws-textract-textract/src/ops/start_document_text_detection.rs the match on `crate::state::read_submitted_document(...)` maps `DocumentRead::Unreadable(reason)` to `crate::state::JobOutcome::Failed` with a StatusMessage and empty blocks (around lines 302-319), and the state module's format dispatch classifies every PDF as `Unreadable::UnsupportedFormat` because, per its own module docs, the emulator "has no page rasteriser and parses no PDF content stream" (services/service-com-amazonaws-textract-textract/src/state.rs). The completion status is then built from that stored outcome (crate::state::completion_notification::CompletionStatus::of), so the notified Status mirrors the FAILED job.
+
+Why: a client following AWS's prescribed asynchronous pattern (Start* -> SNS -> SQS/Lambda -> Get*) for the dominant Textract input format, PDF, is told the job FAILED. FAILED is a permanent, non-retryable terminal state in client logic, so the pipeline drops the document and never calls Get*; nothing in the response or the notification says the format was simply never read, so the client cannot tell a broken file from an emulator that reads no PDFs. Every PDF async workflow fails closed.
+
+Fix: the document read path of the textract crate's state module (src/state.rs: the format dispatch in the submitted-document read that classifies bytes and the page splitting feeding DocumentMetadata.Pages) must parse PDF and hand pages to the recogniser, so a readable PDF yields `DocumentRead::Read` and the asynchronous job settles with `JobOutcome::Succeeded`; the Start*/Get* handlers and the completion-notification publisher then need no change, since they already derive the job's outcome and the published Status from the read result.
+
+Already-filed work that does NOT cover this check: the open 20261127T131328Z-textract-document-limit-refusals-and-pdf-reading-diverge.md describes the PDF-read gap as its Cause 3 but carries replay keys only for textract.analyze-document-two-page-pdf-rejected and textract.detect-document-text-password-protected-pdf-rejected (the synchronous paths), so it holds no key for this cross-service check and the replay did not mark this check OWNED by it. The resolved 20261127T131328Z-iam-s3-sns-sqs-textract-textract-asynchronous-jobs-never-publish-their-completion-status.md is NOT reopened here: its fix landed — a completion status does now reach the subscribed queue, and the queue-ARN refusal assertion still passes — only the job's outcome diverges. The resolved 20261022T192423Z-textract-analyzeexpense-and-s3-sourced-documents-rejected-async.md (Causes 3/4, "async jobs always FAIL") covered raster documents in S3, which now settle SUCCEEDED; the failure here is specific to PDF input.
+
+Traces: iam__s3__sns__sqs__textract.textract-notification-channel-naming-a-queue-instead-of-a-topic-rejected.
+
+## Evidence
+Suite simparity-behavioral-aws-v1 replayed against the emulator booted from this checkout: 22/39 passed (56.4%), 10 mismatched, 7 errored, 0 skipped, 0 unloadable. bootstrap_signal false — textract, s3, sns, sqs and iam all answered this check's calls. Per-service: iam__s3__sns__sqs__textract 0/1 (0%), 1 failed.
+
+[mismatch] iam__s3__sns__sqs__textract.textract-notification-channel-naming-a-queue-instead-of-a-topic-rejected
+Error: File "check_iam__s3__sns__sqs__textract_textract_notification_channel_naming_a_queue_instead_of_a_topic_rejected.py", line 184, in run
+    assert note.get("Status") == "SUCCEEDED", f"notified status {note.get('Status')!r}"
+AssertionError: notified status 'FAILED'
+
+What the check does, in order: creates an IAM role trusted by textract.amazonaws.com with sns:Publish on the topic; creates a bucket and PutObject of a one-page PDF (drawing the line "RECEIPT 3307") at 'in/receipt.pdf'; creates an SQS queue and an SNS topic, sets the queue policy for sns.amazonaws.com and subscribes the queue; calls StartDocumentTextDetection with NotificationChannel.SNSTopicArn = the QUEUE's ARN and asserts ('InvalidParameterException', 'Request has invalid parameters') — that assertion did NOT fire, the refusal matched; then, as the control, calls StartDocumentTextDetection with NotificationChannel.SNSTopicArn = the TOPIC's ARN and JobTag='topic-arn', polls ReceiveMessage on the queue for the completion status, and asserts the notified Status, API and DocumentLocation, then GetDocumentTextDetection(JobId) for non-empty LINE text.
+
+Expected: the notification's Status is 'SUCCEEDED' (with API 'StartDocumentTextDetection', the returned JobId, JobTag 'topic-arn', DocumentLocation {'S3Bucket': <the check's bucket>, 'S3ObjectName': 'in/receipt.pdf'}), and GetDocumentTextDetection reports JobStatus 'SUCCEEDED' with LINE blocks holding the page's text.
+Actual: a status message DOES arrive on the queue (the previously filed publish gap is fixed), its JobId/JobTag match the started job, but Status is 'FAILED'; the check stops at the Status assertion, before the API/DocumentLocation and Get* assertions. The bucket name, JobId, ARNs and the drawn text are this run's values filling the template; the requirement is that an asynchronous job over a readable one-page PDF settles SUCCEEDED and publishes that Status.
+
+## Steps to Reproduce
+1. Build and boot the emulator from this checkout and replay the simparity-behavioral-aws-v1 behavioral suite, cross-service group.
+2. Create an SNS topic and an SQS queue, allow sns.amazonaws.com sqs:SendMessage in the queue policy, and subscribe the queue to the topic (protocol 'sqs'). Create an IAM role trusted by textract.amazonaws.com with sns:Publish on that topic.
+3. Create a bucket and PutObject a ONE-page PDF that draws a line of text (ContentType application/pdf) at key 'in/receipt.pdf'.
+4. Call StartDocumentTextDetection(DocumentLocation={'S3Object': {'Bucket': b, 'Name': 'in/receipt.pdf'}}, NotificationChannel={'SNSTopicArn': <topic ARN>, 'RoleArn': <role ARN>}, JobTag='topic-arn') — HTTP 200 with a JobId.
+5. ReceiveMessage on the queue: one status arrives, but its JSON payload reports Status 'FAILED' where AWS reports 'SUCCEEDED'. Call GetDocumentTextDetection(JobId) and observe JobStatus 'FAILED' with a StatusMessage about an unsupported format and no Blocks, where AWS returns SUCCEEDED with PAGE/LINE/WORD blocks spelling the drawn text.
+6. Repeat with a PNG object to confirm the same async path settles SUCCEEDED and publishes 'SUCCEEDED' (so the divergence is the PDF read, not the notification), and repeat with StartDocumentAnalysis on the same PDF to confirm the other asynchronous path.
+7. After the fix, re-replay iam__s3__sns__sqs__textract.textract-notification-channel-naming-a-queue-instead-of-a-topic-rejected and require it to pass end to end, including the queue-ARN refusal assertion, the notified API/JobTag/DocumentLocation members, and the Get* result holding non-empty LINE text.
