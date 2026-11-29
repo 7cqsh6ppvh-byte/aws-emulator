@@ -50,6 +50,10 @@
 //!   a value an earlier line of the script exported is what `os.environ` answers, beside what
 //!   the command reads on STANDARD INPUT, which is the program's own `sys.stdin`: `… | python3
 //!   -c …` is how a script hands an inline program the stage before it;
+//! * the FILES the program reads and writes, which are the MACHINE's own storage — the tree
+//!   the commands around it read and write ([`super::guest_machine_files`], where that rule
+//!   and its bounds live), so the file one line of the script collected into is the file the
+//!   program on the next line opens;
 //! * the KERNEL ([`KERNEL_SOURCE`]) — ordinary Python, handed to the engine as the module the
 //!   run resolves — which executes the program as `__main__` with its two output streams kept
 //!   APART, so what the program wrote to standard output is the command's output and its
@@ -82,6 +86,11 @@ use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
 };
 use ::service_common::posix_shell_session::{
     EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome, ProgramStreams,
+};
+
+use super::guest_machine_files::{
+    held_by_the_machine, keep_what_was_left, LeftOnTheMachine, GUEST_STORAGE_ROOT,
+    MAX_STORAGE_BYTES, MAX_STORAGE_DEPTH, MAX_STORAGE_FILES, MAX_STORAGE_FILE_BYTES,
 };
 
 /// The names the interpreter is invoked under, which is the ONE catalog of them this
@@ -426,15 +435,45 @@ impl EnvironmentPrograms for GuestInterpreter {
                 status: SUCCESS,
                 ..ProgramStreams::default()
             },
-            Invocation::Program { event } => performed(
-                name,
-                &event,
-                invocation.environment,
-                &self.allowance,
-                self.aws.clone(),
-            ),
+            // A program to run: it runs ON the machine, so it is handed the files the
+            // machine's storage holds before a line of it is read and what it left is kept on
+            // that storage afterwards ([`super::guest_machine_files`]).
+            Invocation::Program { event } => {
+                let held = held_by_the_machine(files);
+                let ran = performed(
+                    name,
+                    &with_the_machines_files(event, &held),
+                    invocation.environment,
+                    &self.allowance,
+                    self.aws.clone(),
+                );
+                keep_what_was_left(files, &ran.left);
+                ran.streams
+            }
         })
     }
+}
+
+/// `event` with the files of the machine's storage in it, and the bounds the run hands them
+/// back under ([`super::guest_machine_files`]): what the program reads and writes is the
+/// machine's own tree, which the kernel puts in the run's filesystem before the program runs
+/// and reports the difference of afterwards.
+fn with_the_machines_files(
+    mut event: ::serde_json::Value,
+    held: &BTreeMap<String, String>,
+) -> ::serde_json::Value {
+    let storage = ::serde_json::json!({
+        "root": GUEST_STORAGE_ROOT,
+        "files": held,
+        "maxFiles": MAX_STORAGE_FILES,
+        "maxFileBytes": MAX_STORAGE_FILE_BYTES,
+        "maxBytes": MAX_STORAGE_BYTES,
+        "maxDepth": MAX_STORAGE_DEPTH,
+    });
+    if let Some(members) = event.as_object_mut() {
+        members.insert("storage".to_string(), storage);
+    }
+    event
 }
 
 /// What a command's words ask the interpreter to run.
@@ -691,7 +730,7 @@ fn performed(
     environment: &BTreeMap<String, String>,
     allowance: &Arc<ProgramAllowance>,
     aws: Option<AwsAccess>,
-) -> ProgramStreams {
+) -> Ran {
     // ONE of this process's places first, so a request that waits for one is charged the wait
     // whether or not it goes on to run a program.
     let began = ::std::time::Instant::now();
@@ -733,7 +772,7 @@ fn performed(
                     path: format!("{KERNEL_MODULE}.py"),
                     source: KERNEL_SOURCE.to_string(),
                 }];
-                python::run_against(
+                python::run_against_rooted(
                     &python::Run {
                         modules: &modules,
                         handler: KERNEL_HANDLER,
@@ -776,6 +815,10 @@ fn performed(
                     // per traced event it delivers and the waits it asks for, stating beside it
                     // what the run may take of THIS host.
                     &Clock::driven(CLOCK_TICK).within(HOST_CEILING),
+                    // The run's writable storage is the MACHINE's own, served at its root: the
+                    // files the program opens are the machine's, at the paths the commands of
+                    // the same script name them by ([`super::guest_machine_files`]).
+                    GUEST_STORAGE_ROOT,
                 )
             };
             let contained =
@@ -811,16 +854,30 @@ fn performed(
     }
 }
 
+/// What one run of a guest program came to: the two streams and the status the command reports
+/// ([`ProgramStreams`]), and what the program LEFT on the machine's storage
+/// ([`LeftOnTheMachine`], kept on that storage by the caller).
+#[derive(Debug, Default)]
+struct Ran {
+    /// What the command reports.
+    streams: ProgramStreams,
+    /// What the machine holds afterwards that it did not hold before.
+    left: LeftOnTheMachine,
+}
+
 /// What the command reports for a run the engine answered for.
-fn answered(name: &str, completion: &Completion) -> ProgramStreams {
+fn answered(name: &str, completion: &Completion) -> Ran {
     match completion {
         Completion::Returned(returned) => read_answer(name, returned),
         // The engine's LATCH: a run whose budget was spent is a stopped run whatever the
         // program went on to return or catch, so the bound is what this reports.
-        Completion::Stopped(stop) => ProgramStreams {
-            status: RAISED,
-            output: Vec::new(),
-            errors: vec![format!("{name}: {}", stopped(*stop))],
+        Completion::Stopped(stop) => Ran {
+            streams: ProgramStreams {
+                status: RAISED,
+                output: Vec::new(),
+                errors: vec![format!("{name}: {}", stopped(*stop))],
+            },
+            ..Ran::default()
         },
         // The kernel reports the program's own exception itself, so one that reaches here is
         // the kernel's or the interpreter's rather than the program's.
@@ -828,10 +885,13 @@ fn answered(name: &str, completion: &Completion) -> ProgramStreams {
             error_type,
             error_message,
             ..
-        } => ProgramStreams {
-            status: RAISED,
-            output: Vec::new(),
-            errors: vec![format!("{name}: {error_type}: {error_message}")],
+        } => Ran {
+            streams: ProgramStreams {
+                status: RAISED,
+                output: Vec::new(),
+                errors: vec![format!("{name}: {error_type}: {error_message}")],
+            },
+            ..Ran::default()
         },
         Completion::Internal(detail) => not_run(name, detail),
         Completion::Streamed { .. } => {
@@ -865,21 +925,26 @@ fn stopped(stop: Stop) -> String {
 }
 
 /// What a run that did not happen reports: the reason on standard error and a non-zero status,
-/// and no output for work nothing performed.
-fn not_run(name: &str, reason: &str) -> ProgramStreams {
-    ProgramStreams {
-        status: RAISED,
-        output: Vec::new(),
-        errors: vec![format!("{name}: {reason}")],
+/// and no output for work nothing performed — and nothing left on the machine, because nothing
+/// of the program ran.
+fn not_run(name: &str, reason: &str) -> Ran {
+    Ran {
+        streams: ProgramStreams {
+            status: RAISED,
+            output: Vec::new(),
+            errors: vec![format!("{name}: {reason}")],
+        },
+        ..Ran::default()
     }
 }
 
-/// The two streams and the status the kernel ANSWERED with, as the command reports them.
+/// The two streams and the status the kernel ANSWERED with, as the command reports them, beside
+/// what the program left on the machine's storage.
 ///
 /// Each stream is reported in the LINES the program wrote it in, which is what the session
 /// writes to its own standard output and standard error; a stream the program left unterminated
 /// is still the line it wrote.
-fn read_answer(name: &str, answer: &str) -> ProgramStreams {
+fn read_answer(name: &str, answer: &str) -> Ran {
     let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(answer) else {
         return not_run(name, "the program's answer could not be read");
     };
@@ -895,14 +960,17 @@ fn read_answer(name: &str, answer: &str) -> ProgramStreams {
         }
         lines
     };
-    ProgramStreams {
-        status: document
-            .get("exitCode")
-            .and_then(::serde_json::Value::as_i64)
-            .and_then(|status| i32::try_from(status).ok())
-            .unwrap_or(SUCCESS),
-        output: lines("stdout"),
-        errors: lines("stderr"),
+    Ran {
+        streams: ProgramStreams {
+            status: document
+                .get("exitCode")
+                .and_then(::serde_json::Value::as_i64)
+                .and_then(|status| i32::try_from(status).ok())
+                .unwrap_or(SUCCESS),
+            output: lines("stdout"),
+            errors: lines("stderr"),
+        },
+        left: LeftOnTheMachine::read(&document),
     }
 }
 
@@ -918,10 +986,18 @@ fn read_answer(name: &str, answer: &str) -> ProgramStreams {
 /// STANDARD INPUT is installed as the program's own `sys.stdin`, which is what `… | python3 -c
 /// …` hands a program. The program's own
 /// ENVIRONMENT is not this kernel's either: the host installs it before this runs.
+///
+/// It is also the two crossings of the boundary between the run's own filesystem and the
+/// MACHINE's storage ([`super::guest_machine_files`], where the rule and the bounds live): the
+/// files the machine holds are put in that filesystem before a line of the program is read, and
+/// what the program LEFT — the files it wrote or changed and the ones it removed, as the
+/// difference from what it was handed — is answered beside the two streams, for the host to keep
+/// on the machine.
 const KERNEL_SOURCE: &str = r#"
 """The program one `python3` invocation of a node's guest runs."""
 
 import io
+import os
 import sys
 import traceback
 
@@ -950,7 +1026,105 @@ def _reported(out, err):
     err.write("".join(traceback.format_exception(kind, value, inner or frames)))
 
 
+def _storage(event):
+    """What the host stated about the MACHINE's storage: where it is served and the bounds the
+    files of it cross this boundary under."""
+    stated = event.get("storage") or {}
+    return {
+        "root": stated.get("root") or "/",
+        "files": stated.get("files") or {},
+        "maxFiles": int(stated.get("maxFiles") or 0),
+        "maxFileBytes": int(stated.get("maxFileBytes") or 0),
+        "maxBytes": int(stated.get("maxBytes") or 0),
+        "maxDepth": int(stated.get("maxDepth") or 0),
+    }
+
+
+def _held(storage):
+    """Put the files the MACHINE holds in this run's filesystem, before a line of the program is
+    read: the program opens the files the commands around it wrote, at the machine's own paths.
+    """
+    sent = storage["files"]
+    for path in sorted(sent):
+        _put(path, sent[path])
+    return sent
+
+
+def _put(path, text):
+    """Write `text` at `path`, with the directories above it."""
+    directory = path.rsplit("/", 1)[0]
+    try:
+        if directory and not os.path.isdir(directory):
+            os.makedirs(directory)
+        with open(path, "w") as stream:
+            stream.write(text)
+    except OSError:
+        pass
+    except ValueError:
+        pass
+
+
+def _text(path, limit):
+    """What the file at `path` holds, as the text that crosses back — `None` for a file whose
+    bytes are not text, and for one larger than a file of this crossing may be."""
+    try:
+        with open(path, "rb") as stream:
+            held = stream.read(limit + 1)
+    except OSError:
+        return None
+    except ValueError:
+        return None
+    if len(held) > limit:
+        return None
+    try:
+        return held.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _walked(path, depth, found, held, storage):
+    """Collect the files under the directory `path`, in path order and within the bounds."""
+    if depth <= 0:
+        return
+    try:
+        names = sorted(os.listdir(path))
+    except OSError:
+        return
+    for name in names:
+        entry = path.rstrip("/") + "/" + name
+        if os.path.isdir(entry):
+            _walked(entry, depth - 1, found, held, storage)
+            continue
+        if len(found) >= storage["maxFiles"] or held[0] >= storage["maxBytes"]:
+            return
+        text = _text(entry, storage["maxFileBytes"])
+        if text is None:
+            continue
+        held[0] = held[0] + len(text)
+        found[entry] = text
+
+
+def _left(storage, sent):
+    """What the program LEFT on the machine: the files it wrote or changed, and the ones it
+    removed.
+
+    The DIFFERENCE from what the run was handed, so what crosses back is what the program really
+    changed: a file it only read is not written again, and a path it removed is reported as
+    removed rather than as a file the walk did not find (which a bound could also be).
+    """
+    found = {}
+    _walked(storage["root"], storage["maxDepth"], found, [0], storage)
+    written = {}
+    for path in sorted(found):
+        if sent.get(path) != found[path]:
+            written[path] = found[path]
+    removed = [path for path in sorted(sent) if not os.path.exists(path)]
+    return written, removed
+
+
 def main(event, context):
+    storage = _storage(event)
+    sent = _held(storage)
     out = io.StringIO()
     err = io.StringIO()
     given = io.StringIO(event.get("stdin") or "")
@@ -980,5 +1154,12 @@ def main(event, context):
     finally:
         sys.stdout, sys.stderr, sys.argv = held_out, held_err, held_argv
         sys.stdin = held_in
-    return {"stdout": out.getvalue(), "stderr": err.getvalue(), "exitCode": status}
+    written, removed = _left(storage, sent)
+    return {
+        "stdout": out.getvalue(),
+        "stderr": err.getvalue(),
+        "exitCode": status,
+        "files": written,
+        "removed": removed,
+    }
 "#;

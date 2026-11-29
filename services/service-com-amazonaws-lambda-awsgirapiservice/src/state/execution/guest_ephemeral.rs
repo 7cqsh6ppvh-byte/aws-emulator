@@ -52,6 +52,17 @@
 //! object of a real runtime answers one, and a program that flushes, duplicates, positions or
 //! reserves space on the number it reads off `fileno()` is making ordinary calls on an ordinary
 //! open file.
+//!
+//! # Where the storage is served
+//!
+//! `/tmp` for every invocation of a FUNCTION, which is the one writable directory such an
+//! environment has — and that is the root the host states unless it states another
+//! (`super::python`'s `LAMBDA_STORAGE_ROOT`). A run that is not a function's is the other case:
+//! the program of a MACHINE this emulator holds runs over that machine's own storage, so its
+//! host serves this filesystem at the machine's root instead (`super::python`'s
+//! `run_against_rooted`) and the paths the program names are the machine's. Nothing about the
+//! filesystem itself changes with the root: it is the same in-memory tree, under the same
+//! bounds, reaching nothing of the host either way.
 
 /// The Python source of the ephemeral storage, which is the SECOND section of the runtime
 /// source: it is evaluated in the runtime's own scope, after the read-only mounts it dispatches
@@ -74,7 +85,10 @@ import os
 import sys
 import time
 
-# The one writable directory a function has.
+# WHERE the writable storage is served, which the host states as the environment is built
+# ([`_tmp_install`]): the ephemeral directory of a Lambda execution environment for every
+# invocation of a function, and the root of its own storage for the program of a machine this
+# emulator holds. A key prefix of the tree below, never a path of the host.
 _TMP_ROOT = "/tmp"
 
 # Every FILE the storage holds: its absolute path, to the bytes written there, which are the
@@ -146,14 +160,19 @@ _TMP_STDOUT = 1
 _TMP_STDERR = 2
 
 
-def _tmp_install(size, writable, at):
+def _tmp_install(size, writable, at, root=""):
     """Build the ephemeral storage of this execution environment and serve it on `os`.
 
     `size` is how large the function's `/tmp` IS, which is what a filesystem reading of it
     reports; `writable` is how much of that this host really holds; `at` is the instant the
-    environment appeared, which is the root's own time. The tree starts EMPTY, because a fresh
+    environment appeared, which is the root's own time; `root` is WHERE the storage is served,
+    which the host states for a run whose storage is a machine's own rather than one
+    directory of a Lambda environment. The tree starts EMPTY, because a fresh
     execution environment has written nothing yet.
     """
+    global _TMP_ROOT
+    if root:
+        _TMP_ROOT = root.rstrip("/") or "/"
     _TMP_SPACE["size"] = max(0, int(size))
     _TMP_SPACE["writable"] = max(0, int(writable))
     _TMP_SPACE["held"] = 0
@@ -172,7 +191,7 @@ def _tmp_install(size, writable, at):
 def _tmp_governs(resolved):
     """Whether `resolved` is a path of the ephemeral storage: the root itself, or a path under
     it, held or not."""
-    return resolved == _TMP_ROOT or resolved.startswith(_TMP_ROOT + "/")
+    return resolved == _TMP_ROOT or resolved.startswith(_TMP_ROOT.rstrip("/") + "/")
 
 
 def _tmp_kind(resolved):

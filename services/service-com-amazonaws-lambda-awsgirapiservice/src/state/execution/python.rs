@@ -345,10 +345,33 @@ pub fn run(request: &Run<'_>) -> Finished {
 /// was slow.
 #[must_use]
 pub fn run_against(request: &Run<'_>, clock: &Clock) -> Finished {
+    run_against_rooted(request, clock, LAMBDA_STORAGE_ROOT)
+}
+
+/// Where the WRITABLE storage of a Lambda execution environment is served: "each Lambda
+/// function receives an ephemeral `/tmp` directory" ([`super::guest_ephemeral`]), which is the
+/// one writable directory such an environment has and therefore the root every invocation of a
+/// function runs over.
+pub const LAMBDA_STORAGE_ROOT: &str = "/tmp";
+
+/// [`run_against`], with this run's WRITABLE STORAGE served at `storage_root` rather than at the
+/// ephemeral directory of a Lambda execution environment.
+///
+/// Every caller running a FUNCTION passes [`LAMBDA_STORAGE_ROOT`] ([`run_against`] is that call),
+/// because that is the one writable directory such an environment has. A caller running the
+/// program of a MACHINE this emulator holds passes that machine's own root instead: the program
+/// of a guest reads and writes the files of the machine it runs on, at the paths the commands
+/// around it name, rather than inside one directory of a Lambda environment. The storage itself
+/// is the same in-memory filesystem either way, with the same bounds (the run's own
+/// `ephemeral_bytes` and [`super::MAX_EPHEMERAL_HELD_BYTES`]), and the host filesystem
+/// stays as unreachable as it is for a function: the root is a key prefix of a tree this process
+/// holds, not a path of this host.
+#[must_use]
+pub fn run_against_rooted(request: &Run<'_>, clock: &Clock, storage_root: &str) -> Finished {
     // The run's own DURATION is this host's own elapsed time whatever clock bounds the run:
     // what it reports is how long the caller waited, which is not a bound.
     let started = Instant::now();
-    let mut finished = match Prepared::start(request, clock) {
+    let mut finished = match Prepared::start(request, clock, storage_root) {
         Ok(prepared) => prepared.serve_once(request, clock),
         Err(finished) => *finished,
     };
@@ -422,7 +445,11 @@ impl Prepared {
     /// `Err` carries what an initialization that failed is answered with: the error document
     /// the runtime wrote for it, or the internal failure of an interpreter that could not be
     /// stood up. No environment is kept in either case.
-    pub(super) fn start(request: &Run<'_>, clock: &Clock) -> Result<Self, Box<Finished>> {
+    pub(super) fn start(
+        request: &Run<'_>,
+        clock: &Clock,
+        storage_root: &str,
+    ) -> Result<Self, Box<Finished>> {
         let capture = Arc::new(Mutex::new(Capture::new(request.budget.log_bytes)));
         let bounds = Arc::new(Bounds::new(&request.budget, clock.clone()));
         let session = Session::new(
@@ -432,7 +459,7 @@ impl Prepared {
             request.durable,
             request.file_systems,
         );
-        let input = match runtime_input(request, &session) {
+        let input = match runtime_input(request, &session, storage_root) {
             Ok(input) => input,
             Err(error) => {
                 return Err(Box::new(settled(
@@ -1622,7 +1649,11 @@ fn read_completion(answered: &str, response_bytes: usize, phase: Phase) -> Compl
 }
 
 /// The JSON document the runtime source is handed.
-fn runtime_input(request: &Run<'_>, session: &Session) -> Result<String, String> {
+fn runtime_input(
+    request: &Run<'_>,
+    session: &Session,
+    storage_root: &str,
+) -> Result<String, String> {
     // The entries of the deployment package and the entries the function's LAYERS mount are
     // two MOUNTS of the execution environment, so they are handed over apart: each is
     // resolved from its own root and reports its own path ([`super::bootstrap`]).
@@ -1664,6 +1695,10 @@ fn runtime_input(request: &Run<'_>, session: &Session) -> Result<String, String>
         // filesystem serves is ([`super::guest_ephemeral`]), and how much of it this host
         // really holds ([`super::MAX_EPHEMERAL_HELD_BYTES`]) — a function configured for more
         // than that reports the size it has and writes as far as this host can hold.
+        // ... and WHERE that storage is served, which is the ephemeral directory of a Lambda
+        // execution environment for every invocation of a function and the machine's own root
+        // for the program of a guest this emulator holds ([`run_against_rooted`]).
+        "storageRoot": storage_root,
         "ephemeralStorageBytes": request.budget.ephemeral_bytes,
         "ephemeralWritableBytes": request
             .budget

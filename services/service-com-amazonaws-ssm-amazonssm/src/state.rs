@@ -523,6 +523,10 @@ pub mod guest_packages;
 /// hands it in the one contained engine this workspace embeds.
 pub mod guest_python;
 
+/// The FILES OF THE MACHINE a program that interpreter runs reads and writes, which are the
+/// ones the commands of the same script read and write.
+pub mod guest_machine_files;
+
 /// The AWS CLI in a node's guest, which performs the object calls a command's script makes as
 /// the role the instance runs as — and on the terms the machine's own network carries.
 pub mod guest_aws_cli;
