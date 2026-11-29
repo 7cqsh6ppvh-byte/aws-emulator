@@ -44,7 +44,11 @@
 //! [`ComAmazonawsBillingAwsbillingState::support_eligible_spend`] holds the
 //! Support-eligible spend of each linked account and billing month, from which
 //! `ListBusinessSupportAccountCharges` PRICES the Support charges it reports —
-//! see the `support_charges` module below. The same spend is what
+//! see the `support_charges` module below. That spend is what this emulator's
+//! services CHARGED the account: each hands its charge over to the
+//! `recorded_charges` module, which puts it on the bill of the account-month it
+//! falls in, under the Support plan the Support service records a subscription
+//! to. The same spend is what
 //! `GetEnterpriseSupportChargeSummary` prices for the accounts of the
 //! Enterprise Support profile, by the pricing plan of
 //! [`ComAmazonawsBillingAwsbillingState::enterprise_support_contract`] — see
@@ -75,6 +79,12 @@ use crate::ops::types::{
 mod support_charges;
 
 pub use support_charges::*;
+
+/// The charges this emulator's other services put on the account's bill, which
+/// is what that spend accrues from.
+mod recorded_charges;
+
+pub use recorded_charges::*;
 
 /// The credit-application pass that applies the credits the account holds to
 /// those bills, which `GetCreditAllocationHistory` reports the history of.
@@ -843,8 +853,10 @@ pub struct ComAmazonawsBillingAwsbillingState {
     /// its page boundaries are stable. Bounded by
     /// [`SupportEligibleSpend::MAX_RESIDENT`].
     ///
-    /// Empty on a fresh emulator: spend accrues from a billing run, which this
-    /// emulator does not perform. The Support CHARGE is not held here — it is
+    /// Empty on a fresh emulator, and filled by the charges this emulator's
+    /// services put on the account's bill: a charging service hands each charge
+    /// over through [`record_usage_charge`] and it is added to the bill of the
+    /// account-month it falls in. The Support CHARGE is not held here — it is
     /// computed from this spend by the subscribed plan's price schedule.
     pub support_eligible_spend: BTreeMap<String, SupportEligibleSpend>,
     /// The Enterprise Support contract the consolidated billing family's
@@ -943,9 +955,10 @@ impl Default for ComAmazonawsBillingAwsbillingState {
             // The modeled `CreditId` admits `^[0-9]+$`, so the first id minted
             // is the first positive number.
             next_credit_id: 1,
-            // Nothing has been billed yet, so no account has Support-eligible
-            // spend: AWS documents no charge every account carries by
-            // default, the way it documents the PRIMARY billing view.
+            // Nothing has been charged to the account yet, so no account has
+            // Support-eligible spend: AWS documents no charge every account
+            // carries by default, the way it documents the PRIMARY billing
+            // view.
             support_eligible_spend: BTreeMap::new(),
             // The published Enterprise Support price schedule, in effect for
             // every billing month until a negotiated plan is stored beside it:

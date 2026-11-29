@@ -12,11 +12,11 @@
 //! the `enterprise_support` module), so the per-account breakdown, the month's
 //! totals and the account count are readings of one store and cannot disagree.
 //!
-//! Empty on a fresh emulator: spend accrues from a billing pipeline, which this
-//! emulator does not run, so only a future operation that bills usage — or this
-//! service's test suite, through
-//! [`ComAmazonawsBillingAwsbillingState::record_support_eligible_spend`] —
-//! writes it. Nothing synthesises a record.
+//! Empty on a fresh emulator, and filled by the charges this emulator's
+//! services put on the account's bill: a service that charges an account hands
+//! the charge over through the `recorded_charges` module, which adds it to the
+//! Support-eligible spend of the account-month it falls in. Nothing here
+//! synthesises a record — a bill holds exactly what was charged.
 
 use super::{ComAmazonawsBillingAwsbillingState, CreditAllocation};
 
@@ -153,12 +153,19 @@ impl SupportEligibleSpend {
 
     /// The key this record is stored under: billing month, then account —
     /// together the one bill it is about.
+    pub fn key(&self) -> String {
+        Self::key_of(&self.billing_month, &self.account_id)
+    }
+
+    /// The key the bill of `account_id` for `billing_month` is stored under, for
+    /// a caller that holds the two parts rather than the record — a charge
+    /// looking for the bill it belongs to (see the `recorded_charges` module).
     ///
     /// The parts are joined with the ASCII unit separator (`0x1F`), which sorts
     /// below every character the modeled members can carry, so one month's
     /// records are a contiguous key range walked in ascending account order.
-    pub fn key(&self) -> String {
-        format!("{}\u{1f}{}", self.billing_month, self.account_id)
+    pub fn key_of(billing_month: &str, account_id: &str) -> String {
+        format!("{billing_month}\u{1f}{account_id}")
     }
 
     /// The inclusive lower and exclusive upper bound of one billing month's
@@ -205,10 +212,13 @@ impl ComAmazonawsBillingAwsbillingState {
     ///
     /// Answers `false` without writing when the store is already at
     /// [`SupportEligibleSpend::MAX_RESIDENT`], so the caller refuses rather
-    /// than growing the store without a bound. The only writer today is this
-    /// service's test suite: spend accrues from a billing run, which this
-    /// emulator does not perform, so a future operation that bills usage is
-    /// what will call this in production.
+    /// than growing the store without a bound.
+    ///
+    /// This REPLACES a month's bill. A charge ADDS to one, so the production
+    /// path a charging service calls is
+    /// [`Self::record_support_eligible_usage_charge`] (the `recorded_charges`
+    /// module), which reaches this only to open the bill a month's first charge
+    /// lands on.
     ///
     /// A bill recorded here is a bill the account's credits are applied to, so
     /// the credit-application pass runs over the store afterwards (see the

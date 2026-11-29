@@ -11,6 +11,11 @@ engine = { workspace = true }
 # The fleet's shared refusal wording: AWS's validation envelope, the value a clause
 # quotes, the members a refusal withholds and the order an enum's value set is listed in.
 service-common = { path = "../common" }
+# The fees this registrar's priced operations charge — a registration, a restoration —
+# land on the account's Amazon Web Services bill, which is the Billing service's record:
+# that is where a client reads them back, so each charge is handed to that service's store
+# (src/state/billed_charges.rs).
+service-com-amazonaws-billing-awsbilling = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

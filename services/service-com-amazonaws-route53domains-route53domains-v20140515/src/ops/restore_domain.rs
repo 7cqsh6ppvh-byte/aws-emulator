@@ -10,6 +10,10 @@
 //! refused with `InvalidInput`, and a restoration still in progress with
 //! `DuplicateRequest`.
 //!
+//! That restoration price is also what the account is CHARGED: the fee goes on its
+//! Amazon Web Services bill ([`crate::state::charge_to_the_account_bill`]), where the
+//! Billing service's Support charge reports price it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -283,6 +287,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The returned id IS the key of the record just appended, so `GetOperationDetail`
         // resolves it.
         let operation_id = state.record_operation(&name, crate::state::TYPE_RESTORE_DOMAIN, now);
+        // The restoration fee this registrar publishes for the name's TLD — the quote
+        // `Consent` is checked against above — is an Amazon Web Services charge to the
+        // account the registration was restored for, so it goes on that account's bill.
+        // The registrar's own guard is released first, so one store's guard is held at a
+        // time.
+        drop(state);
+        let fee_minor = crate::state::restoration_fee_minor(crate::state::tld_of(&name));
+        if !crate::state::charge_to_the_account_bill(&*self.engine, fee_minor, now) {
+            // Recorded rather than reported: the restoration is this service's own record
+            // and succeeded, so the caller is not told its request failed.
+            tracing::warn!(
+                operation = "RestoreDomain",
+                domain_name = %name,
+                outcome = "not-billed",
+                "restored a domain whose restoration fee could not be put on the account's bill"
+            );
+        }
         Ok(RestoreDomainOutput {
             operation_id: Some(operation_id),
         })

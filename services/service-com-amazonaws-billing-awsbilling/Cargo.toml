@@ -37,6 +37,11 @@ service-common = { path = "../common" }
 # the promotion each one names — belongs to that service's store, not this one's
 # (src/ops/redeem_credits.rs).
 service-com-amazonaws-partnercentralbenefits-partnercentralbenefitsservice = { workspace = true }
+# Which Support plan an account is subscribed to is the Amazon Web Services
+# Support service's own fact — a subscription is bought outside this API — so the
+# plan a bill records is read off that service's store
+# (src/state/recorded_charges.rs).
+service-com-amazonaws-support-awssupport-20130415 = { workspace = true }
 # Hex-encodes the opaque `nextToken` the list operations hand out
 # (ListBillingViews, ListSourceViewsForBillingView).
 hex = { workspace = true }

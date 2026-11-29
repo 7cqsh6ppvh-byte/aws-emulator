@@ -19,15 +19,20 @@
 //! one account when the request names one, ascending by account and paged by
 //! `maxResults`/`nextToken`.
 //!
-//! NOTE: nothing in this emulator writes either store yet — spend accrues from
-//! a billing run and a subscription is recorded outside this service, and the
-//! emulator performs neither. So on a running emulator this reports an empty
-//! month until an operation that bills usage exists; the suite at
+//! NOTE: a bill exists once something has been CHARGED to the account: a
+//! service of this emulator that charges a fee hands it to
+//! `crate::state::record_usage_charge`, which puts it on the bill of the
+//! account-month it falls in, under the Support plan the Support service
+//! records a subscription to — so a month an Enterprise Support account was
+//! charged in is reported here. A subscription interval is recorded outside
+//! this service, and an account with none recorded has the whole billing period
+//! billable; the suite at
 //! `tests/all/enterprise_support_linked_account_charges.rs` persists spend and
 //! subscription intervals through
 //! `ComAmazonawsBillingAwsbillingState::record_support_eligible_spend` and
 //! `record_enterprise_support_linked_account` to exercise the breakdown,
-//! proration, selection and paging rules. Nothing here synthesises a record.
+//! proration, selection and paging rules over bills it chooses. Nothing here
+//! synthesises a record.
 //!
 //! ## Shape of an operation
 //!

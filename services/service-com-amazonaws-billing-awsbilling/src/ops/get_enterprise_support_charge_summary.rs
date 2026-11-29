@@ -18,14 +18,17 @@
 //! percentage the charge works out to, and allocates the caller's own share of
 //! it by the contract's allocation method.
 //!
-//! NOTE: nothing in this emulator writes that store yet — spend accrues from a
-//! billing run, and the emulator performs none. So on a running emulator this
-//! reports a month with no Support charge until an operation that bills usage
-//! exists; the suite at `tests/all/enterprise_support_charge_summary.rs`
-//! persists spend through
+//! NOTE: a bill exists once something has been CHARGED to the account: a
+//! service of this emulator that charges a fee hands it to
+//! `crate::state::record_usage_charge`, which puts it on the bill of the
+//! account-month it falls in, under the Support plan the Support service
+//! records a subscription to — so a month this profile's accounts were charged
+//! in reports its charge. The Support profile's own proration and additional
+//! charges are recorded beside that spend; the suite at
+//! `tests/all/enterprise_support_charge_summary.rs` persists spend through
 //! `ComAmazonawsBillingAwsbillingState::record_support_eligible_spend` to
-//! exercise the pricing, allocation, profile-membership and refusal rules.
-//! Nothing here synthesises a record.
+//! exercise the pricing, allocation, profile-membership and refusal rules over
+//! bills it chooses. Nothing here synthesises a record.
 //!
 //! ## Shape of an operation
 //!

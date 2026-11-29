@@ -32,14 +32,15 @@
 //! rather than answered with an empty history, the same gate the charge report
 //! of that month applies.
 //!
-//! NOTE: nothing in this emulator writes those bills yet — spend and its
-//! subscription accrue from a billing run, and the emulator performs none. So
-//! on a running emulator this reports no contracts until an operation that
-//! bills usage exists; the suite at
+//! NOTE: a bill exists once something has been CHARGED to the account, and the
+//! plan it records is the Support plan the Support service records a
+//! subscription to when the month's first charge lands (see
+//! `crate::state::record_usage_charge`) — so an account charged in consecutive
+//! months is reported here as one contract over them. The suite at
 //! `tests/all/business_support_subscription_history.rs` persists bills through
 //! `ComAmazonawsBillingAwsbillingState::record_support_eligible_spend` to
-//! exercise the derivation, selection and paging rules. Nothing here
-//! synthesises a contract.
+//! exercise the derivation, selection and paging rules over bills it chooses.
+//! Nothing here synthesises a contract.
 //!
 //! ## Shape of an operation
 //!
@@ -289,7 +290,7 @@ fn resolved_billing_month(
                     what: "the current billing month",
                 },
             )?;
-            format!("{year:04}-{month:02}")
+            crate::state::billing_month_of(year, month)
         }
     };
     crate::state::require_current_or_past_billing_month(&month, at)?;

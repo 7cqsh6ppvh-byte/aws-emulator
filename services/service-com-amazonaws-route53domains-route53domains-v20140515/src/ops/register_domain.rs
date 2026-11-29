@@ -7,6 +7,11 @@
 //! Every value `GetDomainDetail` later reports comes from this record: the contacts as
 //! sent, the privacy flags, the delegation set, and the registration period.
 //!
+//! A registration is also a PRICED operation: the registration fee this registrar
+//! publishes for the name's TLD, for each year bought, is charged to the account and so
+//! goes on its Amazon Web Services bill ([`crate::state::charge_to_the_account_bill`]),
+//! where the Billing service's Support charge reports price it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -328,8 +333,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The returned id IS the key of the record just appended, so
         // `GetOperationDetail` resolves it.
         let operation_id = state.record_operation(&name, crate::state::TYPE_REGISTER_DOMAIN, now);
+        // The registration fee this registrar publishes for the name's TLD, for each
+        // registration year bought, is an Amazon Web Services charge to the account that
+        // registered it, so it goes on that account's bill — where the Billing service's
+        // Support charge reports price it. The registrar's own guard is released first,
+        // so one store's guard is held at a time.
+        drop(state);
+        charge_the_registration(&*self.engine, &name, &tld, input.duration_in_years, now);
         Ok(RegisterDomainOutput {
             operation_id: Some(operation_id),
         })
     }
+}
+
+/// Put the registration fee of a `years`-year registration of `name` under `tld` on the
+/// account's Amazon Web Services bill.
+///
+/// A bill the charge could not be put on is RECORDED rather than reported: the
+/// registration is this service's own record and succeeded, so the caller is not told its
+/// request failed — the only emulator state that could refuse the charge is a billing
+/// store that is not mounted or is at its own ceiling.
+fn charge_the_registration<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    name: &str,
+    tld: &str,
+    years: i32,
+    at_millis: i64,
+) {
+    let fee_minor = crate::state::registration_fee_minor(tld, years);
+    if crate::state::charge_to_the_account_bill(engine, fee_minor, at_millis) {
+        return;
+    }
+    tracing::warn!(
+        operation = "RegisterDomain",
+        domain_name = %name,
+        outcome = "not-billed",
+        "registered a domain whose registration fee could not be put on the account's bill"
+    );
 }

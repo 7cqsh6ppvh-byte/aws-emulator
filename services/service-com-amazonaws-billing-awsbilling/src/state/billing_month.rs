@@ -56,6 +56,15 @@ pub fn parse_month(billing_month: &str) -> Option<(i32, i32)> {
     Some((year.parse().ok()?, month))
 }
 
+/// A year and month as the modeled `YYYY-MM` billing month.
+///
+/// The form every billing month this service reads, records and reports carries,
+/// so a month taken off the clock ([`super::billing_period`]) is written once
+/// rather than formatted at each place that needs one.
+pub fn billing_month_of(year: i32, month: i32) -> String {
+    format!("{year:04}-{month:02}")
+}
+
 /// A month as the count of whole calendar months before it, so two months
 /// compare and subtract.
 ///

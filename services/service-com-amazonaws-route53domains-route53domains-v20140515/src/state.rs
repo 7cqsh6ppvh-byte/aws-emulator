@@ -10,7 +10,9 @@
 //! outside this account, and the standard registration price of a TLD — lives in the
 //! [`registry`] child module and is re-exported here, so a handler reaches all of it
 //! through `crate::state`. How a SUGGESTED name is derived from a name a caller asked
-//! about lives beside it in [`suggestions`], re-exported the same way.
+//! about lives beside it in [`suggestions`], re-exported the same way, and the fees the
+//! priced operations charge the account — which land on the bill the Billing service
+//! holds — in [`billed_charges`].
 //!
 //! The domain-model helpers live here too — name normalisation, the documented name
 //! syntax, the public-suffix rule that decides what a registry delegates, the delegation
@@ -33,6 +35,13 @@ mod suggestions;
 pub use suggestions::{
     resolve_suggestion_seed, suggestion_candidates, suggestion_count_message, suggestion_tlds,
     wanted_suggestions, SuggestionSeed, MAX_SUGGESTION_COUNT, MIN_SUGGESTION_COUNT,
+};
+
+/// The fees the priced operations of this registrar put on the account's Amazon
+/// Web Services bill, which the Billing service holds.
+mod billed_charges;
+pub use billed_charges::{
+    charge_to_the_account_bill, registration_fee_minor, restoration_fee_minor, BILLED_SERVICE_NAME,
 };
 
 use crate::ops::types::{ContactDetail, Nameserver};

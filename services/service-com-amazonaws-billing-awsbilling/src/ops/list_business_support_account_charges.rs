@@ -19,13 +19,17 @@
 //! an Enterprise Support profile's accounts are billed under, is that plan's
 //! charge to report and is left out of both the entries and those totals.
 //!
-//! NOTE: nothing in this emulator writes that store yet — spend accrues from a
-//! billing run, and the emulator performs none. So on a running emulator this
-//! reports an empty month until an operation that bills usage exists; the suite
-//! at `tests/all/business_support_account_charges.rs` persists spend through
+//! NOTE: a bill exists once something has been CHARGED to the account. A
+//! service of this emulator that charges a fee hands it to
+//! `crate::state::record_usage_charge`, which puts it on the bill of the
+//! account-month it falls in — so a client that registers a domain through
+//! Route 53 Domains, say, is reported here for that month, priced by the
+//! Support plan the Support service records a subscription to. A month nothing
+//! was charged in is an empty month; the suite at
+//! `tests/all/business_support_account_charges.rs` persists spend through
 //! `ComAmazonawsBillingAwsbillingState::record_support_eligible_spend` to
-//! exercise the pricing, selection, totals and paging rules. Nothing here
-//! synthesises a record.
+//! exercise the pricing, selection, totals and paging rules over bills it
+//! chooses. Nothing here synthesises a record.
 //!
 //! ## Shape of an operation
 //!

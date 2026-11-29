@@ -13,11 +13,9 @@
 //! record one account on one plan, and the two reports therefore cannot
 //! disagree about which plan an account was on.
 //!
-//! Empty on a fresh emulator, for the reason the `support_charges` module gives:
-//! bills accrue from a billing run this emulator does not perform, so the
-//! records come from a future operation that bills usage — or from this
-//! service's test suite, through
-//! [`ComAmazonawsBillingAwsbillingState::record_support_eligible_spend`].
+//! Empty on a fresh emulator, for the reason the `support_charges` module
+//! gives: a bill exists once something has been charged to the account, so the
+//! contracts are the ones the charges this emulator's services recorded imply.
 //! Nothing here synthesises a contract.
 
 use std::collections::BTreeMap;
