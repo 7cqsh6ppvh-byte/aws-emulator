@@ -239,6 +239,18 @@ impl From<ExecuteStatementErrorModeled> for ExecuteStatementError {
 const ORDER_BY_WITHOUT_WHERE_MESSAGE: &str =
     "Must have WHERE clause in the statement when using ORDER BY clause.";
 
+/// How a read that asks for an ORDER over a predicate that pins no PARTITION of the source
+/// it reads is refused.
+///
+/// An order is served over one partition — inside it the entries already stand in sort-key
+/// order — so the predicate has to state the equality that names that partition: the
+/// partition key of the SOURCE the `FROM` clause names, which for an index-qualified read is
+/// that index's own hash key. A predicate that states only non-key conditions names no
+/// partition, and the sentence is fixed text naming neither the attribute nor the source.
+const ORDER_BY_WITHOUT_HASH_KEY_MESSAGE: &str = "Must have at least one non-optional hash key \
+                                                condition in WHERE clause when using ORDER BY \
+                                                clause.";
+
 /// How a read that asks to be ordered by an attribute that is no KEY of the source it
 /// reads is refused, naming the attribute the statement ordered by.
 ///
@@ -485,7 +497,11 @@ fn select_items(
         select.filter.as_ref(),
         crate::state::source_sort_key_name(table, select.index.as_deref()),
     ) {
-        if crate::state::overlapping_range_key_conditions(filter, &sort_key) {
+        if crate::state::overlapping_range_key_conditions(
+            filter,
+            &sort_key,
+            crate::state::source_partition_key_name(table, select.index.as_deref()).as_deref(),
+        ) {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::OVERLAPPING_RANGE_KEY_MESSAGE,
             ));
@@ -558,8 +574,7 @@ fn select_items(
         }
         if keyed.is_none() {
             return Err(crate::scaffolded::Scaffolded::validation(
-                "ORDER BY is supported only for a statement whose WHERE clause states an \
-                 equality on the partition key of the source it reads",
+                ORDER_BY_WITHOUT_HASH_KEY_MESSAGE,
             ));
         }
     }

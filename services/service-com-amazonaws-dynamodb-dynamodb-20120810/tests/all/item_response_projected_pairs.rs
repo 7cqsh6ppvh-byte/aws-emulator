@@ -17,8 +17,8 @@
 //!
 //! The transactional GET surface of the same rule — every reason a get comes to no pair, and
 //! the position of such a get among its neighbours — is `transactional_item_response_presence`;
-//! this suite is the PartiQL half, whose rows differ along the reason a statement projects
-//! nothing (an attribute the item does not hold, several at once, a key that holds no item),
+//! this suite is the PartiQL half, whose rows differ along what the statement came to (an
+//! attribute the item does not hold, several at once, a key that holds no item),
 //! its position beside a statement that does project one, and how many statements the
 //! transaction carries.
 
@@ -91,7 +91,7 @@ async fn a_statement_reports_the_map_it_projected_and_nothing_for_a_key_without_
             json!([{"Item": {"note": {"S": "hello"}}}, {"Item": {}}]),
         ),
         (
-            "two statements with no pair beside one with a pair",
+            "a missed projection and a missing key beside a statement with a pair",
             vec![
                 format!("SELECT absent FROM {TABLE} WHERE pk = 'seed'"),
                 format!("SELECT note FROM {TABLE} WHERE pk = 'absent'"),

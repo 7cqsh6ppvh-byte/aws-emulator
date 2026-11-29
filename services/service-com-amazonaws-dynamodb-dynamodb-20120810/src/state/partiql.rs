@@ -287,6 +287,30 @@ fn incorrect_operand_count(operator_or_function: &str, operands: usize) -> Reque
     RequestError::Validation(operand_count_clause(operator_or_function, operands))
 }
 
+/// How a call to one of the UPDATE dialect's two-argument functions — `set_add`,
+/// `set_delete` and `list_append`, each of which takes the attribute it changes and the
+/// value to change it by — is refused when the statement gives it any other number of
+/// arguments.
+///
+/// The sentence states the ARITY the function has rather than the count the call carried,
+/// so one sentence answers for a call with too few arguments and one with too many, and it
+/// names the function the way this family of statement sentences names it: the word the
+/// dialect spells, in upper case. What it adds is WHERE the statement spells the call —
+/// the token the call opens with, with that token's own width ([`Position`]) — so a client
+/// can point at the offending text instead of searching the statement for the name.
+///
+/// The predicate functions (`attribute_exists`, `begins_with`, `size`, …) are refused by
+/// the clause that names the count instead ([`incorrect_operand_count`]): that clause is
+/// the one every surface of this service states about an expression's calls, and it is
+/// what the recorded refusals for those functions carry.
+fn exactly_two_arguments(function: &str, at: Position) -> RequestError {
+    RequestError::Validation(format!(
+        "{} must have exactly two arguments at {}",
+        function.to_ascii_uppercase(),
+        at.stated()
+    ))
+}
+
 /// How an `INSERT` whose `INTO` clause carries an index qualifier is refused: the
 /// positioned sentence about the clause that names the target.
 ///
@@ -1990,23 +2014,33 @@ impl StatementParser<'_> {
         &mut self,
         body: impl FnOnce(&mut Self) -> Result<T, RequestError>,
     ) -> Result<T, RequestError> {
-        self.nested_to(MAX_STATEMENT_DEPTH, body)
+        if self.depth >= MAX_STATEMENT_DEPTH {
+            return Err(statement_refused(&format!(
+                "a statement may nest at most {MAX_STATEMENT_DEPTH} levels deep"
+            )));
+        }
+        self.depth += 1;
+        let outcome = body(self);
+        self.depth -= 1;
+        outcome
     }
 
-    /// Run `body` one level deeper, against the ceiling that governs what is being
-    /// read: the grammar's own ([`MAX_STATEMENT_DEPTH`]) or, for the VALUES a
-    /// statement carries, the documented [`MAX_ATTRIBUTE_DEPTH`] every other write
-    /// path holds an attribute value to — so an item the classic API stores is an
-    /// item a statement can write, and the two surfaces never disagree about one.
-    fn nested_to<T>(
+    /// Run `body` one level deeper inside a VALUE the statement spells, against the
+    /// documented [`MAX_ATTRIBUTE_DEPTH`] every write path holds an attribute value to — so
+    /// an item the classic API stores is an item a statement can write, and the two surfaces
+    /// never disagree about one.
+    ///
+    /// The ceiling is the documented QUOTA rather than a bound of this parser's own, so a
+    /// value past it is refused with the quota's own sentence
+    /// ([`crate::state::statement_nesting_levels_exceeded`]) — the same sentence a value
+    /// bound to a `?` marker earns ([`check_statement_value`]), which is what makes a
+    /// written literal and a parameter answer alike.
+    fn nested_value<T>(
         &mut self,
-        limit: usize,
         body: impl FnOnce(&mut Self) -> Result<T, RequestError>,
     ) -> Result<T, RequestError> {
-        if self.depth >= limit {
-            return Err(statement_refused(&format!(
-                "a statement may nest at most {limit} levels deep"
-            )));
+        if self.depth >= MAX_ATTRIBUTE_DEPTH {
+            return Err(statement_nesting_levels_exceeded());
         }
         self.depth += 1;
         let outcome = body(self);
@@ -2296,12 +2330,27 @@ impl StatementParser<'_> {
             // neither action earns ([`ParseDefect::NotDataManipulation`]).
             return Err(unexpected_token(self.peek()));
         }
-        let value = self.value()?;
+        // The tuple an `INSERT` carries IS the item it stores, so what each of its members
+        // is held to is what a value stored UNDER AN ATTRIBUTE is held to: the documented
+        // nesting depth counted from that attribute, exactly as the item API counts it for
+        // the same item ([`check_statement_value`]). Holding the tuple to them as one
+        // value would count the item itself as a level of nesting, so a document at the
+        // documented maximum depth could not be written through a statement at all — which
+        // is why the item's own braces are read here rather than as a nested value
+        // ([`Self::nested_value`]).
+        let value = if self.accept(&Token::OpenBrace) {
+            AttributeValue::M(self.tuple_entries(ROOT_VALUE_KEY)?)
+        } else {
+            self.raw_value(ROOT_VALUE_KEY)?
+        };
         let AttributeValue::M(item) = value else {
             return Err(statement_refused(
                 "the VALUE an INSERT carries must be a tuple of attribute names and values",
             ));
         };
+        for (attribute, held) in &item {
+            check_statement_value(attribute, held)?;
+        }
         // The clause is READ as the clause of the grammar it is and refused for the verb
         // it stands on ([`RETURNING_NOT_SUPPORTED_IN_INSERT_MESSAGE`]), so an `INSERT`
         // asking to see an image reports that rule rather than a token after the
@@ -2314,15 +2363,15 @@ impl StatementParser<'_> {
         Ok(InsertStatement { table, item })
     }
 
-    /// `UPDATE source (SET assignment | REMOVE path)+ WHERE predicate
-    /// [RETURNING values]`, and the same statement with its source stated first
+    /// `UPDATE source (SET assignment[, assignment]… | REMOVE path[, path]…)+ WHERE
+    /// predicate [RETURNING values]`, and the same statement with its source stated first
     /// (`FROM source …`, read by [`Self::statement`]).
     ///
-    /// Each clause states ONE action, and several actions are stated by repeating the
-    /// keyword — "UPDATE "Music" SET AwardsWon=1 SET AwardDetail={…} WHERE …" is how the
-    /// dialect spells two of them. A comma after a complete assignment or path is
-    /// therefore a token the grammar has no place for, and the statement is refused as
-    /// one token past its expression rather than read as a list.
+    /// One clause states as many actions as the statement lists in it, separated by commas
+    /// (`SET a = 1, b = 2`), and the keyword may also be repeated for each
+    /// — "UPDATE "Music" SET AwardsWon=1 SET AwardDetail={…} WHERE …" — so the two
+    /// spellings state the same actions and a statement mixing them states them all. Every
+    /// action is read into the same clause list, in the order the statement writes them.
     ///
     /// WHERE the predicate may stand follows how the source was stated
     /// ([`StatedSource`]); a clause past what the statement may carry is a token after a
@@ -2343,13 +2392,21 @@ impl StatementParser<'_> {
         let mut clauses = Vec::new();
         loop {
             if self.accept_word("set") {
-                clauses.push(self.assignment()?);
-                self.refuse_clause_list()?;
+                loop {
+                    clauses.push(self.assignment()?);
+                    if !self.accept(&Token::Comma) {
+                        break;
+                    }
+                }
                 continue;
             }
             if self.accept_word("remove") {
-                clauses.push(UpdateClause::Remove(self.path()?));
-                self.refuse_clause_list()?;
+                loop {
+                    clauses.push(UpdateClause::Remove(self.path()?));
+                    if !self.accept(&Token::Comma) {
+                        break;
+                    }
+                }
                 continue;
             }
             break;
@@ -2432,15 +2489,6 @@ impl StatementParser<'_> {
             filter,
             returning,
         })
-    }
-
-    /// Refuse a comma where one clause of an `UPDATE` has just ended: the clause states
-    /// one action, so the comma is a token past a complete expression.
-    fn refuse_clause_list(&mut self) -> Result<(), RequestError> {
-        if self.peek() == Some(&Token::Comma) {
-            return Err(unexpected_token_after_statement());
-        }
-        Ok(())
     }
 
     /// The source a `FROM` clause names — a `SELECT`'s and a `DELETE`'s: `table` or
@@ -2636,16 +2684,27 @@ impl StatementParser<'_> {
         // update actions, so they are whole clauses rather than values.
         for (function, is_add) in [("set_add", true), ("set_delete", false)] {
             if self.peek_word(function) && self.tokens.get(self.at + 1) == Some(&Token::Open) {
+                // Where the statement spells the CALL, read before the parse steps into
+                // it, which is what a refusal about its arity reports
+                // ([`exactly_two_arguments`]).
+                let opens_at = self.position();
                 self.at += 2;
+                if self.peek() == Some(&Token::Close) {
+                    return Err(exactly_two_arguments(function, opens_at));
+                }
                 let target = self.function_path(function)?;
                 if target != path {
                     return Err(statement_refused(&format!(
                         "{function} adds to the attribute it is assigned to"
                     )));
                 }
-                self.expect_operand(function, 1)?;
+                if !self.accept(&Token::Comma) {
+                    return Err(exactly_two_arguments(function, opens_at));
+                }
                 let value = self.value_in(&document)?;
-                self.expect_call_close(function, 2)?;
+                if !self.accept(&Token::Close) {
+                    return Err(exactly_two_arguments(function, opens_at));
+                }
                 return Ok(if is_add {
                     UpdateClause::Add(path, value)
                 } else {
@@ -2688,14 +2747,19 @@ impl StatementParser<'_> {
     /// `key` names.
     fn set_operand(&mut self, key: &str) -> Result<AssignmentOperand, RequestError> {
         if self.peek_word("list_append") && self.tokens.get(self.at + 1) == Some(&Token::Open) {
+            let opens_at = self.position();
             self.at += 2;
             let (left, right) = self.nested(|parser| {
                 let left = parser.set_operand(key)?;
-                parser.expect_operand("list_append", 1)?;
+                if !parser.accept(&Token::Comma) {
+                    return Err(exactly_two_arguments("list_append", opens_at));
+                }
                 let right = parser.set_operand(key)?;
                 Ok((left, right))
             })?;
-            self.expect_call_close("list_append", 2)?;
+            if !self.accept(&Token::Close) {
+                return Err(exactly_two_arguments("list_append", opens_at));
+            }
             return Ok(AssignmentOperand::ListAppend(Box::new(left), Box::new(right)));
         }
         if self.starts_path() {
@@ -3245,22 +3309,20 @@ impl StatementParser<'_> {
             }
             Some(Token::OpenBracket) => {
                 self.at += 1;
-                let members = self.nested_to(MAX_ATTRIBUTE_DEPTH, |parser| {
+                let members = self.nested_value(|parser| {
                     parser.value_list(&Token::CloseBracket, key)
                 })?;
                 Ok(AttributeValue::L(members))
             }
             Some(Token::OpenBag) => {
                 self.at += 1;
-                let members = self.nested_to(MAX_ATTRIBUTE_DEPTH, |parser| {
-                    parser.value_list(&Token::CloseBag, key)
-                })?;
+                let members =
+                    self.nested_value(|parser| parser.value_list(&Token::CloseBag, key))?;
                 set_of(members)
             }
             Some(Token::OpenBrace) => {
                 self.at += 1;
-                let entries =
-                    self.nested_to(MAX_ATTRIBUTE_DEPTH, |parser| parser.tuple_entries(key))?;
+                let entries = self.nested_value(|parser| parser.tuple_entries(key))?;
                 Ok(AttributeValue::M(entries))
             }
             Some(Token::Word(word)) => {
@@ -4119,16 +4181,20 @@ pub fn index_projection_refusal(
         .then(|| super::unprojected_projection_refusal(index, &unprojected))
 }
 
-/// Whether this clause states a condition on the PARTITION key of `index`, which is what
-/// serves the read as a query of that index — the range of its keys the clause constrains
-/// — rather than as a walk of the whole index.
+/// Whether this clause states a condition on the PARTITION key of `index` that the whole
+/// read is held to, which is what serves it as a query of that index — the range of its
+/// keys the clause constrains — rather than as a walk of the whole index.
 ///
-/// The question is whether the clause SPEAKS ABOUT that key at all: an attribute of the
-/// index's `HASH` key named anywhere in the predicate constrains the index's key space,
-/// whether the clause pins it by equality, bounds it by an inequality, or offers a choice
-/// of values across an `OR`. A clause that names none of them asks nothing of that key
-/// space and is served by walking the index instead ([`index_filter_refusal`] is where that
-/// distinction is applied).
+/// Every row a clause admits satisfies its top-level CONJUNCTION, so a condition on the
+/// index's `HASH` key standing anywhere in that conjunction constrains the index's key
+/// space for the read: whether the clause pins the key by equality, bounds it by an
+/// inequality, or offers a choice of values across an `OR` nested inside one of the
+/// conjunction's terms. A clause whose top level is a DISJUNCTION states no condition every
+/// row is held to — each branch asks for its own read, and what a branch states holds of
+/// some rows and not of others — so no key condition is the READ's own and the statement is
+/// served by walking the index and judging each entry. A clause that names the key nowhere
+/// asks nothing of that key space either and is walked the same way
+/// ([`index_filter_refusal`] is where that distinction is applied).
 pub fn states_index_key_condition(
     table: &Table,
     index: &str,
@@ -4137,6 +4203,9 @@ pub fn states_index_key_condition(
     let (Some(predicate), Some((key_schema, _))) = (predicate, index_shape(table, index)) else {
         return false;
     };
+    if matches!(predicate, Predicate::Any(_)) {
+        return false;
+    }
     let named = predicate_attributes(predicate);
     key_schema
         .iter()
@@ -4463,13 +4532,22 @@ pub fn statement_scans_whole_source(table: &Table, statement: &PartiqlStatement)
 pub const OVERLAPPING_RANGE_KEY_MESSAGE: &str =
     "Overlapping conditions with range keys are not supported in where clause";
 
-/// Whether this predicate's disjunction asks for more than one RANGE of `sort_key`.
+/// Whether this predicate's disjunction asks for more than one RANGE of `sort_key` inside
+/// ONE read of the source.
 ///
-/// A read is served over ONE range of the source's keys, and the branches of an `OR`
-/// each state their own: a branch that NARROWS the range key covers part of the
-/// partition while every branch beside it covers more of it — all of it, where that
-/// branch names the range key not at all — so the ranges the clause asks for overlap and
-/// no one range read answers it. DynamoDB refuses such a clause
+/// A disjunction whose every branch states the equality that names a partition of the
+/// source — `partition_key`, the source's own `HASH` attribute — asks for one read PER
+/// BRANCH: each branch addresses a partition and, inside it, whatever range of the sort key
+/// it states, so the statement is served as the UNION of those reads and nothing about them
+/// overlaps that one range read would have to reconcile. That is the shape a client writes a
+/// union or an exclusion over a sort key in, negated forms included
+/// (`pk = <v> AND NOT sk = <a> OR pk = <v> AND sk = <b>`), and it RUNS.
+///
+/// Every other disjunction has to be served by ONE read, and the branches of that one read
+/// each state their own range of the source's keys: a branch that NARROWS the range key
+/// covers part of the partition while every branch beside it covers more of it — all of it,
+/// where that branch names the range key not at all — so the ranges the clause asks for
+/// overlap and no one range read answers it. DynamoDB refuses such a clause
 /// ([`OVERLAPPING_RANGE_KEY_MESSAGE`]) rather than planning one of the branches and
 /// filtering the rest, which would report rows from a plan the service never ran.
 ///
@@ -4482,14 +4560,19 @@ pub const OVERLAPPING_RANGE_KEY_MESSAGE: &str =
 /// The walk is an explicit WORKLIST over the tree, the way [`pinned_equalities`] and
 /// [`predicate_attributes`] walk it, so how deeply a clause nests is not a function of
 /// this walk's own memory.
-pub fn overlapping_range_key_conditions(predicate: &Predicate, sort_key: &str) -> bool {
+pub fn overlapping_range_key_conditions(
+    predicate: &Predicate,
+    sort_key: &str,
+    partition_key: Option<&str>,
+) -> bool {
     let mut pending = vec![predicate];
     while let Some(predicate) = pending.pop() {
         match predicate {
             Predicate::Any(branches) => {
-                if branches
-                    .iter()
-                    .any(|branch| narrows_range_key(branch, sort_key))
+                if !branches_are_their_own_reads(branches, partition_key)
+                    && branches
+                        .iter()
+                        .any(|branch| narrows_range_key(branch, sort_key))
                 {
                     return true;
                 }
@@ -4501,6 +4584,23 @@ pub fn overlapping_range_key_conditions(predicate: &Predicate, sort_key: &str) -
         }
     }
     false
+}
+
+/// Whether every branch of one disjunction states the partition-key equality that makes it a
+/// read of its own, so the disjunction is served as the union of those reads.
+///
+/// A branch that pins `partition_key` by equality addresses one partition of the source,
+/// which is a read the plan can serve on its own; a branch that pins none would have to be
+/// served by whatever read its neighbours are served by, which is what makes the ranges they
+/// state overlap. A source with no partition key to pin — and a clause stating no
+/// disjunction at all — has no such union to be served as.
+fn branches_are_their_own_reads(branches: &[Predicate], partition_key: Option<&str>) -> bool {
+    let Some(partition_key) = partition_key else {
+        return false;
+    };
+    branches
+        .iter()
+        .all(|branch| pinned_equalities(branch).contains_key(partition_key))
 }
 
 /// Whether `predicate` states a KEY CONDITION on `sort_key` — a condition that narrows

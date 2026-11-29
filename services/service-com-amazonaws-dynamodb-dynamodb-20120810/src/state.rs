@@ -147,6 +147,17 @@ pub const NESTING_LEVELS_EXCEEDED_MESSAGE: &str =
     "Nesting Levels have exceeded supported limits: Attributes in the item have nested levels \
      beyond supported limit";
 
+/// The same quota as the STATEMENT surface states it: AWS's fixed sentence alone, with no
+/// clause after it.
+///
+/// A statement surface states its refusals bare — no validation envelope and no echoed
+/// value ([`check_statement_value`] is where that is applied) — so the sentence a statement
+/// carrying too deep a value earns is the quota's own sentence and nothing else. The
+/// sentence is entirely fixed text: neither the ceiling nor the depth the value reached is
+/// part of it.
+pub const STATEMENT_NESTING_LEVELS_EXCEEDED_MESSAGE: &str =
+    "Nesting Levels have exceeded supported limits";
+
 /// How a write that GROWS a stored item past [`MAX_ITEM_SIZE_BYTES`] is refused.
 ///
 /// An update states what to CHANGE rather than the whole item, so the item that crosses
@@ -916,6 +927,13 @@ pub fn return_values_must_be_old_or_none() -> RequestError {
 /// those readers states it).
 pub fn nesting_levels_exceeded() -> RequestError {
     refused(NESTING_LEVELS_EXCEEDED_MESSAGE.to_string())
+}
+
+/// The same refusal as the STATEMENT surface states it
+/// ([`STATEMENT_NESTING_LEVELS_EXCEEDED_MESSAGE`]): the quota's fixed sentence, stated
+/// bare the way every refusal about a statement is.
+pub fn statement_nesting_levels_exceeded() -> RequestError {
+    RequestError::Validation(STATEMENT_NESTING_LEVELS_EXCEEDED_MESSAGE.to_string())
 }
 
 /// How a write path states a refusal about a value a change would leave in the STORED

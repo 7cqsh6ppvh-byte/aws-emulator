@@ -83,8 +83,9 @@ fn get(partition: &str, expression: &str, names: Value) -> Value {
     json!({"Get": element})
 }
 
-/// One row: the case, the element, and the `Item` the element must report — `None` where the
-/// `ItemResponse` must be the empty object, which is where the key held no item at all.
+/// One row: the case, the element, and the `Item` the element must report — the empty map
+/// where the get found an item its projection named nothing of, and `None` where the
+/// `ItemResponse` must be the empty object, which is where its key held no item at all.
 struct Row {
     case: &'static str,
     element: Value,

@@ -2468,13 +2468,25 @@ fn check_value_within_the_item_limits(
     name: &str,
     value: &AttributeValue,
 ) -> Result<(), RequestError> {
+    check_value_within_the_limits(name, value, nesting_levels_exceeded)
+}
+
+/// The same limits, over the refusal the calling SURFACE states the nesting quota with:
+/// the item API's clause, which names the item the attributes nest inside
+/// ([`nesting_levels_exceeded`]), or the statement surface's bare sentence
+/// ([`statement_nesting_levels_exceeded`]).
+fn check_value_within_the_limits(
+    name: &str,
+    value: &AttributeValue,
+    nesting: fn() -> RequestError,
+) -> Result<(), RequestError> {
     // The NAME first: a name no attribute can be stored under is refused before anything
     // about the value it was given, because the name is what the value would be held at.
     if carries_an_over_long_attribute_name(name, value) {
         return Err(refused(attribute_name_too_large_message(None)));
     }
     if attribute_depth_exceeds(value, MAX_ATTRIBUTE_DEPTH) {
-        return Err(nesting_levels_exceeded());
+        return Err(nesting());
     }
     if value_members(value) > MAX_COLLECTION_MEMBERS {
         return Err(too_many_members(name, value_members(value)));
@@ -2602,7 +2614,9 @@ pub fn check_substitution_total(
 /// text this surface cannot read is not a magnitude it can then range-check.
 pub fn check_statement_value(name: &str, value: &AttributeValue) -> Result<(), RequestError> {
     check_statement_number_width(value)
-        .and_then(|()| check_value_within_the_item_limits(name, value))
+        .and_then(|()| {
+            check_value_within_the_limits(name, value, statement_nesting_levels_exceeded)
+        })
         .map_err(without_envelope)
         .map_err(without_empty_echo)
 }

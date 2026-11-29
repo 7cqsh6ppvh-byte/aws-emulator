@@ -694,7 +694,11 @@ fn read_item(
         select.filter.as_ref(),
         crate::state::source_sort_key_name(source, select.index.as_deref()),
     ) {
-        if crate::state::overlapping_range_key_conditions(filter, &sort_key) {
+        if crate::state::overlapping_range_key_conditions(
+            filter,
+            &sort_key,
+            crate::state::source_partition_key_name(source, select.index.as_deref()).as_deref(),
+        ) {
             return Err(SlotFailure::validation(
                 crate::state::OVERLAPPING_RANGE_KEY_MESSAGE,
             ));

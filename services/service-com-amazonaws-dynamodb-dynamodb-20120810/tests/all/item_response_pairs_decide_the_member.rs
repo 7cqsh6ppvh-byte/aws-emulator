@@ -18,9 +18,9 @@
 //! one assertion to make: that the two cannot drift apart. A rule stated once in the shape
 //! but implemented twice is exactly where one surface keeps answering the old way.
 //!
-//! The rows differ along what the rule generalises over: why the element comes to no pair (an
+//! The rows differ along what the rule generalises over: what the element came to (an
 //! attribute the item does not hold, a key that holds no item), and the case where it does
-//! come to one, so the agreement is read for both answers.
+//! come to a pair, so the agreement is read for every answer.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
