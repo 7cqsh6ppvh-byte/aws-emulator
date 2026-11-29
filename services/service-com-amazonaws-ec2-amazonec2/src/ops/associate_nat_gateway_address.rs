@@ -273,6 +273,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.nat_gateway_id
             )));
         }
+        // "While disassociating is in progress, you cannot associate/disassociate additional
+        // EIPs while the connections are being drained"
+        // (`DisassociateNatGatewayAddress`) — the prohibition covers BOTH calls, asked
+        // through the one drain seam the whole address family shares
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::nat_gateway_is_draining`]), so a
+        // gateway with any address still draining admits neither, whatever else the request
+        // names.
+        if store.nat_gateway_is_draining(&input.nat_gateway_id) {
+            return Err(incorrect_state(format!(
+                "The NAT gateway '{}' is disassociating an Elastic IP address, so no \
+                 additional Elastic IP address can be associated while the connections are \
+                 being drained",
+                input.nat_gateway_id
+            )));
+        }
 
         // "For regional NAT gateways only: The Availability Zone where you want to
         // associate an Elastic IP address (EIP). The regional NAT gateway uses a separate
