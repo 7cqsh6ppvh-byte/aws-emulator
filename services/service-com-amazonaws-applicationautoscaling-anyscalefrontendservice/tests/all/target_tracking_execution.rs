@@ -18,10 +18,12 @@
 //!   scaling policy or a step scaling policy is suspended" — WITHHOLDS that movement: the
 //!   suspended target keeps the same alarms as an unsuspended control, records no scaling
 //!   activity at all (including in the `IncludeNotScaledActivities` view) while its own
-//!   scale-out alarm sits in `ALARM`, and stays at the capacity it started at. Lifting the
-//!   suspension delivers the withheld scale-out with no new metric movement, as a `Successful`
-//!   activity whose `Cause` names the alarm and the policy and whose `Description` names the
-//!   capacity that was set.
+//!   scale-out alarm sits in `ALARM`, and stays at the capacity it started at. The decision is
+//!   DROPPED rather than deferred: what invokes a policy is an alarm's TRANSITION into `ALARM`,
+//!   so lifting the suspension replays nothing while the alarm goes on standing where it stood,
+//!   and the capacity moves on the next transition of that alarm — as a `Successful` activity
+//!   whose `Cause` names the alarm and the policy and whose `Description` names the capacity
+//!   that was set.
 //! * the pair a policy minted is GRADED whether or not anybody calls CloudWatch: those alarms
 //!   are written into the alarm store by this service and the series they watch is published
 //!   into the metric store by the service that owns the scaled resource, so a client that
@@ -524,7 +526,7 @@ async fn a_breach_moves_the_capacity_the_target_value_asks_for() {
 }
 
 #[tokio::test]
-async fn a_suspended_scale_out_is_withheld_and_delivered_when_it_is_resumed() {
+async fn a_suspended_scale_out_is_dropped_and_the_next_transition_moves_the_capacity() {
     // The first catalogue row, driven on two identical tables at once: one SUSPENDED subject
     // and one unsuspended control. The control completing its scale-out under the same load is
     // the barrier the subject is judged at — exactly what a client watching both would wait
@@ -642,7 +644,9 @@ async fn a_suspended_scale_out_is_withheld_and_delivered_when_it_is_resumed() {
          got {listed:?}"
     );
 
-    // Lifting the suspension delivers the withheld scale-out, with no new metric movement.
+    // Lifting the suspension is not an invocation of anything: the subject's own scale-out
+    // alarm is left standing in the ALARM state it already held, so no action is raised and no
+    // capacity moves for the whole watch.
     let mut resume = subject_target.clone();
     resume["SuspendedState"] = json!({
         "DynamicScalingInSuspended": false,
@@ -654,11 +658,37 @@ async fn a_suspended_scale_out_is_withheld_and_delivered_when_it_is_resumed() {
         status, 200,
         "case {case:?}: expected the resuming registration to answer 200, got {status} {body:?}"
     );
+    let held_alarm = subject_high["AlarmName"].as_str().unwrap_or_default();
+    let readings = readings_while(&emulator, row, subject, RESUME_WATCH).await;
+    assert_eq!(
+        readings,
+        vec![row.starting],
+        "case {case:?}: expected resuming to replay no withheld movement, so a capacity still \
+         at {}, got {readings:?} (alarms {:?})",
+        row.starting,
+        alarm_states(&emulator).await
+    );
+    assert!(
+        activities(&emulator, &subject_target, case).await.is_empty(),
+        "case {case:?}: expected the resume to record no scaling activity, got {:?}",
+        activities(&emulator, &subject_target, case).await
+    );
+    assert_eq!(
+        alarm_state_of(&emulator, held_alarm, case).await,
+        "ALARM",
+        "case {case:?}: expected the subject's scale-out alarm to have stood in ALARM across \
+         the resume"
+    );
+
+    // The next TRANSITION of that alarm is the next invocation, and it moves the capacity the
+    // load asks for: the alarm leaves ALARM and breaches again, reporting the same datapoints
+    // its evaluation graded.
+    force_transition(&emulator, held_alarm, row.measured, case).await;
     let delivered = await_capacity(&emulator, row, subject, row.capacity).await;
     assert_eq!(
         delivered, row.capacity,
-        "case {case:?}: expected the resumed subject to be delivered {}, got {delivered} \
-         (alarms {:?}, activities {:?})",
+        "case {case:?}: expected the transition after the resume to move the subject to {}, got \
+         {delivered} (alarms {:?}, activities {:?})",
         row.capacity,
         alarm_states(&emulator).await,
         activities(&emulator, &subject_target, case).await,
@@ -694,6 +724,90 @@ async fn a_suspended_scale_out_is_withheld_and_delivered_when_it_is_resumed() {
         status_code == "Successful" || status_code == "InProgress",
         "case {case:?}: expected the delivered activity to be a performed movement, got \
          {activity:?}"
+    );
+}
+
+/// How long a resumed target is WATCHED for a movement that must never arrive.
+///
+/// Generous: the scaling clock wakes up several times a second, so this covers many passes
+/// over the breach the suspension withheld, and nothing in the emulator sleeps for it.
+const RESUME_WATCH: Duration = Duration::from_secs(6);
+
+/// Read one row's capacity for the whole of `watch`, answering every DISTINCT capacity it was
+/// reported at in the order they were read.
+///
+/// The loop is what a leg expecting NO movement fails on: a movement arriving on any of the
+/// clock's wake-ups inside the watch is one of the readings.
+async fn readings_while(
+    emulator: &Emulator,
+    row: &ExecutionRow,
+    resource: &str,
+    watch: Duration,
+) -> Vec<i64> {
+    let deadline = Instant::now() + watch;
+    let mut readings: Vec<i64> = Vec::new();
+    loop {
+        let capacity = capacity_of(emulator, row, resource).await;
+        if readings.last() != Some(&capacity) {
+            readings.push(capacity);
+        }
+        if Instant::now() >= deadline {
+            return readings;
+        }
+        tokio::time::sleep(CLOCK_POLL).await;
+    }
+}
+
+/// The `StateValue` CloudWatch reports for one alarm.
+async fn alarm_state_of(emulator: &Emulator, alarm_name: &str, case: &str) -> String {
+    let (status, body) = emulator
+        .call_cloudwatch("DescribeAlarms", json!({"AlarmNames": [alarm_name]}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DescribeAlarms to answer 200, got {status} {body:?}"
+    );
+    body["MetricAlarms"][0]["StateValue"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Drive one alarm into `ALARM` AFRESH: out to `OK` and back in, reporting `measured` as the
+/// datapoint the evaluation graded.
+///
+/// What invokes a policy is the alarm CHANGING state, so a client that wants another action out
+/// of an alarm already standing in `ALARM` has to move it out and back — which is what this
+/// does, with `SetAlarmState` ("temporarily sets the state of an alarm for testing purposes").
+async fn force_transition(emulator: &Emulator, alarm_name: &str, measured: f64, case: &str) {
+    force_state(emulator, alarm_name, "OK", None, case).await;
+    force_state(emulator, alarm_name, "ALARM", Some(measured), case).await;
+}
+
+/// One `SetAlarmState` call, carrying the graded datapoints for a state that reports a breach.
+async fn force_state(
+    emulator: &Emulator,
+    alarm_name: &str,
+    state_value: &str,
+    measured: Option<f64>,
+    case: &str,
+) {
+    let mut request = json!({
+        "AlarmName": alarm_name,
+        "StateValue": state_value,
+        "StateReason": "driven by the test suite",
+    });
+    if let Some(measured) = measured {
+        // "The reason that this alarm is set to this specific state, in JSON format"
+        // (`SetAlarmStateInput$StateReasonData`): the datapoints the evaluation graded, which
+        // is the load a target-tracking control loop answers.
+        request["StateReasonData"] = json!(json!({"recentDatapoints": [measured]}).to_string());
+    }
+    let (status, body) = emulator.call_cloudwatch("SetAlarmState", request).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected SetAlarmState {state_value} on {alarm_name:?} to answer 200, \
+         got {status} {body:?}"
     );
 }
 

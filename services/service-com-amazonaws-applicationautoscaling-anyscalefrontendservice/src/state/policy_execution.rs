@@ -85,6 +85,15 @@
 //! was RAISED rather than the instant a pass reads it, so a pass that comes late performs
 //! exactly what the invocation it reads was owed.
 //!
+//! A wait is a wait against ONE DIRECTION — the direction the activity that started it moved in
+//! ([`scale_in_wait_broken_by`]). The wait a scale in leaves behind blocks scale ins, and an
+//! action that ADDS capacity raised inside it is neither held back nor netted against it: it is
+//! performed at once, computed from the capacity the target holds, and the wait it broke stops
+//! there rather than completing ([`end_scale_in_waits`]) — whichever policy of the target raised
+//! the action and whichever policy's movement started the wait. Which is why a target that has
+//! just been scaled in and then breaches a scale-out alarm is not left short of capacity for the
+//! rest of the span.
+//!
 //! The wait is a wait on ONE previous scaling activity, so delivering that remainder does not
 //! restart it: the span runs from the movement that started the wait, and a movement netted
 //! against it continues the same wait rather than arming another one of its own
@@ -94,12 +103,15 @@
 //! keeps rising past a larger step's bound goes on escalating instead of freezing at whatever
 //! the netted action left behind.
 //!
-//! A breach a WITHHELD STATE of the target rather than a wait keeps from being performed is
-//! left unconsumed — the alarm is still breaching, so the first pass that may perform it does:
-//! the target's `SuspendedState` suspends the direction the movement would be in ("while a
-//! suspension is in effect, all scale-out activities that are triggered by a scaling policy
-//! are suspended"), so lifting the suspension delivers the withheld movement with no new
-//! metric movement of its own.
+//! A breach a WITHHELD STATE of the target keeps from being performed is DROPPED rather than
+//! deferred. The target's `SuspendedState` suspends the direction the movement would be in —
+//! "Set the value to true if you don't want Application Auto Scaling to remove capacity when a
+//! scaling policy is triggered" (`SuspendedState$DynamicScalingInSuspended`) — and a suspension
+//! is not a queue: the invocation the policy was asked to decide is SPENT against it, so nothing
+//! is kept for later and lifting the suspension is not an invocation of anything. The capacity
+//! stays where the suspension left it until the alarm raises its NEXT invocation, and the
+//! decision that one is given is taken afresh: against the metric the alarm then grades and the
+//! capacity and suspension in force then, never against the one the suspension refused.
 //!
 //! And of the policies of ONE scalable target triggered together, only ONE is performed:
 //! "Application Auto Scaling gives precedence to the policy that provides the largest capacity
@@ -1099,9 +1111,8 @@ fn apply_breaches(
     let winners = arbitrate(fired, &planned);
     for (index, ((policy, breach), planned_here)) in fired.iter().zip(&planned).enumerate() {
         // Only a breach that ASKED for a movement can lose the arbitration. One that is being
-        // withheld — by a suspended direction, by a window that is still open — has asked for
-        // nothing yet, so it keeps its invocation and the first pass that may perform it
-        // still does.
+        // withheld — by a window that is still open — has asked for nothing yet, so it keeps
+        // its invocation and the first pass that may perform it still does.
         let suppressed = matches!(planned_here, Disposition::Move(_))
             && winners
                 .get(&policy.key.target)
@@ -1143,9 +1154,8 @@ fn apply_breaches(
 /// What a pass does with one breach it found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Disposition {
-    /// Not now, and NOT consumed: the breach waits for a suspended direction to be resumed,
-    /// for its target's arbitration window to close, or for the policy or target that went
-    /// missing under it.
+    /// Not now, and NOT consumed: the breach waits for its target's arbitration window to
+    /// close, or for the policy or target that went missing under it.
     Hold,
     /// Evaluated and done with: there is no capacity movement in it, so the transition is
     /// remembered and no later pass looks at it again.
@@ -1282,24 +1292,6 @@ fn plan_breach(
     {
         return Disposition::Hold;
     }
-    // "The amount of time, in seconds, to wait for a previous scaling activity to take
-    // effect": the movement this policy made last is still in flight for that span, so an
-    // action RAISED inside it is decided against that movement rather than against the
-    // capacity it left behind. Decided as of the instant the action was raised and not as of
-    // the instant a pass reads it, so a pass that comes late performs exactly what the
-    // invocation it is reading was owed.
-    let waiting = record
-        .last_executed
-        .map(|last| epoch_secs(last) + cooldown_of(record, tracked_kind).as_secs_f64())
-        .is_some_and(|due| breach.invocation_secs < due);
-    // What that in-flight movement did, while the wait for it is still running. A wait this
-    // policy has no movement recorded for has nothing to net an action against, so it
-    // suppresses the action outright.
-    let in_flight = match (waiting, record.last_movement) {
-        (false, _) => None,
-        (true, Some(movement)) => Some(movement),
-        (true, None) => return Disposition::Consume,
-    };
     let Some(target) = store.targets.get(&policy.key.target) else {
         return Disposition::Hold;
     };
@@ -1315,15 +1307,54 @@ fn plan_breach(
         .get(&policy.key.target)
         .copied()
         .unwrap_or(target.current_capacity);
+    // WHICH DIRECTION this breach asks a movement in, read before any wait or settled decision
+    // is consulted: the capacity the policy's own configuration asks for of the capacity the
+    // target holds right now, against that capacity. It is what says whether the waits below
+    // are waits this action is held by at all ([`scale_in_wait_broken_by`]).
+    let adding = capacity_asked_for(policy, breach, current).is_some_and(|wanted| wanted > current);
+    // "The amount of time, in seconds, to wait for a previous scaling activity to take
+    // effect": the movement this policy made last is still in flight for that span, so an
+    // action RAISED inside it is decided against that movement rather than against the
+    // capacity it left behind. Decided as of the instant the action was raised and not as of
+    // the instant a pass reads it, so a pass that comes late performs exactly what the
+    // invocation it is reading was owed.
+    let waiting = record
+        .last_executed
+        .map(|last| epoch_secs(last) + cooldown_of(record, tracked_kind).as_secs_f64())
+        .is_some_and(|due| breach.invocation_secs < due);
+    // What that in-flight movement did, while the wait for it is still running. A wait this
+    // policy has no movement recorded for has nothing to net an action against — a later
+    // movement of the same target has taken that one over — so it suppresses the action
+    // outright.
+    let in_flight = match (waiting, record.last_movement) {
+        (false, _) => None,
+        // The wait a movement that REMOVED capacity left behind is not a wait an action that
+        // ADDS capacity is held by ([`scale_in_wait_broken_by`]), so this action is decided
+        // against the capacity the target holds rather than against that movement — and the
+        // wait it breaks is ended rather than continued.
+        (true, Some(movement)) if scale_in_wait_broken_by(adding, movement) => None,
+        (true, Some(movement)) => Some(movement),
+        (true, None) => return Disposition::Consume,
+    };
     // The scaling decision this target's policies have already settled, while it is still the
     // one a policy triggered with them is compared against, and while it was taken by ANOTHER
     // policy — this policy's own breaches wait for its own cooldown above, which is the span
-    // that decision stands for.
+    // that decision stands for. A decision that REMOVED capacity stands for a scale-in wait, so
+    // an action that adds capacity is not compared against it either.
     let settled = target
         .settled_arbitration
         .as_ref()
         .filter(|settled| now < settled.open_until)
-        .filter(|settled| settled.policy_name != policy.key.policy_name);
+        .filter(|settled| settled.policy_name != policy.key.policy_name)
+        .filter(|settled| {
+            !scale_in_wait_broken_by(
+                adding,
+                super::InFlightMovement {
+                    from: settled.base_capacity,
+                    to: settled.settled_capacity,
+                },
+            )
+        });
     // What this breach asks a movement OF: the capacity the target held as of the decision its
     // trigger belongs to. "Application Auto Scaling gives precedence to the policy that
     // provides the largest capacity" — so a policy whose trigger is read after the decision was
@@ -1343,13 +1374,7 @@ fn plan_breach(
     };
 
     // The capacity the policy asks for, as its OWN configuration states it.
-    let wanted = match &policy.config {
-        FiringConfig::Step(config) => adjusted_capacity(config, breach, base),
-        FiringConfig::TargetTracking(config) => {
-            super::target_tracking_capacity(&policy.key, config, breach.measured(), base)
-        }
-    };
-    let Some(wanted) = wanted else {
+    let Some(wanted) = capacity_asked_for(policy, breach, base) else {
         // The configuration names no capacity for this breach, so the transition is
         // evaluated and done with.
         return Disposition::Consume;
@@ -1395,10 +1420,12 @@ fn plan_breach(
         return Disposition::Consume;
     }
     // "DynamicScalingInSuspended […] Whether scale in by a target tracking scaling policy
-    // or a step scaling policy is suspended" — and the same for scale out: a suspended
-    // direction performs no movement at all. The breach is WITHHELD, not consumed: the
-    // alarm is still breaching, so the first pass after the suspension is lifted delivers
-    // the movement it was owed, with no new metric movement of its own.
+    // or a step scaling policy is suspended. Set the value to true if you don't want
+    // Application Auto Scaling to remove capacity when a scaling policy is triggered" — and the
+    // same for scale out: a suspended direction performs no movement at all. The decision is
+    // DROPPED rather than held: a suspension is not a queue, so the invocation this policy was
+    // asked to decide is spent here and lifting the suspension replays nothing. The alarm's next
+    // invocation is decided afresh, against the capacity and the suspension in force then.
     let scaling_out = capacity > current;
     let direction_suspended = target.suspended_state.as_ref().is_some_and(|suspended| {
         if scaling_out {
@@ -1408,7 +1435,7 @@ fn plan_breach(
         }
     });
     if direction_suspended {
-        return Disposition::Hold;
+        return Disposition::Consume;
     }
     Disposition::Move(Movement {
         capacity,
@@ -1456,6 +1483,14 @@ fn perform_movement(
     // meantime, and the first breach after it is decided against the capacity the target then
     // holds rather than against a movement nothing is waiting for any more.
     let wait_from = continues_wait_from.unwrap_or(moved_at).min(moved_at);
+    // A movement that ADDS capacity ends the wait a movement of this target that REMOVED
+    // capacity left behind: such a wait "stops and doesn't complete" once the target has been
+    // scaled out inside it, so a scale in raised after this one waits for THIS movement rather
+    // than for the one it displaced. Before the movement is recorded, which is what takes that
+    // earlier movement over.
+    if capacity > base {
+        end_scale_in_waits(store, &policy.key);
+    }
     store.record_capacity_change(&policy.key.target, capacity, cause, moved_at);
     if let Some(target) = store.targets.get_mut(&policy.key.target) {
         target.current_capacity = capacity;
@@ -1482,6 +1517,62 @@ fn perform_movement(
             from: base,
             to: capacity,
         });
+    }
+}
+
+/// End the wait a scale-IN activity of `performed`'s target left behind, for every policy of it
+/// but `performed` itself.
+///
+/// What a cooldown is a wait on is the activity that started it, and the wait a scale in starts
+/// is one that holds back further scale ins. A scale out performed inside it is performed at
+/// once, and that wait then stops without completing — so what a later action is decided against
+/// is the scale out, which records its own wait as it is performed.
+fn end_scale_in_waits(
+    store: &mut ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState,
+    performed: &PolicyKey,
+) {
+    for (key, record) in &mut store.policies {
+        if key.target != performed.target || key == performed {
+            continue;
+        }
+        // At most one policy of a target carries a movement at a time — recording one clears
+        // every other — so this is the policy whose activity the target is waiting on, and the
+        // direction it moved in is what says whether this scale out stops its wait.
+        if record
+            .last_movement
+            .is_some_and(|movement| !movement.scales_out())
+        {
+            record.last_executed = None;
+            record.last_movement = None;
+        }
+    }
+}
+
+/// Whether the wait `previous` left behind is one an action asking for this direction is NOT
+/// held by: a movement that ADDS capacity against the wait a movement that REMOVED capacity
+/// started.
+///
+/// AWS states the asymmetry for a scale-in wait outright: scale-in activities are blocked until
+/// the scale-in cooldown period has expired, but if another alarm triggers a scale-out activity
+/// during that period Application Auto Scaling scales out the target immediately, and the
+/// scale-in cooldown period stops and does not complete. So a wait is a wait against the
+/// direction the activity that started it moved in — a wait left by a scale in holds back only a
+/// scale in, whichever policy of the target raised the action and whichever policy's movement
+/// started it.
+fn scale_in_wait_broken_by(adding: bool, previous: super::InFlightMovement) -> bool {
+    adding && !previous.scales_out()
+}
+
+/// The capacity one breach asks a policy of, computed from `base`, as that policy's OWN
+/// configuration states it — the step adjustment its `AdjustmentType` interprets, or the control
+/// loop over the value its own alarm graded — and `None` where the configuration names no
+/// capacity for this breach at all.
+fn capacity_asked_for(policy: &FiringPolicy, breach: &Breach, base: i32) -> Option<i32> {
+    match &policy.config {
+        FiringConfig::Step(config) => adjusted_capacity(config, breach, base),
+        FiringConfig::TargetTracking(config) => {
+            super::target_tracking_capacity(&policy.key, config, breach.measured(), base)
+        }
     }
 }
 

@@ -21,6 +21,14 @@
 //! type each states its movement with — so nothing passes by the order the triggers happen to
 //! arrive in or by one policy's arithmetic.
 //!
+//! The second rule, over the same two policies: the wait a scaling activity leaves behind is a
+//! wait against the DIRECTION that activity moved in. A scale-in activity's wait blocks scale
+//! ins, and a scale-out triggered inside it is performed IMMEDIATELY — against the capacity the
+//! target holds then, by that policy's own adjustment, with the scale-in's wait stopping rather
+//! than completing. So a target that has just scaled in and then breaches a scale-out alarm is
+//! never left short of capacity for the rest of that span
+//! ([`a_scale_out_inside_the_wait_a_scale_in_left_moves_at_once`] and the rows beside it).
+//!
 //! Every case goes through the front door a client uses: the target, the policies, the alarms,
 //! the breaches, the activity log and the read-back of the ECS service are all requests.
 
@@ -618,4 +626,261 @@ async fn activities(emulator: &Emulator, resource_id: &str, case: &str) -> Vec<V
         .as_array()
         .cloned()
         .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// The DIRECTION the wait a previous activity left is a wait against
+// ---------------------------------------------------------------------------
+//
+// A cooldown is a wait on one previous scaling activity — "the amount of time, in seconds, to
+// wait for a previous scaling activity to take effect"
+// (`StepScalingPolicyConfiguration$Cooldown`, whose default is 300 seconds) — and AWS states
+// what that wait holds back per DIRECTION: scale-in activities are blocked until the scale-in
+// cooldown period has expired, but if another alarm triggers a scale-out activity during that
+// period the target is scaled out immediately, and the scale-in cooldown period stops without
+// completing.
+//
+// So each row below drives the two legs that tell the two directions apart on ONE target: a
+// scale-in activity, and then — well inside the 300-second wait it left behind — a scale-out
+// alarm's transition. The capacity the scale-out lands on is its own adjustment applied to the
+// capacity the target holds AFTER the scale in, never to the capacity that scale-in activity
+// moved the target away FROM, and never nothing at all.
+
+/// One scale-out raised inside the wait a scale-in of the same scalable target left behind.
+struct CooldownDirectionRow {
+    case: &'static str,
+    /// The `desiredCount` the ECS service starts at.
+    starting: i64,
+    min: i64,
+    max: i64,
+    /// The policy whose activity leaves the wait behind. Neither policy names a `Cooldown`, so
+    /// the documented default of 300 seconds is the span in force — far longer than a row runs,
+    /// so the scale-out below is raised strictly inside it.
+    scale_in: TriggeredPolicy,
+    /// The policy triggered inside that wait.
+    scale_out: TriggeredPolicy,
+    /// The capacity the scale-in leg lands on.
+    after_in: i64,
+    /// The capacity the scale-out leg lands on: its own adjustment from [`Self::after_in`].
+    after_out: i64,
+    /// Capacities the resource must never be reported at once the scale-in has landed — above
+    /// all the one this policy's adjustment would reach from the capacity the scale-in started
+    /// at, which is what a wait that was not keyed to a direction would have computed.
+    never: &'static [i64],
+}
+
+/// The rows differ in the `AdjustmentType` the scale-out states its movement with — the three
+/// the model declares (`StepScalingPolicyConfiguration$AdjustmentType`: "ChangeInCapacity,
+/// ExactCapacity, and PercentChangeInCapacity") — in the size of both adjustments and in the
+/// capacity the target starts at.
+const COOLDOWN_DIRECTION_TABLE: &[CooldownDirectionRow] = &[
+    // 12 - 2 is 10, and the scale-out's +3 is three tasks from THERE: 13, not the 15 it would
+    // reach from the 12 the scale-in activity started at.
+    CooldownDirectionRow {
+        case: "a ChangeInCapacity scale-out inside the wait a scale-in left",
+        starting: 12,
+        min: 1,
+        max: 40,
+        scale_in: TriggeredPolicy {
+            name: "minus-two",
+            adjustment_type: "ChangeInCapacity",
+            adjustment: -2,
+            breaches_above: false,
+        },
+        scale_out: TriggeredPolicy {
+            name: "plus-three",
+            adjustment_type: "ChangeInCapacity",
+            adjustment: 3,
+            breaches_above: true,
+        },
+        after_in: 10,
+        after_out: 13,
+        never: &[15],
+    },
+    // A percentage of the capacity in force: 50% of the 6 tasks left after the scale in is 3,
+    // so 9 — not the 15 that same percentage of the 10 it started at would reach.
+    CooldownDirectionRow {
+        case: "a PercentChangeInCapacity scale-out inside the wait a scale-in left",
+        starting: 10,
+        min: 1,
+        max: 40,
+        scale_in: TriggeredPolicy {
+            name: "minus-four",
+            adjustment_type: "ChangeInCapacity",
+            adjustment: -4,
+            breaches_above: false,
+        },
+        scale_out: TriggeredPolicy {
+            name: "plus-half",
+            adjustment_type: "PercentChangeInCapacity",
+            adjustment: 50,
+            breaches_above: true,
+        },
+        after_in: 6,
+        after_out: 9,
+        never: &[15],
+    },
+    // `ExactCapacity` names the capacity outright, and the wait a scale in left does not keep
+    // the target from being taken to it.
+    CooldownDirectionRow {
+        case: "an ExactCapacity scale-out inside the wait a scale-in left",
+        starting: 20,
+        min: 2,
+        max: 25,
+        scale_in: TriggeredPolicy {
+            name: "minus-five",
+            adjustment_type: "ChangeInCapacity",
+            adjustment: -5,
+            breaches_above: false,
+        },
+        scale_out: TriggeredPolicy {
+            name: "out-to-seventeen",
+            adjustment_type: "ExactCapacity",
+            adjustment: 17,
+            breaches_above: true,
+        },
+        after_in: 15,
+        after_out: 17,
+        never: &[18, 20, 25],
+    },
+];
+
+#[tokio::test]
+async fn a_scale_out_inside_the_wait_a_scale_in_left_moves_at_once() {
+    drive_cooldown_direction(&COOLDOWN_DIRECTION_TABLE[0]).await;
+}
+
+#[tokio::test]
+async fn a_percentage_scale_out_inside_that_wait_is_a_percentage_of_the_capacity_in_force() {
+    drive_cooldown_direction(&COOLDOWN_DIRECTION_TABLE[1]).await;
+}
+
+#[tokio::test]
+async fn an_exact_capacity_scale_out_inside_that_wait_reaches_the_capacity_it_names() {
+    drive_cooldown_direction(&COOLDOWN_DIRECTION_TABLE[2]).await;
+}
+
+/// Drive one row: the target, both policies with an alarm each, the scale-in breach, and then
+/// the scale-out breach inside the wait it left — holding the row's assertions at each leg.
+async fn drive_cooldown_direction(row: &CooldownDirectionRow) {
+    let case = row.case;
+    let emulator = Emulator::empty();
+    let cluster = "cooled";
+    let service = "web";
+    let resource_id = emulator
+        .given_ecs_service(cluster, service, row.starting)
+        .await;
+
+    let mut registration = target(&resource_id);
+    registration["MinCapacity"] = json!(row.min);
+    registration["MaxCapacity"] = json!(row.max);
+    let (status, body) = emulator.call("RegisterScalableTarget", registration).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected RegisterScalableTarget to answer 200, got {status} {body:?}"
+    );
+    for policy in [&row.scale_in, &row.scale_out] {
+        let policy_arn = put_step_policy(&emulator, &resource_id, policy, case).await;
+        put_alarm(&emulator, policy, &policy_arn, case).await;
+    }
+
+    // LEG ONE: the scale-in activity, which is what leaves the wait behind.
+    breach(&emulator, &row.scale_in, case).await;
+    let readings = read_until(&emulator, cluster, service, row.after_in).await;
+    let landed = readings.last().copied().unwrap_or_default();
+    assert_eq!(
+        landed, row.after_in,
+        "case {case:?}: expected the scale-in to take the ECS desiredCount to {}, got \
+         {landed:?} after reading {readings:?}",
+        row.after_in
+    );
+
+    // LEG TWO: a scale-out alarm transition strictly inside that wait, which is performed at
+    // once and in full.
+    breach(&emulator, &row.scale_out, case).await;
+    let readings = read_until(&emulator, cluster, service, row.after_out).await;
+    let landed = readings.last().copied().unwrap_or_default();
+    assert_eq!(
+        landed, row.after_out,
+        "case {case:?}: expected the scale-out inside the scale-in's wait to take the \
+         desiredCount from {} to {}, got {landed:?} after reading {readings:?}",
+        row.after_in, row.after_out
+    );
+    for forbidden in row.never {
+        assert!(
+            !readings.contains(forbidden),
+            "case {case:?}: expected the desiredCount never to be reported at {forbidden}, got \
+             {readings:?}"
+        );
+    }
+
+    // And it settles there: one transition is one action, so the breach going on breaching
+    // moves nothing further.
+    let watched = readings_while(&emulator, cluster, service, QUIET_WAIT).await;
+    let settled = watched.last().copied().unwrap_or_default();
+    assert_eq!(
+        settled, row.after_out,
+        "case {case:?}: expected the desiredCount to hold at {}, got {settled:?} after reading \
+         {watched:?}",
+        row.after_out
+    );
+
+    // The log says the same: one movement per leg, oldest first, the newest naming the
+    // scale-out policy and the alarm that triggered it.
+    let listed = activities(&emulator, &resource_id, case).await;
+    let descriptions: Vec<String> = listed
+        .iter()
+        .rev()
+        .map(|activity| {
+            activity["Description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        descriptions,
+        vec![
+            format!("Setting desired count to {}.", row.after_in),
+            format!("Setting desired count to {}.", row.after_out),
+        ],
+        "case {case:?}: expected one movement for each leg, got {listed:?}"
+    );
+    let expected_cause = format!(
+        "monitor alarm {} in state ALARM triggered policy {}",
+        alarm_of(row.scale_out.name),
+        row.scale_out.name
+    );
+    let newest = listed
+        .first()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a scaling activity, got none"));
+    assert_eq!(
+        newest["Cause"],
+        json!(expected_cause),
+        "case {case:?}: expected the newest activity's Cause to be {expected_cause:?}, got \
+         {newest:?}"
+    );
+}
+
+/// Read the ECS service's `desiredCount` for the whole of `watch`, answering every DISTINCT
+/// capacity it was reported at in the order they were read — which is what a leg expecting no
+/// further movement fails on.
+async fn readings_while(
+    emulator: &Emulator,
+    cluster: &str,
+    service: &str,
+    watch: Duration,
+) -> Vec<i64> {
+    let deadline = Instant::now() + watch;
+    let mut readings: Vec<i64> = Vec::new();
+    loop {
+        let count = emulator.ecs_desired_count(cluster, service).await;
+        if readings.last() != Some(&count) {
+            readings.push(count);
+        }
+        if Instant::now() >= deadline {
+            return readings;
+        }
+        tokio::time::sleep(CAPACITY_POLL).await;
+    }
 }
