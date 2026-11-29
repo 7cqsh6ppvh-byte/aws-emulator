@@ -299,8 +299,11 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     /// the first write instead of leaving the store over it forever. The cursors go with the
     /// log for the same reason they go with dropped fragments
     /// ([`forget_cursors_behind_the_log`](Self::forget_cursors_behind_the_log)): a cursor
-    /// into media that is gone resolves to no position, and the next call presenting it is
-    /// answered as the bad argument it is.
+    /// into media that is gone resolves to no position. The log goes with them, so nothing
+    /// is left to recognise such a cursor as one minted for this stream
+    /// ([`cursor_names_a_dropped_fragment`](Self::cursor_names_a_dropped_fragment)), and the
+    /// next call presenting it is answered as the bad argument a token this service cannot
+    /// place is.
     ///
     /// The dropped log's fragment NUMBERING is kept
     /// ([`remember_fragment_numbering`](Self::remember_fragment_numbering)): the media goes,
@@ -512,8 +515,9 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     /// the same ceiling the media is: what is left is at most one cursor per fragment the
     /// stream still holds, plus the one that resumes at its end. A token this removes
     /// named a fragment that is gone, so the session it would have resumed can no longer
-    /// be served from where it stopped, and the next call is answered as the
-    /// bad-argument a token that resolves to no position earns.
+    /// be served from where it stopped; a live log still recognises such a token as one of
+    /// its own that has fallen behind what it holds
+    /// ([`cursor_names_a_dropped_fragment`](Self::cursor_names_a_dropped_fragment)).
     fn forget_cursors_behind_the_log(&mut self, stream_arn: &str) {
         let Some(dropped) = self.streams.get(stream_arn).map(|stream| stream.dropped) else {
             return;
@@ -555,15 +559,38 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
         let (name, arn) = registered_stream(engine, stream_name, stream_arn)?;
         let log = self.streams.get(&arn);
         Some(ResolvedStream {
-            name,
-            arn,
             content_type: log.map_or_else(
                 || DEFAULT_CONTENT_TYPE.to_string(),
                 |held| held.content_type.clone(),
             ),
             id: log.map_or(0, |held| held.id),
             fragments: log.map_or(&[][..], |held| held.fragments.as_slice()),
+            next_fragment_number: self.next_fragment_number(&arn),
+            name,
+            arn,
         })
+    }
+
+    /// Whether `token` is a cursor this service MINTED for the stream `stream_arn`
+    /// identifies that names a fragment the log has since dropped off its oldest end.
+    ///
+    /// A token is minted from the log's own id and the ABSOLUTE position it resumes at
+    /// ([`record_continuation`](Self::record_continuation)), so a live log can still tell
+    /// a cursor of its own that has fallen behind what it holds
+    /// ([`MediaStream::dropped`]) from a token that was never minted here: the first
+    /// names a fragment of this stream that is gone, the second names nothing at all.
+    /// The cursor itself is no longer held
+    /// ([`forget_cursors_behind_the_log`](Self::forget_cursors_behind_the_log)), which is
+    /// what keeps the cursor store bounded by the media it describes.
+    ///
+    /// `false` for a stream this store holds no log for: with no log there is no id to
+    /// recognise a token of this stream by, so such a token is indistinguishable from one
+    /// this service never minted.
+    pub fn cursor_names_a_dropped_fragment(&self, token: &str, stream_arn: &str) -> bool {
+        let Some(stream) = self.streams.get(stream_arn) else {
+            return false;
+        };
+        continuation_position(token, stream.id).is_some_and(|position| position < stream.dropped)
     }
 
     /// The token that resumes the stream `stream_arn` identifies at
@@ -598,7 +625,7 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
         let next_fragment_position = held
             .map_or(0, |stream| stream.dropped)
             .saturating_add(next_fragment_index as u64);
-        let token = format!("kvm-{stream_id}-{next_fragment_position}");
+        let token = continuation_token_text(stream_id, next_fragment_position);
         self.continuations
             .entry(token.clone())
             .or_insert_with(|| Continuation {
@@ -619,7 +646,9 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     ///
     /// A token whose own fragment has since been DROPPED off the log's oldest end is no
     /// longer held at all ([`forget_cursors_behind_the_log`](Self::forget_cursors_behind_the_log)),
-    /// so it resolves to nothing rather than silently resuming somewhere else.
+    /// so it resolves to nothing here rather than silently resuming somewhere else; that it
+    /// named a fragment of this stream which is gone is what
+    /// [`cursor_names_a_dropped_fragment`](Self::cursor_names_a_dropped_fragment) answers.
     pub fn continuation(
         &self,
         token: &str,
@@ -635,6 +664,27 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
             .unwrap_or(usize::MAX);
         (index <= fragment_count).then_some(index)
     }
+}
+
+/// The fixed head every continuation token this service mints carries.
+const CONTINUATION_TOKEN_PREFIX: &str = "kvm";
+
+/// The text of the cursor that resumes the log `stream_id` at the absolute position
+/// `next_fragment_position`: the one spelling of a continuation token, so what is minted
+/// and what is recognised later cannot drift apart. It satisfies the modelled
+/// `ContinuationToken` (`^[a-zA-Z0-9_\.\-]+$`, 1..128).
+fn continuation_token_text(stream_id: u64, next_fragment_position: u64) -> String {
+    format!("{CONTINUATION_TOKEN_PREFIX}-{stream_id}-{next_fragment_position}")
+}
+
+/// The absolute position `token` resumes at, when it is one [`continuation_token_text`]
+/// would have minted for the log `stream_id`; `None` for any other text, including a
+/// token minted for another log of this store and a position written in another way than
+/// this service writes it.
+fn continuation_position(token: &str, stream_id: u64) -> Option<u64> {
+    let stated = token.strip_prefix(&format!("{CONTINUATION_TOKEN_PREFIX}-{stream_id}-"))?;
+    let position: u64 = stated.parse().ok()?;
+    (position.to_string() == stated).then_some(position)
 }
 
 /// The one stream a `GetMedia` request addresses: its IDENTITY as the Kinesis Video
@@ -659,6 +709,38 @@ pub struct ResolvedStream<'a> {
     /// This stream's fragment log, oldest first; empty for a registered stream nothing
     /// has been produced to.
     pub fragments: &'a [Fragment],
+    /// The number the stream's NEXT fragment will be minted under, over the stream's whole
+    /// lifetime: every number below it has already named a fragment of this stream, whether
+    /// or not [`Self::fragments`] still holds that fragment. `1` for a stream nothing has
+    /// been produced to.
+    pub next_fragment_number: u64,
+}
+
+impl ResolvedStream<'_> {
+    /// Whether `fragment_number` names a fragment this stream MINTED whose media the log
+    /// no longer holds — as against a number no fragment of this stream was ever stored
+    /// under, which names nothing on the stream at all.
+    ///
+    /// A fragment number is minted in write order from `1`
+    /// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::put_fragment`]), so the
+    /// numbers this stream has used are exactly the decimal spellings below
+    /// [`Self::next_fragment_number`]; one of those the log does not hold is a fragment
+    /// that has been dropped off its oldest end. The spelling must be the canonical one
+    /// the service mints, since a differently written value is a value no fragment of any
+    /// stream answers to.
+    #[must_use]
+    pub fn names_a_dropped_fragment(&self, fragment_number: &str) -> bool {
+        let Ok(number) = fragment_number.parse::<u64>() else {
+            return false;
+        };
+        number >= 1
+            && number < self.next_fragment_number
+            && number.to_string() == fragment_number
+            && !self
+                .fragments
+                .iter()
+                .any(|fragment| fragment.fragment_number == fragment_number)
+    }
 }
 
 /// The `StreamName` and `StreamARN` the Kinesis Video Streams control plane registry

@@ -1674,14 +1674,17 @@ async fn one_streams_log_is_bounded_and_a_cursor_survives_the_drop() {
          {resumes_at}, got {delivered:?}"
     );
 
-    // A cursor whose OWN fragment went with the drop is no longer held: it resolves to
-    // nothing rather than silently resuming somewhere else.
+    // A cursor whose OWN fragment went with the drop still names a fragment of this
+    // stream, one the log no longer holds: the session it opens is answered and then
+    // stops, reporting the condition in the payload's documented error tags
+    // (`GetMediaOutput$Payload`: "4000 - Requested fragment is not found") rather than as
+    // a refusal of a cursor this service really did mint.
     let stale = framing[0]
         .iter()
         .find(|(tag, _)| tag == "AWS_KINESISVIDEO_CONTINUATION_TOKEN")
         .map(|(_, value)| value.clone())
         .unwrap_or_default();
-    let refused = harness
+    let stopped = harness
         .call(
             "/getMedia",
             &serde_json::json!({
@@ -1694,18 +1697,32 @@ async fn one_streams_log_is_bounded_and_a_cursor_survives_the_drop() {
         )
         .await;
     assert_eq!(
-        status(&refused),
-        400,
-        "case \"a cursor behind the drop\": expected HTTP 400, got {} ({}) {}",
-        status(&refused),
-        error_code(&refused),
-        text(&refused)
+        status(&stopped),
+        200,
+        "case \"a cursor behind the drop\": a session that stopped is still answered 200, \
+         got {} ({}) {}",
+        status(&stopped),
+        error_code(&stopped),
+        text(&stopped)
+    );
+    let reported = tags_of(stopped.body());
+    assert_eq!(
+        reported.len(),
+        1,
+        "case \"a cursor behind the drop\": expected exactly the error framing, got \
+         {reported:?}"
     );
     assert_eq!(
-        error_code(&refused),
-        "InvalidArgumentException",
-        "case \"a cursor behind the drop\": expected InvalidArgumentException, got {:?}",
-        error_code(&refused)
+        reported[0],
+        vec![
+            (
+                "AWS_KINESISVIDEO_ERROR_CODE".to_string(),
+                "Requested fragment is not found".to_string()
+            ),
+            ("AWS_KINESISVIDEO_ERROR_ID".to_string(), "4000".to_string()),
+        ],
+        "case \"a cursor behind the drop\": expected the documented error pair, got \
+         {reported:?}"
     );
 }
 

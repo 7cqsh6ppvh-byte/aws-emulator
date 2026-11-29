@@ -33,6 +33,13 @@
 //! stream-level/expired-token refusal the modelled `NotAuthorizedException` (401) carries,
 //! are not modelled here and are filed as their own gap issues.
 //!
+//! A session that STOPS on an error reports it where `GetMediaOutput$Payload` says such an
+//! error is reported — in the payload, as the `AWS_KINESISVIDEO_ERROR_CODE` /
+//! `AWS_KINESISVIDEO_ERROR_ID` pair of the chunk framing — because the response of a
+//! streaming operation has already been answered 200 by the time its media is produced.
+//! A request this handler cannot place on the stream at all never starts a session, and is
+//! still refused with the modelled error for it.
+//!
 //! A read that resolved its stream at an address announced for a DIFFERENT stream used the
 //! wrong endpoint, which this handler refuses with the modelled `InvalidEndpointException`
 //! (400) — the class whose own documentation carries the remedy, re-running
@@ -367,17 +374,21 @@ fn stated_instant(value: &::aws_smithy_types::DateTime) -> String {
 // stream" whose chunks "also include the following additional Matroska (MKV) tags:
 // AWS_KINESISVIDEO_CONTINUATION_TOKEN, AWS_KINESISVIDEO_MILLIS_BEHIND_NOW,
 // AWS_KINESISVIDEO_FRAGMENT_NUMBER, AWS_KINESISVIDEO_SERVER_TIMESTAMP,
-// AWS_KINESISVIDEO_PRODUCER_TIMESTAMP". That is the only place the continuation token
-// reaches the client, so the framing is part of this operation's contract.
+// AWS_KINESISVIDEO_PRODUCER_TIMESTAMP", and "if an error occurs" the further pair
+// AWS_KINESISVIDEO_ERROR_CODE / AWS_KINESISVIDEO_ERROR_ID over an enumerated catalog of
+// conditions. That is the only place the continuation token reaches the client, and the
+// only channel the model gives an error that stops a session that has already been
+// answered, so the framing is part of this operation's contract.
 //
 // The producer's media bytes are passed through untouched — this operation neither
 // parses nor re-muxes them — and the only thing written here is one `Tags` master
-// element per emitted chunk, built from five fixed Matroska elements whose ids the
-// Matroska specification defines and whose sizes are EBML variable-size integers
-// (RFC 8794 section 4). A Matroska reader/muxer crate would be the right tool for
-// parsing or rewriting media; emitting this fixed five-element metadata block is the
-// whole of the format work here, so it is written against the spec directly. This
-// module therefore carries a WRITER only: no code path in this crate parses EBML.
+// element per emitted chunk (and one more for a session an error stopped), built from
+// fixed Matroska elements whose ids the Matroska specification defines and whose sizes
+// are EBML variable-size integers (RFC 8794 section 4). A Matroska reader/muxer crate
+// would be the right tool for parsing or rewriting media; emitting these fixed metadata
+// blocks is the whole of the format work here, so it is written against the spec
+// directly. This module therefore carries a WRITER only: no code path in this crate
+// parses EBML.
 
 /// Matroska `Tags` (level-1 master element). Element ids are written verbatim: an id
 /// is itself already an EBML variable-size integer.
@@ -445,8 +456,8 @@ pub fn push_ebml_element(out: &mut Vec<u8>, id: &[u8], body: &[u8]) {
 }
 
 /// The `Tags` element Kinesis Video Streams appends to one returned chunk, carrying
-/// the five `AWS_KINESISVIDEO_*` values `GetMediaOutput$Payload` documents. Both
-/// timestamps are epoch milliseconds, the unit the service reports them in.
+/// the five `AWS_KINESISVIDEO_*` values `GetMediaOutput$Payload` documents for a chunk.
+/// Both timestamps are epoch milliseconds, the unit the service reports them in.
 fn kvs_tags_element(
     fragment_number: &str,
     server_timestamp_millis: i64,
@@ -454,8 +465,7 @@ fn kvs_tags_element(
     continuation_token: &str,
     millis_behind_now: i64,
 ) -> Vec<u8> {
-    let mut tag_body = Vec::new();
-    for (name, value) in [
+    tags_element(&[
         (
             "AWS_KINESISVIDEO_FRAGMENT_NUMBER",
             fragment_number.to_string(),
@@ -476,7 +486,26 @@ fn kvs_tags_element(
             "AWS_KINESISVIDEO_MILLIS_BEHIND_NOW",
             millis_behind_now.to_string(),
         ),
-    ] {
+    ])
+}
+
+/// The `Tags` element that ends a session an error stopped, carrying the other pair
+/// `GetMediaOutput$Payload` documents — "The following tags will be present if an error
+/// occurs: AWS_KINESISVIDEO_ERROR_CODE … AWS_KINESISVIDEO_ERROR_ID" — for the condition
+/// that stopped it.
+fn kvs_error_tags_element(stop: SessionStop) -> Vec<u8> {
+    tags_element(&[
+        ("AWS_KINESISVIDEO_ERROR_CODE", stop.code.to_string()),
+        ("AWS_KINESISVIDEO_ERROR_ID", stop.id.to_string()),
+    ])
+}
+
+/// One Matroska `Tags` element over `pairs`: a single `Tag` holding one `SimpleTag` per
+/// name/value pair, in the order given. The one writer of this framing, so a chunk's
+/// metadata and a stopped session's error are written the same shape.
+fn tags_element(pairs: &[(&str, String)]) -> Vec<u8> {
+    let mut tag_body = Vec::new();
+    for (name, value) in pairs {
         let mut simple_tag = Vec::new();
         push_ebml_element(&mut simple_tag, ID_TAG_NAME, name.as_bytes());
         push_ebml_element(&mut simple_tag, ID_TAG_STRING, value.as_bytes());
@@ -487,6 +516,73 @@ fn kvs_tags_element(
     let mut element = Vec::new();
     push_ebml_element(&mut element, ID_TAGS, &tags_body);
     element
+}
+
+// ---------------------------------------------------------------------------
+// What stops a session, and how it is reported.
+// ---------------------------------------------------------------------------
+//
+// A `GetMedia` response is answered 200 before its media is produced — the payload is a
+// stream of chunks — so an error that stops the session cannot be reported as the HTTP
+// status or as a modelled error shape. `GetMediaOutput$Payload` gives it its own channel:
+// `AWS_KINESISVIDEO_ERROR_CODE`, "String description of an error that caused GetMedia to
+// stop", and `AWS_KINESISVIDEO_ERROR_ID`, "Integer code of the error", over the catalog
+// that documents them.
+//
+// The modelled errors stay what they are for: a request that names no single stream, no
+// usable selector, a stream the registry does not hold or an identifier this handler
+// cannot place on the stream never starts a session at all, and is answered with the
+// modelled refusal for it.
+
+/// One condition of the `GetMediaOutput$Payload` error catalog: the description the
+/// payload reports as `AWS_KINESISVIDEO_ERROR_CODE` and the integer the catalog assigns
+/// it, which it reports as `AWS_KINESISVIDEO_ERROR_ID`.
+#[derive(Clone, Copy, Debug)]
+struct SessionStop {
+    /// "String description of an error that caused GetMedia to stop."
+    code: &'static str,
+    /// "Integer code of the error."
+    id: u64,
+}
+
+/// "4000 - Requested fragment is not found": the session was asked to start at a fragment
+/// of this stream that its media log no longer holds. The description and the id are the
+/// catalog's own
+/// (`smithy_query(query="doc", shape="GetMediaOutput", member="Payload")`).
+const REQUESTED_FRAGMENT_NOT_FOUND: SessionStop = SessionStop {
+    code: "Requested fragment is not found",
+    id: 4000,
+};
+
+/// Where a resolved request's session starts, or why it stopped before a chunk.
+#[derive(Clone, Copy, Debug)]
+enum SessionStart {
+    /// The index in the stream's log of the first chunk the session delivers.
+    At(usize),
+    /// The session started, and stopped on this condition with no chunk delivered.
+    Stopped(SessionStop),
+}
+
+/// What one resolved request answers with: the stream it addressed, and either the run of
+/// chunks its session delivers or the error that stopped that session.
+struct ResolvedSession {
+    /// The addressed stream's registered `StreamName`.
+    stream_name: String,
+    /// The addressed stream's `StreamARN`, which its media log is held under.
+    stream_arn: String,
+    /// The log's id, which its continuation tokens are minted from.
+    stream_id: u64,
+    /// The content type the stream's media is reported with.
+    content_type: String,
+    /// The server timestamp of the newest fragment on the stream, in epoch milliseconds:
+    /// what every emitted chunk's `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW` is measured from.
+    newest_server_millis: i64,
+    /// Where the session starts, or what stopped it.
+    start: SessionStart,
+    /// How many chunks this session carries, and how many media bytes they hold.
+    chunks: usize,
+    /// The media bytes of those chunks, for the response buffer's allocation.
+    bytes: usize,
 }
 
 /// The `GetMedia` operation.
@@ -636,7 +732,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Resolve the stream, the cursor the selector names, and how much of the
         // stream this session carries.
-        let (
+        let ResolvedSession {
             stream_name,
             stream_arn,
             stream_id,
@@ -645,7 +741,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             start,
             chunks,
             bytes,
-        ) = {
+        } = {
             // The stream is the Kinesis Video Streams control plane's resource, so it
             // is resolved in that registry in the shared engine; this store holds only
             // the media produced to it, which is empty for a stream just created.
@@ -675,25 +771,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let fragments = stream.fragments;
             let start = match selector_type {
                 // "EARLIEST - Start with earliest available chunk on the stream."
-                "EARLIEST" => 0,
+                "EARLIEST" => SessionStart::At(0),
                 // "NOW - Start with the latest chunk on the stream." An empty stream
                 // has no chunk at all, so the cursor sits at its end.
-                "NOW" => fragments.len().saturating_sub(1),
+                "NOW" => SessionStart::At(fragments.len().saturating_sub(1)),
                 // "FRAGMENT_NUMBER - Start with the chunk AFTER a specific fragment."
                 "FRAGMENT_NUMBER" => {
                     let after = selector.after_fragment_number.as_deref().unwrap_or_default();
-                    fragments
+                    match fragments
                         .iter()
                         .position(|fragment| fragment.fragment_number == after)
-                        .map(|index| index + 1)
-                        .ok_or_else(|| {
-                            // The stream exists, so this is an invalid argument and
-                            // not the one condition `ResourceNotFoundException`
-                            // documents ("The stream with the given name does not
-                            // exist"). The sentence states the fragment number the
-                            // REQUEST carried and nothing this store holds.
-                            invalid_fragment_number(after)
-                        })?
+                    {
+                        Some(index) => SessionStart::At(index + 1),
+                        // A number this stream MINTED whose chunk its log no longer
+                        // holds names a fragment of the stream that is not there to
+                        // start after: the documented condition, reported in the
+                        // payload of the session it stops rather than as a refusal of
+                        // the caller's value, which is not invalid.
+                        None if stream.names_a_dropped_fragment(after) => {
+                            SessionStart::Stopped(REQUESTED_FRAGMENT_NOT_FOUND)
+                        }
+                        // A number no fragment of this stream was ever stored under
+                        // names nothing on it, so no session starts. The stream
+                        // exists, so this is an invalid argument and not the one
+                        // condition `ResourceNotFoundException` documents ("The
+                        // stream with the given name does not exist"). The sentence
+                        // states the fragment number the REQUEST carried and nothing
+                        // this store holds.
+                        None => return Err(invalid_fragment_number(after)),
+                    }
                 }
                 // "PRODUCER_TIMESTAMP or SERVER_TIMESTAMP - Start with the chunk
                 // CONTAINING a fragment with the specified timestamp": the chunks that
@@ -712,19 +818,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             fragment.server_timestamp
                         })
                     };
-                    fragments
-                        .iter()
-                        .filter_map(|fragment| {
-                            let at = stamped(fragment);
-                            (at <= wanted).then_some(at)
-                        })
-                        .max()
-                        .and_then(|covering| {
-                            fragments
-                                .iter()
-                                .position(|fragment| stamped(fragment) == covering)
-                        })
-                        .unwrap_or(0)
+                    SessionStart::At(
+                        fragments
+                            .iter()
+                            .filter_map(|fragment| {
+                                let at = stamped(fragment);
+                                (at <= wanted).then_some(at)
+                            })
+                            .max()
+                            .and_then(|covering| {
+                                fragments
+                                    .iter()
+                                    .position(|fragment| stamped(fragment) == covering)
+                            })
+                            .unwrap_or(0),
+                    )
                 }
                 // "CONTINUATION_TOKEN - Read using the specified continuation token":
                 // the cursor is whatever this service recorded when it minted the
@@ -732,52 +840,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // stream) names no chunk.
                 "CONTINUATION_TOKEN" => {
                     let token = selector.continuation_token.as_deref().unwrap_or_default();
-                    store
-                        .continuation(token, &stream.arn, fragments.len())
-                        .ok_or_else(|| {
-                            invalid_argument(UNDECODABLE_CONTINUATION_TOKEN_MESSAGE)
-                        })?
+                    match store.continuation(token, &stream.arn, fragments.len()) {
+                        Some(index) => SessionStart::At(index),
+                        // A cursor of THIS log whose fragment has since been dropped
+                        // off its oldest end still names a fragment of the stream —
+                        // one that is not there to resume at — which is the same
+                        // documented condition the fragment-number arm above reports,
+                        // and reported the same way.
+                        None if store.cursor_names_a_dropped_fragment(token, &stream.arn) => {
+                            SessionStart::Stopped(REQUESTED_FRAGMENT_NOT_FOUND)
+                        }
+                        // A token this service cannot place on the stream at all is a
+                        // token it cannot decode, whatever text it carries.
+                        None => return Err(invalid_argument(UNDECODABLE_CONTINUATION_TOKEN_MESSAGE)),
+                    }
                 }
                 // Every modelled selector type is handled above, and an unmodelled one
                 // was already refused.
-                _ => 0,
+                _ => SessionStart::At(0),
             };
             // A cursor at or past the end of the log names no chunk, which is an empty
-            // payload rather than a failure.
-            let start = start.min(fragments.len());
+            // payload rather than a failure. A session an error stopped delivers none.
+            let start = match start {
+                SessionStart::At(index) => SessionStart::At(index.min(fragments.len())),
+                stopped @ SessionStart::Stopped(_) => stopped,
+            };
             // How much of the log this session carries: one session's worth of media,
             // and always at least one chunk so a stream of oversized fragments still
             // makes progress.
             let mut chunks = 0usize;
             let mut bytes = 0usize;
-            for fragment in &fragments[start..] {
-                let grown = bytes.saturating_add(fragment.chunk.len());
-                // The framing this chunk will carry counts against the session too:
-                // measuring media bytes alone would let a long run of tiny chunks
-                // answer far more than one session's worth of payload.
-                let framed = grown.saturating_add(
-                    chunks.saturating_add(1).saturating_mul(TAGS_ELEMENT_BUDGET),
-                );
-                if chunks > 0 && framed > MAX_SESSION_BYTES {
-                    break;
+            if let SessionStart::At(start) = start {
+                for fragment in &fragments[start..] {
+                    let grown = bytes.saturating_add(fragment.chunk.len());
+                    // The framing this chunk will carry counts against the session too:
+                    // measuring media bytes alone would let a long run of tiny chunks
+                    // answer far more than one session's worth of payload.
+                    let framed = grown.saturating_add(
+                        chunks.saturating_add(1).saturating_mul(TAGS_ELEMENT_BUDGET),
+                    );
+                    if chunks > 0 && framed > MAX_SESSION_BYTES {
+                        break;
+                    }
+                    bytes = grown;
+                    chunks += 1;
                 }
-                bytes = grown;
-                chunks += 1;
             }
             let newest_server_millis = fragments
                 .last()
                 .map(|fragment| crate::state::epoch_millis(fragment.server_timestamp))
                 .unwrap_or_default();
-            (
-                stream.name.clone(),
-                stream.arn.clone(),
-                stream.id,
-                stream.content_type.clone(),
+            ResolvedSession {
+                stream_name: stream.name.clone(),
+                stream_arn: stream.arn.clone(),
+                stream_id: stream.id,
+                content_type: stream.content_type.clone(),
                 newest_server_millis,
                 start,
                 chunks,
                 bytes,
-            )
+            }
+        };
+
+        // A session an error stopped carries that error where the payload contract
+        // states it, and no media: the response was already answered 200, so the
+        // condition reaches the client as the `Tags` element the session ends with.
+        let start = match start {
+            SessionStart::At(index) => index,
+            SessionStart::Stopped(stop) => {
+                drop(store);
+                tracing::debug!(
+                    operation = Self::NAME,
+                    stream = %stream_name,
+                    stream_arn = %stream_arn,
+                    start_selector_type = selector_type,
+                    error_code = stop.code,
+                    error_id = stop.id,
+                    request_uri = ?ctx.parts().uri,
+                    "stopped a media session"
+                );
+                return Ok(GetMediaOutput {
+                    content_type: Some(content_type),
+                    payload: kvs_error_tags_element(stop),
+                });
+            }
         };
 
         // One continuation token per emitted chunk, each resuming immediately after
