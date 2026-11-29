@@ -124,6 +124,11 @@ base64 = "0.22"
 # states is resolved against the very records `CreateKey` and `CreateAlias` wrote, which
 # is what a suite needs in order to tell a key this account holds from one it does not.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# Amazon ECS, mounted beside this one on that same engine: a schedule whose target is an
+# ECS CLUSTER is asserted where a client observes the launch — in the tasks `ListTasks`
+# and `DescribeTasks` report for that cluster, which is what the occurrence's `RunTask`
+# leaves behind.
+service-com-amazonaws-ecs-amazonec2containerservicev20141113 = { workspace = true }
 
 [lints]
 workspace = true

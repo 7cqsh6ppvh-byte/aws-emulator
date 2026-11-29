@@ -64,7 +64,9 @@
 //! `sqs:SendMessage` for a queue, `sns:Publish` for a topic,
 //! `lambda:InvokeFunction` for a function, `states:StartExecution` for a state
 //! machine and `events:PutEvents` for an event bus — whose request also carries the
-//! members the target's own parameters for that kind state ([`deliver`]). A UNIVERSAL
+//! members the target's own parameters for that kind state ([`deliver`]), and
+//! `ecs:RunTask` for a cluster, whose whole request its parameters are
+//! ([`super::ecs_run_task`]). A UNIVERSAL
 //! target names the CALL itself
 //! (`arn:aws:scheduler:::aws-sdk:<service>:<operation>`), and the invocation is that
 //! operation with the input as its own request ([`super::universal_target`]). The call
@@ -97,7 +99,7 @@
 //! the attempt made, the target call that failed, the invocation given up on and the
 //! dead-letter write ([`super::schedule_metrics`]).
 //!
-//! The remaining templated target kinds (the ECS task, the Kinesis stream and the
+//! The remaining templated target kinds (the Kinesis stream and the
 //! SageMaker pipeline) are NOT invoked here: an occurrence whose target
 //! kind this does not invoke is recorded as not attempted — never as delivered, and
 //! never as a failure of a call nothing made. The same holds for a universal target
@@ -112,6 +114,10 @@ use super::dead_letter::{
     dead_letter_attributes, failure_of, failure_of_entry, withheld, Attempt, Exhaustion, Failure,
     Report, RetryBounds, ACCESS_DENIED_CODE, AUTHORIZATION_ERROR_CODE, QUERY_ACCESS_DENIED_CODE,
     RETRY_INTERVAL,
+};
+use super::ecs_run_task::{
+    names_cluster, run_task, run_task_request, run_task_resource, CLUSTER_CONDITION_KEY,
+    ECS_ARN_NAMESPACE, RUN_TASK_ACTION,
 };
 use super::event_bridge_target::{event_identity, names_event_bus, EventIdentity, EVENTS_ARN_NAMESPACE};
 use super::schedule_metrics::{
@@ -1017,14 +1023,18 @@ async fn perform(
     {
         return Attempt::Failed(withheld(ACCESS_DENIED_CODE, refusal));
     }
-    // The access request the call is subject to: a templated target names the resource
-    // the call acts on ITSELF, while a universal target's REQUEST names it, and a
-    // request naming none leaves the decision to the invoked operation.
+    // The access request the call is subject to: a templated target's is the resource its
+    // own kind's call acts on ([`templated_access`]), while a universal target's REQUEST
+    // names it, and a request naming none leaves the decision to the invoked operation.
     let access = match &called {
-        Called::Templated(action) => Some(((*action).to_string(), arn.to_string())),
-        Called::Universal(call) => call.access_request(region),
+        Called::Templated(action) => Some(templated_access(action, &parsed, &pending.target)),
+        Called::Universal(call) => call.access_request(region).map(|(action, resource)| Access {
+            action,
+            resource,
+            context: Vec::new(),
+        }),
     };
-    if let Some((action, resource)) = access {
+    if let Some(access) = access {
         // The code the refusal carries is the one the ANSWERING service names such a
         // refusal by: for a universal target that is the invoked OPERATION's own, or its
         // service's own front door's where the operation models none
@@ -1032,15 +1042,60 @@ async fn perform(
         // refused service's authorization layer answers with.
         let code = match &called {
             Called::Universal(call) => call.withholding_code(),
-            Called::Templated(_) => authorization_refusal_code(&action),
+            Called::Templated(_) => authorization_refusal_code(&access.action),
         };
-        if let Some(failure) = withheld_action(callback, pending, code, &action, &resource).await {
+        if let Some(failure) = withheld_action(callback, pending, code, &access).await {
             return Attempt::Failed(failure);
         }
     }
     match called {
         Called::Templated(_) => deliver(callback, region, &parsed, &pending.target, body).await,
         Called::Universal(call) => call.invoke(callback, region).await,
+    }
+}
+
+/// The ACCESS REQUEST one invocation's call is subject to: the IAM action it performs,
+/// the resource that action is performed ON, and the condition keys the call carries
+/// values for.
+#[derive(Debug)]
+struct Access {
+    /// The IAM action the call is authorized by.
+    action: String,
+    /// The ARN of the resource it is performed on.
+    resource: String,
+    /// The condition keys the call models a value for, as `(key, value)` pairs: a grant
+    /// scoped by one of them is read as the grant it is rather than as a clause nothing
+    /// satisfies. EMPTY for a call that publishes none.
+    context: Vec<(String, String)>,
+}
+
+/// The access request a TEMPLATED target's call is subject to.
+///
+/// A templated target's ARN names the resource its invocation reaches, so for most kinds
+/// the action is performed on that ARN. An ECS target is the exception the invoked
+/// service's own publication states: `ecs:RunTask` is performed on the TASK DEFINITION
+/// the run names, with the cluster the task is placed in carried as a condition key
+/// ([`super::ecs_run_task`]), so a grant scoped to one cluster authorizes runs into that
+/// cluster and no other.
+fn templated_access(
+    action: &str,
+    parsed: &::service_common::arn::Arn<'_>,
+    target: &Target,
+) -> Access {
+    if parsed.vendor == ECS_ARN_NAMESPACE {
+        return Access {
+            action: action.to_string(),
+            resource: run_task_resource(target).to_string(),
+            context: vec![(
+                CLUSTER_CONDITION_KEY.to_string(),
+                target.arn.clone(),
+            )],
+        };
+    }
+    Access {
+        action: action.to_string(),
+        resource: target.arn.clone(),
+        context: Vec::new(),
     }
 }
 
@@ -1058,6 +1113,7 @@ fn invoking_action(target: &::service_common::arn::Arn<'_>) -> Option<&'static s
         LAMBDA_ARN_NAMESPACE => Some(INVOKE_FUNCTION_ACTION),
         STATES_ARN_NAMESPACE => Some(START_EXECUTION_ACTION),
         EVENTS_ARN_NAMESPACE if names_event_bus(target) => Some(PUT_EVENTS_ACTION),
+        ECS_ARN_NAMESPACE if names_cluster(target) => Some(RUN_TASK_ACTION),
         _ => None,
     }
 }
@@ -1155,9 +1211,11 @@ fn authorization_refusal_message(pending: &Pending, action: &str, resource: &str
 /// target when the schedule is invoked", so the call is made UNDER that role and is
 /// authorized against ITS permissions rather than against those of whoever wrote the
 /// schedule. The question goes to the one reading of it this tree has
-/// ([`::service_common::iam_role::role_withholds_action_through`]), which withholds
+/// ([`::service_common::iam_role::role_action_decision_through`]), which withholds
 /// nothing unless IAM answered that the role's policies do — so an emulator with no
-/// IAM to ask invokes the target, nothing having been established about the role.
+/// IAM to ask invokes the target, nothing having been established about the role. The
+/// condition context the access request carries goes with it, so a grant scoped by a key
+/// the call models a value for ([`Access::context`]) is read as the grant it is.
 ///
 /// `code` is the code the service that WOULD have answered the call names such a refusal
 /// by, which the caller reads off that service ([`authorization_refusal_code`]) or off the
@@ -1166,24 +1224,25 @@ async fn withheld_action(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     pending: &Pending,
     code: &str,
-    action: &str,
-    resource: &str,
+    access: &Access,
 ) -> Option<Failure> {
     let role_arn = pending.target.role_arn.as_str();
-    if !::service_common::iam_role::role_withholds_action_through(
+    let decided = ::service_common::iam_role::role_action_decision_through(
         callback,
         &pending.region,
         role_arn,
-        action,
-        resource,
+        &access.action,
+        &access.resource,
+        &access.context,
     )
-    .await
+    .await;
+    if decided.is_none_or(|decision| decision == ::service_common::iam_authorization::Decision::Allowed)
     {
         return None;
     }
     Some(withheld(
         code,
-        authorization_refusal_message(pending, action, resource),
+        authorization_refusal_message(pending, &access.action, &access.resource),
     ))
 }
 
@@ -1361,6 +1420,15 @@ async fn failed_event(
                 ::serde_json::Value::Array(vec![::serde_json::Value::Object(entry)]),
             );
         }
+        ECS_ARN_NAMESPACE if names_cluster(&parsed) => {
+            // The whole of an ECS target's own request is its parameters, so the failed
+            // event is the `RunTask` the attempt carried, written once for both
+            // ([`super::ecs_run_task::run_task_request`]).
+            let Some(request) = run_task_request(target, payload) else {
+                return payload.to_string();
+            };
+            return request.to_string();
+        }
         // A kind this emulator does not invoke, no call of which ever fails: nothing
         // is attempted for it, so nothing of it is dead-lettered either.
         _ => return payload.to_string(),
@@ -1434,8 +1502,13 @@ async fn dead_letter(
     // The dead-letter write is Amazon SQS's own call, so a refusal of IT is the code that
     // service answers one with.
     let send_refusal = authorization_refusal_code(SEND_MESSAGE_ACTION);
+    let send_access = Access {
+        action: SEND_MESSAGE_ACTION.to_string(),
+        resource: queue_arn.to_string(),
+        context: Vec::new(),
+    };
     if let Some(withheld) =
-        withheld_action(callback, pending, send_refusal, SEND_MESSAGE_ACTION, queue_arn).await
+        withheld_action(callback, pending, send_refusal, &send_access).await
     {
         metrics.count(
             &pending.group,
@@ -1562,6 +1635,9 @@ async fn deliver(
                 body,
             )
             .await
+        }
+        ECS_ARN_NAMESPACE if names_cluster(parsed) => {
+            run_task(callback, region, target, body).await
         }
         vendor => Attempt::NotAttempted(format!(
             "this emulator does not invoke a target of {vendor}"

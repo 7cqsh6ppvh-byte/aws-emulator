@@ -27,7 +27,8 @@
 //! templated EventBridge target, whose own kind and the parameters it carries are
 //! [`event_bridge_target`]. A target naming an ECS CLUSTER is a templated ECS
 //! target, whose parameters carry one requirement across two members:
-//! [`ecs_target`]. The SIZE of the payload a target is handed —
+//! [`ecs_target`], and whose occurrence RUNS the task those parameters describe:
+//! [`ecs_run_task`]. The SIZE of the payload a target is handed —
 //! `Target$Input`'s service maximum, which the model does not state — is
 //! [`target_input`].
 //!
@@ -46,6 +47,7 @@
 //! principal both stand on is [`caller_identity`].
 
 mod dead_letter;
+mod ecs_run_task;
 mod ecs_target;
 mod event_bridge_target;
 mod kms_key;

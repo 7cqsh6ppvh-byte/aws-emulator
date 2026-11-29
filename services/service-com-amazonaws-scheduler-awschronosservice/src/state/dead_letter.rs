@@ -84,7 +84,11 @@ pub const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// AWS's own general-purpose code for a request that failed on something nothing
 /// more specific was established about: "InternalFailure — the request processing
 /// has failed because of an unknown error, exception or failure".
-const UNREADABLE_FAILURE_CODE: &str = "InternalFailure";
+///
+/// `pub(crate)`, because a target API that answers a failure on a ROW of its own answer
+/// rather than by refusing the call can leave that row's class unstated as well
+/// ([`super::ecs_run_task`]), which is the same failure to read a class.
+pub(crate) const UNREADABLE_FAILURE_CODE: &str = "InternalFailure";
 
 /// The element an XML refusal names its CLASS in, which is the code the answering
 /// service reports that class by.
