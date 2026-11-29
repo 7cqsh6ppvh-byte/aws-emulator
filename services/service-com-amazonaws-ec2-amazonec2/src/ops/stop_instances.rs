@@ -254,8 +254,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // discarding it, so the reason it records is the hibernation's own — which is what
         // tells a caller reading the instance back a hibernation from a plain shutdown. Every
         // instance of the batch was held to the prerequisite above, so a request that reaches
-        // here hibernates every instance it names or none of them.
-        let (reason_code, reason_message) = if input.hibernate == Some(true) {
+        // here hibernates every instance it names or none of them. Read ONCE, so the reason
+        // this call records and the memory image it writes below cannot disagree about which
+        // kind of stop it is.
+        let hibernating = input.hibernate == Some(true);
+        let (reason_code, reason_message) = if hibernating {
             (
                 INSTANCE_STATE_REASON_USER_INITIATED_HIBERNATE,
                 INSTANCE_STATE_REASON_MESSAGE_USER_INITIATED_HIBERNATE,
@@ -296,6 +299,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 previous_state: Some(previous.view()),
                 current_state: Some(instance.state.view()),
             });
+        }
+        // The memory image each instance this call really stopped wrote to its root volume,
+        // which is the one thing a hibernating stop does that a plain shutdown does not: "we
+        // signal the operating system to perform hibernation (suspend-to-disk), which saves the
+        // contents from the instance memory (RAM) to your Amazon EBS root volume" (the EC2 User
+        // Guide's "Hibernate your Amazon EC2 instance"). It is written through the one seam that
+        // holds it ([`crate::state::instance_hibernation`]), which the start that follows
+        // spends; a plain shutdown writes nothing, so that start boots instead. Recorded once
+        // the moves above are made, so an instance this call moved nowhere — one already
+        // stopping or stopped — is left holding whatever its own stop left it.
+        if hibernating {
+            for instance_id in &moved {
+                store.hibernate_instance_memory(instance_id);
+            }
         }
 
         // The moves this call made, published for whatever watches instances: the `stopping`

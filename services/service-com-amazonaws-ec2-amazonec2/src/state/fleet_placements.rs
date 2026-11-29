@@ -600,6 +600,9 @@ impl ComAmazonawsEc2Amazonec2State {
             // Hibernation is `InstanceInterruptionBehavior`'s business for a Spot Instance,
             // and a launch specification carries no hibernation member.
             hibernation_configured: false,
+            // And a launch leaves no memory image on the root volume either: only a stop asked
+            // to hibernate writes one ([`crate::state::instance_hibernation`]).
+            hibernated: false,
             // "The block device mapping, which defines the EBS volumes and instance store
             // volumes to attach to the instance at launch": the root device this launch
             // creates its volume from is the AMI's own with the specification's entry for

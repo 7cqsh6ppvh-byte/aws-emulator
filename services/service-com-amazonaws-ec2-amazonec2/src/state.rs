@@ -2754,6 +2754,14 @@ pub mod instance_mapped_public_ipv4;
 pub mod hibernation_prerequisites;
 pub use hibernation_prerequisites::*;
 
+/// What HIBERNATING one instance does, and what the start that follows does with the memory
+/// image it left: a hibernating stop writes the instance's RAM to its root volume and the start
+/// reloads it, so the processes the guest was running are the ones it is running again — which a
+/// plain shutdown, having discarded that memory, is not. A SUBMODULE for the same reason
+/// [`image_usage_reports`] is one. Nothing is re-exported from it: both seams are methods on the
+/// store itself, the way [`instance_mapped_public_ipv4`]'s are.
+pub mod instance_hibernation;
+
 /// What one `RunInstances` `ClientToken` claimed — the reservation it minted and the digest of
 /// the launch it was spent on — so a replay answers that reservation and a request reusing the
 /// token with other parameters is refused. A SUBMODULE for the same reason

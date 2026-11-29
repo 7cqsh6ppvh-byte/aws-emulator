@@ -691,6 +691,20 @@ pub struct InstanceRecord {
     /// the AMI the instance was launched from.
     pub ena_support: Option<bool>,
     pub hibernation_configured: bool,
+    /// Whether this instance's MEMORY IMAGE is on its root volume: a stop asked to hibernate
+    /// ("hibernates the instance if the instance was enabled for hibernation" —
+    /// `StopInstancesRequest$Hibernate`) wrote the contents of the instance's RAM there instead
+    /// of discarding them, so the start that follows RELOADS that image rather than bringing a
+    /// fresh operating system up ([`crate::state::instance_hibernation`]).
+    ///
+    /// What makes the difference observable is [`InstanceRecord::guest_runtime`], which is this
+    /// instance's memory: a start that boots replaces it with what the init system brings up
+    /// again ([`crate::state::guest_services::GuestRuntime::restarted`]), so a process a
+    /// caller started by hand is gone, while a start that reloads the image leaves it exactly
+    /// as the stop found it, processes and all. Spent by that start, so an instance is resumed
+    /// from one image once; `false` for every instance whose last stop was a plain shutdown,
+    /// whose memory that shutdown discarded.
+    pub hibernated: bool,
     /// The root block device this instance's LAUNCH resolved for it, where its launch path
     /// resolves one: the AMI's own root device mapping with the launch's
     /// `BlockDeviceMappings` entry for that device overlaid, read by

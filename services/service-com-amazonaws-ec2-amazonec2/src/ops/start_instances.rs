@@ -206,6 +206,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut changes: Vec<InstanceStateChange> = Vec::new();
+        // Which of these instances this start RESUMES rather than boots: the ones whose last
+        // stop wrote a memory image to the root volume, each record spent here — before the
+        // moves below — so one image is reloaded by one start
+        // ([`crate::state::instance_hibernation`]). Only an instance this call really starts
+        // spends its own: one already `pending` or `running` is moved nowhere here, so an image
+        // it holds is left for the start that follows its next stop.
+        let mut resumes: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
+        for instance_id in &instance_ids {
+            let was_stopped = store
+                .instances
+                .get(instance_id)
+                .is_some_and(|instance| instance.state == InstanceStateName::Stopped);
+            if was_stopped && store.resume_instance_from_memory_image(instance_id) {
+                resumes.insert(instance_id.clone());
+            }
+        }
         // The instances this call really MOVED, which are the ones whose moves it publishes:
         // one already pending or running moved nowhere here and announces nothing.
         let mut moved: Vec<String> = Vec::new();
@@ -221,10 +237,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 instance.pending_transition = Some(PendingTransition::starting_now(
                     InstanceStateName::Running,
                 ));
-                // A stopped instance has no running operating system, so starting it brings
-                // the guest up again: a boot of its own, owed at the instant the instance
-                // finishes starting (see `crate::state::instance_boots`).
-                instance.boot_due = Some(::std::time::SystemTime::now() + TRANSITION_DELAY);
+                // Whether this start brings a fresh operating system up or RELOADS the memory
+                // image a hibernating stop wrote to the instance's root volume: a resume
+                // "reload[s] the RAM contents" and resumes "the processes that were previously
+                // running on the instance" (the EC2 User Guide's "Hibernate your Amazon EC2
+                // instance"), so it owes no boot at all — the guest is already running what it
+                // was running, and the instance's own program does not run a second time. A
+                // stopped instance whose memory the stop DISCARDED has no running operating
+                // system, so starting it brings the guest up again: a boot of its own, owed at
+                // the instant the instance finishes starting (see `crate::state::instance_boots`
+                // and `crate::state::instance_hibernation`).
+                if !resumes.contains(instance_id) {
+                    instance.boot_due = Some(::std::time::SystemTime::now() + TRANSITION_DELAY);
+                }
                 // The instance is on its way up again, so the reason recorded for
                 // the stop no longer describes its state.
                 instance.state_transition_reason = None;

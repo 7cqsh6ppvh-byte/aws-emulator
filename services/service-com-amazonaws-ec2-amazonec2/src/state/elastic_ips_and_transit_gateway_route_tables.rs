@@ -2385,6 +2385,23 @@ pub const MAX_STORED_ADDRESSES: usize = 4096;
 /// before giving up, so the search cannot spin when the block it draws from is full.
 pub const MAX_ELASTIC_IP_PROBES: u32 = 4096;
 
+/// The first octet of every public IPv4 address this store hands out of Amazon's own pool —
+/// the `127.0.0.0/8` block RFC 1122 reserves for host loopback.
+///
+/// A public IPv4 address is what a client DIALS: an instance's `PublicIpAddress` and the
+/// hostname built from it, the Elastic IP an account allocates and associates, and the outside
+/// address of a VPN tunnel are all addresses this emulator hands a caller to reach a resource
+/// at. So each of them has to be an address of the machine this process runs on, and the only
+/// family of such addresses there are enough of to give every resource one of its own is that
+/// block: "127.0.0.0/8 … loopback" reaches the host it is dialled from, whichever interface the
+/// core bound its listeners on (`EMULATOR_BIND_ADDRESS`, loopback unless the operator says
+/// otherwise). An address out of a routable range Amazon advertises would name a host somewhere
+/// else entirely, so a client that connected to the address this API reports would leave this
+/// emulator — which is the one thing a published address must never do, exactly as the
+/// PrivateLink names this crate publishes sit in the loopback zone rather than in a zone Amazon
+/// Web Services serves ([`crate::state::ENDPOINT_DNS_SUFFIX`]).
+pub const AMAZON_PUBLIC_IPV4_POOL_PREFIX: &str = "127";
+
 /// `AddressLimitExceeded` (HTTP 400): the allocation would take the account past the
 /// number of Elastic IP addresses it may hold.
 pub const ADDRESS_LIMIT_EXCEEDED: &str = "AddressLimitExceeded";
@@ -2442,8 +2459,8 @@ pub const ELASTIC_IP_ASSOCIATION_ID_PREFIX: &str = "eipassoc";
 impl ComAmazonawsEc2Amazonec2State {
     /// The next unused Elastic IP address, or `None` when the search is exhausted.
     ///
-    /// Drawn from `54.0.0.0/8`, a block Amazon advertises EC2 public addresses from, which
-    /// is what "Amazon's pool of IPv4 addresses" (`AllocateAddress`) is here. The host
+    /// Drawn from [`AMAZON_PUBLIC_IPV4_POOL_PREFIX`], which is what "Amazon's pool of IPv4
+    /// addresses" (`AllocateAddress`) is here. The host
     /// part comes from the store's own monotonic counter and never from the request — a
     /// caller "cannot specify" which Amazon-pool address it gets — and the last octet skips
     /// `0` and `255`, which no interface is given. An address some allocation still holds
@@ -2454,7 +2471,7 @@ impl ComAmazonawsEc2Amazonec2State {
             self.next_elastic_ip = self.next_elastic_ip.wrapping_add(1);
             let host = self.next_elastic_ip;
             let candidate = format!(
-                "54.{}.{}.{}",
+                "{AMAZON_PUBLIC_IPV4_POOL_PREFIX}.{}.{}.{}",
                 (host / (254 * 256)) % 256,
                 (host / 254) % 256,
                 1 + host % 254

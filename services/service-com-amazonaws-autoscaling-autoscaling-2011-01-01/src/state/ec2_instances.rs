@@ -393,6 +393,9 @@ pub fn launch<Eng: Send + Sync + 'static>(
             sriov_net_support: None,
             ena_support: None,
             hibernation_configured: parameters.hibernation_configured,
+            // A launch leaves no memory image on the root volume: only a stop asked to
+            // hibernate writes one.
+            hibernated: false,
             // The root volume the launch source's `BlockDeviceMappings` describe, as Amazon
             // EC2 resolved it against the AMI this launch settled on ([`launch_parameters`]):
             // every member of the mapping's EBS settings reaches the volume the store mints

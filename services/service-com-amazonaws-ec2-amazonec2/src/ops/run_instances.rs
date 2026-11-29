@@ -1845,6 +1845,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .and_then(|options| options.configured)
                     .unwrap_or(false),
+                // A launch writes no memory image: the instance comes up with its RAM empty,
+                // and only a stop asked to hibernate leaves one on the root volume
+                // ([`crate::state::instance_hibernation`]).
+                hibernated: false,
                 // The root device every instance of this launch is created with, resolved
                 // once above against the AMI's own mapping and this Region's encryption
                 // default.

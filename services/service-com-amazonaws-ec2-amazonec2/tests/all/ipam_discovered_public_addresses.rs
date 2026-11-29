@@ -32,9 +32,9 @@
 use std::collections::BTreeSet;
 
 use service_com_amazonaws_ec2_amazonec2::state::{
-    DRY_RUN_OPERATION, INVALID_IPAM_RESOURCE_DISCOVERY_ID_MALFORMED,
-    INVALID_IPAM_RESOURCE_DISCOVERY_ID_NOT_FOUND, INVALID_PAGINATION_TOKEN,
-    INVALID_PARAMETER_VALUE,
+    AMAZON_PUBLIC_IPV4_POOL_PREFIX, DRY_RUN_OPERATION,
+    INVALID_IPAM_RESOURCE_DISCOVERY_ID_MALFORMED, INVALID_IPAM_RESOURCE_DISCOVERY_ID_NOT_FOUND,
+    INVALID_PAGINATION_TOKEN, INVALID_PARAMETER_VALUE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -631,7 +631,9 @@ async fn filters_narrow_the_sample_and_an_unresolvable_filter_name_is_refused() 
         (
             "a wildcard over the pool's own range",
             "address",
-            vec!["54.*".to_string()],
+            // The block the service hands every Amazon-pool address out of, named by the
+            // service's own statement of it rather than written out here.
+            vec![format!("{AMAZON_PUBLIC_IPV4_POOL_PREFIX}.*")],
             vec![plain.clone(), tagged.clone(), held.clone()],
         ),
         (

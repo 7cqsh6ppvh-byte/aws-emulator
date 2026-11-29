@@ -807,6 +807,9 @@ pub fn launch_host_instance<Eng: Send + Sync + 'static>(
         sriov_net_support: None,
         ena_support: None,
         hibernation_configured: false,
+        // And it holds no memory image: only a stop asked to hibernate writes one to the root
+        // volume, which a host of this environment is never asked for.
+        hibernated: false,
         // The launch names no block device mapping, so the host's root device is the one
         // its image carries: there is nothing of a launch's own to override it with.
         root_block_device: None,
