@@ -20,12 +20,6 @@
 //! outside it is refused with, which is the same split the sibling questions of that stage
 //! are already in ([`super::declared_properties`], [`super::patterned_properties`]).
 //!
-//! A LIST-valued property is judged ELEMENT BY ELEMENT, because what the schema states the
-//! `enum` on is the list's items: every element is held to the set, the first element outside
-//! it is what the stage reports, and the path it reports names THAT element — the element's
-//! INDEX under the property it sits in, which is the form a recorded refusal of a list-valued
-//! property carries ([`element_path`]).
-//!
 //! Where the schema states the `enum` on a member NESTED inside a structured property, that
 //! member is what is judged: a schema's `enum` belongs to the property it is declared on
 //! wherever that property sits in the declaration, so the stage steps down to it through the
@@ -33,13 +27,20 @@
 //! names the CHAIN of members from the resource's property document down to the judged value
 //! ([`EnumProperty::property`]) rather than one property name.
 //!
+//! A step of that chain the declaration states a LIST at is taken over EVERY ELEMENT of it,
+//! because what the schema states the `enum` on is the items of the list — whether the list is
+//! the judged property itself (a list of values) or a list of structures the judged member sits
+//! inside, at any depth. So every value the chain names is held to the set, the first one
+//! outside it is what the stage reports, and the path it reports names THAT value: the JSON
+//! pointer of the member chain with the zero-based INDEX of each element the chain stepped
+//! through, which is the one walk of this stage that answers where a nested judged value sits
+//! ([`super::judged_at`]).
+//!
 //! The catalogue is the same kind as the rest of that stage's: one row per (resource type,
 //! property) whose schema-stated value set this emulator knows, so a property no row covers
 //! is left to the service that owns the resource rather than guessed at — and a value that is
 //! not text (an expression this service left unevaluated, a structure the author wrote where
 //! the schema states a string) is admitted here, because it is no value of the set either way.
-
-use ::serde_json::Value;
 
 use super::{member_path, PropertyFailure, StoredResource};
 
@@ -51,7 +52,9 @@ pub struct EnumProperty {
     /// The chain of members leading from the resource's property document down to the
     /// property the schema states the `enum` on, each spelled as a template spells it: one
     /// name for a property of the resource itself, and the members stepped through for one
-    /// nested inside a structured property.
+    /// nested inside a structured property. A step that passes THROUGH a list is taken over
+    /// every element of it, so one row judges every value of its kind the declaration states,
+    /// each at its own pointer.
     pub property: &'static [&'static str],
     /// The values the schema states, in the order it declares them — which is also the order
     /// a refusal lists them in, since what the author has to act on is the set as the schema
@@ -134,6 +137,36 @@ pub const FHIR_VERSION_VALUES: &[&str] = &["R4"];
 /// Document Architecture (C-CDA) or Comma-separated values (CSV)".
 pub const SOURCE_FORMAT_VALUES: &[&str] = &["CCDA", "CSV"];
 
+/// The `enum` the registry schema of `AWS::Bedrock::Flow` states for the KIND of each node of
+/// a flow's definition, in the order that schema states them.
+///
+/// These are the values of Amazon Bedrock Agent's own `FlowNodeType`
+/// (`smithy_query(query="shape", shape="FlowNodeType")` of the
+/// `com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda` model), the enum
+/// `FlowNodeType` targets: "the type of node. This value must match the name of the key that
+/// you provide in the configuration". The TYPE'S SCHEMA states them in the order below, which
+/// is the order a refusal lists the set back in; it differs from the order that model declares
+/// them in by one neighbouring pair (`Agent` before `Storage`), the schema being what a
+/// template is held to.
+pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
+    "Input",
+    "Output",
+    "KnowledgeBase",
+    "Condition",
+    "Lex",
+    "Prompt",
+    "LambdaFunction",
+    "Agent",
+    "Storage",
+    "Retrieval",
+    "Iterator",
+    "Collector",
+    "InlineCode",
+    "Loop",
+    "LoopInput",
+    "LoopController",
+];
+
 /// The properties this stage knows a schema-stated value set of.
 ///
 /// Source for each row: the `enum` the resource type's REGISTRY SCHEMA states for the
@@ -158,7 +191,9 @@ pub const SOURCE_FORMAT_VALUES: &[&str] = &["CCDA", "CSV"];
 /// the Amazon API Gateway pair: the `KeyType` of an association
 /// ([`APIGATEWAY_USAGE_PLAN_KEY_TYPE_VALUES`]) and the `Period` of a usage plan's quota
 /// ([`APIGATEWAY_QUOTA_PERIOD_VALUES`]), the second of them a member nested one level down in
-/// that structured property.
+/// that structured property. The last is the `Type` of each NODE of an `AWS::Bedrock::Flow`'s
+/// definition ([`BEDROCK_FLOW_NODE_TYPE_VALUES`]), a member nested inside the elements of a
+/// list inside that structured property.
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     EnumProperty {
         resource_type:
@@ -227,6 +262,16 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         property: &["Quota", "Period"],
         values: APIGATEWAY_QUOTA_PERIOD_VALUES,
     },
+    // The KIND of each node of an `AWS::Bedrock::Flow`'s definition: the schema states that
+    // `enum` on the `Type` of a node, and the nodes are a LIST inside the `Definition`
+    // structure — so the chain steps through that list and every node declared is held to the
+    // set, at its own element. A value outside it is one no handler of the type could be given,
+    // so the schema validation refuses it before anything is asked of Amazon Bedrock Agent.
+    EnumProperty {
+        resource_type: crate::state::template::BEDROCK_FLOW,
+        property: &["Definition", "Nodes", "Type"],
+        values: BEDROCK_FLOW_NODE_TYPE_VALUES,
+    },
 ];
 
 /// The `enum` the registry schema of `AWS::ApiGateway::UsagePlanKey` states for the kind of key
@@ -258,25 +303,31 @@ pub const APPSYNC_MERGE_TYPE_VALUES: &[&str] = &["AUTO_MERGE", "MANUAL_MERGE"];
 
 /// `Some(failure)` for a resource carrying a value outside the set its type's schema states
 /// for a property ([`ENUM_PROPERTIES`]) — the first such property in the order the catalogue
-/// states them, and within a list-valued one the first element outside the set; `None` for a
-/// type with no row, for a property the declaration does not carry, and for every value the
-/// schema admits.
+/// states them, and within it the first value outside the set in the order the declaration
+/// states them; `None` for a type with no row, for a property the declaration does not carry,
+/// and for every value the schema admits.
 ///
-/// A row's chain of members is walked by the ONE walker of this crate's state that steps a
-/// declaration's property document down a nested member path
-/// ([`crate::state::template::property_at`]), so a chain that runs into a value that is no
-/// object judges nothing — the same reading an absent member gets, since neither is a value of
-/// the set.
+/// A row's chain of members is walked by the ONE walk of this stage that steps a property
+/// document down a chain of members over every element of every list it passes through
+/// ([`super::judged_at`]), so a value the schema states the `enum` on is judged wherever the
+/// declaration states it — in a list of values, in a member of the elements of a list of
+/// structures — and the path reported is that value's own pointer, element indices included. A
+/// chain that runs into a value no member can be read off judges nothing, the same reading an
+/// absent member gets, since neither is a value of the set.
+///
+/// Only TEXT is judged, for the reason the module docs give: a value that is not text is no
+/// value of the set either way, so it is passed over while every value the chain names keeps
+/// its own place.
 pub(super) fn value_outside_its_enum(resource: &StoredResource) -> Option<PropertyFailure> {
     ENUM_PROPERTIES
         .iter()
         .filter(|row| row.resource_type == resource.resource_type)
         .find_map(|row| {
-            let declared =
-                crate::state::template::property_at(&resource.properties, row.property);
-            let (at, rejected) = judged_values(declared)
+            let (at, rejected) = super::judged_at(&resource.properties, row.property)
                 .into_iter()
+                .filter_map(|(at, declared)| declared.as_str().map(|value| (at, value)))
                 .find(|(_, value)| !row.values.contains(value))?;
+            let at: Vec<&str> = at.iter().map(String::as_str).collect();
             Some(PropertyFailure {
                 logical_id: resource.logical_id.clone(),
                 resource_type: resource.resource_type.clone(),
@@ -284,43 +335,9 @@ pub(super) fn value_outside_its_enum(resource: &StoredResource) -> Option<Proper
                     super::reported_value(&resource.resource_type, rejected),
                     row.values,
                 ),
-                path: element_path(&resource.logical_id, row.property, at),
+                path: member_path(&resource.logical_id, &at),
             })
         })
-}
-
-/// The path the judged value sits at: the property itself where the declaration states a
-/// single value, and the ELEMENT of it where the declaration states a list.
-///
-/// The pointer of the member chain is the ONE spelling of that rule
-/// ([`super::member_path`]); what this adds is a list-valued property's INDEX, because what
-/// was judged there is one element of it and that element is what the author has to act on
-/// rather than the list.
-fn element_path(logical_id: &str, property: &[&str], at: Option<usize>) -> String {
-    let path = member_path(logical_id, property);
-    match at {
-        Some(at) => format!("{path}/{at}"),
-        None => path,
-    }
-}
-
-/// The values of one declared property this stage judges, each with its place in the list
-/// where the declaration states one: the value itself where the declaration states a single
-/// value, and every element where it states a LIST of them.
-///
-/// Only TEXT is judged, for the reason the module docs give — a value that is not text is no
-/// value of the set either way — so an element that is not text is passed over while every
-/// element keeps its own place, and the index a failure reports is the element's own.
-fn judged_values(declared: Option<&Value>) -> Vec<(Option<usize>, &str)> {
-    match declared {
-        Some(Value::String(value)) => vec![(None, value.as_str())],
-        Some(Value::Array(values)) => values
-            .iter()
-            .enumerate()
-            .filter_map(|(at, value)| value.as_str().map(|value| (Some(at), value)))
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// How the schema validator reports a value outside the set its property's schema states:
@@ -341,7 +358,7 @@ pub fn enum_failure_reason(value: &str, values: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::serde_json::json;
+    use ::serde_json::{json, Value};
     use ::std::collections::BTreeMap;
 
     /// One declared resource of `resource_type` carrying `properties`.
@@ -366,26 +383,31 @@ mod tests {
     /// The type whose nested row the table below is also about.
     const SOURCE_API_ASSOCIATION: &str = crate::state::template::APPSYNC_SOURCE_API_ASSOCIATION;
 
+    /// The type whose row the table below judges inside the ELEMENTS of a nested list.
+    const FLOW: &str = crate::state::template::BEDROCK_FLOW;
+
     /// One row of the table: the case, the type declared, its property document, and the
-    /// `(member chain, index, value)` the stage must report — the index being `None` for a
-    /// property stating a single value — or `None` where every judged value is one the schema
-    /// admits.
+    /// `(catalogue chain, pointer under the property document, value)` the stage must report —
+    /// the pointer carrying the index of every element the chain stepped through — or `None`
+    /// where every judged value is one the schema admits.
     type EnumRow<'a> = (
         &'a str,
         &'a str,
         Value,
-        Option<(&'a [&'a str], Option<usize>, &'a str)>,
+        Option<(&'a [&'a str], &'a str, &'a str)>,
     );
 
     /// RULE: a value outside the set its type's schema states for the property fails the
     /// validation, quoting that value and that set at the path of the member that carries it,
     /// and a value the set admits does not — in a list-valued property, element by element,
-    /// and for a member nested inside a structured property, at that member's own path.
+    /// for a member nested inside a structured property, at that member's own path, and for
+    /// one nested inside the elements of a list, at that element's own index.
     ///
     /// The rows span what the rule generalises over: which property carries the value, how
-    /// deep in the declaration it sits, where in the list it sits, how many values the list
-    /// carries, values the set admits (including ones the report that led here did not cite),
-    /// the forms a value can take, and a type the catalogue holds no row for.
+    /// deep in the declaration it sits, whether the chain steps through a list and where in
+    /// that list the value sits, how many values the list carries, values the set admits
+    /// (including ones the report that led here did not cite), the forms a value can take, and
+    /// a type the catalogue holds no row for.
     #[test]
     fn a_value_outside_its_schemas_enum_fails_the_validation() {
         let rows: &[EnumRow] = &[
@@ -393,26 +415,30 @@ mod tests {
                 "the only permission granted is not one of them",
                 PRINCIPAL_PERMISSIONS,
                 json!({"Permissions": ["NOT_A_PERMISSION"]}),
-                Some((&["Permissions"], Some(0), "NOT_A_PERMISSION")),
+                Some((&["Permissions"], "Permissions/0", "NOT_A_PERMISSION")),
             ),
             (
                 "the second of three is not one of them",
                 PRINCIPAL_PERMISSIONS,
                 json!({"Permissions": ["SELECT", "WRITE", "DESCRIBE"]}),
-                Some((&["Permissions"], Some(1), "WRITE")),
+                Some((&["Permissions"], "Permissions/1", "WRITE")),
             ),
             (
                 "a permission that differs from one of them only in case",
                 PRINCIPAL_PERMISSIONS,
                 json!({"Permissions": ["describe"]}),
-                Some((&["Permissions"], Some(0), "describe")),
+                Some((&["Permissions"], "Permissions/0", "describe")),
             ),
             (
                 "the grant-option list carries one that is not",
                 PRINCIPAL_PERMISSIONS,
                 json!({"Permissions": ["SELECT"],
                        "PermissionsWithGrantOption": ["SELECT", "GRANT"]}),
-                Some((&["PermissionsWithGrantOption"], Some(1), "GRANT")),
+                Some((
+                    &["PermissionsWithGrantOption"],
+                    "PermissionsWithGrantOption/1",
+                    "GRANT",
+                )),
             ),
             (
                 "every value the set admits, in both lists",
@@ -434,7 +460,7 @@ mod tests {
                 "a permission the API has added since the type's schema was published",
                 PRINCIPAL_PERMISSIONS,
                 json!({"Permissions": ["SELECT", "SUPER_USER"]}),
-                Some((&["Permissions"], Some(1), "SUPER_USER")),
+                Some((&["Permissions"], "Permissions/1", "SUPER_USER")),
             ),
             (
                 "an empty list, which carries no value to judge",
@@ -452,7 +478,7 @@ mod tests {
                 "a list whose first element is not text and whose second is rejected",
                 PRINCIPAL_PERMISSIONS,
                 json!({"Permissions": [{"Fn::ImportValue": "Granted"}, "NOT_A_PERMISSION"]}),
-                Some((&["Permissions"], Some(1), "NOT_A_PERMISSION")),
+                Some((&["Permissions"], "Permissions/1", "NOT_A_PERMISSION")),
             ),
             (
                 "a property reading a value that has not landed yet",
@@ -472,7 +498,7 @@ mod tests {
                 json!({"SourceApiAssociationConfig": {"MergeType": "NOT_A_MERGE_TYPE"}}),
                 Some((
                     &["SourceApiAssociationConfig", "MergeType"],
-                    None,
+                    "SourceApiAssociationConfig/MergeType",
                     "NOT_A_MERGE_TYPE",
                 )),
             ),
@@ -496,7 +522,7 @@ mod tests {
                 json!({"SourceApiAssociationConfig": {"MergeType": "auto_merge"}}),
                 Some((
                     &["SourceApiAssociationConfig", "MergeType"],
-                    None,
+                    "SourceApiAssociationConfig/MergeType",
                     "auto_merge",
                 )),
             ),
@@ -524,6 +550,97 @@ mod tests {
                 json!({"SourceApiAssociationConfig": {"MergeType": {"Ref": "Merge"}}}),
                 None,
             ),
+            // The chain steps THROUGH a list: the judged member sits inside the elements of a
+            // list nested in a structured property, so the pointer carries that element's
+            // index.
+            (
+                "the only node of a flow is of a kind the schema does not state",
+                FLOW,
+                json!({"Definition": {"Nodes": [{"Name": "N", "Type": "BogusType"}]}}),
+                Some((
+                    &["Definition", "Nodes", "Type"],
+                    "Definition/Nodes/0/Type",
+                    "BogusType",
+                )),
+            ),
+            (
+                "the second node of a flow is of a kind the schema does not state",
+                FLOW,
+                json!({"Definition": {"Nodes": [
+                    {"Name": "In", "Type": "Input"},
+                    {"Name": "Out", "Type": "BogusType"},
+                ]}}),
+                Some((
+                    &["Definition", "Nodes", "Type"],
+                    "Definition/Nodes/1/Type",
+                    "BogusType",
+                )),
+            ),
+            (
+                "a node kind differing from one the schema states only in case",
+                FLOW,
+                json!({"Definition": {"Nodes": [
+                    {"Name": "In", "Type": "Input"},
+                    {"Name": "Out", "Type": "output"},
+                ]}}),
+                Some((
+                    &["Definition", "Nodes", "Type"],
+                    "Definition/Nodes/1/Type",
+                    "output",
+                )),
+            ),
+            (
+                // Kinds the set admits that the report leading here did not cite.
+                "nodes of kinds the schema states, late in the set",
+                FLOW,
+                json!({"Definition": {"Nodes": [
+                    {"Name": "A", "Type": "LoopController"},
+                    {"Name": "B", "Type": "InlineCode"},
+                    {"Name": "C", "Type": "Agent"},
+                    {"Name": "D", "Type": "Storage"},
+                ]}}),
+                None,
+            ),
+            (
+                "a definition stating no node at all",
+                FLOW,
+                json!({"Definition": {"Nodes": []}}),
+                None,
+            ),
+            (
+                "a node stating no kind",
+                FLOW,
+                json!({"Definition": {"Nodes": [{"Name": "N"}]}}),
+                None,
+            ),
+            (
+                "a node whose kind has not landed yet",
+                FLOW,
+                json!({"Definition": {"Nodes": [{"Name": "N", "Type": {"Ref": "Kind"}}]}}),
+                None,
+            ),
+            (
+                "a declaration stating no definition at all",
+                FLOW,
+                json!({"Name": "a flow with no definition"}),
+                None,
+            ),
+            (
+                "a definition the declaration states as an unevaluated expression",
+                FLOW,
+                json!({"Definition": {"Fn::ImportValue": "Definition"}}),
+                None,
+            ),
+            (
+                "a node list the declaration states as a single structure",
+                FLOW,
+                json!({"Definition": {"Nodes": {"Name": "N", "Type": "BogusType"}}}),
+                Some((
+                    &["Definition", "Nodes", "Type"],
+                    "Definition/Nodes/Type",
+                    "BogusType",
+                )),
+            ),
         ];
         for (case, resource_type, properties, reported) in rows {
             let resources = vec![declared("R", resource_type, properties.clone())];
@@ -534,10 +651,9 @@ mod tests {
                     .find(|row| row.resource_type == *resource_type && row.property == property)
                     .map(|row| row.values)
                     .unwrap_or_default();
-                let at = at.map_or(String::new(), |at| format!("/{at}"));
                 (
                     enum_failure_reason(value, values),
-                    format!("/Resources/R/Properties/{}{at}", property.join("/")),
+                    format!("/Resources/R/Properties/{at}"),
                 )
             });
             assert_eq!(
