@@ -92,15 +92,19 @@ pub struct SubmittedCluster {
     /// The span the Cluster's frames cover, in milliseconds: from its first frame to its
     /// last, as their block timecodes space them.
     pub span_millis: u64,
-    /// How many frames (`SimpleBlock`s) the Cluster carries.
+    /// How many frames the Cluster carries, counting both forms Matroska writes a frame
+    /// in: a `SimpleBlock`, and a `Block` inside a `BlockGroup`.
     pub frames: usize,
     /// The track number of the first frame in this Cluster written on a track the
     /// container's `Tracks` never declared, if any.
     ///
-    /// A `SimpleBlock`'s header names the track its frame belongs to, and a reader decodes
-    /// that frame with the `TrackEntry` of that number: a block naming a track the
-    /// container never declared carries a frame nothing can decode, which is a fault in
-    /// the submitted media rather than in the EBML tree — the tree reads perfectly well.
+    /// A frame's block header names the track it belongs to, and a reader decodes that
+    /// frame with the `TrackEntry` of that number: a block naming a track the container
+    /// never declared carries a frame nothing can decode, which is a fault in the
+    /// submitted media rather than in the EBML tree — the tree reads perfectly well. The
+    /// header is the frame's own whichever form carried it, so a `Block` in a
+    /// `BlockGroup` names its track exactly as a `SimpleBlock` does and is read the same
+    /// way.
     pub undeclared_track: Option<u64>,
     /// This Cluster as a standalone Matroska document: the submitted header elements
     /// followed by this one Cluster.
@@ -223,22 +227,34 @@ fn cluster_of(
     let mut frames = 0usize;
     let mut undeclared_track: Option<u64> = None;
     for element in elements {
-        match element {
-            MatroskaSpec::Timestamp(ticks) => timecode = Some(*ticks),
+        // What one frame says about itself: the track its block header names, and its own
+        // offset from the Cluster timecode. Matroska writes a frame in either of two
+        // forms — a `SimpleBlock`, or a `Block` inside a `BlockGroup` — and the header is
+        // the frame's own in both, so both are read here and a frame is a frame whichever
+        // form carried it.
+        let (track, at) = match element {
+            MatroskaSpec::Timestamp(ticks) => {
+                timecode = Some(*ticks);
+                continue;
+            }
             MatroskaSpec::SimpleBlock(_) => {
                 let block = ::webm_iterable::matroska_spec::SimpleBlock::try_from(element).ok()?;
-                let at = i64::from(block.timestamp);
-                frames += 1;
-                // The first block on an undeclared track is what the fault names; a later
-                // one does not change it, because the session ends at this Cluster.
-                if undeclared_track.is_none() && !declared.contains(&block.track) {
-                    undeclared_track = Some(block.track);
-                }
-                earliest = Some(earliest.map_or(at, |held: i64| held.min(at)));
-                latest = Some(latest.map_or(at, |held: i64| held.max(at)));
+                (block.track, i64::from(block.timestamp))
             }
-            _ => {}
+            MatroskaSpec::Block(_) => {
+                let block = ::webm_iterable::matroska_spec::Block::try_from(element).ok()?;
+                (block.track, i64::from(block.timestamp))
+            }
+            _ => continue,
+        };
+        frames += 1;
+        // The first block on an undeclared track is what the fault names; a later one
+        // does not change it, because the session ends at this Cluster.
+        if undeclared_track.is_none() && !declared.contains(&track) {
+            undeclared_track = Some(track);
         }
+        earliest = Some(earliest.map_or(at, |held: i64| held.min(at)));
+        latest = Some(latest.map_or(at, |held: i64| held.max(at)));
     }
     let timecode = timecode?;
     let span_ticks = latest.unwrap_or(0).saturating_sub(earliest.unwrap_or(0)).max(0);
