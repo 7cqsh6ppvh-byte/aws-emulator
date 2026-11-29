@@ -296,6 +296,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, requested) => crate::state::cluster_name_from_reference(requested),
         };
 
+        // A rollout whose CloudWatch alarms have MOVED into their `ALARM` state is one Amazon
+        // ECS has already failed, whether or not anybody called to look: the alarm is moved by
+        // the metric it watches, so the end this rollout reached was owed at this instant with
+        // no call of this service's at all ([`crate::state::settle_deployment_alarms`]). Read
+        // with NO guard of this store held, before the guard below, so the listing reports the
+        // end those alarms left.
+        crate::state::settle_deployment_alarms(&*self.engine);
+
         let mut guard = state.lock();
         guard.advance_clock(::std::time::SystemTime::now());
 

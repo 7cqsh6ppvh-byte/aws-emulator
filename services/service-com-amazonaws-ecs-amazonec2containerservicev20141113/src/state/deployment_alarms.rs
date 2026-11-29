@@ -288,9 +288,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// moved into `ALARM` while it was deploying — read out of the CloudWatch store by
     /// [`settle_deployment_alarms`], which is the only component that holds an alarm's state.
     /// The failure is dated by the instant the LAST of those alarms moved, which is when
-    /// Amazon ECS had the evidence, rather than by whichever pass noticed.
+    /// Amazon ECS had the evidence, rather than by whichever pass noticed; `now` is when this
+    /// pass is recording it, which is what the rollback it earns is owed from
+    /// ([`Self::fail_rollout`]) — an alarm moves with no Amazon ECS call, so the evidence may
+    /// be older than that span by the time any pass reads it.
     pub(super) fn fail_rollouts_on_triggered_alarms(
         &mut self,
+        now: SystemTime,
         triggered: &[(AlarmWatch, Vec<(String, SystemTime)>)],
     ) {
         for (watch, fired) in triggered {
@@ -311,6 +315,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             self.fail_rollout(
                 &watch.key,
                 at,
+                now,
                 watch.rollback,
                 &RolloutFailure {
                     monitor: RolloutMonitor::Alarms,
@@ -401,7 +406,7 @@ pub fn settle_deployment_alarms<Eng: Send + Sync + 'static>(engine: &Eng) {
         .collect();
     let mut store = state.lock();
     store.record_rollout_alarm_watches(&spans);
-    store.fail_rollouts_on_triggered_alarms(&triggered);
+    store.fail_rollouts_on_triggered_alarms(SystemTime::now(), &triggered);
 }
 
 /// The instant an alarm MOVED into the state it reports, from the epoch seconds CloudWatch

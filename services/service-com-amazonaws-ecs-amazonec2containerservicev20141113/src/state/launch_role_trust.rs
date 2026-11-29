@@ -84,12 +84,15 @@ pub fn settle_task_launches<Eng: Send + Sync + 'static>(engine: &Eng) {
 /// 1. the capacity the account's instances owe their clusters is registered, so the pass
 ///    below has somewhere to place a task whose capacity has arrived
 ///    ([`super::settle_ec2_capacity`]);
-/// 2. the launch steps outstanding are taken, so the pass below starts no task whose launch
+/// 2. the failure every rollout whose CloudWatch alarms have moved into their `ALARM` state
+///    has earned is recorded, so the pass below materialises what that failure makes due
+///    ([`super::settle_deployment_alarms`]);
+/// 3. the launch steps outstanding are taken, so the pass below starts no task whose launch
 ///    nothing has decided ([`TaskRecord::launch_steps_taken`]) — the roles a launch resolved
 ///    are put to the account's IAM records before any container of it runs, not after;
-/// 3. the clock pass materialises what was owed at `now`, which is also where the service
+/// 4. the clock pass materialises what was owed at `now`, which is also where the service
 ///    scheduler places the tasks a service is short of ([`super::service_steady_state`]);
-/// 4. and the steps of the tasks THAT placement produced are taken, so a task the clock
+/// 5. and the steps of the tasks THAT placement produced are taken, so a task the clock
 ///    placed is launched by the pass that placed it, exactly as a task a call places is.
 ///
 /// What ONE call costs is bounded by what the store HOLDS, not by the request: each step is a
@@ -111,6 +114,14 @@ pub fn advance_task_clock<Eng: Send + Sync + 'static>(engine: &Eng, now: SystemT
     // ([`super::settle_ec2_capacity`]). Taken before the pass below, so the scheduler places
     // what the new capacity lets it place in this same pass.
     super::settle_ec2_capacity(engine, now);
+    // And the rollouts whose CloudWatch alarms have MOVED into their `ALARM` state, read out
+    // of the store that owns those alarms with no guard of this one held
+    // ([`super::settle_deployment_alarms`]). An alarm moves with no Amazon ECS call at all, so
+    // the failure it owes a rollout is one the clock had already made due by this instant: it
+    // is recorded HERE, ahead of the pass below, so that pass materialises what the failure
+    // itself makes due and no reader of the service answers from a rollout the alarms have
+    // already failed.
+    super::settle_deployment_alarms(engine);
     settle_task_launches(engine);
     if let Some(state) = service_state(engine) {
         state.lock().advance_clock(now);

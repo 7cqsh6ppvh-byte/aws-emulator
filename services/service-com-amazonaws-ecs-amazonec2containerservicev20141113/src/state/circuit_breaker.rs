@@ -320,6 +320,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             self.fail_rollout(
                 key,
                 latest,
+                now,
                 breaker.rollback,
                 &RolloutFailure {
                     monitor: RolloutMonitor::CircuitBreaker,
@@ -400,6 +401,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// `FAILED` state" with the reason that monitor words, and the rollback it configured is
     /// owed one span later.
     ///
+    /// `at` is when the monitor had the EVIDENCE — the launch it counted failed, the alarm
+    /// moved — which is what the failure is dated by. `now` is when THIS pass is recording it,
+    /// which is what the rollback is owed from: a monitor whose evidence is already older than
+    /// [`CIRCUIT_BREAKER_ROLLBACK_SPAN`] when the pass reads it would otherwise have the
+    /// rollback due in the past, so the one state this span exists to make observable —
+    /// the `FAILED` rollout the monitor left behind — would be replaced by the pass that
+    /// produced it and no caller could ever read it.
+    ///
     /// Shared by both monitors a deployment configuration can turn on — the circuit breaker
     /// and the CloudWatch alarms ([`super::deployment_alarms`]) — because the END they take a
     /// rollout to is the same one: `DeploymentAlarms` and `DeploymentCircuitBreaker` are "one
@@ -414,6 +423,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         &mut self,
         key: &(String, String),
         at: SystemTime,
+        now: SystemTime,
         rollback: bool,
         failure: &RolloutFailure,
     ) {
@@ -431,7 +441,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         service.deployment_rollout_failure = Some(failure.reason.clone());
         service.deployment_steady_due_at = None;
         service.deployment_stable_due_at = None;
-        service.deployment_rollback_due_at = rollback.then(|| at + CIRCUIT_BREAKER_ROLLBACK_SPAN);
+        service.deployment_rollback_due_at =
+            rollback.then(|| at.max(now) + CIRCUIT_BREAKER_ROLLBACK_SPAN);
         service.record_events([event]);
         let service_arn = service.arn.clone();
         // The rollout has reached the TERMINAL state of the deployment state machine, so the
