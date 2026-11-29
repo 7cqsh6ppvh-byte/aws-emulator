@@ -1577,6 +1577,25 @@ pub fn launch_failure_reason<Eng: Send + Sync + 'static>(
     if let Some(reason) = unresolved_image_alias_reason(engine, request) {
         return Some(super::BlockedLaunch::failed(reason));
     }
+    // The TYPE the launch would be made as, which has to be one the service that owns
+    // instance types offers: a type it does not offer places no instance for anybody, so the
+    // launch is one Amazon EC2 Auto Scaling could not make — a launch that FAILED, carrying
+    // that service's own sentence for the value. Asked BEFORE the AMI's architecture is
+    // weighed against the type, because a type nothing offers has no architecture to weigh.
+    if let Some(reason) = unoffered_instance_type_reason(engine, request) {
+        return Some(super::BlockedLaunch::failed(super::launch_failure_reason(
+            &reason,
+        )));
+    }
+    // And the NETWORK the launch would place into: a security group the launch source applies
+    // to its instances has to be one the subnet's VPC can use, or Amazon EC2 would refuse the
+    // launch for the pair — another launch Amazon EC2 Auto Scaling could not make, carrying
+    // that service's own sentence for it.
+    if let Some(reason) = foreign_security_group_reason(engine, request) {
+        return Some(super::BlockedLaunch::failed(super::launch_failure_reason(
+            &reason,
+        )));
+    }
     // What Amazon EC2 refuses about the LAUNCH PARAMETERS this group would send it: an AMI
     // built for a processor architecture the instance type does not run cannot boot on that
     // type, so Amazon EC2 carries the launch out for nobody — the attempt is one Amazon EC2
@@ -1676,6 +1695,90 @@ fn unresolved_image_alias_reason<Eng: Send + Sync + 'static>(
             super::ssm_image_aliases::invalid_aliases_launch_failure(reference),
         ),
     }
+}
+
+/// Why Amazon EC2 would not carry out this launch at all: a security group the group's
+/// launch source applies to its instances cannot be applied to an interface in the network
+/// the launch places into.
+///
+/// A security group is applied to the instance's primary network interface, which sits in the
+/// VPC of the subnet the instance is placed in, so a group that VPC cannot use could never be
+/// applied to this instance — the verdict is the owning service's own
+/// ([`ec2::ComAmazonawsEc2Amazonec2State::security_group_usable_in_vpc`], the one reading of
+/// that question in this emulator), stated in that service's own words for the pair it would
+/// not launch.
+///
+/// The groups weighed are the ones THIS launch would send Amazon EC2, read through the one
+/// resolution [`launch`] launches with ([`launch_parameters`]), against the subnets this
+/// launch would place into ([`placements`]). A group named by NAME is a name inside one
+/// network, so it is resolved in the launch subnet's own VPC and a name that resolves there
+/// is usable there by construction; a reference the account's store holds no group for at all
+/// is a launch Amazon EC2 refuses for another reason, which is not this one's to state.
+///
+/// `None` for a launch source that names no group, for a launch placed by Availability Zone
+/// alone (which is in no subnet, so in no VPC this service can read), and on an engine
+/// carrying no Amazon EC2 store at all. The sentence is the owning service's own
+/// ([`ec2::launch_security_group_vpc_mismatch_message`]), so a launch it refuses itself and a
+/// launch this service does not make for its verdict read the same way.
+fn foreign_security_group_reason<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    request: &LaunchRequest<'_>,
+) -> Option<String> {
+    let state = ec2::service_state(engine)?;
+    let store = state.lock();
+    let named = launch_parameters(&store, request, None).security_groups;
+    if named.is_empty() {
+        return None;
+    }
+    let now = ::std::time::Instant::now();
+    for placement in placements(&store, request) {
+        let subnet_id = placement.subnet_id?;
+        let Some(vpc_id) = store
+            .subnets
+            .get(&subnet_id)
+            .and_then(|subnet| subnet.vpc_id.clone())
+        else {
+            continue;
+        };
+        for group_id in named
+            .iter()
+            .filter_map(|(group_id, _name)| group_id.as_deref())
+            .filter(|group_id| store.security_groups.contains_key(*group_id))
+        {
+            if !store.security_group_usable_in_vpc(group_id, &vpc_id, now) {
+                return Some(ec2::launch_security_group_vpc_mismatch_message(
+                    group_id,
+                    &subnet_id,
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Why Amazon EC2 would not carry out this launch at all: the instance type the group's
+/// launch source resolves to is not one Amazon EC2 offers, so no instance can be placed as
+/// it.
+///
+/// The verdict is Amazon EC2's own — that service publishes the instance types and states an
+/// unpublished one in its own words ([`ec2::instance_type_refusal_message`], the one wording
+/// of it in this emulator) — and the type it is asked about is the type THIS launch would be
+/// made with, read through the one resolution [`launch`] itself launches with
+/// ([`launch_parameters`]).
+///
+/// `None` for a launch source that states no type at all — such a launch is made as the type
+/// Amazon EC2 gives a launch that names none, which is a type it offers — and on an engine
+/// carrying no Amazon EC2 store: a failure is grounded in what the account's state answered,
+/// never assumed.
+fn unoffered_instance_type_reason<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    request: &LaunchRequest<'_>,
+) -> Option<String> {
+    let state = ec2::service_state(engine)?;
+    let store = state.lock();
+    let instance_type = launch_parameters(&store, request, None).instance_type?;
+    (!ec2::instance_type_is_modelled(&instance_type))
+        .then(|| ec2::instance_type_refusal_message(&instance_type))
 }
 
 /// Why Amazon EC2 would not carry out this launch at all: the AMI the group's launch source

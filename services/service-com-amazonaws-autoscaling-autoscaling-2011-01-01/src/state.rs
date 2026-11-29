@@ -650,15 +650,47 @@ pub const LAUNCH_FAILED_SENTENCE: &str = "Launching EC2 instance failed.";
 pub const UNPLACED_INSTANCE_MESSAGE: &str =
     "The account could not place the instance. Launching EC2 instance failed.";
 
+/// One REASON a launch did not produce an instance in service, ending the way every launch
+/// failure does ([`LAUNCH_FAILED_SENTENCE`]).
+///
+/// The reason itself is worded by whichever service judged the launch — Amazon EC2 for the
+/// launch parameters it would not accept, this service for what the group's own configuration
+/// could not satisfy — and what Amazon EC2 Auto Scaling adds to it is the sentence stating
+/// that the launch was therefore not made. A reason that already ends with that sentence
+/// carries it once; one that is a sentence without its full stop is closed before the next
+/// one begins.
+///
+/// THE ONE place a reason is closed with that sentence, so every launch failure this service
+/// reports a reason of its own for ends the same way.
+pub fn launch_failure_reason(reason: &str) -> String {
+    let reason = reason.trim_end();
+    if reason.ends_with(LAUNCH_FAILED_SENTENCE) {
+        return reason.to_string();
+    }
+    if reason.ends_with('.') {
+        return format!("{reason} {LAUNCH_FAILED_SENTENCE}");
+    }
+    format!("{reason}. {LAUNCH_FAILED_SENTENCE}")
+}
+
 /// What the activity of a launch that FAILED describes: the launch Amazon EC2 Auto
 /// Scaling set out to make, and the reason it did not — the activity's own
 /// `StatusMessage`, named as the status reason.
 ///
 /// The activity of a launch that SUCCEEDED names the instance it launched
 /// (`lifecycle_events::InstanceLifecycle::description`); a launch that failed has no
-/// instance to name, so it names the reason instead.
+/// instance to name, so it names the reason instead. The reason follows the sentence that
+/// states what the launch set out to do on the SEPARATOR this service's activity text
+/// joins clauses with ([`activity_records`]), the way Amazon EC2 Auto Scaling writes it, and
+/// the description ends with the launch that was not made ([`launch_failure_reason`], the one
+/// place a reason is closed with that sentence) — which a `StatusMessage` stating why the
+/// instance did not reach SERVICE, rather than why the launch could not be made, does not say
+/// on its own.
 pub fn failed_launch_description(status_message: &str) -> String {
-    format!("Launching a new EC2 instance. Status Reason: {status_message}")
+    format!(
+        "Launching a new EC2 instance.  Status Reason: {}",
+        launch_failure_reason(status_message)
+    )
 }
 
 /// Why a launch placed nothing, and the terminal `ScalingActivityStatusCode` the activity of
@@ -2710,6 +2742,18 @@ impl AutoScalingState {
             // the group as one it placed: the activity records why, and the event reporting
             // it goes out under the launch's UNSUCCESSFUL detail-type
             // ([`AutoScalingState::record_failed_lifecycle_step`]).
+            //
+            // Its cause states the same two clauses a unit the convergence DID place states
+            // ([`Self::convergence_cause`]): what asked for the capacity, and the step the
+            // group took to meet it. The group took that step either way — what differs is
+            // that nothing came of it, which is what the status message says.
+            let failed_cause = Self::convergence_cause(
+                cause,
+                InstanceLifecycle::Launched,
+                now,
+                met_capacity,
+                desired_capacity,
+            );
             self.record_failed_lifecycle_step(
                 engine,
                 &FailedLifecycleStep {
@@ -2720,7 +2764,7 @@ impl AutoScalingState {
                     description,
                     status_message: unplaced_message.clone(),
                     status_code: unplaced_status_code,
-                    cause,
+                    cause: &failed_cause,
                     at: now,
                 },
             );
@@ -2910,7 +2954,11 @@ impl AutoScalingState {
         // instance, and one already `Terminating` is already leaving.
         let taken = group.instances_to_terminate(instance_ids);
         if taken.is_empty() {
-            return Vec::new();
+            // Nothing left for this call to take out of service: what it answers is the
+            // terminations the group is already making for the instances it named
+            // ([`Self::restated_termination_activities`]), which is the step its caller asked
+            // for. A call that named nothing the group is taking out answers nothing either.
+            return self.restated_termination_activities(group_name, instance_ids);
         }
 
         // What those instances contribute to the group's capacity, in the units its size is
@@ -2972,10 +3020,19 @@ impl AutoScalingState {
                 )
             })
             .collect();
-        let activities: Vec<StoredActivity> = activity_ids
+        let mut activities: Vec<StoredActivity> = activity_ids
             .iter()
             .filter_map(|activity_id| self.activity(activity_id).cloned())
             .collect();
+        // An instance this call named whose termination was ALREADY under way is reported
+        // too, after the ones this call started: the answer carries one activity per
+        // instance the request named that the group is taking out of service.
+        let already_leaving: Vec<String> = instance_ids
+            .iter()
+            .filter(|instance_id| !taken.contains(instance_id))
+            .cloned()
+            .collect();
+        activities.extend(self.restated_termination_activities(group_name, &already_leaving));
         // The group then converges on the capacity the request leaves it with: with the
         // decrement there is nothing to replace, and without it every instance this call
         // took out of service is replaced — the same convergence, and the same cooldown,
@@ -3700,7 +3757,7 @@ impl GroupLaunchOutcome {
 
     /// What the activity of each unplaced unit DESCRIBES and the ATTEMPT it was made for, one
     /// per unit: the instance of the attempt where Amazon EC2 made one and took it back — the
-    /// launch was made, so the activity names the instance it launched, exactly as a launch
+    /// launch WAS made, so the activity names the instance it launched, exactly as a launch
     /// that carried through does ([`InstanceLifecycle::description`]) — and the reason the
     /// launch was not made where no attempt was made at all
     /// ([`failed_launch_description`]), which names no instance.

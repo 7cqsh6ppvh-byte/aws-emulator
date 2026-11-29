@@ -2774,6 +2774,20 @@ pub fn prepared_ip_permission<E>(
 pub const RESOURCES_IN_DIFFERENT_NETWORKS: &str =
     "You have specified two resources that belong to different networks.";
 
+/// How EC2 states a launch it will not carry out because a security group it names cannot be
+/// applied to an interface in the network the instance is placed in: "Security group `<group>`
+/// and subnet `<subnet>` belong to different networks." The ids of the pair it would not
+/// launch are the only variable parts; the rest is fixed text.
+///
+/// THE ONE wording of that refusal: the launch EC2 itself refuses states it
+/// (`crate::ops::run_instances`), and so does the reason a CONSUMER of a launch records when it
+/// asks whether EC2 would carry one out — the capacity change of an Auto Scaling group
+/// (`service-com-amazonaws-autoscaling-autoscaling-2011-01-01`'s `state::ec2_instances`) — so
+/// the two cannot drift.
+pub fn launch_security_group_vpc_mismatch_message(group_id: &str, subnet_id: &str) -> String {
+    format!("Security group {group_id} and subnet {subnet_id} belong to different networks.")
+}
+
 /// Refuse a rule whose referenced security group is in a network of its own: HTTP 400
 /// [`crate::state::INVALID_GROUP_NOT_FOUND`] with [`RESOURCES_IN_DIFFERENT_NETWORKS`].
 ///

@@ -2348,9 +2348,9 @@ fn refuse_incompatible_security_groups(
             return Err(crate::scaffolded::Scaffolded::service_error(
                 crate::state::INVALID_PARAMETER,
                 400,
-                format!(
-                    "Security group {resolved_group_id} and subnet {subnet_id} belong to \
-                     different networks."
+                crate::state::launch_security_group_vpc_mismatch_message(
+                    &resolved_group_id,
+                    &subnet_id,
                 ),
             ));
         }

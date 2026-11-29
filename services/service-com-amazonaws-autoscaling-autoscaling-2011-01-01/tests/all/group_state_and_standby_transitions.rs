@@ -1410,10 +1410,17 @@ async fn a_launch_from_an_unsatisfiable_configuration_places_nothing() {
         .iter()
         .map(|message| xml_unescape(message))
         .collect();
+    // The whole of what the service that owns instances states about the launch parameter
+    // that did not resolve — the parameter it was supplied under and the value as supplied —
+    // then the launch that was therefore not made. Written out here, with the profile name
+    // the template stated as its only variable part.
+    let expected = format!(
+        "Value ({ABSENT_PROFILE}) for parameter iamInstanceProfile.name is invalid. Invalid \
+         IAM Instance Profile name. Launching EC2 instance failed."
+    );
     assert!(
-        messages.iter().any(|message| {
-            message == "Invalid IAM Instance Profile name. Launching EC2 instance failed."
-        }),
-        "the activity must state the reason the launch failed, got {messages:?} in {body}"
+        messages.contains(&expected),
+        "the activity must state the reason the launch failed ({expected:?}), got {messages:?} \
+         in {body}"
     );
 }

@@ -611,12 +611,15 @@ impl AutoScalingState {
                 start_time: change.start_time,
                 completes_at: Some(due),
                 // A step a hook is holding the instance at is paused at that hold, which
-                // the vocabulary has its own milestone for; otherwise the launch or the
-                // termination is simply under way.
-                milestone: if held.is_some() {
-                    super::ActivityMilestone::MidLifecycleAction
-                } else {
-                    super::ActivityMilestone::InProgress
+                // the vocabulary has its own milestone for. Otherwise the milestone is the
+                // one the step is at as its activity is written: a launch has placed the
+                // instance, so the transition it records is under way, while a termination
+                // has only been taken on — the instance is still running — so it is reported
+                // as the step it has begun.
+                milestone: match (held.is_some(), change.kind) {
+                    (true, _) => super::ActivityMilestone::MidLifecycleAction,
+                    (false, InstanceLifecycle::Terminated) => super::ActivityMilestone::Begun,
+                    (false, InstanceLifecycle::Launched) => super::ActivityMilestone::InProgress,
                 },
                 // The instance that moved, whose placement the activity reports.
                 instance_id: Some(change.instance_id),
@@ -700,6 +703,21 @@ impl AutoScalingState {
         engine: &Eng,
         step: &FailedLifecycleStep<'_>,
     ) -> String {
+        // Where the instance this step was about is: the placement of the instance itself
+        // when the group HOLDS it, and otherwise the placement the launch was made for
+        // ([`AutoScalingState::group_placement_details`]) — an attempt Amazon EC2 took back
+        // before it reached service never became a member of the group, so the group's own
+        // configuration is what says where that launch was going, exactly as it does for a
+        // launch no attempt was ever minted for.
+        let held_instance = step
+            .instance_id
+            .filter(|instance_id| self.instance_zone(step.group_name, instance_id).is_some());
+        let details = match held_instance {
+            Some(instance_id) => {
+                self.instance_placement_details(engine, step.group_name, instance_id)
+            }
+            None => self.group_placement_details(engine, step.group_name),
+        };
         let activity_id = self.record_failed_activity(
             step.group_name,
             step.group_arn,
@@ -708,6 +726,7 @@ impl AutoScalingState {
             step.status_code,
             step.cause.to_string(),
             step.at,
+            details,
         );
         let region = self
             .groups

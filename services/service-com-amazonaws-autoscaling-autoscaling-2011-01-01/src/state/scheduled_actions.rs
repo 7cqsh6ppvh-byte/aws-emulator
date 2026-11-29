@@ -708,6 +708,9 @@ impl super::AutoScalingState {
                 &skipped_scheduled_action_subject(&action.action_name),
             ),
             action.occurrence.at,
+            // A skipped occurrence is about the GROUP rather than about one of its
+            // instances: there is no one placement for it to report.
+            None,
         );
     }
 }

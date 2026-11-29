@@ -200,25 +200,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.materialize_due(&*self.engine, now);
 
-        // A name that names neither a group the account holds nor a group it has
-        // recorded an activity for names nothing at all: the read is refused by that
-        // name rather than reporting an empty log for a group that never existed. A
-        // group that has since been deleted still has its own activities, so its name
-        // keeps naming something. The name this read reports from is resolved BEFORE any
-        // other member of the request, the pagination members included: a cursor and a
-        // page size name a page of the list that name selects, and a name nothing
-        // answers to selects no list to page over.
-        if let Some(name) = group_name.as_deref() {
-            if !state.groups.contains_key(name)
-                && !state
-                    .activities
-                    .iter()
-                    .any(|activity| activity.auto_scaling_group_name == name)
-            {
-                return Err(crate::scaffolded::Scaffolded::validation_error(
-                    crate::state::absent_group_message(name),
-                ));
-            }
+        // WHICH group of the account the name the request carries answers to, resolved ONCE
+        // ([`NamedGroup`], whose documentation states the rule): the refusal here and the
+        // walk further down are two readings of that one answer, so they cannot drift. The
+        // name is resolved BEFORE any other member of the request, the pagination members
+        // included: a cursor and a page size name a page of the list that name selects, and
+        // a name nothing answers to selects no list to page over.
+        let include_deleted_groups = input.include_deleted_groups.unwrap_or(false);
+        let named = NamedGroup::resolve(&state, group_name.as_deref());
+        if named.is_refused(include_deleted_groups) {
+            let name = group_name.as_deref().unwrap_or_default();
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::absent_group_message(name),
+            ));
         }
 
         // The requested cursor: the offset it decodes to, and the token itself, kept so
@@ -266,8 +260,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // "Indicates whether to include scaling activity from deleted Auto Scaling
         // groups" (`IncludeDeletedGroups`): the activities of a group the account no
-        // longer holds are reported only when the request asks for them.
-        let include_deleted_groups = input.include_deleted_groups.unwrap_or(false);
+        // longer holds are reported only when the request asks for them — read above,
+        // where the group this read reports from is resolved.
+        //
         // The scaling activities of a group another service manages are reported only by a
         // read that asked for the managed resources, which is what a read stating nothing asks
         // for ([`crate::state::managed_resources`]).
@@ -298,8 +293,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|activity| earliest.is_none_or(|earliest| activity.start_time >= earliest))
             .filter(|activity| criteria.admits(activity))
             .filter_map(|activity| {
-                let group_held = state.groups.contains_key(&activity.auto_scaling_group_name);
-                if !group_held && !include_deleted_groups {
+                // The activities this read reports, from the one reading of the name it was
+                // asked for ([`NamedGroup`]).
+                if !named.admits(
+                    state.groups.contains_key(&activity.auto_scaling_group_name),
+                    include_deleted_groups,
+                ) {
                     return None;
                 }
                 // The state of the group is reported only by the read that reports the
@@ -347,6 +346,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             activities,
             next_token,
         })
+    }
+}
+
+/// WHICH group of the account the `AutoScalingGroupName` a request carries answers to — the
+/// ONE reading of that name for this read, so what it is REFUSED for and what it REPORTS are
+/// two readings of one answer.
+///
+/// The rule both follow: this read reports the activities of the group it is ABOUT, and the
+/// account's whole log when it is about no one group. A name the account holds no group under
+/// is not a group it can report from, so the read is refused by that name — exactly as every
+/// other group-scoped read of this service refuses one — unless the request asks for the
+/// activities of deleted groups ("indicates whether to include scaling activity from deleted
+/// Auto Scaling groups", `IncludeDeletedGroups`), the one request a name the account holds no
+/// group under is not refused for. What that request is then served is RECORDED: an empty
+/// list. The member admits the activities of deleted groups to the read that sweeps the
+/// account's log, not a name the account holds no group under back into naming one — so those
+/// activities stay reachable, by the account-wide read, while the name of a group the account
+/// has torn down selects none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NamedGroup {
+    /// The request names no group: this read is about the account's whole log.
+    AccountWide,
+    /// It names a group the account HOLDS.
+    Held,
+    /// It names a group the account no longer holds, but whose activities its log still
+    /// records — a group it has deleted.
+    Deleted,
+    /// It names nothing of this account at all: no group it holds, and no activity its log
+    /// recorded.
+    Unknown,
+}
+
+impl NamedGroup {
+    /// Read what `name` answers to in this store.
+    fn resolve(state: &crate::state::AutoScalingState, name: Option<&str>) -> Self {
+        let Some(name) = name else {
+            return Self::AccountWide;
+        };
+        if state.groups.contains_key(name) {
+            return Self::Held;
+        }
+        if state
+            .activities
+            .iter()
+            .any(|activity| activity.auto_scaling_group_name == name)
+        {
+            return Self::Deleted;
+        }
+        Self::Unknown
+    }
+
+    /// Whether the read is REFUSED for the name it was asked for.
+    fn is_refused(self, include_deleted_groups: bool) -> bool {
+        match self {
+            Self::AccountWide | Self::Held => false,
+            // A group the account has deleted is one the opt-in may name; without it the
+            // name is refused like any other the account holds no group under.
+            Self::Deleted => !include_deleted_groups,
+            // A name nothing of this account answers to is refused however the request is
+            // spelled: there is no group for the read to be about.
+            Self::Unknown => true,
+        }
+    }
+
+    /// Whether this read reports an activity of a group the account holds (`group_held`) or
+    /// no longer holds.
+    fn admits(self, group_held: bool, include_deleted_groups: bool) -> bool {
+        match self {
+            // The sweep of the account's log reports the activities of groups it no longer
+            // holds only when the request asked for them.
+            Self::AccountWide => group_held || include_deleted_groups,
+            // A read about ONE group reports that group's activities, which it has to hold
+            // for there to be any to report.
+            Self::Held | Self::Deleted | Self::Unknown => group_held,
+        }
     }
 }
 

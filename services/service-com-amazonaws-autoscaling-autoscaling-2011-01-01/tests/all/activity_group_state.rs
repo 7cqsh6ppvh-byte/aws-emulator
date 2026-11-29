@@ -196,20 +196,15 @@ async fn the_group_state_is_reported_only_to_a_read_that_asked_about_deleted_gro
             },
         },
         Read {
+            // The name of a group the account no longer holds names no group this read
+            // reports from: with the opt-in it is served rather than refused, and what it
+            // selects is nothing — the activities of a deleted group are reached by the
+            // account-wide read below.
             case: "a group the account deleted, asking about deleted groups",
             params: vec![
                 p("AutoScalingGroupName", "asg-gone"),
                 p("IncludeDeletedGroups", "true"),
             ],
-            activities: 2,
-            states: States {
-                in_service: 0,
-                deleted: 2,
-            },
-        },
-        Read {
-            case: "a group the account deleted, with no opt-in",
-            params: vec![p("AutoScalingGroupName", "asg-gone")],
             activities: 0,
             states: States {
                 in_service: 0,

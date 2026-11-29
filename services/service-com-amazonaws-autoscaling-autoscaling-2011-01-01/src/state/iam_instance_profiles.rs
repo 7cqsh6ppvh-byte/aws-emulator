@@ -84,27 +84,43 @@ impl ProfileReference {
         })
     }
 
+    /// What Amazon EC2 states about a LAUNCH PARAMETER whose value does not resolve: the
+    /// parameter the value was supplied under and the value as supplied, then that service's
+    /// own sentence for the reference it could not resolve.
+    ///
+    /// THE ONE wording of it in this crate, so the refusal of a request that CONFIGURES the
+    /// group from such a template ([`Self::refusal`]) and the activity of a LAUNCH that read
+    /// one ([`Self::launch_failure`]) state the same reason: it is one reference, resolved
+    /// one way, and the two reports of it differ only in what each adds around it.
+    fn ec2_refusal(&self) -> String {
+        format!(
+            "Value ({}) for parameter {} is invalid. {}",
+            self.value, self.parameter, self.detail
+        )
+    }
+
     /// What AWS answers a request whose launch template carries this unresolvable
     /// reference: the launch template is not one the group can be built from, and the
     /// offending launch parameter and the value as supplied are named so the caller can fix
     /// the template.
     fn refusal(&self) -> String {
         format!(
-            "You must use a valid fully-formed launch template. Value ({}) for parameter {} is \
-             invalid. {}",
-            self.value, self.parameter, self.detail
+            "You must use a valid fully-formed launch template. {}",
+            self.ec2_refusal()
         )
     }
 
     /// What the FAILED LAUNCH of an instance that would have run as this unresolvable
     /// profile records as its `StatusMessage`.
     ///
-    /// The same detail Amazon EC2 states for the launch parameter that did not resolve,
-    /// followed by the sentence every launch failure of this service ends with
-    /// ([`super::LAUNCH_FAILED_SENTENCE`]): an activity reports what happened to one
-    /// launch, not what a caller should change about a request it never made.
+    /// The whole of what Amazon EC2 states about the launch parameter that did not resolve
+    /// ([`Self::ec2_refusal`]) — the activity reports the reason the launch was not made,
+    /// which is that service's own — ending the way every launch failure of this service does
+    /// ([`super::launch_failure_reason`]): an activity reports what happened to one launch,
+    /// not what a caller should change about a request it never made, so the preamble
+    /// [`Self::refusal`] addresses the caller with is not part of it.
     fn launch_failure(&self) -> String {
-        format!("{}. {}", self.detail, super::LAUNCH_FAILED_SENTENCE)
+        super::launch_failure_reason(&self.ec2_refusal())
     }
 }
 

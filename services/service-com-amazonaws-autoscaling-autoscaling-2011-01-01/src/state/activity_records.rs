@@ -109,6 +109,11 @@ pub fn user_requested_instance_move_cause(
 /// rather than off "has it finished" alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivityMilestone {
+    /// The step has BEGUN and nothing of the move it makes has been made yet — the
+    /// milestone a termination a caller asked for is at when the call that asked for it is
+    /// answered: the instance is still running, and what has happened is that the group has
+    /// taken the step on.
+    Begun,
     /// The transition is under way and the service reports no finer step than that.
     InProgress,
     /// The instance exists and is on its way into service, but is not in service yet —
@@ -121,10 +126,14 @@ pub enum ActivityMilestone {
 
 impl ActivityMilestone {
     /// The `ScalingActivityStatusCode` this milestone is reported under.
+    ///
+    /// A step that has begun and one that is under way are both `InProgress`: the
+    /// vocabulary has one value for a transition that has started and not finished, and what
+    /// tells the two apart is the `Progress` each reports ([`Self::progress`]).
     #[must_use]
     pub fn status_code(self) -> &'static str {
         match self {
-            Self::InProgress => ACTIVITY_IN_PROGRESS,
+            Self::Begun | Self::InProgress => ACTIVITY_IN_PROGRESS,
             Self::PreInService => ACTIVITY_PRE_IN_SERVICE,
             Self::MidLifecycleAction => ACTIVITY_MID_LIFECYCLE_ACTION,
         }
@@ -132,9 +141,14 @@ impl ActivityMilestone {
 
     /// The `Progress` reading reported at this milestone: how far through the transition
     /// the step it names is, which is a property of the milestone and not of the clock.
+    ///
+    /// A step that has only BEGUN is nothing of the way through, which is the reading the
+    /// call that began it is answered with; a transition under way is reported half made; and
+    /// a milestone that names a step already reached reads the part of the way that step is.
     #[must_use]
     pub fn progress(self) -> i32 {
         match self {
+            Self::Begun => 0,
             Self::InProgress | Self::MidLifecycleAction => 50,
             Self::PreInService => 30,
         }
@@ -295,6 +309,95 @@ impl AutoScalingState {
         })
     }
 
+    /// The activities that REPORT the terminations the group is already making for the
+    /// instances `instance_ids` names — one per named instance it is taking out of service,
+    /// in request order.
+    ///
+    /// `TerminateInstanceInAutoScalingGroup`'s only output is the activity of the
+    /// termination it was asked for, so a call naming an instance whose termination is
+    /// already under way is answered with the step it found rather than with nothing: what
+    /// the caller asked for is already happening, and the answer says so — the activity of
+    /// that step, by the id it was recorded under, at the milestone a step that has begun is
+    /// at ([`ActivityMilestone::Begun`]) and stating where the instance it is taking out of
+    /// service is.
+    ///
+    /// NOTHING IS RECORDED for it: the activity log holds the steps the group TOOK, and this
+    /// call took none — the termination was started by an earlier call, which recorded it —
+    /// so a later read of the log reports exactly the activities it did before. What this
+    /// answers is a report OF that step: it carries the step's own identity, and no reason of
+    /// its own, because nothing newly asked for a change of the group. An instance whose step
+    /// this log no longer holds is left out of the answer rather than reported under an
+    /// activity id that names nothing.
+    pub(crate) fn restated_termination_activities(
+        &self,
+        group_name: &str,
+        instance_ids: &[String],
+    ) -> Vec<StoredActivity> {
+        let Some(group) = self.groups.get(group_name) else {
+            return Vec::new();
+        };
+        let mut reported: Vec<StoredActivity> = Vec::new();
+        // Each named instance ONCE, in request order, and only the ones this group is
+        // taking out of service: an instance it is detaching is leaving by another move,
+        // and a RETAINED one is not leaving at all until a termination takes it.
+        for instance_id in instance_ids {
+            let description = description_of(instance_id);
+            if reported
+                .iter()
+                .any(|activity| activity.description.as_deref() == Some(description.as_str()))
+            {
+                continue;
+            }
+            let Some(instance) = group
+                .instances
+                .iter()
+                .find(|instance| instance.instance_id == *instance_id)
+            else {
+                continue;
+            };
+            if !instance.lifecycle_state.starts_with(LIFECYCLE_TERMINATING)
+                || instance.is_retained()
+            {
+                continue;
+            }
+            // The step this reports is the one the group has under way for that instance:
+            // the activity of its termination, which an earlier call recorded. Its id, the
+            // instant it started and the placement it states are that activity's own, so the
+            // caller is handed the step itself rather than a second name for it — and an
+            // instance this log holds no such step for is left out, because there is no
+            // activity for the caller to follow.
+            let Some(recorded) = self.activities.iter().rev().find(|activity| {
+                activity.auto_scaling_group_name == group_name
+                    && activity.description.as_deref() == Some(description.as_str())
+                    && activity.end_time.is_none()
+            }) else {
+                continue;
+            };
+            reported.push(StoredActivity {
+                activity_id: recorded.activity_id.clone(),
+                auto_scaling_group_name: group_name.to_string(),
+                auto_scaling_group_arn: Some(group.arn.clone()),
+                description: Some(description),
+                // Nothing newly asked for a change of the group: the step this reports was
+                // asked for by the call that started it.
+                cause: String::new(),
+                start_time: recorded.start_time,
+                // The step has not finished — it is what this answer reports as begun.
+                end_time: None,
+                status_code: ActivityMilestone::Begun.status_code().to_string(),
+                status_message: None,
+                progress: ActivityMilestone::Begun.progress(),
+                // Where the instance it is taking out of service is, as the activity of that
+                // step recorded it — read from the step's own record, so the placement this
+                // answers and the placement a read of the log reports are one value.
+                details: recorded.details.clone(),
+                completes_at: None,
+                completes_as: None,
+            });
+        }
+        reported
+    }
+
     /// Append a scaling activity that placed NOTHING: the capacity change asked for an
     /// instance that was not placed, so the group reports no instance for it and the
     /// activity it recorded says so instead of claiming a launch that never happened.
@@ -306,8 +409,11 @@ impl AutoScalingState {
     /// activity in ([`BlockedLaunch`]), so the one recorder serves both of the two the
     /// operation documents for a launch that placed nothing.
     ///
-    /// Carries no placement `Details`: nothing was placed, so there is no placement to
-    /// report.
+    /// `details` is the placement the activity reports, read by the caller: an activity
+    /// about an instance states WHERE that instance is — or, for a launch that placed
+    /// nothing, where the group would have placed it
+    /// ([`AutoScalingState::group_placement_details`]) — and one about the group itself
+    /// states none.
     #[allow(clippy::too_many_arguments)]
     pub fn record_failed_activity(
         &mut self,
@@ -318,6 +424,7 @@ impl AutoScalingState {
         status_code: &str,
         cause: String,
         start_time: SystemTime,
+        details: Option<String>,
     ) -> String {
         self.push_activity(StoredActivity {
             activity_id: String::new(),
@@ -331,7 +438,7 @@ impl AutoScalingState {
             status_code: status_code.to_string(),
             status_message: Some(status_message),
             progress: 100,
-            details: None,
+            details,
             completes_at: None,
             // Nothing is owed on it, so there is no later completion to state a code for.
             completes_as: None,
@@ -381,6 +488,43 @@ impl AutoScalingState {
         placement_details(zone_id.as_deref(), subnet_id.as_deref(), zone.as_deref())
     }
 
+    /// The placement document an activity about an instance the group did NOT place
+    /// reports in `Activity$Details`: where the group WOULD have placed it, read off the
+    /// group's own configuration, or `None` when the group states no placement at all.
+    ///
+    /// A launch that placed nothing has no instance to read a placement off, and the
+    /// activity it records is still about one instance of the group: so it states the
+    /// placement that launch was made for — the first subnet the group's
+    /// `VPCZoneIdentifier` names and the Availability Zone that subnet is in, read from the
+    /// account's own Amazon EC2 store ([`super::ec2_subnets::zones_of`]), falling back to
+    /// the group's own first zone for a group that places by zone alone. Built by
+    /// [`placement_details`], the one writer of that document, so a placed instance and an
+    /// unplaced unit report their placement the same way.
+    pub(crate) fn group_placement_details<Eng: Send + Sync + 'static>(
+        &self,
+        engine: &Eng,
+        group_name: &str,
+    ) -> Option<String> {
+        let group = self.groups.get(group_name)?;
+        let subnet_id = group
+            .vpc_zone_identifier
+            .as_deref()
+            .and_then(|identifier| {
+                super::ec2_subnets::subnet_ids(identifier).into_iter().next()
+            });
+        let subnet_zone = group.vpc_zone_identifier.as_deref().and_then(|identifier| {
+            match super::ec2_subnets::zones_of(engine, &group.region, identifier) {
+                super::ec2_subnets::ZoneResolution::Zones(zones) => zones.first().cloned(),
+                super::ec2_subnets::ZoneResolution::UnknownSubnet(_) => None,
+            }
+        });
+        let zone = subnet_zone.or_else(|| group.availability_zones.first().cloned());
+        let zone_id = zone
+            .as_deref()
+            .and_then(super::availability_zone_ids::zone_id_of);
+        placement_details(zone_id.as_deref(), subnet_id.as_deref(), zone.as_deref())
+    }
+
     /// The Availability Zone the group's own record holds for one of its instances —
     /// whether the instance is a member of the group or of its warm pool, both of which
     /// are instances of the group.
@@ -399,6 +543,12 @@ impl AutoScalingState {
             .find(|instance| instance.instance_id == instance_id)
             .map(|instance| instance.availability_zone.clone())
     }
+}
+
+/// What the activity of a termination of `instance_id` describes, through the ONE wording of
+/// that step in this crate ([`InstanceLifecycle::description`]).
+fn description_of(instance_id: &str) -> String {
+    InstanceLifecycle::Terminated.description(instance_id)
 }
 
 /// The JSON placement document an activity about one instance carries: the members whose

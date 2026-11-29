@@ -49,8 +49,9 @@ const ABSENT_GROUP_PREFIX: &str = "AutoScalingGroup name not found - ";
 /// row of this suite may answer it, because every operation here reports the name.
 const UNFILLED_DETAIL: &str = "null";
 
-/// The read whose name keeps naming something after the group is gone: a deleted group's
-/// scaling activities stay in the account's own log.
+/// The read whose name is not refused for a group the account no longer holds, when the
+/// request asks for the activities of deleted groups: those activities stay in the account's
+/// own log, which the account-wide read sweeps.
 const ACTIVITY_READ: &str = "DescribeScalingActivities";
 
 /// The detail form one operation reports after [`ABSENT_GROUP_PREFIX`].
@@ -271,14 +272,6 @@ async fn an_absent_group_is_refused_in_each_operations_own_detail_form() {
         "deleting {deleted:?} must succeed, got {status} with {body:?}"
     );
     for call in &calls {
-        // The activity log is the one read a deleted group's name still names something
-        // in: "activities are sorted by start time" over the account's own log, and
-        // `IncludeDeletedGroups` exists precisely because the activities of a group the
-        // account no longer holds are still addressable by its name. It is asserted
-        // below instead.
-        if call.action == ACTIVITY_READ {
-            continue;
-        }
         assert_absent_group_refusal(
             &router,
             call,
@@ -289,16 +282,34 @@ async fn an_absent_group_is_refused_in_each_operations_own_detail_form() {
         )
         .await;
     }
+    // Asking for the activities of deleted groups is the one request a name the account
+    // holds no group under is NOT refused for ("indicates whether to include scaling
+    // activity from deleted Auto Scaling groups", `IncludeDeletedGroups`): it is served,
+    // and the activities themselves are reported by the account-wide read that sweeps the
+    // log — which must still hold the deleted group's own.
     let (status, body) = query(
         &router,
         ACTIVITY_READ,
-        &[("AutoScalingGroupName", deleted)],
+        &[
+            ("AutoScalingGroupName", deleted),
+            ("IncludeDeletedGroups", "true"),
+        ],
     )
     .await;
     assert_eq!(
         status, 200,
-        "the activity log of the deleted group {deleted:?} must still be served, got {status} \
-         with {body:?}"
+        "the read that asks for deleted groups is not refused the name {deleted:?}, got \
+         {status} with {body:?}"
+    );
+    let (status, body) = query(&router, ACTIVITY_READ, &[("IncludeDeletedGroups", "true")]).await;
+    assert_eq!(
+        status, 200,
+        "the account-wide activity read must be served, got {status} with {body:?}"
+    );
+    assert!(
+        body.contains(deleted),
+        "the account-wide read that asks for deleted groups must still report the activities \
+         of {deleted:?}, got {body:?}"
     );
 }
 

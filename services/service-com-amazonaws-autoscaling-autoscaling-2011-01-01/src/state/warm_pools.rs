@@ -1055,6 +1055,10 @@ impl AutoScalingState {
             unplaced
         };
         if unplaced != reported {
+            // A launch into the warm pool is a launch into the group's own placement, so the
+            // activity of a unit it could not place states that placement
+            // ([`AutoScalingState::group_placement_details`]).
+            let details = self.group_placement_details(engine, group_name);
             for _ in 0..unplaced {
                 self.record_failed_activity(
                     group_name,
@@ -1064,6 +1068,7 @@ impl AutoScalingState {
                     unplaced_status_code,
                     cause.clone(),
                     now,
+                    details.clone(),
                 );
             }
         }

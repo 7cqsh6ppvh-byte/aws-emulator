@@ -1286,9 +1286,11 @@ fn blocked_message(unresolved: &[String]) -> String {
 /// What the activity of that launch DESCRIBES: the launch it set out to make and the
 /// status reason it failed with — the two members `DescribeScalingActivities` reports
 /// apart, where the activity of a launch that succeeded names the instance it launched.
+/// The reason follows the sentence stating what the launch set out to do on the separator
+/// Amazon EC2 Auto Scaling joins the clauses of its activity text with.
 fn blocked_description(unresolved: &[String]) -> String {
     format!(
-        "Launching a new EC2 instance. Status Reason: {}",
+        "Launching a new EC2 instance.  Status Reason: {}",
         blocked_message(unresolved)
     )
 }

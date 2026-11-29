@@ -361,17 +361,17 @@ async fn the_criteria_a_read_states_select_the_activities_reported() {
             2,
         ),
         (
-            "a deleted group by name, without asking for deleted groups",
-            vec![p("AutoScalingGroupName", "asg-deleted")],
-            0,
-        ),
-        (
+            // RECORDED: the name of a group the account no longer holds is served rather
+            // than refused when the request asks for the activities of deleted groups, and
+            // what that name then selects is nothing — the activities themselves are
+            // reported by the account-wide read above, which this table asserts reports all
+            // four.
             "a deleted group by name, asking for deleted groups",
             vec![
                 p("AutoScalingGroupName", "asg-deleted"),
                 p("IncludeDeletedGroups", "true"),
             ],
-            2,
+            0,
         ),
         (
             "one activity by id",
@@ -515,21 +515,44 @@ async fn the_criteria_a_read_states_select_the_activities_reported() {
     }
 
     // A group the account no longer holds is reported as deleted on every activity of
-    // its own, whatever the state recorded when the activity was written.
+    // its own, whatever the state recorded when the activity was written — on the
+    // ACCOUNT-WIDE read that asks for the activities of deleted groups, which is the read
+    // those activities are reached by. The two groups of this account hold two activities
+    // each, so that read reports the state of all four: the held group's `InService` and
+    // the deleted group's `Deleted`.
     let body = reported(
         &router,
         "the state of a deleted group",
-        &[
-            ("AutoScalingGroupName", "asg-deleted"),
-            ("IncludeDeletedGroups", "true"),
-        ],
+        &[("IncludeDeletedGroups", "true")],
     )
     .await;
-    let states = tag_values(&body, "AutoScalingGroupState");
+    let mut states = tag_values(&body, "AutoScalingGroupState");
+    states.sort();
     assert_eq!(
         states,
-        vec!["Deleted".to_string(), "Deleted".to_string()],
-        "a deleted group's activities report it deleted, got {body}"
+        vec![
+            "Deleted".to_string(),
+            "Deleted".to_string(),
+            "InService".to_string(),
+            "InService".to_string()
+        ],
+        "a deleted group's activities report it deleted and a held group's report it in \
+         service, got {body}"
+    );
+
+    // And without that member the name of a group the account no longer holds names
+    // nothing: the read is refused by that name, exactly as a name that never named a
+    // group is.
+    let (status, body) = activities(&router, &[("AutoScalingGroupName", "asg-deleted")]).await;
+    assert_eq!(
+        status, 400,
+        "a deleted group's name alone must be refused, got {status}: {body}"
+    );
+    let message = xml_unescape(&tag_value(&body, "Message"));
+    assert_eq!(
+        message,
+        autoscaling::state::absent_group_message("asg-deleted"),
+        "expected the absent-group refusal for a deleted group, got {message:?}"
     );
 }
 

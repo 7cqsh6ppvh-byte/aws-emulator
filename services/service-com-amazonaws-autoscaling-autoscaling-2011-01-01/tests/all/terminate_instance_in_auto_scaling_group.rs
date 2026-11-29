@@ -1126,8 +1126,10 @@ async fn a_list_at_the_modelled_maximum_is_served_and_one_past_it_is_refused() {
 }
 
 /// What a second termination of the SAME instance answers: the instance is already on its
-/// way out, so nothing further is owed — the call is served, records no second activity,
-/// and moves the capacity no further, while the group still reports the instance leaving.
+/// way out, so nothing further is OWED — the call is served, moves the capacity no further
+/// and the group still reports the instance leaving — and the answer carries the activity
+/// of the termination already under way, which is the only output this operation has and
+/// the handle a caller follows the step through.
 #[tokio::test]
 async fn an_instance_named_again_while_already_leaving_owes_nothing_further() {
     let router = router_with(new_engine());
@@ -1150,8 +1152,8 @@ async fn an_instance_named_again_while_already_leaving_owes_nothing_further() {
         "expected the capacity decremented once, got {reported:?}"
     );
 
-    // Named again, in both forms: served, with no activity for a termination that is
-    // already under way and no second decrement.
+    // Named again, in both forms: served, with the activity of the termination already
+    // under way and no second decrement.
     for (case, single, list) in [
         ("named again through InstanceId", Some(held[0].clone()), Vec::new()),
         (
@@ -1173,11 +1175,36 @@ async fn an_instance_named_again_while_already_leaving_owes_nothing_further() {
             "case {case:?}: expected HTTP 200, got {} with {:?} {:?}",
             answer.status, answer.code, answer.message
         );
-        assert!(
-            single_activity(&answer.body).is_empty() && listed_activities(&answer.body).is_empty(),
-            "case {case:?}: a termination already under way records no second activity, got {:?}",
+        // One activity, in the member the form of the request selects: a call naming one
+        // instance answers `Activity`, a call naming a list answers `Activities`.
+        let answered = if list.is_empty() {
+            single_activity(&answer.body)
+        } else {
+            listed_activities(&answer.body)
+        };
+        assert_eq!(
+            answered.len(),
+            1,
+            "case {case:?}: expected the activity of the termination under way, got {:?}",
             answer.body
         );
+        // It reports the step the group is making with that instance, at the milestone a
+        // transition under way is at, and states no reason of its own: nothing newly asked
+        // for a change of the group.
+        for (member, expected) in [
+            ("Description", format!("Terminating EC2 instance: {}", held[0])),
+            ("StatusCode", "InProgress".to_string()),
+            ("Progress", "0".to_string()),
+            ("Cause", String::new()),
+        ] {
+            let actual = tag_value(&answer.body, member);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the activity's {member} to be {expected:?}, got \
+                 {actual:?} in {:?}",
+                answer.body
+            );
+        }
         let reported = reported_group(&router, "asg-again").await;
         assert_eq!(
             reported.desired_capacity, 2,

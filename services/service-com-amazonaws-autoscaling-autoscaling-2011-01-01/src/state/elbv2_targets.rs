@@ -1056,7 +1056,7 @@ pub fn settle_group<Eng: Send + Sync + 'static>(engine: &Eng, group_name: &str) 
     let wanted = wanted_of(&state.lock(), group_name);
     let refused = reconcile(engine, group_name, &wanted, now);
     // …and so is the guard this one takes, which is held for the append alone.
-    record_refused_registrations(&mut state.lock(), group_name, &refused, now);
+    record_refused_registrations(engine, &mut state.lock(), group_name, &refused, now);
 }
 
 /// Record the scaling activity each registration Elastic Load Balancing v2 refused owes the
@@ -1076,7 +1076,8 @@ pub fn settle_group<Eng: Send + Sync + 'static>(engine: &Eng, group_name: &str) 
 /// refusal no longer stands (the attachment was detached, the instance left the group, the
 /// target group was moved into the instance's own VPC) is dropped, so a client that makes the
 /// same attachment again reads the refusal again.
-fn record_refused_registrations(
+fn record_refused_registrations<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     store: &mut AutoScalingState,
     group_name: &str,
     refused: &[RefusedRegistration],
@@ -1105,6 +1106,10 @@ fn record_refused_registrations(
     for refusal in fresh {
         let status_message = refused_registration_message(&refusal);
         let description = refused_registration_description(&refusal.instance_id, &status_message);
+        // The activity is about the instance whose registration was refused, so it states
+        // where that instance is, as every activity about one instance does.
+        let details =
+            store.instance_placement_details(engine, group_name, &refusal.instance_id);
         store.record_failed_activity(
             group_name,
             &group_arn,
@@ -1116,6 +1121,7 @@ fn record_refused_registrations(
                 &refused_registration_subject(&refusal.instance_id),
             ),
             now,
+            details,
         );
     }
 }

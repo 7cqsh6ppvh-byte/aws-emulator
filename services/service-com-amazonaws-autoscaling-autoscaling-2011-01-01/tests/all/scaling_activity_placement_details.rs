@@ -1055,13 +1055,13 @@ async fn the_activity_of_a_group_delete_states_no_placement() {
         "DeleteAutoScalingGroup expected 200, got {status}: {body}"
     );
 
+    // The group is gone, so its name names no group this read can report from: the
+    // activities it recorded are reached by the ACCOUNT-WIDE read that asks for the
+    // activities of deleted groups.
     let (status, body) = query(
         &router,
         "DescribeScalingActivities",
-        &[
-            ("AutoScalingGroupName", name),
-            ("IncludeDeletedGroups", "true"),
-        ],
+        &[("IncludeDeletedGroups", "true")],
     )
     .await;
     assert_eq!(
