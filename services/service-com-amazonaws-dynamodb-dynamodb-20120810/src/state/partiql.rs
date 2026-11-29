@@ -2363,15 +2363,15 @@ impl StatementParser<'_> {
         Ok(InsertStatement { table, item })
     }
 
-    /// `UPDATE source (SET assignment[, assignment]… | REMOVE path[, path]…)+ WHERE
-    /// predicate [RETURNING values]`, and the same statement with its source stated first
+    /// `UPDATE source (SET assignment | REMOVE path)+ WHERE predicate
+    /// [RETURNING values]`, and the same statement with its source stated first
     /// (`FROM source …`, read by [`Self::statement`]).
     ///
-    /// One clause states as many actions as the statement lists in it, separated by commas
-    /// (`SET a = 1, b = 2`), and the keyword may also be repeated for each
-    /// — "UPDATE "Music" SET AwardsWon=1 SET AwardDetail={…} WHERE …" — so the two
-    /// spellings state the same actions and a statement mixing them states them all. Every
-    /// action is read into the same clause list, in the order the statement writes them.
+    /// Each action carries its OWN clause keyword — "UPDATE "Music" SET AwardsWon=1 SET
+    /// AwardDetail={…} WHERE …" — and the statement states as many of them as it writes,
+    /// in the order it writes them. A clause states ONE action, so a comma after it opens
+    /// nothing the grammar states and is a token past the expression it follows
+    /// ([`ParseDefect::TrailingToken`]).
     ///
     /// WHERE the predicate may stand follows how the source was stated
     /// ([`StatedSource`]); a clause past what the statement may carry is a token after a
@@ -2392,24 +2392,18 @@ impl StatementParser<'_> {
         let mut clauses = Vec::new();
         loop {
             if self.accept_word("set") {
-                loop {
-                    clauses.push(self.assignment()?);
-                    if !self.accept(&Token::Comma) {
-                        break;
-                    }
-                }
-                continue;
+                clauses.push(self.assignment()?);
+            } else if self.accept_word("remove") {
+                clauses.push(UpdateClause::Remove(self.path()?));
+            } else {
+                break;
             }
-            if self.accept_word("remove") {
-                loop {
-                    clauses.push(UpdateClause::Remove(self.path()?));
-                    if !self.accept(&Token::Comma) {
-                        break;
-                    }
-                }
-                continue;
+            if self.peek() == Some(&Token::Comma) {
+                // One action per clause keyword: the action just read is complete, so a
+                // comma after it opens nothing this grammar states and is a token past
+                // the expression it follows.
+                return Err(unexpected_token_after_statement());
             }
-            break;
         }
         if clauses.is_empty() {
             // An `UPDATE` that states no action states no manipulation of data: the

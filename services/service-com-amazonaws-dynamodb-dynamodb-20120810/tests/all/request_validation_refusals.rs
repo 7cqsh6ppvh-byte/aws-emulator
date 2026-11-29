@@ -19,9 +19,8 @@
 //!   and tokens that are no code, on the expression surface and the statement surface.
 //! * `an_index_a_request_adds_declares_its_key_attributes` — the key attributes of a new
 //!   index, declared and left out.
-//! * `a_statement_clause_states_its_actions_as_a_list` — the comma-separated action list
-//!   and the repeated keyword, beside the comma that opens an action the statement never
-//!   states.
+//! * `a_statement_clause_states_one_action` — the repeated clause keyword, beside the
+//!   comma that separates no action of this grammar.
 //! * `a_substitution_table_defines_something` — an empty table and an empty name, over
 //!   every operation that takes them.
 //! * `a_time_range_runs_forwards` — the two bounds in every order, and either alone.
@@ -547,20 +546,15 @@ async fn an_index_a_request_adds_declares_its_key_attributes() {
 }
 
 // ===========================================================================
-// 5. A statement clause states its actions as a list
+// 5. A statement clause states one action
 // ===========================================================================
 
 /// AWS's fixed sentence for one token past a complete statement.
 const UNEXPECTED_TOKEN: &str =
     "Statement wasn't well formed, can't be processed: Unexpected token after expression";
 
-/// The sentence a statement earns where a NAME belongs and one of the dialect's keywords
-/// stands instead — what a comma opening an action the statement never states leaves.
-const UNEXPECTED_KEYWORD: &str =
-    "Statement wasn't well formed, can't be processed: Unexpected keyword";
-
 #[tokio::test]
-async fn a_statement_clause_states_its_actions_as_a_list() {
+async fn a_statement_clause_states_one_action() {
     let router = emulator();
     table(&router, "Clauses").await;
     ok(
@@ -572,20 +566,10 @@ async fn a_statement_clause_states_its_actions_as_a_list() {
     .await;
 
     // Each row: the case, the statement, and the sentence it earns — `None` for a spelling
-    // the dialect states, which is served. One clause lists as many actions as the statement
-    // separates with commas, and the keyword may be repeated for each instead, so both
-    // spellings and a statement mixing them state the actions they list.
+    // the dialect states, which is served. ONE clause states ONE action and the keyword is
+    // repeated for each of them, so a comma after an action opens nothing the grammar
+    // states and is a token past the expression it follows.
     let rows: Vec<(&str, &str, Option<&str>)> = vec![
-        (
-            "two assignments separated by a comma",
-            "UPDATE Clauses SET a = 3, b = 4 WHERE pk = 'one'",
-            None,
-        ),
-        (
-            "two removals separated by a comma",
-            "UPDATE Clauses REMOVE a, b WHERE pk = 'one'",
-            None,
-        ),
         (
             "one assignment per SET clause",
             "UPDATE Clauses SET a = 3 SET b = 4 WHERE pk = 'one'",
@@ -602,24 +586,34 @@ async fn a_statement_clause_states_its_actions_as_a_list() {
             None,
         ),
         (
-            "a comma-separated list beside a repeated keyword",
-            "UPDATE Clauses SET a = 3, b = 4 SET c = 5 WHERE pk = 'one'",
-            None,
+            "two assignments separated by a comma",
+            "UPDATE Clauses SET c = 7, d = 8 WHERE pk = 'one'",
+            Some(UNEXPECTED_TOKEN),
+        ),
+        (
+            "two removals separated by a comma",
+            "UPDATE Clauses REMOVE e, f WHERE pk = 'one'",
+            Some(UNEXPECTED_TOKEN),
         ),
         (
             "a comma opening an assignment the statement never states",
-            "UPDATE Clauses SET a = 3, WHERE pk = 'one'",
-            Some(UNEXPECTED_KEYWORD),
+            "UPDATE Clauses SET c = 7, WHERE pk = 'one'",
+            Some(UNEXPECTED_TOKEN),
         ),
         (
             "a comma opening a removal the statement never states",
-            "UPDATE Clauses REMOVE a, WHERE pk = 'one'",
-            Some(UNEXPECTED_KEYWORD),
+            "UPDATE Clauses REMOVE e, WHERE pk = 'one'",
+            Some(UNEXPECTED_TOKEN),
         ),
         (
             "a surplus word after a complete select",
             "SELECT * FROM Clauses WHERE pk = 'one' surplus",
             Some(UNEXPECTED_TOKEN),
+        ),
+        (
+            "a repeated keyword after the refused rows",
+            "UPDATE Clauses SET e = 9 SET f = 10 WHERE pk = 'one'",
+            None,
         ),
     ];
 
@@ -636,19 +630,28 @@ async fn a_statement_clause_states_its_actions_as_a_list() {
         );
     }
 
-    // The actions a comma-separated list states are APPLIED, all of them: the item carries
-    // what the first row's two assignments left.
+    // Every action a served row stated is APPLIED and nothing a refused one stated is: the
+    // item carries what the repeated keywords left — the assignments and the removals — and
+    // no attribute a comma-separated list named.
     let read = ok(
         &router,
         "GetItem",
         json!({"TableName": "Clauses", "Key": {"pk": {"S": "one"}}}),
     )
     .await;
-    assert_eq!(
-        read["Item"]["c"],
-        json!({"N": "5"}),
-        "the listed assignments must each be applied, got {read}"
-    );
+    for (attribute, expected) in [
+        ("a", Value::Null),
+        ("b", Value::Null),
+        ("c", Value::Null),
+        ("d", Value::Null),
+        ("e", json!({"N": "9"})),
+        ("f", json!({"N": "10"})),
+    ] {
+        assert_eq!(
+            read["Item"][attribute], expected,
+            "case the stored item after the rows: expected {attribute} {expected:?}, got {read}"
+        );
+    }
 }
 
 // ===========================================================================
