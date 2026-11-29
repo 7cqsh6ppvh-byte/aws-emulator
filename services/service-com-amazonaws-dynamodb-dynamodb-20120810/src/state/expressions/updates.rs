@@ -69,6 +69,21 @@ impl SetValue {
             }
         }
     }
+
+    /// Every location an ARITHMETIC right-hand side READS, at any depth of the functions
+    /// it nests — and none for a right-hand side that is a single operand.
+    ///
+    /// `+` and `-` are the one form that has to read TWO locations before the clause can
+    /// store anything, and what the item-size accounting charges for them is what the
+    /// request asked for rather than what the change found in the item
+    /// ([`ParsedUpdate::addressed_attributes`]).
+    pub(super) fn collect_arithmetic_paths<'a>(&'a self, into: &mut Vec<&'a DocumentPath>) {
+        let (Self::Sum(left, right) | Self::Difference(left, right)) = self else {
+            return;
+        };
+        left.collect_paths(into);
+        right.collect_paths(into);
+    }
 }
 
 /// One operand of a `SET`: a path, a literal value, or one of the two documented
@@ -99,6 +114,33 @@ impl SetOperand {
             Self::ListAppend(left, right) => {
                 left.collect_values(into);
                 right.collect_values(into);
+            }
+        }
+    }
+
+    /// Every PATH this operand reads, at any depth: a function's arguments are operands of
+    /// their own, and either of them may name a location.
+    ///
+    /// Reached only from [`SetValue::collect_arithmetic_paths`], because the ARITHMETIC forms
+    /// are the ones whose operands the item-size accounting charges as part of the request's
+    /// ask: an assignment that reads ONE location is charged with that location in the
+    /// untouched part of the item, which is where its own recorded boundary puts it
+    /// ([`ParsedUpdate::addressed_attributes`]). The walk covers every operand form so the
+    /// arithmetic case is complete whichever operand it is given — `g = if_not_exists(p, :z)
+    /// + q` reads three locations and is charged all three.
+    ///
+    /// The nesting is bounded where the expression is parsed, so this walk is too.
+    pub(super) fn collect_paths<'a>(&'a self, into: &mut Vec<&'a DocumentPath>) {
+        match self {
+            Self::Path(path) => into.push(path),
+            Self::Value(_) => {}
+            Self::IfNotExists(path, operand) => {
+                into.push(path);
+                operand.collect_paths(into);
+            }
+            Self::ListAppend(left, right) => {
+                left.collect_paths(into);
+                right.collect_paths(into);
             }
         }
     }
@@ -269,17 +311,37 @@ impl ParsedUpdate {
     }
 
     /// The top-level attributes this update's clauses ADDRESS — the attribute every action
-    /// names, whether it writes into it, reaches inside it or takes something away.
+    /// names, whether it writes into it, reaches inside it or takes something away, and the
+    /// attributes an ARITHMETIC clause reads to compute what it stores.
     ///
     /// What the item-size accounting charges in full rather than against the floor under the
     /// part of the item the change leaves alone ([`UpdateRequestShape`]): an attribute a
     /// clause names is what the request asked for, while the rest of the item is what the
     /// change found there.
+    ///
+    /// An arithmetic clause names BOTH of the locations it reads: `+` and `-` have to read
+    /// two operands before the clause can store anything, so each operand is part of the
+    /// ask and is charged the bytes it holds, leaving the key — and whatever else the change
+    /// never names — as the untouched part charged at its floor. Which is what makes such a
+    /// write's boundary independent of how long the KEY it addresses is: of two recorded
+    /// writes stating the same arithmetic over the same operands, one byte of whose operand
+    /// value the other spends on a longer key, one is admitted and the other refused. An
+    /// assignment that reads ONE location is charged with that location in the untouched
+    /// part, which is where its own recorded boundary puts it.
     pub(super) fn addressed_attributes(&self) -> ::std::collections::BTreeSet<String> {
-        self.actions
+        let mut addressed: ::std::collections::BTreeSet<String> = self
+            .actions
             .iter()
             .map(|action| action.path().attribute().to_string())
-            .collect()
+            .collect();
+        let mut read: Vec<&DocumentPath> = Vec::new();
+        for action in &self.actions {
+            if let UpdateAction::Set(_, value) = action {
+                value.collect_arithmetic_paths(&mut read);
+            }
+        }
+        addressed.extend(read.into_iter().map(|path| path.attribute().to_string()));
+        addressed
     }
 
     /// Parse one `UpdateExpression`: the `SET`, `REMOVE`, `ADD` and `DELETE` sections,
