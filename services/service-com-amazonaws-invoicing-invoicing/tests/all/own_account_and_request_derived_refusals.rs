@@ -203,8 +203,8 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
 
     for (label, requested, expected) in shapes {
         let router = emulator();
-        // Every id these rows ask about has to be a LINKED account of the organization,
-        // the caller's own included: the management account is not one by identity.
+        // Every id these rows ask about other than the caller's own has to be a LINKED
+        // account of the organization; the caller's own is granted by its identity.
         create_unit(
             &router,
             "profiles-unit",
@@ -231,13 +231,22 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
     }
 
     // The bare case: nothing at all in state, which is how a client first meets this
-    // operation — the organization then links no account whatsoever, so every id is
-    // refused, the account the caller authenticates as included.
+    // operation — the organization then links no account whatsoever, so every id but the
+    // one the caller authenticates as is refused, and that one is answered.
     let router = emulator();
-    for (label, refused) in [
-        ("the caller's own account", own.clone()),
-        ("a stranger", account(41)),
-    ] {
+    let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
+    assert_eq!(
+        status, 200,
+        "case empty organization, the caller's own account ({own}): expected HTTP 200, got \
+         {status} {body}"
+    );
+    assert_eq!(
+        reported_accounts(&body),
+        vec![own.clone()],
+        "case empty organization, the caller's own account ({own}): expected one profile, got \
+         {body}"
+    );
+    for (label, refused) in [("a stranger", account(41))] {
         let (status, body) = batch_get(&router, std::slice::from_ref(&refused)).await;
         assert_eq!(
             status, 403,

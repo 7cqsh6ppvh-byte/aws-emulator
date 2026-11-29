@@ -2,8 +2,8 @@
 
 //! @op BatchGetInvoiceProfile
 //!
-//! Reports the invoice profile of each account the request names, for the LINKED accounts
-//! of the requester's organization:
+//! Reports the invoice profile of each account the request names, for the requester's own
+//! account and the LINKED accounts of its organization:
 //! [`crate::state::ComAmazonawsInvoicingInvoicingState::accounts_the_requester_may_read`]
 //! — every account this service's state links into that organization. The operation is
 //! documented "the accounts must be linked accounts under the requester management account
@@ -12,10 +12,10 @@
 //! (HTTP 403) — none of the requested profiles is reported, because the request itself is
 //! what the service refuses.
 //!
-//! The account a request is SIGNED FOR is no exception: it is the organization's
-//! management account rather than a linked account of it, so the requester's own identity
-//! grants it nothing, and its own account id is answered exactly when a stored
-//! configuration links it — the way every other account id is.
+//! The account a request is SIGNED FOR is the organization's management account, which the
+//! requester administers: it is authorized for its own account's resources whatever this
+//! service's state holds, so its own account id is always answered, while every other
+//! account id is answered exactly when a stored configuration links it.
 //!
 //! `@readonly`: this handler only reads state.
 //!
@@ -177,10 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|account_id| seen.insert(*account_id))
             .collect();
 
-        // The requester may be answered about the accounts its organization LINKS ("the
-        // accounts must be linked accounts under the requester management account
-        // organization"), its own account id among them only when a configuration links
-        // it: it holds no access to any other account, so naming one is refused with the
+        // The requester may be answered about its own account — the management account it
+        // administers — and about the accounts its organization LINKS ("the accounts must
+        // be linked accounts under the requester management account organization"): it
+        // holds no access to any other account, so naming one is refused with the
         // modelled 403, naming the first such account in request order, and refused WHOLE
         // rather than answered for the accounts it may read
         // ([`crate::state::ComAmazonawsInvoicingInvoicingState::accounts_the_requester_may_read`]).

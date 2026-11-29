@@ -3,26 +3,24 @@
 //! What a SUB-MINUTE read answers with over a series stored at a coarser granularity, end to end
 //! over the wire.
 //!
-//! ONE rule, asserted over a table: **a read is answered from every datapoint its range holds
-//! whose own storage resolution divides the period it asked for, at the granularity that datapoint
-//! is STORED at, and from no datapoint stored coarser than that period — "For metrics with
-//! regular resolution, a period can be as short as one minute (60 seconds) and must be a multiple
-//! of 60. For high-resolution metrics that are collected at intervals of less than one minute, the
-//! period can be 1, 5, 10, 20, 30, 60, or any multiple of 60."
-//! (`smithy_query(query="doc",shape="GetMetricStatisticsInput",member="Period")`) with "Setting
-//! this to 60 specifies this metric as regular resolution, which CloudWatch stores at 1-minute
-//! resolution" (`MetricDatum$StorageResolution`). A series stored at 1-minute resolution holds one
-//! aggregate per whole minute and no sub-minute detail at all, so a read of it at ANY period finer
-//! than a minute answers with an empty series — "you must specify the period as follows or no data
-//! points in that time range is returned" (the same member) — while the same observations
-//! published at one-second resolution answer with the sub-minute buckets that series does hold.**
+//! ONE rule, asserted over a table: **a read is answered from every datapoint its range holds,
+//! whatever period it asked for, each datapoint reported at the instant its own storage resolution
+//! aggregates it at — "Setting this to 1 specifies this metric as a high-resolution metric, so
+//! that CloudWatch stores the metric with sub-minute resolution down to one second. Setting this
+//! to 60 specifies this metric as regular resolution, which CloudWatch stores at 1-minute
+//! resolution."
+//! (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`). A series stored
+//! at 1-minute resolution holds one aggregate per whole minute and no sub-minute detail, so a read
+//! of it at ANY period finer than a minute answers with that one aggregate, stamped at the whole
+//! minute it is stored in, while the same observations published at one-second resolution answer
+//! with the sub-minute buckets that series does hold.**
 //!
 //! The INVARIANT each row asserts is that: the observations a read answers over are exactly those
-//! the period RETRIEVES — for a high-resolution series the `SampleCount` and `Sum` summed across
-//! the datapoints of a sub-minute read equal those of the same range read at the minute, and every
-//! instant answered lies inside the minute the observations were published in; for a
-//! regular-resolution series, which holds one aggregate for the whole minute, a sub-minute read
-//! answers with nothing while the minute's own period answers with that one aggregate.
+//! its range holds, whichever period it asked for — the `SampleCount` and `Sum` summed across the
+//! datapoints of a sub-minute read equal those of the same range read at the minute — and every
+//! instant answered lies inside the minute the observations were published in: at the second it
+//! was published at for a high-resolution series, and at the minute's own start for a
+//! regular-resolution one, which holds one aggregate for the whole minute.
 //!
 //! The rows differ along what the rule generalises over: the storage resolution published (1, 60
 //! and the omitted member, which "if you omit this, the default of 60 is used"), how many
@@ -390,12 +388,15 @@ async fn a_sub_minute_read_answers_only_from_a_series_stored_at_that_granularity
                             );
                         } else {
                             // A regular-resolution series holds one aggregate for the whole
-                            // minute and nothing finer, so no sub-minute period retrieves it.
-                            assert!(
-                                got.is_empty(),
-                                "case {case:?} at Period {period}: a regular-resolution series is \
-                                 retrievable only at multiples of the minute it is stored at, so \
-                                 {reader} must answer with no datapoint, got {got:?}"
+                            // minute and nothing finer, so a sub-minute period retrieves that one
+                            // aggregate, reported at the whole minute it is stored in — the same
+                            // answer the minute's own period gives.
+                            assert_eq!(
+                                got,
+                                reference,
+                                "case {case:?} at Period {period}: a regular-resolution series \
+                                 holds one aggregate per whole minute, so {reader} must answer \
+                                 with that aggregate stamped at {minute}, got {got:?}"
                             );
                         }
                     }

@@ -2,25 +2,21 @@
 
 //! Reading back a datapoint published at the CURRENT instant, end to end over the wire.
 //!
-//! ONE rule, asserted over a table: **a read is answered from every datapoint of its range whose
-//! own storage resolution divides the period asked for, at the granularity that datapoint is
+//! ONE rule, asserted over a table: **a read is answered from every datapoint of its range at
+//! every period asked for, each reported at the granularity that datapoint is
 //! STORED at, straight away — no wait is needed for a datapoint to become readable, and a period
-//! finer than the span a datapoint is stored in retrieves it not at all. "For metrics with regular
-//! resolution, a period can be as short as one minute (60 seconds) and must be a multiple of 60.
-//! For high-resolution metrics that are collected at intervals of less than one minute, the period
-//! can be 1, 5, 10, 20, 30, 60, or any multiple of 60. High-resolution metrics are those metrics
-//! stored by a `PutMetricData` call that includes a `StorageResolution` of 1 second."
-//! (`smithy_query(query="doc",shape="GetMetricStatisticsInput",member="Period")`) — so a
-//! regular-resolution datapoint ("CloudWatch stores at 1-minute resolution",
-//! `MetricDatum$StorageResolution`) published now is read back now at the minute it is stored in,
-//! reported at that minute, and is answered with NO datapoint at any of the sub-minute divisions a
-//! read's windows are laid on, while its high-resolution twin is reported at the window of the
-//! second it was published at, at every one of those periods.**
+//! finer than the span a datapoint is stored in reports it at the start of that span. "Setting
+//! this to 1 specifies this metric as a high-resolution metric, so that CloudWatch stores the
+//! metric with sub-minute resolution down to one second. Setting this to 60 specifies this metric
+//! as regular resolution, which CloudWatch stores at 1-minute resolution."
+//! (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`) — so a
+//! regular-resolution datapoint published now is read back now at the minute it is stored in,
+//! reported at that minute by every one of the sub-minute divisions a read's windows are laid on
+//! as well as by the minute's own period, while its high-resolution twin is reported at the window
+//! of the second it was published at.**
 //!
-//! What a period the series is not stored at answers with is nothing, not a refusal: "you must
-//! specify the period as follows or no data points in that time range is returned" (the same
-//! member) — both reads are 200, and only the storage class decides which answers with a
-//! datapoint.
+//! Both reads are 200 and both answer with the one datapoint: only where it stands differs, and
+//! only the storage class decides that.
 //!
 //! The rows differ along what the rule generalises over: the period the read asks for (every
 //! sub-minute value `MetricStat$Period` admits, plus the minute itself), and the storage
@@ -52,11 +48,6 @@ const VALUE: f64 = 42.0;
 /// resolves the per-second detail only high-resolution storage keeps
 /// (`MetricDatum$StorageResolution`).
 const SERVED_PERIODS: [i64; 6] = [1, 5, 10, 20, 30, 60];
-
-/// The one period of [`SERVED_PERIODS`] a regular-resolution series IS retrievable at: "a period
-/// can be as short as one minute (60 seconds) and must be a multiple of 60"
-/// (`GetMetricStatisticsInput$Period`).
-const MINUTE_PERIOD: i64 = 60;
 
 /// The two spellings of regular resolution, which "if you omit this, the default of 60 is used"
 /// makes one class: `StorageResolution` 60, and the member left out.
@@ -200,14 +191,10 @@ async fn a_datapoint_published_now_is_read_back_now_at_every_served_period() {
         let (start, end) = (published_at - 2.0 * MINUTE, published_at + 2.0 * MINUTE);
 
         for period in SERVED_PERIODS {
-            // A regular-resolution series holds one aggregate per minute and is retrievable only
-            // at the multiples of that minute: the minute period reports it at the minute it is
-            // stored in, and every finer period is answered with no datapoint at all.
-            let expected = if period % MINUTE_PERIOD == 0 {
-                vec![(minute, VALUE)]
-            } else {
-                Vec::new()
-            };
+            // A regular-resolution series holds one aggregate per minute and nothing finer: every
+            // period reports that aggregate at the minute it is stored in, the minute's own period
+            // and each finer division alike.
+            let expected = vec![(minute, VALUE)];
             for (reader, got) in [
                 (
                     "GetMetricStatistics",

@@ -3,33 +3,29 @@
 //! WHICH `Period` values retrieve a datum, decided by the `StorageResolution` it was published
 //! with, end to end over the wire.
 //!
-//! ONE rule, asserted over a table: **the granularities a stored datum can be RETRIEVED at are the
-//! multiples of the storage resolution it was published with, and a read at any finer granularity
-//! answers with no datapoint for it — "Valid values are 1 and 60. Setting this to 1 specifies this
+//! ONE rule, asserted over a table: **a stored datum is retrieved at EVERY `Period` a read asks
+//! for, reported at the window of that period the span its own storage resolution aggregates it
+//! into begins in — "Valid values are 1 and 60. Setting this to 1 specifies this
 //! metric as a high-resolution metric, so that CloudWatch stores the metric with sub-minute
 //! resolution down to one second. Setting this to 60 specifies this metric as a regular-resolution
 //! metric, which CloudWatch stores at 1-minute resolution. … This field is optional, if you do not
 //! specify it the default of 60 is used."
-//! (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`) against "For
-//! metrics with regular resolution, a period can be as short as one minute (60 seconds) and must be
-//! a multiple of 60. For high-resolution metrics that are collected at intervals of less than one
-//! minute, the period can be 1, 5, 10, 20, 30, 60, or any multiple of 60. High-resolution metrics
-//! are those metrics stored by a `PutMetricData` call that includes a `StorageResolution` of 1
-//! second."
-//! (`smithy_query(query="doc",shape="GetMetricStatisticsInput",member="Period")`). Asking for a
-//! granularity the datum is not stored at is not an error: the same member says "you must specify
-//! the period as follows or no data points in that time range is returned", so such a read is a
-//! 200 carrying an empty series.**
+//! (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`). So what the
+//! storage class decides is WHERE a datum is placed and not whether a read sees it: a
+//! regular-resolution datum is stored as the whole minute it was published in and is reported at
+//! that minute however fine the period asked for, while a high-resolution one is stored at the
+//! second it was published at and is reported there.**
 //!
-//! That is what makes the two storage classes distinguishable to a client: a regular-resolution
-//! datum answers only the multiples of a minute, a high-resolution one answers every period a read
-//! may ask for, and a datum published with neither member answers like the default of 60 it reads
-//! as.
+//! That is what makes the two storage classes distinguishable to a client: one sub-minute read of
+//! two series holding the same observation reports the high-resolution one at the second it was
+//! published at and the regular-resolution one at the start of its minute, and a datum published
+//! with neither member is placed like the default of 60 it reads as.
 //!
 //! The rows differ along what the rule generalises over: how the datum declares its class
 //! (`StorageResolution` 1, `StorageResolution` 60, and the omitted member), the period the read
-//! asks for (every sub-minute value the member above enumerates, the minute itself, and multiples
-//! of it up to the hour), where inside its minute the datum is stamped, and which reader asks —
+//! asks for (every sub-minute value `GetMetricStatisticsInput$Period` enumerates, the minute
+//! itself, and multiples of it up to the hour), where inside its minute the datum is stamped, and
+//! which reader asks —
 //! `GetMetricStatistics` and `GetMetricData` answer from one fold, so the rule holds for both.
 //!
 //! Nothing here waits on the clock: every instant asserted is computed from the time stamp the
@@ -212,10 +208,10 @@ async fn metric_data_points(
     points
 }
 
-/// RULE: a datum is retrieved by exactly the periods its own storage resolution divides, at the
-/// window of that period the span it is stored in begins in, and by no finer period at all.
+/// RULE: a datum is retrieved at every period, at the window of that period the span its own
+/// storage resolution aggregates it into begins in.
 #[tokio::test]
-async fn a_datum_is_retrieved_only_at_the_periods_its_storage_resolution_divides() {
+async fn a_datum_is_retrieved_at_every_period_in_the_window_its_stored_span_begins_in() {
     let router = build_router();
     let base = base_minute();
     // A range of two whole minutes from the aligned base: wide enough that every row's publish is
@@ -232,16 +228,12 @@ async fn a_datum_is_retrieved_only_at_the_periods_its_storage_resolution_divides
             for period in PERIODS {
                 let case =
                     format!("{class} stamped {offset} s into its minute, read at Period {period}");
-                // Retrieved when the period is a multiple of the resolution the datum is stored
-                // at, and then at the window of that period its stored span begins in — the grid
-                // runs in whole periods from the rounded start, which is the base.
+                // Retrieved at every period, at the window of that period its stored span begins
+                // in — the grid runs in whole periods from the rounded start, which is the base.
                 #[allow(clippy::cast_precision_loss)]
                 let span = period as f64;
-                let expected: Vec<(f64, f64)> = if period % resolution == 0 {
-                    vec![(base + window_of(stored_at - base, span), VALUE)]
-                } else {
-                    Vec::new()
-                };
+                let expected: Vec<(f64, f64)> =
+                    vec![(base + window_of(stored_at - base, span), VALUE)];
                 // One series per row, so each row asserts what its own publish did.
                 let metric = format!("Gran{}x{offset}x{period}", declared.unwrap_or_default());
                 publish(&router, &metric, stamp, declared).await;
@@ -268,11 +260,11 @@ async fn a_datum_is_retrieved_only_at_the_periods_its_storage_resolution_divides
 
 /// The two classes are told apart inside ONE `PutMetricData` call: two data of the same instant
 /// and the same value, one published at one-second resolution and one with no `StorageResolution`
-/// member at all, are retrieved differently by one sub-minute read — and the regular-resolution
-/// one is still retrieved at the minute it is stored at, so what the empty answer reports is the
-/// granularity and not an empty series.
+/// member at all, are PLACED differently by one sub-minute read — the high-resolution one at the
+/// second it was published at, the regular-resolution one at the start of the minute it is stored
+/// in.
 #[tokio::test]
-async fn one_call_s_two_classes_are_retrieved_by_different_periods() {
+async fn one_call_s_two_classes_are_placed_differently_by_one_sub_minute_read() {
     let router = build_router();
     let stamped = base_minute() + 30.0;
     let high = "TwinHighRes";
@@ -309,21 +301,17 @@ async fn one_call_s_two_classes_are_retrieved_by_different_periods() {
     let (narrow_start, narrow_end) = (stamped - 30.0, stamped + 30.0);
     let answered = statistics_points(&router, high, narrow_start, narrow_end, 1).await;
     assert_eq!(
-        answered.len(),
-        1,
-        "case {high:?}: a datum stored at one-second resolution is retrieved by a one-second \
-         period, got {answered:?}"
+        answered,
+        vec![(stamped, VALUE)],
+        "case {high:?}: a datum stored at one-second resolution is reported at the second it was \
+         published at, got {answered:?}"
     );
+    let bucketed = statistics_points(&router, regular, narrow_start, narrow_end, 1).await;
     assert_eq!(
-        answered[0].1, VALUE,
-        "case {high:?}: expected the published value {VALUE} as the window's Sum, got \
-         {answered:?}"
-    );
-    let withheld = statistics_points(&router, regular, narrow_start, narrow_end, 1).await;
-    assert!(
-        withheld.is_empty(),
-        "case {regular:?}: a datum stored at one-minute resolution is retrieved by no sub-minute \
-         period, so the read must answer with no datapoint, got {withheld:?}"
+        bucketed,
+        vec![(window_of(stamped, MINUTE), VALUE)],
+        "case {regular:?}: a datum stored at one-minute resolution is reported by a sub-minute \
+         read at the start of the minute it is stored in, got {bucketed:?}"
     );
 
     // The same datum, at the granularity it IS stored at: one datapoint carrying the published
@@ -337,8 +325,8 @@ async fn one_call_s_two_classes_are_retrieved_by_different_periods() {
          {at_the_minute:?}"
     );
 
-    // Reading at a granularity the series is not stored at changes nothing a later caller sees:
-    // the minute's own read answers the same aggregate after it.
+    // Reading at a granularity finer than the one the series is stored at changes nothing a later
+    // caller sees: the minute's own read answers the same aggregate after it.
     let read_again = statistics_points(&router, regular, wide_start, wide_end, 60).await;
     assert_eq!(
         read_again, at_the_minute,

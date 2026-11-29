@@ -3,27 +3,27 @@
 //! A series holding BOTH storage resolutions, read at every period a read may ask for, end to
 //! end over the wire.
 //!
-//! ONE rule, asserted over a table: **a read answers from each datapoint only at the
-//! granularities that datapoint is STORED at — the multiples of its own `StorageResolution` — and
-//! places it at the start of the span that resolution stores it in: "Setting this to 1 specifies
+//! ONE rule, asserted over a table: **a read answers from every datapoint its range holds at every
+//! period it may ask for, and places each one at the start of the span its own `StorageResolution`
+//! stores it in: "Setting this to 1 specifies
 //! this metric as a high-resolution metric, so that CloudWatch stores the metric with sub-minute
 //! resolution down to one second. Setting this to 60 specifies this metric as regular resolution,
 //! which CloudWatch stores at 1-minute resolution."
 //! (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`) — so a period
-//! FINER than a datapoint's storage granularity answers with no datapoint for it, while a period
-//! that granularity divides answers from it, bucketed by the span it is stored in (the whole
-//! minute for a regular-resolution one, its own second for a high-resolution one). That holds at
-//! EVERY period a read may ask for, the one-second period included: it resolves the per-second
-//! detail only high-resolution storage keeps — "High-resolution metrics are those metrics stored
-//! by a PutMetricData call that includes a StorageResolution of 1 second."
+//! FINER than a datapoint's storage granularity still answers from it, bucketed by the span it is
+//! stored in: the whole minute for a regular-resolution one, its own second for a high-resolution
+//! one. That holds at EVERY period a read may ask for, the one-second period included: it resolves
+//! the per-second detail only high-resolution storage keeps — "High-resolution metrics are those
+//! metrics stored by a PutMetricData call that includes a StorageResolution of 1 second."
 //! (`GetMetricStatisticsInput$Period`) — so there the high-resolution half stands at its own
-//! second and the regular-resolution half is not answered at all.**
+//! second while the regular-resolution half stands at the start of its minute.**
 //!
 //! The series under test carries one datapoint of each resolution inside the same minute, which
-//! is what tells the two apart: at a division of a minute, and at the one-second period, the read
-//! answers with the high-resolution datapoint alone, and at a period of a minute or more the two
-//! fold together. A read that answered the regular-resolution datapoint at a sub-minute period, or
-//! dropped either datapoint at a period of a minute or more, fails every row.
+//! is what tells the two apart: at a division of a minute the read answers with two datapoints, the
+//! regular-resolution one on the whole minute and the high-resolution one in the window of its own
+//! second, and at a period of a minute or more the two fold together. A read that placed the
+//! regular-resolution datapoint inside its minute, or dropped either datapoint at any period,
+//! fails every row.
 //!
 //! The rows differ along the period the read asks for: every sub-minute value `MetricStat$Period`
 //! admits (1, 5, 10, 20, 30), the minute itself and a multiple of it. Both readers of a series
@@ -198,41 +198,26 @@ async fn metric_data_buckets(
 type Row = (&'static str, i64, Vec<(f64, f64)>, f64);
 
 /// The period each row reads at, and the buckets the rule requires: every period below a minute
-/// answers from the high-resolution datapoint alone, in the window of its own second, and the
-/// one-minute row folds both into the minute.
+/// answers from both datapoints — the regular-resolution one on the whole minute it is stored in,
+/// the high-resolution one in the window of its own second — and the one-minute row folds both
+/// into the minute.
 fn rows() -> Vec<Row> {
     let window = |period: f64, offset: f64| (offset / period).floor() * period;
+    // The two instants a sub-minute read reports, oldest first: the regular-resolution datapoint
+    // at the start of the minute it is stored in, and the high-resolution one in the window of the
+    // second it was published at.
+    let split = |period: f64| vec![(0.0, 1.0), (window(period, HIGH_RESOLUTION_OFFSET), 1.0)];
     vec![
         (
             "one second, the finest granularity a read may ask for",
             1,
-            vec![(window(1.0, HIGH_RESOLUTION_OFFSET), 1.0)],
-            1.0,
+            split(1.0),
+            2.0,
         ),
-        (
-            "five seconds",
-            5,
-            vec![(window(5.0, HIGH_RESOLUTION_OFFSET), 1.0)],
-            1.0,
-        ),
-        (
-            "ten seconds",
-            10,
-            vec![(window(10.0, HIGH_RESOLUTION_OFFSET), 1.0)],
-            1.0,
-        ),
-        (
-            "twenty seconds",
-            20,
-            vec![(window(20.0, HIGH_RESOLUTION_OFFSET), 1.0)],
-            1.0,
-        ),
-        (
-            "thirty seconds",
-            30,
-            vec![(window(30.0, HIGH_RESOLUTION_OFFSET), 1.0)],
-            1.0,
-        ),
+        ("five seconds", 5, split(5.0), 2.0),
+        ("ten seconds", 10, split(10.0), 2.0),
+        ("twenty seconds", 20, split(20.0), 2.0),
+        ("thirty seconds", 30, split(30.0), 2.0),
         (
             "one minute, where the two resolutions cannot differ",
             60,
@@ -248,10 +233,10 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: a period finer than a datapoint's storage granularity answers with no datapoint for it,
-/// and a period that granularity divides answers from it, bucketed by the span it is stored in.
+/// RULE: every period answers from every datapoint the range holds, each bucketed by the span its
+/// own storage resolution stores it in.
 #[tokio::test]
-async fn a_read_answers_each_datapoint_only_at_the_granularities_it_is_stored_at() {
+async fn a_read_answers_each_datapoint_bucketed_by_the_span_it_is_stored_in() {
     let router = build_router();
     let base = base_minute();
     publish(&router, base).await;
@@ -272,8 +257,7 @@ async fn a_read_answers_each_datapoint_only_at_the_granularities_it_is_stored_at
                 "case {case:?}: expected {reader} at Period {period} to answer {expected:?}, got \
                  {got:?}"
             );
-            // The observations the period reports: the whole pair where the period is one the
-            // regular-resolution half is stored at, and the high-resolution one alone below it.
+            // The observations the period reports: the whole pair, whichever period is asked for.
             let counted: f64 = got.iter().map(|(_, count)| *count).sum();
             assert_eq!(
                 counted, reported,
@@ -284,11 +268,11 @@ async fn a_read_answers_each_datapoint_only_at_the_granularities_it_is_stored_at
     }
 }
 
-/// The REGULAR-resolution datapoint is answered only at the minute it is stored at, and there on
-/// that whole minute, which is what says the read reports no detail the series does not hold —
+/// The REGULAR-resolution datapoint is answered at every period, and always on the whole minute it
+/// is stored at, which is what says the read reports no detail the series does not hold —
 /// asserted over the instants themselves rather than over a bucket list.
 #[tokio::test]
-async fn the_regular_resolution_datapoint_is_answered_only_at_the_minute_it_is_stored_at() {
+async fn the_regular_resolution_datapoint_is_always_answered_on_the_minute_it_is_stored_at() {
     let router = build_router();
     let base = base_minute();
     // A series of its own, carrying only the regular-resolution datapoint, so every instant a
@@ -332,14 +316,13 @@ async fn the_regular_resolution_datapoint_is_answered_only_at_the_minute_it_is_s
             .iter()
             .filter_map(|point| point["Timestamp"].as_f64())
             .collect();
-        // Only the minute the datapoint is stored at retrieves it: a finer period answers with
-        // nothing, that period being none of the granularities the series holds.
-        let expected = usize::from(period % 60 == 0);
+        // Every period retrieves the datapoint, each reporting it once: a finer period holds no
+        // sub-minute detail of it to report, so it answers with the minute's own aggregate.
         assert_eq!(
             stamps.len(),
-            expected,
-            "case {period}: the one regular-resolution datapoint must be reported {expected} \
-             time(s) at Period {period}, got {body}"
+            1,
+            "case {period}: the one regular-resolution datapoint must be reported once at Period \
+             {period}, got {body}"
         );
         for stamp in stamps {
             assert!(

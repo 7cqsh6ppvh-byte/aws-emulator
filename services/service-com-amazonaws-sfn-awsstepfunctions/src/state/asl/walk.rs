@@ -1758,11 +1758,24 @@ impl Interpreter<'_> {
             state.insert("Name".to_string(), serde_json::json!(name));
             state.insert(
                 "EnteredTime".to_string(),
+                // The instant the EXECUTION's own clock stands at as this state is
+                // entered, which is the offset of this state's turn on top of the span
+                // the execution had already been charged before this walk
+                // ([`Interpreter::clock_base`]) — the same instant every expression of
+                // this state that reads the current time reads
+                // ([`Interpreter::clock_offset`]), so a state cannot report itself as
+                // entered before the instant its own expressions are evaluated at, and a
+                // walk that CONTINUES an execution reports the state it continues at the
+                // instant the execution stands at rather than the one it started at.
+                //
                 // Through the checked helper every other instant of this walk is built
                 // with ([`super::super::after`]): the offset is accumulated from a
                 // caller's own `Wait` states, so one no instant can represent holds at
                 // the furthest instant this clock carries instead of panicking.
-                serde_json::json!(iso(super::super::after(self.start, at))),
+                serde_json::json!(iso(super::super::after(
+                    self.start,
+                    self.clock_base.saturating_add(at)
+                ))),
             );
             if can_retry(state_type) {
                 state.insert("RetryCount".to_string(), serde_json::json!(self.retry_count));

@@ -584,17 +584,18 @@ impl ComAmazonawsInvoicingInvoicingState {
         }
     }
 
-    /// Every account this service may be answered about: the LINKED accounts of the
-    /// requester's organization, those stored configurations name, and NOTHING else.
+    /// Every account this service may be answered about: the requester's OWN account, and
+    /// the LINKED accounts of the requester's organization that stored configurations name.
     ///
     /// `BatchGetInvoiceProfile` is documented "the accounts must be linked accounts under
-    /// the requester management account organization", so being a LINKED account of that
-    /// organization is the whole of what makes an account readable. The account a request
-    /// is signed for is the organization's MANAGEMENT account, which is not a linked
-    /// account of it, so the requester's own identity grants it no access either: its own
-    /// account id is readable exactly when a stored configuration links it, the way every
-    /// other account id is. An account id outside that set is one the requester holds no
-    /// access to, and is what such an operation refuses
+    /// the requester management account organization", so what an account OTHER than the
+    /// requester's own needs is a stored configuration linking it into that organization.
+    /// The account a request is signed for is the organization's MANAGEMENT account, whose
+    /// own invoicing configuration is the one the requester administers: a requester is
+    /// authorized for its own account's resources whatever this service's state holds, so
+    /// its own account id is always readable, while every other id is readable exactly
+    /// when a configuration links it. An account id outside that set is one the requester
+    /// holds no access to, and is what such an operation refuses
     /// ([`not_authorized_for_account`]).
     ///
     /// A read never widens the set: membership is what stored configurations link, so
@@ -618,6 +619,9 @@ impl ComAmazonawsInvoicingInvoicingState {
     /// only record either way.
     pub fn accounts_the_requester_may_read(&self) -> BTreeSet<String> {
         let mut accounts = BTreeSet::new();
+        // The requester's own account: the management account of the organization this
+        // emulator presents, which a requester is authorized for whatever state holds.
+        accounts.insert(::engine::emulator_account_id().to_string());
         for unit in self.live_invoice_units() {
             accounts.insert(unit.invoice_receiver.clone());
             for version in std::iter::once(&unit.current).chain(unit.superseded.iter()) {

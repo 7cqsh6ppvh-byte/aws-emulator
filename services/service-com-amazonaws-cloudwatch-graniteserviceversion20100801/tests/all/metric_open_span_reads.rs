@@ -5,24 +5,21 @@
 //!
 //! ONE rule, asserted over a table: **whether the clock has left the span a datapoint is stored in
 //! decides nothing about a read: the aggregate the store holds for that span is answered as it
-//! stands at the period the span IS stored at, and the periods a datapoint can be retrieved at are
-//! the multiples of its own storage resolution and no finer ones — "For metrics with regular
-//! resolution, a period can be as short as one minute (60 seconds) and must be a multiple of 60.
-//! For high-resolution metrics that are collected at intervals of less than one minute, the period
-//! can be 1, 5, 10, 20, 30, 60, or any multiple of 60. High-resolution metrics are those metrics
-//! stored by a `PutMetricData` call that includes a `StorageResolution` of 1 second."
-//! (`smithy_query(query="doc",shape="GetMetricStatisticsInput",member="Period")`) with "you must
-//! specify the period as follows or no data points in that time range is returned" (the same
-//! member) against "Setting this to 60 specifies this metric as regular resolution, which
-//! CloudWatch stores at 1-minute resolution" (`MetricDatum$StorageResolution`). So a
-//! regular-resolution datapoint is answered at the minute it is stored in and at multiples of it,
-//! whether or not the clock has left that minute, and a sub-minute read of it answers with no
-//! datapoint at all — a 200 with an empty series, not a refusal.**
+//! stands at every period a read may ask for, and each datapoint is reported at the start of the
+//! span its own storage resolution stores it in — "Setting this to 1 specifies this metric as a
+//! high-resolution metric, so that CloudWatch stores the metric with sub-minute resolution down to
+//! one second. Setting this to 60 specifies this metric as regular resolution, which CloudWatch
+//! stores at 1-minute resolution"
+//! (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`). So a
+//! regular-resolution datapoint is answered at the minute it is stored in, whether or not the
+//! clock has left that minute and however fine the period asked for, because that minute is the
+//! only instant the store holds for it.**
 //!
-//! What a sub-minute read answers with is therefore decided by the STORAGE CLASS and not by the
-//! clock: the high-resolution twin of the very same instant, in the very same open minute, is
-//! answered at every sub-minute period, in the window of the second it was published in. That twin
-//! is the control on every row, so no row can pass by answering nothing at all.
+//! Where a sub-minute read PLACES a datapoint is therefore decided by the STORAGE CLASS and not by
+//! the clock: the high-resolution twin of the very same instant, in the very same open minute, is
+//! answered at every sub-minute period in the window of the second it was published in, while the
+//! regular-resolution one stands on its whole minute. That twin is the control on every row, so no
+//! row can pass by answering the same instant for both.
 //!
 //! The rows differ along what the rule generalises over: the period the read asks for (every
 //! sub-minute value `MetricStat$Period` admits, the minute itself and a multiple of it), the
@@ -60,15 +57,15 @@ const SPAN_DISTANCE_MINUTES: f64 = 10.0;
 
 /// Every period a read may ask for below a minute — the high-resolution set
 /// `GetMetricStatisticsInput$Period` lists — each one finer than a regular-resolution
-/// datapoint's own span, and so none of the granularities such a datapoint is retrievable at.
+/// datapoint's own span, and so none of them resolves any detail of such a datapoint.
 const SUB_MINUTE_PERIODS: [i64; 5] = [1, 5, 10, 20, 30];
 
 /// The one sub-minute period below the divisions of a minute a read's own windows are laid on:
 /// the period that resolves the per-second detail only high-resolution storage keeps.
 const PER_SECOND_PERIOD: i64 = 1;
 
-/// The periods a regular-resolution datapoint IS retrievable at: the minute it is stored at and a
-/// multiple of it.
+/// The periods a regular-resolution datapoint is read at here beside the sub-minute ones: the
+/// minute it is stored at and a multiple of it.
 const MINUTE_OR_MORE_PERIODS: [i64; 2] = [60, 300];
 
 /// The first of [`MINUTE_OR_MORE_PERIODS`]: the minute a regular-resolution datapoint is stored
@@ -228,8 +225,9 @@ async fn a_sub_minute_read_of_an_open_minute_answers_from_the_class_that_stores_
         let control = format!("{metric}HighRes");
         publish(&router, &control, stamped, Some(1)).await;
 
-        // No period finer than the minute the series is stored at retrieves it, whether or not
-        // the clock has left that minute: such a read is answered with an empty series.
+        // No period finer than the minute the series is stored at resolves any detail of it,
+        // whether or not the clock has left that minute: such a read is answered with the
+        // minute's own aggregate, on the minute.
         for period in SUB_MINUTE_PERIODS {
             for (reader, got) in [
                 (
@@ -241,11 +239,12 @@ async fn a_sub_minute_read_of_an_open_minute_answers_from_the_class_that_stores_
                     metric_data(&router, &metric, start, end, period).await,
                 ),
             ] {
-                assert!(
-                    got.is_empty(),
+                assert_eq!(
+                    got,
+                    vec![(minute, VALUE)],
                     "case {case:?} at Period {period}: a datapoint stored at 1-minute resolution \
-                     is retrievable only at multiples of a minute, so {reader} must answer with \
-                     no datapoint, got {got:?}"
+                     holds no finer detail, so {reader} must answer with it on the minute it is \
+                     stored in ({minute}), got {got:?}"
                 );
             }
             // The high-resolution twin stores the second it was published in, so that second's
@@ -328,9 +327,9 @@ async fn a_sub_minute_read_of_a_closed_minute_answers_from_the_class_that_stores
         let metric = format!("Closed{}", resolution.unwrap_or_default());
         publish(&router, &metric, stamped, resolution).await;
 
-        // A closed minute's aggregate is complete, and still retrievable only at the multiples
-        // of the minute it is stored at: so the sub-minute reads answer with nothing and the
-        // minute's own period answers with that whole aggregate.
+        // A closed minute's aggregate is complete, and holds no sub-minute detail: so every
+        // sub-minute read answers with that whole aggregate, on the minute, as the minute's own
+        // period does.
         for period in SUB_MINUTE_PERIODS {
             for (reader, got) in [
                 (
@@ -342,11 +341,12 @@ async fn a_sub_minute_read_of_a_closed_minute_answers_from_the_class_that_stores
                     metric_data(&router, &metric, start, end, period).await,
                 ),
             ] {
-                assert!(
-                    got.is_empty(),
+                assert_eq!(
+                    got,
+                    vec![(closed, VALUE)],
                     "case {case:?} at Period {period}: a closed minute's aggregate is stored at \
-                     1-minute resolution, so a finer period retrieves nothing and {reader} must \
-                     answer with no datapoint, got {got:?}"
+                     1-minute resolution, so a finer period answers with that aggregate on the \
+                     minute ({closed}) and {reader} must report it, got {got:?}"
                 );
             }
         }
@@ -374,14 +374,14 @@ async fn a_sub_minute_read_of_a_closed_minute_answers_from_the_class_that_stores
 /// instant, read at the per-second period straight afterwards.
 ///
 /// The minute the publish falls in is the minute now running, and a regular-resolution datum of it
-/// is not retrievable at a period finer than that minute, so the read is answered with an empty
-/// series while the minute's own period answers with the aggregate it holds. The high-resolution
-/// twin of the same instant is the control that keeps the row from passing vacuously. Which
-/// instant each expectation names comes from the time stamp the publish carried, so nothing here
-/// depends on how fast the host runs or on whether the minute closes between the publish and the
-/// read.
+/// holds no detail finer than that minute, so the read is answered with the minute's own aggregate
+/// stamped on the minute, while the high-resolution twin of the same instant is answered at the
+/// second it was published in. That twin is the control that keeps the row from passing vacuously.
+/// Which instant each expectation names comes from the time stamp the publish carried, so nothing
+/// here depends on how fast the host runs or on whether the minute closes between the publish and
+/// the read.
 #[tokio::test]
-async fn a_one_second_read_of_the_running_minute_answers_only_the_high_resolution_class() {
+async fn a_one_second_read_of_the_running_minute_places_each_class_at_its_own_span() {
     let router = build_router();
 
     for (case, resolution) in REGULAR_RESOLUTIONS {
@@ -405,15 +405,16 @@ async fn a_one_second_read_of_the_running_minute_answers_only_the_high_resolutio
                 metric_data(&router, &metric, start, end, PER_SECOND_PERIOD).await,
             ),
         ] {
-            assert!(
-                got.is_empty(),
+            assert_eq!(
+                got,
+                vec![(minute, VALUE)],
                 "case {case:?} at Period {PER_SECOND_PERIOD}: the minute {minute} holds its \
-                 aggregate at 1-minute resolution, which no per-second read retrieves, so \
-                 {reader} must answer with no datapoint, got {got:?}"
+                 aggregate at 1-minute resolution, which a per-second read answers with on the \
+                 minute, so {reader} must report it there, got {got:?}"
             );
         }
-        // The same datum IS answered at the minute it is stored at, so what the per-second read
-        // reports nothing about is the granularity and not the series.
+        // The same datum is answered the same way at the minute it is stored at, so what the
+        // per-second read reports is the minute's own aggregate and nothing finer.
         let at_the_minute = datapoints(&router, &metric, start, end, MINUTE_PERIOD).await;
         assert_eq!(
             at_the_minute,
