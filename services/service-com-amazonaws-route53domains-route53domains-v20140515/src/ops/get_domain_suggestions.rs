@@ -2,9 +2,14 @@
 
 //! @op GetDomainSuggestions
 //! Answers with names DERIVED from the one the caller asked about: the requested label
-//! under the other top-level domains this registrar offers, and variants of that label,
-//! each a name a registry would accept and none of them the requested name itself
-//! (`crate::state::suggestion_candidates` states the derivation).
+//! under the top-level domains this registrar offers, in the order it offers them, and
+//! variants of that label, each a name a registry would accept and none of them the
+//! requested name itself (`crate::state::suggestion_candidates` states the derivation).
+//!
+//! The requested name is only the BASIS for that derivation, so it is read rather than
+//! resolved as a domain this registrar could act on: a syntactically well-formed value is
+//! always answered, and one whose suffix no registry delegates is answered with its label
+//! under the suffixes the registrar does offer (`crate::state::resolve_suggestion_seed`).
 //!
 //! `OnlyAvailable` decides what a suggestion carries: with `true` the answer holds only
 //! names the registry does not already hold, each reported `AVAILABLE` with the standard
@@ -133,27 +138,20 @@ impl From<GetDomainSuggestionsErrorModeled> for GetDomainSuggestionsError {
     }
 }
 
-/// How this operation refuses a `DomainName` it cannot resolve: `InvalidInput` for a
-/// malformed name, `UnsupportedTLD` for a TLD the registrar does not offer. Both are
-/// errors this operation's model declares.
-fn refuse_domain_name(
-    raw: &str,
-    err: crate::state::DomainNameError,
-) -> GetDomainSuggestionsError {
-    match err {
-        crate::state::DomainNameError::Invalid => {
-            GetDomainSuggestionsErrorModeled::InvalidInput(InvalidInput {
-                message: Some(crate::state::invalid_domain_name_message(raw)),
-            })
-            .into()
-        }
-        crate::state::DomainNameError::UnsupportedTld => {
-            GetDomainSuggestionsErrorModeled::UnsupportedTLD(UnsupportedTLD {
-                message: Some(crate::state::unsupported_tld_message(raw)),
-            })
-            .into()
-        }
-    }
+/// How this operation refuses a `DomainName` it cannot read as a BASIS for suggestions:
+/// `InvalidInput`, the error the model declares for a value that is not acceptable, with
+/// the same words every other operation of this service refuses a malformed name in.
+///
+/// A suffix the registrar does not offer is NOT refused here. The member is only the basis
+/// for the names this operation derives, so the suffix decides what is derived
+/// (`crate::state::resolve_suggestion_seed`) rather than whether the call is answered,
+/// which is why `UnsupportedTLD` — the refusal an operation that acts ON a domain answers
+/// with — plays no part in reading a seed.
+fn refuse_seed(raw: &str) -> GetDomainSuggestionsError {
+    GetDomainSuggestionsErrorModeled::InvalidInput(InvalidInput {
+        message: Some(crate::state::invalid_domain_name_message(raw)),
+    })
+    .into()
 }
 
 /// The `GetDomainSuggestions` operation.
@@ -194,8 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `ctx` carries request metadata only; this operation needs none of it.
         let _ = ctx;
-        let name = crate::state::resolve_domain_name(&input.domain_name)
-            .map_err(|err| refuse_domain_name(&input.domain_name, err))?;
+        // The submitted name is the BASIS for the names to answer with, not a domain this
+        // registrar has to be able to sell, so it is read for what can be derived from it
+        // and refused only when it is not a domain name at all.
+        let seed = crate::state::resolve_suggestion_seed(&input.domain_name)
+            .map_err(|_| refuse_seed(&input.domain_name))?;
 
         // `SuggestionCount` carries no `@range` in the model, so the documented rule —
         // "Specify a value between 1 and 50" — is this handler's to enforce, as the
@@ -209,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The names to offer are derived from the requested one alone, so they are
         // computed before the store is locked: the only thing the registry is asked is
         // whether it holds one of them.
-        let candidates = crate::state::suggestion_candidates(&name);
+        let candidates = crate::state::suggestion_candidates(&seed);
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::state::state_unavailable(Self::NAME))?;
         let registry = state.lock();

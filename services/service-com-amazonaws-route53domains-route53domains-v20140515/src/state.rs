@@ -31,8 +31,8 @@ pub use registry::{
 
 mod suggestions;
 pub use suggestions::{
-    suggestion_candidates, suggestion_count_message, wanted_suggestions, MAX_SUGGESTION_COUNT,
-    MIN_SUGGESTION_COUNT,
+    resolve_suggestion_seed, suggestion_candidates, suggestion_count_message, suggestion_tlds,
+    wanted_suggestions, SuggestionSeed, MAX_SUGGESTION_COUNT, MIN_SUGGESTION_COUNT,
 };
 
 use crate::ops::types::{ContactDetail, Nameserver};
@@ -453,26 +453,45 @@ fn is_public_suffix(candidate: &str) -> bool {
         .is_some_and(|suffix| suffix.is_known() && suffix.as_bytes() == candidate.as_bytes())
 }
 
-/// Resolve a request's `DomainName` to the key the domain store is indexed by.
+/// The registrable suffix of `name`: the longest tail of its labels that is a suffix a
+/// registry delegates names under ([`is_public_suffix`]), or `None` when no tail of it is
+/// one.
 ///
-/// One rule, applied by every operation that takes a `DomainName`:
+/// This is the boundary a registration sits at: `example.com` answers `com`,
+/// `a.b.example.co.uk` answers `co.uk`, and a name under a suffix no registry delegates —
+/// an unassigned label, `invalid`, `localhost` — answers `None`. A value that IS a public
+/// suffix and nothing more (`co.uk`) answers itself, so a caller that needs a label in
+/// front of the suffix checks the lengths.
+///
+/// `psl::suffix` answers the public suffix OF its argument, and `is_known` is what
+/// separates a suffix the list actually carries from its implicit "any unknown single
+/// label" rule.
+pub fn registrable_suffix_of(name: &str) -> Option<&str> {
+    let suffix = psl::suffix(name.as_bytes()).filter(|suffix| suffix.is_known())?;
+    let start = name.len().checked_sub(suffix.as_bytes().len())?;
+    name.get(start..)
+        .filter(|tail| tail.as_bytes().eq_ignore_ascii_case(suffix.as_bytes()))
+}
+
+/// Lower-case `raw` and check it against the NAME SYNTAX the `DomainName` member
+/// documents, without asking whether anybody registers under its suffix.
+///
+/// The syntax half of [`resolve_domain_name`], split out because an operation that takes a
+/// name as the BASIS for names it derives needs the syntax rule without the registrability
+/// rule:
 ///
 /// * domain names are not case sensitive, so the name is lower-cased;
-/// * the name must be non-empty and contain only the characters the `DomainName`
-///   member's documentation allows — letters `a`-`z`, digits `0`-`9`, hyphens that are
-///   neither the first nor the last character of a label, and `.` separating the labels
-///   — otherwise [`DomainNameError::Invalid`];
+/// * the name must be non-empty, carry at least the [`MIN_LABELS`] labels a domain name
+///   has, and contain only the characters the member's documentation allows — letters
+///   `a`-`z`, digits `0`-`9`, hyphens that are neither the first nor the last character of
+///   a label, and `.` separating the labels;
 /// * no label may exceed the 63 octets DNS allows one (RFC 1035 §2.3.4), which every
 ///   registry enforces, and the whole name may not exceed the 255 characters the
-///   `DomainName` member's `@length` allows: either is [`DomainNameError::Invalid`];
-/// * what follows the first label must be a public suffix — see [`is_public_suffix`] —
-///   because that is precisely the level at which a registry accepts a registration. The
-///   `DomainName` member's documentation requires the TLD to be "a TLD that Route 53
-///   supports"; anything that is not a registrable name at all is refused here with
-///   [`DomainNameError::UnsupportedTld`], which is the error the model declares for a
-///   top-level domain Route 53 cannot register under. This also refuses a third-level
-///   name such as `a.b.example.com`, which no registrar sells.
-pub fn resolve_domain_name(raw: &str) -> Result<String, DomainNameError> {
+///   `DomainName` member's `@length` allows.
+///
+/// Anything else is [`DomainNameError::Invalid`]; this never answers
+/// [`DomainNameError::UnsupportedTld`].
+pub fn validate_domain_syntax(raw: &str) -> Result<String, DomainNameError> {
     let name = raw.to_ascii_lowercase();
     if name.is_empty() || name.len() > 255 {
         return Err(DomainNameError::Invalid);
@@ -481,8 +500,7 @@ pub fn resolve_domain_name(raw: &str) -> Result<String, DomainNameError> {
     if has_too_few_labels(&name) {
         return Err(DomainNameError::Invalid);
     }
-    let labels: Vec<&str> = name.split('.').collect();
-    for label in &labels {
+    for label in name.split('.') {
         let ok = !label.is_empty()
             && label.len() <= MAX_LABEL_LEN
             && !label.starts_with('-')
@@ -494,8 +512,31 @@ pub fn resolve_domain_name(raw: &str) -> Result<String, DomainNameError> {
             return Err(DomainNameError::Invalid);
         }
     }
+    Ok(name)
+}
 
-    if !is_public_suffix(&labels[1..].join(".")) {
+/// Resolve a request's `DomainName` to the key the domain store is indexed by.
+///
+/// One rule, applied by every operation that takes a `DomainName` as THE DOMAIN it acts
+/// on:
+///
+/// * the value has to be a syntactically well-formed name — see
+///   [`validate_domain_syntax`], which states that half of the rule and reports
+///   [`DomainNameError::Invalid`];
+/// * what follows the first label must be a public suffix — see [`is_public_suffix`] —
+///   because that is precisely the level at which a registry accepts a registration. The
+///   `DomainName` member's documentation requires the TLD to be "a TLD that Route 53
+///   supports"; anything that is not a registrable name at all is refused here with
+///   [`DomainNameError::UnsupportedTld`], which is the error the model declares for a
+///   top-level domain Route 53 cannot register under. This also refuses a third-level
+///   name such as `a.b.example.com`, which no registrar sells.
+///
+/// An operation whose `DomainName` is only the BASIS for names the service derives does
+/// NOT resolve it this way: see [`resolve_suggestion_seed`].
+pub fn resolve_domain_name(raw: &str) -> Result<String, DomainNameError> {
+    let name = validate_domain_syntax(raw)?;
+    let suffix = name.split_once('.').map_or("", |(_, suffix)| suffix);
+    if !is_public_suffix(suffix) {
         return Err(DomainNameError::UnsupportedTld);
     }
     Ok(name)

@@ -1227,54 +1227,263 @@ async fn a_request_that_leaves_the_suggestion_count_out_is_refused_as_well() {
     );
 }
 
+/// The clause this service refuses a `DomainName` that broke the documented name SYNTAX
+/// with.
+///
+/// Source: `invalid_domain_name_message` in `src/state.rs` — the member and the rule the
+/// value failed, so a caller can fix the request from the message alone.
+fn constraint_clause(submitted: &str) -> String {
+    format!(
+        "Value '{submitted}' at 'domainName' failed to satisfy constraint: Member must be a \
+         domain name of one label under a top-level domain, where every label is made up of \
+         letters, digits and interior hyphens"
+    )
+}
+
 #[tokio::test]
-async fn a_name_the_registry_cannot_answer_for_is_refused_by_the_suggestions_too() {
-    // The requested name is resolved by the one rule every domain-scoped operation
-    // applies, so `GetDomainSuggestions` refuses what `CheckDomainAvailability` refuses
-    // and in the same words. Rows differ along the problem: a suffix no registry
-    // delegates, a name below the level a registrar sells, and a member carrying no name.
-    let cases: [(&str, &str, &str); 4] = [
+async fn a_seed_that_is_not_a_domain_name_is_the_only_thing_the_suggestions_refuse() {
+    // The requested name is the BASIS for the names this operation derives, so the only
+    // thing it has to be is a domain name: a syntax problem is the refusal, and the refusal
+    // is worded the way every other operation of this service words a malformed name. Rows
+    // differ along the syntax rule broken — no name at all, no top-level domain, a
+    // character the member disallows, a hyphen at a label's edge, an empty label, and a
+    // label over the 63 octets DNS gives one.
+    let one_label_too_long = format!("{}.com", "a".repeat(64));
+    let cases: Vec<(String, String)> = vec![
         (
-            "sim-probe.doesnotexisttld",
-            "UnsupportedTLD",
-            "The doesnotexisttld TLD is not supported",
+            String::new(),
+            "Invalid request. Problems: Domain name cannot be blank".to_string(),
         ),
         (
-            "sim-probe.invalid",
-            "UnsupportedTLD",
-            "The invalid TLD is not supported",
+            "sim-probe-seed".to_string(),
+            "Invalid request. Problems: Give domain name must contain more than 1 label"
+                .to_string(),
         ),
         (
-            "a.b.example.com",
-            "UnsupportedTLD",
-            "The b.example.com TLD is not supported",
+            "sim probe.com".to_string(),
+            constraint_clause("sim probe.com"),
         ),
         (
-            "",
-            "InvalidInput",
-            "Invalid request. Problems: Domain name cannot be blank",
+            "-sim-probe.com".to_string(),
+            constraint_clause("-sim-probe.com"),
+        ),
+        (
+            "sim..probe.com".to_string(),
+            constraint_clause("sim..probe.com"),
+        ),
+        (
+            one_label_too_long.clone(),
+            format!(
+                "Invalid request. Problems: Domain label too long: [{}]",
+                "a".repeat(64)
+            ),
         ),
     ];
     let emulator = Emulator::new();
 
-    for (requested, code, message) in cases {
+    for (requested, message) in cases {
         let (status, body) = emulator
             .call(
                 "GetDomainSuggestions",
-                &suggestion_request(requested, 5, true),
+                &suggestion_request(&requested, 5, true),
             )
             .await;
         assert_eq!(
             (status, error_code(&body)),
-            (400, code.to_string()),
-            "case {requested:?}: expected 400 {code}, got {status} {body}"
+            (400, "InvalidInput".to_string()),
+            "case {requested:?}: expected 400 InvalidInput, got {status} {body}"
         );
+        let answered = body["message"].as_str().unwrap_or_default();
         assert_eq!(
-            body["message"].as_str(),
-            Some(message),
-            "case {requested:?}: expected the same words `CheckDomainAvailability` uses, \
+            answered, message,
+            "case {requested:?}: expected the words every operation refuses a malformed \
+             name in, got {answered:?}"
+        );
+        assert!(
+            !answered.contains("TLD is not supported"),
+            "case {requested:?}: a syntax problem is not a refusal of the suffix, \
+             got {answered:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The rule: the requested name is a BASIS, so its suffix decides what is derived
+// ---------------------------------------------------------------------------
+
+/// The top-level domains a suggested name is offered under, in the order this registrar
+/// offers them.
+///
+/// Source: `LEADING_SUGGESTION_TLDS` in `src/state/suggestions.rs`, then every remaining
+/// key of `STANDARD_REGISTRATION_RATES` in `src/state/registry.rs` in table order — the
+/// catalogue's MEMBERSHIP is the registrar's price list, its ORDER is the registrar's own
+/// and is not the order TLD names sort in.
+const OFFERED_TLDS: &[&str] = &[
+    "com", "net", "org", "info", "biz", "co", "io", "me", "dev", "app", "cloud", "xyz", "us",
+    "ai", "ca", "co.uk", "com.au", "de", "es", "eu", "fr", "in", "it", "jp", "nl", "org.uk",
+];
+
+/// The `count` names this registrar must offer FIRST for `label`: the label under each
+/// offered top-level domain in the order it is offered, skipping the suffix the caller asked
+/// under (`None` when the request named a suffix no registry delegates, which the registrar
+/// cannot offer a name under at all).
+fn expected_leading(label: &str, under: Option<&str>, count: usize) -> Vec<String> {
+    let names: Vec<String> = OFFERED_TLDS
+        .iter()
+        .filter(|tld| under.is_none_or(|asked| **tld != asked))
+        .take(count)
+        .map(|tld| format!("{label}.{tld}"))
+        .collect();
+    assert_eq!(
+        names.len(),
+        count,
+        "case {label:?} under {under:?}: the catalogue must carry {count} suffixes to offer"
+    );
+    names
+}
+
+/// Assert that every name in `names` is one the registry answers for, so a caller can take
+/// any suggestion straight to `CheckDomainAvailability` or `RegisterDomain`.
+async fn assert_all_registrable(emulator: &Emulator, case: &str, names: &[String]) {
+    for name in names {
+        let body = check(emulator, name).await;
+        assert!(
+            body["Availability"].is_string(),
+            "case {case:?}: suggestion {name:?} must be a name the registry answers for, \
              got {body}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_seed_under_a_suffix_no_registry_delegates_is_a_basis_not_a_refusal() {
+    // A seed whose suffix nobody registers under carries no suffix this registrar can
+    // offer, so its label is offered under the catalogue alone — and the call is answered,
+    // not refused. Rows differ along the shape of the suffix (an unassigned label, a longer
+    // unassigned label, two suffixes RFC 2606 reserves out of every registry), along the
+    // label's shape, along the number of labels in front of the suffix, and along the case
+    // of the request.
+    let cases: [(&str, &str); 7] = [
+        ("sim-probe-seed.zzz", "sim-probe-seed"),
+        ("sim-probe-seed.doesnotexisttld", "sim-probe-seed"),
+        ("sim-probe-seed.invalid", "sim-probe-seed"),
+        ("sim-probe-seed.test", "sim-probe-seed"),
+        ("z0-9.zzz", "z0-9"),
+        // Nothing in the value is a suffix a registry delegates, so the basis is its
+        // first label.
+        ("sim-probe-seed.deeper.zzz", "sim-probe-seed"),
+        ("SIM-PROBE-SEED.ZZZ", "sim-probe-seed"),
+    ];
+    let emulator = Emulator::new();
+
+    for (requested, label) in cases {
+        for count in [3_i64, 6] {
+            for only_available in [false, true] {
+                let case = format!("{requested} x{count} available={only_available}");
+                let wanted = usize::try_from(count).expect("a positive count");
+                let names = suggested_names(
+                    &suggest(
+                        &emulator,
+                        &case,
+                        &suggestion_request(requested, count, only_available),
+                    )
+                    .await,
+                );
+                assert_eq!(
+                    names,
+                    expected_leading(label, None, wanted),
+                    "case {case:?}: an unregistrable suffix selects the catalogue's \
+                     suffixes, got {names:?}"
+                );
+                let suffix = requested
+                    .to_lowercase()
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                assert!(
+                    !names.iter().any(|name| name.ends_with(&format!(".{suffix}"))),
+                    "case {case:?}: no suggestion sits under a suffix nobody registers \
+                     under, got {names:?}"
+                );
+                assert_all_registrable(&emulator, &case, &names).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_seed_below_the_registrable_level_is_read_at_its_registrable_boundary() {
+    // A value with more labels than a registration has still carries a basis: the label in
+    // front of its registrable suffix, with that suffix the one the caller asked under.
+    // Rows differ along how many labels sit in front of the boundary and along the suffix,
+    // a two-label public suffix among them.
+    let cases: [(&str, &str, &str); 4] = [
+        ("a.b.sim-probe-deep.com", "sim-probe-deep", "com"),
+        ("www.sim-probe-deep.io", "sim-probe-deep", "io"),
+        ("mail.sim-probe-deep.co.uk", "sim-probe-deep", "co.uk"),
+        ("WWW.SIM-PROBE-DEEP.NET", "sim-probe-deep", "net"),
+    ];
+    let emulator = Emulator::new();
+
+    for (requested, label, tld) in cases {
+        let case = format!("{requested} read at its boundary");
+        let names = suggested_names(&suggest(&emulator, &case, &suggestion_request(requested, 5, false)).await);
+        assert_eq!(
+            names,
+            expected_leading(label, Some(tld), 5),
+            "case {case:?}: the basis is the label in front of the registrable suffix, \
+             got {names:?}"
+        );
+        assert!(
+            !names.contains(&format!("{label}.{tld}")),
+            "case {case:?}: the registrable form of the requested name is not suggested \
+             back, got {names:?}"
+        );
+        assert_all_registrable(&emulator, &case, &names).await;
+    }
+}
+
+#[tokio::test]
+async fn the_leading_suggestions_follow_the_order_the_registrar_offers_its_tlds_in() {
+    // The same label under another suffix comes back in the order the registrar OFFERS its
+    // suffixes, whatever order its price table happens to be keyed in. Rows differ along
+    // the suffix asked under — one the catalogue leads with, one further down it, a
+    // two-label one, one the price list does not carry, and one no registry delegates —
+    // and along how many names are asked for, the documented minimum among them.
+    let cases: [(&str, Option<&str>); 6] = [
+        ("sim-probe-order.xyz", Some("xyz")),
+        ("sim-probe-order.com", Some("com")),
+        ("sim-probe-order.net", Some("net")),
+        ("sim-probe-order.co.uk", Some("co.uk")),
+        // Registrable, but outside the registrar's published catalogue.
+        ("sim-probe-order.shop", Some("shop")),
+        // Not a suffix a registry delegates at all.
+        ("sim-probe-order.zzz", None),
+    ];
+    let emulator = Emulator::new();
+
+    for (requested, under) in cases {
+        for count in [1_i64, 3, 8, 13] {
+            for only_available in [false, true] {
+                let case = format!("{requested} x{count} available={only_available}");
+                let wanted = usize::try_from(count).expect("a positive count");
+                let names = suggested_names(
+                    &suggest(
+                        &emulator,
+                        &case,
+                        &suggestion_request(requested, count, only_available),
+                    )
+                    .await,
+                );
+                assert_eq!(
+                    names,
+                    expected_leading("sim-probe-order", under, wanted),
+                    "case {case:?}: the offered suffixes come in the order the registrar \
+                     offers them, got {names:?}"
+                );
+            }
+        }
     }
 }
 
