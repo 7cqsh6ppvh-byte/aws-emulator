@@ -17,12 +17,13 @@
 //! RULE 2 — WHICH side decided a bad key decides which answer states it inside a
 //! transaction: a key the TABLE's key schema does not admit — a type it does not declare
 //! for that attribute, a value past the size limit of the role it gives it, an attribute it
-//! declares no key for, or a key element a `Key`-shaped member leaves out — cancels the
-//! element with the documented `ValidationError` reason, while a member that is not shaped
-//! like a key for any schema to be read against (an `Item` that gives no value for a key
-//! attribute, a member carrying no attribute at all, a value that is no value of its own
-//! type) is the request's own defect and refuses the call. The rows span the defect class,
-//! the action the key arrived in, and both transactional surfaces.
+//! declares no key for, or a key element a `Key`-shaped member leaves out, a member
+//! carrying no attribute at all leaving every one of them out — cancels the element with
+//! the documented `ValidationError` reason, while a member that gives no value for a key
+//! the schema declares to be read at all (an `Item` that gives no value for a key
+//! attribute, a value that is no value of its own type) is the request's own defect and
+//! refuses the call. The rows span the defect class, the action the key arrived in, and
+//! both transactional surfaces.
 //!
 //! RULE 3 — a refusal about a VALUE a request carried is stated inside the
 //! `<N> validation error(s) detected: ` envelope by the operations that WRITE an item and
@@ -52,12 +53,11 @@
 //! and writing surfaces a key arrives on, the paging members included.
 //!
 //! RULE 7 — the side that decided a bad key (RULE 2) is decided by what had to be READ to
-//! decide it: every way a NON-EMPTY `Key` differs from the table's key schema — an
+//! decide it: every way a `Key` differs from the table's key schema — an
 //! attribute that schema declares no key for, a spare one beside the key, a key element
-//! left out — is decided against that table, so a transaction cancels the element that
-//! carried it, while a `Key` carrying no attribute at all states no key for any schema to
-//! be read against and refuses the call. The rows span the defect, the action the key
-//! arrived in and both transactional surfaces.
+//! left out, a member carrying no attribute at all — is decided against that table, so a
+//! transaction cancels the element that carried it. The rows span the defect, the action
+//! the key arrived in and both transactional surfaces.
 //!
 //! RULE 8 — a resume token for a read of a secondary index carries that index's key
 //! attributes beside the table's, and each of them is held to the same per-VALUE rules
@@ -217,8 +217,9 @@ async fn a_transactional_key_is_answered_by_the_side_that_decided_it() {
     // Each row: the case, the whole transaction, which answer it earns, and the sentence
     // that answer states. The rows span the defect class (a type the schema does not
     // declare, a value past the role's size limit, a key element a `Key` member leaves
-    // out, an attribute the schema declares no key for, a member carrying no attribute at
-    // all, an item that gives no value for either key), the action the key arrived in
+    // out, a `Key` member that leaves every one of them out, an attribute the schema
+    // declares no key for, an item that gives no value for either key), the action the key
+    // arrived in
     // (`Put`'s item, `Delete`, `ConditionCheck`, `Update`, `Get`) and both transactional
     // surfaces.
     let rows: Vec<(&str, &str, Value, Answer, String)> = vec![
@@ -308,12 +309,20 @@ async fn a_transactional_key_is_answered_by_the_side_that_decided_it() {
             KEY_SCHEMA_MISMATCH.to_string(),
         ),
         (
-            // A `Key` member carrying NO attribute at all states no key for any schema to
-            // be read against, which is the request's own defect.
+            // A `Key` member carrying NO attribute at all leaves out every key element
+            // the schema declares, which is that schema's to decide, so the element
+            // cancels exactly as the rows above it do.
             "a delete key carrying no attribute at all",
             "TransactWriteItems",
             json!({"TransactItems": [{"Delete": {"TableName": "Keys", "Key": {}}}]}),
-            Answer::Refuses,
+            Answer::Cancels,
+            KEY_SCHEMA_MISMATCH.to_string(),
+        ),
+        (
+            "a get key carrying no attribute at all",
+            "TransactGetItems",
+            json!({"TransactItems": [{"Get": {"TableName": "Keys", "Key": {}}}]}),
+            Answer::Cancels,
             KEY_SCHEMA_MISMATCH.to_string(),
         ),
     ];
@@ -1029,18 +1038,17 @@ async fn a_key_collection_clause_takes_the_form_its_operation_states() {
 // RULE 7. What had to be read to decide a bad key decides who answers it
 // ===========================================================================
 
-/// One transaction carrying a `Key` that is not this table's primary key: the answer it
-/// earns, as the `CancellationReason$Code`s of a cancellation, or `None` where the whole
-/// call is refused and nothing is cancelled.
+/// One transaction carrying a `Key` that is not this table's primary key: the
+/// `CancellationReason$Code`s the cancellation it earns reports, in element order.
 struct Classified {
     case: &'static str,
     operation: &'static str,
     request: Value,
-    reasons: Option<Vec<&'static str>>,
+    reasons: Vec<&'static str>,
 }
 
 #[tokio::test]
-async fn a_key_the_schema_decided_cancels_its_element_and_an_empty_one_refuses_the_call() {
+async fn a_key_the_schema_decided_cancels_the_element_that_carried_it() {
     let router = emulator();
     create_active_table(
         &router,
@@ -1056,14 +1064,15 @@ async fn a_key_the_schema_decided_cancels_its_element_and_an_empty_one_refuses_t
     // The rows span HOW the key differs from the schema (an attribute it declares no key
     // for, a spare attribute beside the key, a key element left out, no attribute at all),
     // the action the key arrived in (`Delete`, `ConditionCheck`, `Update`, `Get`), both
-    // transactional surfaces, and the position of the offending element.
+    // transactional surfaces, and the position of the offending element. Every one of them
+    // is decided against the table, so every one of them cancels its element.
     let rows: Vec<Classified> = vec![
         Classified {
             case: "a delete key naming an attribute the schema declares no key for",
             operation: "TransactWriteItems",
             request: json!({"TransactItems": [{"Delete": {
                 "TableName": "Decided", "Key": {"other": {"S": "x"}}}}]}),
-            reasons: Some(vec!["ValidationError"]),
+            reasons: vec!["ValidationError"],
         },
         Classified {
             case: "that key after an element nothing is wrong with",
@@ -1072,7 +1081,7 @@ async fn a_key_the_schema_decided_cancels_its_element_and_an_empty_one_refuses_t
                 innocent.clone(),
                 {"Delete": {"TableName": "Decided", "Key": {"other": {"S": "x"}}}},
             ]}),
-            reasons: Some(vec!["None", "ValidationError"]),
+            reasons: vec!["None", "ValidationError"],
         },
         Classified {
             case: "a delete key carrying a spare attribute beside both keys",
@@ -1080,7 +1089,7 @@ async fn a_key_the_schema_decided_cancels_its_element_and_an_empty_one_refuses_t
             request: json!({"TransactItems": [{"Delete": {
                 "TableName": "Decided",
                 "Key": {"pk": {"S": "k"}, "sk": {"S": "s"}, "spare": {"S": "x"}}}}]}),
-            reasons: Some(vec!["ValidationError"]),
+            reasons: vec!["ValidationError"],
         },
         Classified {
             case: "a condition check key that leaves the sort key out",
@@ -1088,7 +1097,7 @@ async fn a_key_the_schema_decided_cancels_its_element_and_an_empty_one_refuses_t
             request: json!({"TransactItems": [{"ConditionCheck": {
                 "TableName": "Decided", "Key": {"pk": {"S": "k"}},
                 "ConditionExpression": "attribute_exists(pk)"}}]}),
-            reasons: Some(vec!["ValidationError"]),
+            reasons: vec!["ValidationError"],
         },
         Classified {
             case: "an update key that leaves the sort key out",
@@ -1097,14 +1106,14 @@ async fn a_key_the_schema_decided_cancels_its_element_and_an_empty_one_refuses_t
                 "TableName": "Decided", "Key": {"pk": {"S": "k"}},
                 "UpdateExpression": "SET note = :v",
                 "ExpressionAttributeValues": {":v": {"S": "x"}}}}]}),
-            reasons: Some(vec!["ValidationError"]),
+            reasons: vec!["ValidationError"],
         },
         Classified {
             case: "a get key naming an attribute the schema declares no key for",
             operation: "TransactGetItems",
             request: json!({"TransactItems": [{"Get": {
                 "TableName": "Decided", "Key": {"other": {"S": "x"}}}}]}),
-            reasons: Some(vec!["ValidationError"]),
+            reasons: vec!["ValidationError"],
         },
         Classified {
             case: "a get key that leaves the sort key out, second of two",
@@ -1114,43 +1123,30 @@ async fn a_key_the_schema_decided_cancels_its_element_and_an_empty_one_refuses_t
                          "Key": {"pk": {"S": "ok"}, "sk": {"S": "ok"}}}},
                 {"Get": {"TableName": "Decided", "Key": {"pk": {"S": "k"}}}},
             ]}),
-            reasons: Some(vec!["None", "ValidationError"]),
+            reasons: vec!["None", "ValidationError"],
         },
         Classified {
             case: "a delete key carrying no attribute at all",
             operation: "TransactWriteItems",
             request: json!({"TransactItems": [{"Delete": {
                 "TableName": "Decided", "Key": {}}}]}),
-            reasons: None,
+            reasons: vec!["ValidationError"],
         },
         Classified {
-            case: "a get key carrying no attribute at all",
+            case: "a get key carrying no attribute at all, second of two",
             operation: "TransactGetItems",
-            request: json!({"TransactItems": [{"Get": {
-                "TableName": "Decided", "Key": {}}}]}),
-            reasons: None,
+            request: json!({"TransactItems": [
+                {"Get": {"TableName": "Decided",
+                         "Key": {"pk": {"S": "ok"}, "sk": {"S": "ok"}}}},
+                {"Get": {"TableName": "Decided", "Key": {}}},
+            ]}),
+            reasons: vec!["None", "ValidationError"],
         },
     ];
 
     for row in rows {
         let (status, answered) = call(&router, row.operation, row.request.clone()).await;
-        let Some(expected) = row.reasons else {
-            assert_eq!(
-                (status, error_code(&answered).as_str(), message(&answered)),
-                (400, "ValidationException", KEY_SCHEMA_MISMATCH.to_string()),
-                "case {:?} ({}): expected the call refused with {KEY_SCHEMA_MISMATCH:?}, got \
-                 {status} with {answered}",
-                row.case,
-                row.operation
-            );
-            assert!(
-                answered.get("CancellationReasons").is_none(),
-                "case {:?} ({}): a request-level refusal cancels nothing, got {answered}",
-                row.case,
-                row.operation
-            );
-            continue;
-        };
+        let expected = row.reasons;
         assert_eq!(
             (status, error_code(&answered).as_str()),
             (400, "TransactionCanceledException"),

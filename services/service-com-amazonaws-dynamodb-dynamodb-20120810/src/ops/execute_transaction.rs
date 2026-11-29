@@ -653,14 +653,12 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         ) * crate::state::TRANSACTIONAL_CAPACITY_FACTOR;
         *per_table.entry(name.clone()).or_default() += units;
         responses.push(ItemResponse {
-            // What a statement reports is the `ItemResponse` object, which carries the
-            // projected pairs the read came to and states both of the facts that leave it
-            // with none — no item at the key, and a projection that named nothing of the
-            // item it found — as the object with nothing in it
-            // ([`crate::state::item_response_item`]).
-            item: crate::state::item_response_item(
-                found.map(|item| crate::state::project_item(&item, select.projection.as_ref())),
-            ),
+            // What a statement reports is decided by the one rule every read of this
+            // service reports an item by: the `Item` member is there for the key that held
+            // one, carrying the empty map where the projection named nothing of it, and
+            // the `ItemResponse` object is left empty where the key held no item
+            // ([`crate::state::reported_item`]).
+            item: found.map(|item| crate::state::project_item(&item, select.projection.as_ref())),
         });
     }
     // The read capacity each table is provisioned for bounds a PartiQL read transaction

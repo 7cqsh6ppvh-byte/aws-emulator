@@ -320,8 +320,8 @@ async fn a_key_member_of_every_surface_states_the_same_sentence() {
     // A `Key` IS the primary key, so every way it differs from the schema is the same
     // sentence — on the single-item surfaces and inside the batched one. The rows span the
     // operation, the defect and the member the key arrived in. The TRANSACTIONAL surfaces'
-    // `Key` members are not here: every way a non-empty `Key` differs from the table's key
-    // schema is decided against that table, so the element cancels with that same sentence
+    // `Key` members are not here: every way a `Key` differs from the table's key schema is
+    // decided against that table, so the element cancels with that same sentence
     // (`a_transactional_key_the_schema_does_not_admit_cancels_the_element`).
     let bad_key = json!({"pk": {"S": "k"}, "sk": {"N": "7"}});
     let rows: Vec<(&str, &str, Value)> = vec![
@@ -363,18 +363,6 @@ async fn a_key_member_of_every_surface_states_the_same_sentence() {
             "BatchGetItem",
             json!({"RequestItems": {TABLE: {"Keys": [bad_key.clone()]}}}),
         ),
-        (
-            // A `Key` member carrying NO attribute at all states no key for any schema to
-            // be read against, so even inside a transaction it is the request's own defect.
-            "a transactional write's key carrying no attribute at all",
-            "TransactWriteItems",
-            json!({"TransactItems": [{"Delete": {"TableName": TABLE, "Key": {}}}]}),
-        ),
-        (
-            "a transactional get's key carrying no attribute at all",
-            "TransactGetItems",
-            json!({"TransactItems": [{"Get": {"TableName": TABLE, "Key": {}}}]}),
-        ),
     ];
 
     for (case, operation, request) in rows {
@@ -394,7 +382,8 @@ async fn a_transactional_key_the_schema_does_not_admit_cancels_the_element() {
     // The `Key`-shaped members of a transactional WRITE and GET, each carrying a key the
     // TABLE's key schema does not admit: a sort key of a type it does not declare, a
     // partition key one byte past the size limit of the role it plays in that schema, a key
-    // element the member leaves out, and an attribute that schema declares no key for.
+    // element the member leaves out, an attribute that schema declares no key for, and a
+    // member that leaves every declared key element out by carrying no attribute at all.
     // Deciding any of them needs the table, so each is the element's own cancellation under
     // the documented `ValidationError` code rather than a refusal of the request. The rows
     // span the action the key arrived in, the defect, and which half of the schema refused
@@ -474,6 +463,20 @@ async fn a_transactional_key_the_schema_does_not_admit_cancels_the_element() {
                 "TableName": TABLE, "Key": oversize_key.clone()}}]}),
             "One or more parameter values were invalid: Size of hashkey has exceeded the \
              maximum size limit of2048 bytes",
+        ),
+        (
+            // A `Key` member carrying NO attribute at all leaves out every key element the
+            // schema declares, which is that schema's to decide: one defect, one answer.
+            "a transactional delete's key carrying no attribute at all",
+            "TransactWriteItems",
+            json!({"TransactItems": [{"Delete": {"TableName": TABLE, "Key": {}}}]}),
+            KEY_SCHEMA_MISMATCH,
+        ),
+        (
+            "a transactional get's key carrying no attribute at all",
+            "TransactGetItems",
+            json!({"TransactItems": [{"Get": {"TableName": TABLE, "Key": {}}}]}),
+            KEY_SCHEMA_MISMATCH,
         ),
     ];
 

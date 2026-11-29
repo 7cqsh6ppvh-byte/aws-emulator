@@ -9,8 +9,8 @@
 //! attributes, the corresponding ItemResponse object is an empty Map"
 //! (`TransactGetItems$Responses`) — and NOT a fact of either operation that reports one. So
 //! for one stored item and one projection, `TransactGetItems` and `ExecuteTransaction` report
-//! the same `Responses` entry: the same pairs where there are pairs, and the same empty
-//! object where there are none.
+//! the same `Responses` entry: the same `Item` map where the key held an item, the empty map
+//! included, and the same object with nothing in it where it held none.
 //!
 //! Each half is pinned on its own beside this file — `transactional_item_response_presence`
 //! over every reason a GET comes to no pair and every position such a get can take, and
@@ -95,7 +95,7 @@ async fn both_readers_report_the_same_item_response_for_the_same_element() {
             "a projection naming an attribute the item does not hold",
             "seed",
             "absent",
-            json!([{}]),
+            json!([{"Item": {}}]),
         ),
         (
             "a key the table holds no item for",

@@ -626,22 +626,20 @@ impl Table {
     /// the schema declares.
     ///
     /// WHICH side decided a refusal follows what had to be read to decide it
-    /// ([`KeyRefusal`]): a map carrying NO attribute at all states no key for any schema
-    /// to be read against, which is the request's own defect, while a NON-EMPTY map that
-    /// names an attribute this table's key schema declares no key for, or leaves one it
-    /// declares out, is held to THAT schema — so inside a transaction it cancels the
-    /// element that carried it rather than refusing the call.
+    /// ([`KeyRefusal`]): every way a map differs from the key schema it is read against —
+    /// an attribute that schema declares no key for, a key element it declares and the map
+    /// leaves out, a map that leaves every one of them out by carrying no attribute at all
+    /// — is held to THAT schema, so inside a transaction it cancels the element that
+    /// carried it rather than refusing the call.
     fn key_of_map(
         &self,
         key: &Item,
         source: KeySource,
         empty_element: EmptyStartKeyElement<'_>,
     ) -> Result<ItemKey, KeyRefusal> {
-        // A map carrying NOTHING names no key element of this schema to be held to it, so
-        // it is not shaped like a key at all rather than a key stated wrongly.
-        if key.is_empty() {
-            return Err(KeyRefusal::Request(source.mismatch()));
-        }
+        // A map carrying NOTHING gives no value for any key attribute the schema
+        // declares, which is that schema's to decide, so it falls through to the walk
+        // below like every other map that is not this table's key.
         for value in key.values() {
             check_collection_rules(value).map_err(KeyRefusal::Request)?;
         }
