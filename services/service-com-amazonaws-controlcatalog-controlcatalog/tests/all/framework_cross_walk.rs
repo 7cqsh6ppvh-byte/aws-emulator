@@ -8,10 +8,12 @@
 //! 1. a FRAMEWORK mapping names the framework by the compact designator the catalog
 //!    publishes it under (`NIST-CSF-v1.1`) — not by the framework's prose title —
 //!    paired with that framework's own identifier for the requirement;
-//! 2. the requirements a control satisfies follow from the control OBJECTIVE it
-//!    implements, so every control implementing one objective reports that objective's
-//!    whole cross-walk, and a framework that restates another framework's requirements
-//!    reports them under the identifier it restates;
+//! 2. for a control the catalog's own published mapping table records no set for, the
+//!    requirements it satisfies follow from the control OBJECTIVE it implements, so every
+//!    such control implementing one objective reports that objective's whole cross-walk,
+//!    and a framework that restates another framework's requirements reports them under
+//!    the identifier it restates — a control the published table DOES record reports that
+//!    published set, so rule 2 says nothing about it while rules 1 and 3 still do;
 //! 3. a designator is the framework's abbreviation followed by the EDITION the catalog
 //!    reads it at, where it names one — a version, a revision, a level, the part of a
 //!    wider standard or a dated edition — the catalog cross-walks a requirement into
@@ -25,7 +27,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use service_com_amazonaws_controlcatalog_controlcatalog::state::{
-    ComAmazonawsControlcatalogControlcatalogState as Catalog, PUBLISHED_FRAMEWORKS,
+    published_mapping_control_arns, ComAmazonawsControlcatalogControlcatalogState as Catalog,
+    PUBLISHED_FRAMEWORKS,
 };
 
 use crate::control_catalog::{drain, Emulator};
@@ -120,6 +123,21 @@ fn cmmc_practice(requirement: &str) -> String {
     format!("{family}.L2-{requirement}")
 }
 
+/// The controls whose FRAMEWORK rows are the objective cross-walk this suite's rules 2
+/// and 3 describe — every published control except the ones the catalog's published
+/// mapping table records a set for, whose rows are that published set and so follow the
+/// catalog's own publication rather than any derivation (see
+/// `state::published_mapping_control_arns`).
+fn cross_walked_controls(catalog: &Catalog) -> Vec<String> {
+    let published = published_mapping_control_arns();
+    catalog
+        .controls
+        .keys()
+        .filter(|arn| !published.contains(arn))
+        .cloned()
+        .collect()
+}
+
 /// Every `(framework, item)` pair a control reports, read over the wire.
 async fn framework_items(emulator: &Emulator, control_arn: &str) -> BTreeSet<(String, String)> {
     let body = format!(r#"{{"Filter":{{"ControlArns":["{control_arn}"]}}}}"#);
@@ -149,6 +167,7 @@ async fn a_framework_mapping_names_a_published_framework_by_its_designator() {
     // designator form, and has to span more than a framework or two — a compliance
     // cross-walk that stopped at one framework would report no coverage anywhere else.
     let mut names_seen: BTreeSet<String> = BTreeSet::new();
+    let cross_walked = cross_walked_controls(&catalog);
     for control in catalog.controls.values() {
         let items = framework_items(&emulator, &control.arn).await;
         let frameworks: BTreeSet<&str> = items
@@ -156,7 +175,20 @@ async fn a_framework_mapping_names_a_published_framework_by_its_designator() {
             .map(|(framework, _)| framework.as_str())
             .collect();
         assert!(
-            frameworks.len() >= 4,
+            !frameworks.is_empty(),
+            "case control {}: expected the control to satisfy published framework items, \
+             got none",
+            control.arn
+        );
+        // The breadth of a cross-walk is the objective's: a control answered from its
+        // objective reports every framework that states the objective. A control the
+        // catalog's own mapping table records a set for reports that set, whose breadth is
+        // whatever the catalog published, so breadth is asserted on the derivation here and
+        // on the published table's own designators in `control_mappings.rs`
+        // (`a_control_reports_the_mapping_rows_the_catalog_publishes_for_it`), which pins
+        // each such control's rows one by one.
+        assert!(
+            frameworks.len() >= 4 || !cross_walked.contains(&control.arn),
             "case control {}: expected items in at least four published frameworks, got \
              {frameworks:?}",
             control.arn
@@ -220,9 +252,12 @@ async fn a_restating_framework_reports_the_requirements_it_restates() {
     let emulator = Emulator::new();
     let catalog = Catalog::default();
 
-    // One row per published control, so the derivation is checked on every control's
-    // own requirement set rather than on one hand-picked control.
-    for control in catalog.controls.values() {
+    // One row per cross-walked control, so the derivation is checked on every
+    // requirement set it produces rather than on one hand-picked control; a control the
+    // catalog's published mapping table records a set for reports that set, which the
+    // catalog publishes at the editions it publishes and so restates nothing here.
+    for control_arn in cross_walked_controls(&catalog) {
+        let control = &catalog.controls[&control_arn];
         let items = framework_items(&emulator, &control.arn).await;
         let of = |wanted: &str| -> BTreeSet<String> {
             items
@@ -340,7 +375,8 @@ async fn controls_implementing_one_objective_share_its_cross_walk() {
     // objective-level statement of what the control does — reading the grouping off
     // the catalog's own COMMON_CONTROL mappings.
     let mut by_objective: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for control in catalog.controls.values() {
+    for control_arn in cross_walked_controls(&catalog) {
+        let control = &catalog.controls[&control_arn];
         let body = format!(
             r#"{{"Filter":{{"ControlArns":["{}"],"MappingTypes":["COMMON_CONTROL"]}}}}"#,
             control.arn
@@ -610,6 +646,15 @@ const FRAMEWORK_FORMS: &[FrameworkForm] = &[
         item_is_well_formed: dotted_number,
         item_form: "a requirement number such as 8.2.1",
     },
+    // The same standard, version 3.2.1: that edition numbers the requirement the 4.0
+    // edition renumbered (8.6 for 8.2.1), in the same dotted form.
+    FrameworkForm {
+        designator: "PCI-DSS-v3.2.1",
+        abbreviation: "PCI-DSS",
+        edition: "v3.2.1",
+        item_is_well_formed: dotted_number,
+        item_form: "a requirement number such as 8.6",
+    },
     // The CIS Amazon Web Services Foundations Benchmark, version 3.0: a recommendation
     // is numbered <section>.<n>.
     FrameworkForm {
@@ -627,6 +672,15 @@ const FRAMEWORK_FORMS: &[FrameworkForm] = &[
         edition: "v8.0",
         item_is_well_formed: dotted_number,
         item_form: "a safeguard number such as 3.3",
+    },
+    // The same controls, version 7.1: that edition numbered its sub-controls in the same
+    // dotted form, under the control numbering it used before version 8 consolidated it.
+    FrameworkForm {
+        designator: "CIS-v7.1",
+        abbreviation: "CIS",
+        edition: "v7.1",
+        item_is_well_formed: dotted_number,
+        item_form: "a sub-control number such as 16.3",
     },
     // The CIS Google Cloud Platform Foundation Benchmark, version 2.0.
     FrameworkForm {

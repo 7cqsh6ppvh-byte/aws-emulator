@@ -17,7 +17,7 @@
 //! order the paginated list operations walk, and it is what a `NextToken` resumes
 //! after (see [`page`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 use smithy_server_runtime::{Violation, ViolationKind};
@@ -32,12 +32,27 @@ const MAX_RESULTS_MEMBER: &str = "maxResults";
 
 /// The controls the catalog publishes, as data.
 mod published_controls;
+/// The mapping rows the catalog publishes for a control, as data.
+mod published_control_mappings;
 /// The domain/objective/common-control ontology the catalog publishes, as data.
 mod published_ontology;
 
 /// Every compliance framework the catalog cross-walks its controls into, named by the
 /// designator a FRAMEWORK control mapping carries for it.
 pub const PUBLISHED_FRAMEWORKS: &[&str] = published_controls::PUBLISHED_FRAMEWORKS;
+
+/// The ARN of every control whose own published mapping set this catalog records.
+///
+/// These are the controls `ListControlMappings` answers from the catalog's published
+/// mapping table ([`published_control_mappings`]); every other published control is
+/// answered from the cross-walk of the objective it implements, so which of the two a
+/// control is served from is read here rather than guessed from the rows it reports.
+pub fn published_mapping_control_arns() -> Vec<String> {
+    published_control_mappings::PUBLISHED_CONTROL_MAPPINGS
+        .iter()
+        .map(|set| catalog_arn("control", &control_identifier(set.slug)))
+        .collect()
+}
 
 /// A catalog domain — the top of the catalog hierarchy.
 #[derive(Debug, Clone)]
@@ -207,9 +222,12 @@ pub struct ComAmazonawsControlcatalogControlcatalogState {
     pub common_controls: BTreeMap<String, CommonControl>,
     /// Keyed by the control's `controlcatalog` ARN.
     pub controls: BTreeMap<String, Control>,
-    /// Keyed by a synthesized mapping key (`<control arn>|<mapping type>|<target>`),
-    /// because a mapping has no ARN of its own yet still needs the stable total
-    /// order ListControlMappings' `NextToken` resumes in.
+    /// Keyed by a synthesized mapping key
+    /// (`<control arn>|<position>|<mapping type>|<target>`), because a mapping has no
+    /// ARN of its own yet still needs the stable total order ListControlMappings'
+    /// `NextToken` resumes in. The position is the row's place in the mapping set the
+    /// catalog publishes for that control, so one control's rows are reported in the
+    /// order they are published rather than regrouped by kind.
     pub control_mappings: BTreeMap<String, ControlMappingRecord>,
 }
 
@@ -951,6 +969,11 @@ const DAY: i64 = 86_400;
 /// How many days before [`CATALOG_EPOCH`] a minted release instant can fall.
 const RELEASE_WINDOW_DAYS: u64 = 2_000;
 
+/// How many mappings one control's set can hold: the mapping key carries the row's
+/// published position as four digits, so that its lexicographic order — the order the
+/// store walks and a `NextToken` resumes in — is its numeric order.
+const MAX_MAPPINGS_PER_CONTROL: usize = 10_000;
+
 /// A deterministic release instant for a control whose published release time this
 /// catalog does not record, minted from its slug the same way its identifier is
 /// ([`catalog_id`]).
@@ -1173,40 +1196,75 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
     }
 
     // --- control mappings --------------------------------------------------
-    // The catalog records, for every control it publishes, that control's WHOLE
-    // mapping set, which is the only wire source for "what does this control
-    // satisfy, implement and relate to":
+    // The catalog records, for every control it publishes, that control's mapping set,
+    // which is the only wire source for "what does this control satisfy, implement and
+    // relate to". A control's set is what the catalog PUBLISHES for it, so the rows come
+    // from the published mapping table where this crate records them
+    // (`published_control_mappings`), in the order they are published there; a control
+    // that table does not name is served from the records its own row carries instead —
+    // the common control it implements and the cross-walk of the objective that common
+    // control states:
     //
     //  * COMMON_CONTROL — the common control the control implements (its row's
     //    `implements`);
-    //  * FRAMEWORK — one entry per published compliance-framework item the control
+    //  * FRAMEWORK — one entry per published compliance-framework item the objective
     //    satisfies (`published_controls::framework_mappings`: the cross-walk of the
     //    objective it implements, the items naming its own check, and the
     //    restatements those imply, each naming a published framework by its
     //    designator and that framework's own identifier for the requirement). A
     //    control satisfies the same objective in every framework that states it, so
-    //    one or two entries per control is not the catalog's shape;
-    //  * RELATED_CONTROL — one entry per control it is published alongside, with how
-    //    the two relate (`published_controls::RELATED_CONTROLS`). Relations are
-    //    recorded in both directions, because a query filters on one control at a time
-    //    and each side of a pair has to report the relation when it is the one queried.
+    //    one or two entries per control is not the catalog's shape.
+    //
+    // RELATED_CONTROL rows come from the pair the relation holds between
+    // (`published_controls::RELATED_CONTROLS`) for every control alike, because a
+    // relation is a fact about two controls rather than about one: each row is recorded
+    // in both directions, so each side reports it when it is the one queried.
+    debug_assert!(
+        published_control_mappings::every_recorded_set_names_a_published_control(),
+        "a recorded published mapping set must name a published control"
+    );
     let mut mapping_seed: Vec<(String, MappingDetails)> = Vec::new();
     for seed in published_controls::PUBLISHED_CONTROLS {
         let arn = control_arn(seed.slug);
-        mapping_seed.push((
-            arn.clone(),
-            MappingDetails::CommonControl {
-                common_control_arn: common_control_arn(seed.implements),
-            },
-        ));
-        for (framework_name, item) in published_controls::framework_mappings(seed) {
-            mapping_seed.push((
-                arn.clone(),
-                MappingDetails::Framework {
-                    name: framework_name.to_string(),
-                    item,
-                },
-            ));
+        match published_control_mappings::published_mappings(seed.slug) {
+            Some(published) => {
+                for mapping in published {
+                    mapping_seed.push((
+                        arn.clone(),
+                        match mapping {
+                            published_control_mappings::PublishedMapping::Framework((
+                                name,
+                                item,
+                            )) => MappingDetails::Framework {
+                                name: (*name).to_string(),
+                                item: (*item).to_string(),
+                            },
+                            published_control_mappings::PublishedMapping::CommonControl(slug) => {
+                                MappingDetails::CommonControl {
+                                    common_control_arn: common_control_arn(slug),
+                                }
+                            }
+                        },
+                    ));
+                }
+            }
+            None => {
+                mapping_seed.push((
+                    arn.clone(),
+                    MappingDetails::CommonControl {
+                        common_control_arn: common_control_arn(seed.implements),
+                    },
+                ));
+                for (framework_name, item) in published_controls::framework_mappings(seed) {
+                    mapping_seed.push((
+                        arn.clone(),
+                        MappingDetails::Framework {
+                            name: framework_name.to_string(),
+                            item,
+                        },
+                    ));
+                }
+            }
         }
     }
     for &(one, other, relation_type) in published_controls::RELATED_CONTROLS {
@@ -1220,15 +1278,38 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
             ));
         }
     }
+    // One record per control, kind of mapping and target — the kind read off the
+    // mapping's own details, so a record cannot be stored under a type its details do not
+    // match — keyed so that a control's records sort in the order the catalog publishes
+    // them, which is the order the listing walks and a `NextToken` resumes in. A mapping
+    // the seed reaches twice (the catalog maps a control to one entity once) keeps the
+    // position it is first published at. The position is written to a fixed four digits,
+    // so its lexicographic order is its numeric order up to
+    // [`MAX_MAPPINGS_PER_CONTROL`].
+    let mut positions: BTreeMap<String, usize> = BTreeMap::new();
+    let mut recorded: BTreeSet<String> = BTreeSet::new();
     for (control_arn, mapping) in mapping_seed {
-        // The key is the control, the kind of mapping and what it maps to — the kind
-        // read off the mapping's own details, so a record cannot be stored under a type
-        // its details do not match.
-        let key = format!(
+        let identity = format!(
             "{control_arn}|{}|{}",
             mapping.mapping_type(),
             mapping.target()
         );
+        if !recorded.insert(identity) {
+            continue;
+        }
+        let position = positions.entry(control_arn.clone()).or_insert(0usize);
+        assert!(
+            *position < MAX_MAPPINGS_PER_CONTROL,
+            "{control_arn}: a mapping key carries a four-digit position, so a control \
+             holds at most {MAX_MAPPINGS_PER_CONTROL} mappings; widen the key before \
+             publishing more"
+        );
+        let key = format!(
+            "{control_arn}|{position:04}|{}|{}",
+            mapping.mapping_type(),
+            mapping.target()
+        );
+        *position += 1;
         control_mappings.insert(key, ControlMappingRecord { control_arn, mapping });
     }
 
@@ -1333,6 +1414,70 @@ mod tests {
              controls, the catalog serves {}; a duplicated common-control slug would do this",
             state.common_controls.len()
         );
+    }
+
+    /// Every recorded published mapping set names a control the catalog publishes, and a
+    /// control it records a set for is served from that set.
+    ///
+    /// The seed checks the first of these with a debug assertion, which a release build
+    /// compiles out; checking it here is what makes a renamed slug — which would leave its
+    /// control served from the objective cross-walk with no signal — fail in every
+    /// profile.
+    #[test]
+    fn every_recorded_mapping_set_names_a_published_control() {
+        assert!(
+            published_control_mappings::every_recorded_set_names_a_published_control(),
+            "case published mapping table: every recorded set must name a control in \
+             published_controls::PUBLISHED_CONTROLS"
+        );
+        let state = ComAmazonawsControlcatalogControlcatalogState::default();
+        for arn in published_mapping_control_arns() {
+            let control = state
+                .controls
+                .get(&arn)
+                .unwrap_or_else(|| panic!("case {arn}: the catalog must publish this control"));
+            let served = state
+                .control_mappings
+                .values()
+                .filter(|record| record.control_arn == control.arn)
+                .count();
+            assert!(
+                served > 0,
+                "case {arn}: a control the published mapping table records a set for must \
+                 report that set, got no mappings"
+            );
+        }
+    }
+
+    /// A control's mappings are keyed in the order the catalog publishes them, so the
+    /// store walks one control's rows in publication order rather than regrouped by kind.
+    #[test]
+    fn a_control_s_mappings_are_keyed_in_publication_order() {
+        let state = ComAmazonawsControlcatalogControlcatalogState::default();
+        let mut positions_by_control: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (key, record) in &state.control_mappings {
+            let position = key
+                .strip_prefix(&format!("{}|", record.control_arn))
+                .and_then(|rest| rest.split('|').next())
+                .and_then(|position| position.parse::<usize>().ok())
+                .unwrap_or_else(|| panic!("case key {key}: a mapping key carries its position"));
+            positions_by_control
+                .entry(record.control_arn.as_str())
+                .or_default()
+                .push(position);
+        }
+        assert!(
+            !positions_by_control.is_empty(),
+            "case catalog: the catalog must record control mappings"
+        );
+        for (control_arn, positions) in positions_by_control {
+            let expected: Vec<usize> = (0..positions.len()).collect();
+            assert_eq!(
+                positions, expected,
+                "case control {control_arn}: expected the set's positions walked in \
+                 publication order, got {positions:?}"
+            );
+        }
     }
 
     /// A token resumes only in the collection and filter that issued it.

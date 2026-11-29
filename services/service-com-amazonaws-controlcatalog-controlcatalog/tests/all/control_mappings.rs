@@ -14,12 +14,21 @@
 //!
 //! The harness (`Emulator`, `drain`, `error_code`) is the one `control_catalog.rs`
 //! already drives the service through — the same `MultiServiceRouter` front door.
+//!
+//! The last two tests pin where those records come FROM: a control's mapping set is the
+//! set the catalog PUBLISHES for it, so a control whose published set the catalog records
+//! reports exactly those rows, in the order they are published and with each row's
+//! `MappingType` the one the published row carries; every other published control reports
+//! the cross-walk of the objective it implements. Their expectations are written out by
+//! hand from the published mapping table, so a set regenerated from something else fails
+//! them.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_controlcatalog_controlcatalog::state::{
-    ComAmazonawsControlcatalogControlcatalogState as Catalog, ControlMappingRecord, MappingDetails,
+    published_mapping_control_arns, ComAmazonawsControlcatalogControlcatalogState as Catalog,
+    ControlMappingRecord, MappingDetails, PUBLISHED_FRAMEWORKS,
 };
 
 use crate::control_catalog::{drain, error_code, Emulator};
@@ -367,4 +376,258 @@ async fn a_control_arn_the_catalog_does_not_publish_selects_no_mapping() {
             "case {case}: expected a ValidationException, got {response:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Where a control's mapping rows come from
+// ---------------------------------------------------------------------------
+
+/// One mapping row the Control Catalog publishes for a control.
+#[derive(Debug)]
+enum PublishedRow {
+    /// A FRAMEWORK row: the designator the catalog publishes the framework under, and
+    /// that framework's own identifier for the requirement.
+    Framework(&'static str, &'static str),
+    /// A COMMON_CONTROL row. Which common control a control implements is published
+    /// content, but the ARN naming it is one the catalog assigns, so the row is pinned by
+    /// its kind and its place in the sequence and its target is checked against the
+    /// common controls `ListCommonControls` serves.
+    CommonControl,
+}
+
+/// The mapping rows the catalog publishes for one control, in publication order, keyed by
+/// the catalog designator the control is published under.
+///
+/// Source: the Control Catalog's own published control-mapping table — the rows
+/// `ListControlMappings` returns for each of these controls. Written out here so the
+/// served sequence is compared against the publication rather than against the table the
+/// service reads it from, and spanning the forms a client joins on: a framework read at a
+/// current edition and at the edition before it (`PCI-DSS-v4.0` 8.2.1 and `PCI-DSS-v3.2.1`
+/// 8.6), a designator carrying no edition at all (`ISO-IEC-27001`), two requirements of
+/// one framework (`FedRAMP-r4` AC-12 and AC-3), one framework stating three requirements
+/// for one control (`CRI-Profile-v2.2`), and the COMMON_CONTROL row in the place it is
+/// published rather than grouped with its kind.
+const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
+    (
+        "CONFIG.COGNITO-IDP.DT.1",
+        &[
+            PublishedRow::Framework("NIST-CSF-v1.1", "PR.AC-4"),
+            PublishedRow::Framework("AWS-WAF-v10", "SEC08-BP04"),
+            PublishedRow::Framework("CIS-v7.1", "16.3"),
+            PublishedRow::Framework("PCI-DSS-v4.0", "8.2.1"),
+            PublishedRow::Framework("PCI-DSS-v3.2.1", "8.6"),
+            PublishedRow::Framework("FedRAMP-r4", "AC-12"),
+            PublishedRow::Framework("FedRAMP-r4", "AC-3"),
+            PublishedRow::Framework("ISO-IEC-27001", "A.9.4.1"),
+            PublishedRow::CommonControl,
+        ],
+    ),
+    (
+        "SH.REDSHIFT-SERVERLESS.DT.3",
+        &[
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.IR-01.03"),
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.AA-03.02"),
+            PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.22"),
+            PublishedRow::Framework("NIST-SP-800-53-r5", "SC-7"),
+            PublishedRow::CommonControl,
+            PublishedRow::Framework("CIS-v8.0", "3.3"),
+        ],
+    ),
+    (
+        "CONFIG.EC2.DT.1",
+        &[
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.IR-04.01"),
+            PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.9"),
+            PublishedRow::Framework("PCI-DSS-v4.0", "10.4.2"),
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.PS-04.02"),
+            PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.15"),
+            PublishedRow::Framework("CRI-Profile-v2.2", "DE.AE-03.01"),
+            PublishedRow::CommonControl,
+        ],
+    ),
+];
+
+/// A control whose published mapping set the catalog records reports exactly those rows,
+/// in the order they are published, whatever page size the caller asks for.
+///
+/// A row's `MappingType` is the published row's kind — so a FRAMEWORK row published first
+/// is reported first, rather than after every COMMON_CONTROL row — and a FRAMEWORK row
+/// carries the published designator and item, not an item derived from the objective the
+/// control implements.
+#[tokio::test]
+async fn a_control_reports_the_mapping_rows_the_catalog_publishes_for_it() {
+    let emulator = Emulator::new();
+    let catalog = Catalog::default();
+    let common_controls: BTreeSet<&str> = catalog
+        .common_controls
+        .keys()
+        .map(String::as_str)
+        .collect();
+
+    // The table's rows are the controls the catalog records a published mapping set for;
+    // checking the two agree is what keeps a set added to the service from going
+    // unchecked here.
+    let recorded = published_mapping_control_arns();
+    assert_eq!(
+        recorded.len(),
+        PUBLISHED_MAPPING_SETS.len(),
+        "case catalog: the catalog records {} published mapping set(s) and this table \
+         describes {}",
+        recorded.len(),
+        PUBLISHED_MAPPING_SETS.len()
+    );
+
+    for (designator, published) in PUBLISHED_MAPPING_SETS {
+        let control = catalog
+            .controls
+            .values()
+            .find(|control| control.aliases.iter().any(|alias| alias == designator))
+            .unwrap_or_else(|| panic!("case {designator}: the catalog publishes this control"));
+        assert!(
+            recorded.contains(&control.arn),
+            "case {designator}: {} must be served from the published mapping table, the \
+             catalog records sets for {recorded:?}",
+            control.arn
+        );
+
+        let body = format!(r#"{{"Filter":{{"ControlArns":["{}"]}}}}"#, control.arn);
+        // The page sizes walk the same published sequence one row at a time, three at a
+        // time and in a single page: an order that only holds within one page is not an
+        // order.
+        for page_size in [None, Some(1u32), Some(3)] {
+            let reported = drain(&emulator, MAPPINGS_PATH, MAPPINGS_KEY, page_size, &body).await;
+            // The relations a control is published alongside are recorded with the pair
+            // they hold between, so they are not part of this table.
+            let reported: Vec<&Value> = reported
+                .iter()
+                .filter(|mapping| mapping["MappingType"] != "RELATED_CONTROL")
+                .collect();
+            assert_eq!(
+                reported.len(),
+                published.len(),
+                "case {designator} maxResults={page_size:?}: expected the {} published \
+                 row(s), got {reported:?}",
+                published.len()
+            );
+            for (position, (expected, mapping)) in published.iter().zip(&reported).enumerate() {
+                let case = format!("{designator} maxResults={page_size:?} row {position}");
+                assert_eq!(
+                    mapping["ControlArn"].as_str(),
+                    Some(control.arn.as_str()),
+                    "case {case}: a reported row names the control it is published for, got \
+                     {mapping:?}"
+                );
+                match expected {
+                    PublishedRow::Framework(name, item) => assert_eq!(
+                        (
+                            mapping["MappingType"].as_str(),
+                            mapping["Mapping"]["Framework"]["Name"].as_str(),
+                            mapping["Mapping"]["Framework"]["Item"].as_str(),
+                        ),
+                        (Some("FRAMEWORK"), Some(*name), Some(*item)),
+                        "case {case}: expected the published FRAMEWORK row {name} / {item}, \
+                         got {mapping:?}"
+                    ),
+                    PublishedRow::CommonControl => {
+                        assert_eq!(
+                            mapping["MappingType"].as_str(),
+                            Some("COMMON_CONTROL"),
+                            "case {case}: expected a COMMON_CONTROL row, got {mapping:?}"
+                        );
+                        let target = mapping["Mapping"]["CommonControl"]["CommonControlArn"]
+                            .as_str()
+                            .unwrap_or_default();
+                        assert!(
+                            common_controls.contains(target),
+                            "case {case}: the COMMON_CONTROL target {target} is not a common \
+                             control the catalog publishes"
+                        );
+                    }
+                }
+            }
+
+            // The breadth of a published set is pinned here too, as the designators the
+            // table records: `framework_cross_walk.rs` asserts a breadth floor only for
+            // the controls the objective cross-walk serves, because a published set is as
+            // broad as the publication is, so this is where a published set that lost its
+            // rows is caught.
+            let served: BTreeSet<&str> = reported
+                .iter()
+                .filter_map(|mapping| mapping["Mapping"]["Framework"]["Name"].as_str())
+                .collect();
+            let expected: BTreeSet<&str> = published
+                .iter()
+                .filter_map(|row| match row {
+                    PublishedRow::Framework(name, _) => Some(*name),
+                    PublishedRow::CommonControl => None,
+                })
+                .collect();
+            assert_eq!(
+                served, expected,
+                "case {designator} maxResults={page_size:?}: expected the published \
+                 designators {expected:?}, got {served:?}"
+            );
+        }
+    }
+}
+
+/// Every other published control keeps the cross-walk of the objective it implements: it
+/// reports the common control its record names and the framework requirements that
+/// objective satisfies.
+///
+/// This is the other half of the rule — a control the published mapping table does not
+/// record is served from the records its own row carries — and it is what catches a
+/// published set that emptied the catalog's other controls instead of narrowing to its
+/// own.
+#[tokio::test]
+async fn a_control_the_published_table_does_not_record_keeps_its_objective_cross_walk() {
+    let emulator = Emulator::new();
+    let catalog = Catalog::default();
+    let recorded = published_mapping_control_arns();
+
+    // One row per published control the published mapping table does not name, so the
+    // fallback is checked on every control that depends on it rather than on one.
+    let mut cross_walked = 0usize;
+    for control in catalog.controls.values() {
+        if recorded.contains(&control.arn) {
+            continue;
+        }
+        cross_walked += 1;
+        let body = format!(r#"{{"Filter":{{"ControlArns":["{}"]}}}}"#, control.arn);
+        let reported = drain(&emulator, MAPPINGS_PATH, MAPPINGS_KEY, None, &body).await;
+        let kinds: BTreeSet<&str> = reported
+            .iter()
+            .filter_map(|mapping| mapping["MappingType"].as_str())
+            .collect();
+        assert!(
+            kinds.contains("COMMON_CONTROL"),
+            "case control {}: expected the COMMON_CONTROL row for the common control it \
+             implements, got kinds {kinds:?}",
+            control.arn
+        );
+        let frameworks: BTreeSet<&str> = reported
+            .iter()
+            .filter_map(|mapping| mapping["Mapping"]["Framework"]["Name"].as_str())
+            .collect();
+        assert!(
+            frameworks.len() >= 4,
+            "case control {}: expected the objective's cross-walk, got items in \
+             {frameworks:?}",
+            control.arn
+        );
+        for framework in &frameworks {
+            assert!(
+                PUBLISHED_FRAMEWORKS.contains(framework),
+                "case control {} framework {framework}: not a framework the catalog \
+                 publishes ({PUBLISHED_FRAMEWORKS:?})",
+                control.arn
+            );
+        }
+    }
+    assert!(
+        cross_walked > 0,
+        "case catalog: expected published controls served from the objective cross-walk, \
+         the catalog records a published mapping set for all {} of them",
+        catalog.controls.len()
+    );
 }

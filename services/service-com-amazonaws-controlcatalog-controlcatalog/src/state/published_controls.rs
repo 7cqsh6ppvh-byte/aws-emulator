@@ -342,8 +342,10 @@ pub(super) const NIST_SP_800_53_R5: &str = "NIST-SP-800-53-r5";
 pub(super) const NIST_SP_800_171_R2: &str = "NIST-SP-800-171-r2";
 pub(super) const NIST_CSF_V1_1: &str = "NIST-CSF-v1.1";
 pub(super) const PCI_DSS_V4_0: &str = "PCI-DSS-v4.0";
+pub(super) const PCI_DSS_V3_2_1: &str = "PCI-DSS-v3.2.1";
 pub(super) const CIS_AWS_BENCHMARK_V3_0: &str = "CIS-AWS-Benchmark-v3.0";
 pub(super) const CIS_CONTROLS_V8_0: &str = "CIS-v8.0";
+pub(super) const CIS_CONTROLS_V7_1: &str = "CIS-v7.1";
 pub(super) const CIS_GCP_BENCHMARK_V2_0: &str = "CIS-GCP-Benchmark-v2.0";
 pub(super) const FEDRAMP_R4: &str = "FedRAMP-r4";
 pub(super) const FEDRAMP_R5: &str = "FedRAMP-r5";
@@ -362,8 +364,10 @@ pub(super) const PUBLISHED_FRAMEWORKS: &[&str] = &[
     NIST_SP_800_171_R2,
     NIST_CSF_V1_1,
     PCI_DSS_V4_0,
+    PCI_DSS_V3_2_1,
     CIS_AWS_BENCHMARK_V3_0,
     CIS_CONTROLS_V8_0,
+    CIS_CONTROLS_V7_1,
     CIS_GCP_BENCHMARK_V2_0,
     FEDRAMP_R4,
     FEDRAMP_R5,
