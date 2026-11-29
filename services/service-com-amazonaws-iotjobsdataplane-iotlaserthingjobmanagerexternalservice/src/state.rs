@@ -25,8 +25,8 @@ use ::smithy_server_runtime::{Violation, ViolationKind};
 
 pub use service_common::iot_job_executions::{
     check_command_parameter_names, check_status_details, check_step_timeout_minutes,
-    is_pending_status, is_terminal_status, now_epoch_seconds, step_timeout_refusal,
-    transition_refusal, JobExecutionRecord, JobExecutionStore, StartedCommand,
+    is_modeled_execution_number, is_pending_status, is_terminal_status, now_epoch_seconds,
+    step_timeout_refusal, transition_refusal, JobExecutionRecord, JobExecutionStore, StartedCommand,
     CANCEL_STEP_TIMER_MINUTES, COMMAND_PARAMETER_NAME_PATTERN, FIRST_EXECUTION_NUMBER,
     FIRST_VERSION_NUMBER, MAX_COMMAND_PARAMETER_NAME_LEN,
     MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING, MAX_PENDING_EXECUTIONS_PER_THING,
@@ -93,11 +93,10 @@ pub fn not_found_message(job_id: &str, thing_name: &str) -> String {
 pub const EXECUTION_NUMBER_OUT_OF_RANGE_MESSAGE: &str = "executionNumber is out of range";
 
 /// Check an `executionNumber` a request carries against the ordinals an execution can
-/// carry: a device's executions of a job are numbered from [`FIRST_EXECUTION_NUMBER`]
-/// upward ("a number that identifies a particular job execution on a particular
-/// device"), so a value below the first one names no execution ordinal at all. `Err`
-/// carries [`EXECUTION_NUMBER_OUT_OF_RANGE_MESSAGE`], which the caller answers with its
-/// modelled 400 request-validation error.
+/// carry ([`is_modeled_execution_number`]: a device's executions of a job are numbered
+/// from [`FIRST_EXECUTION_NUMBER`] upward, so a value below the first one names no
+/// execution ordinal at all). `Err` carries [`EXECUTION_NUMBER_OUT_OF_RANGE_MESSAGE`],
+/// which the caller answers with its modelled 400 request-validation error.
 ///
 /// It is decided from the REQUEST alone — nothing of the store enters it — so a caller
 /// runs it ahead of the thing/job lookup and the answer does not depend on whether the
@@ -109,12 +108,12 @@ pub const EXECUTION_NUMBER_OUT_OF_RANGE_MESSAGE: &str = "executionNumber is out 
 /// ceiling, so a number higher than any execution of the named job carries is a lookup
 /// that misses (404) and not a malformed request.
 ///
-/// The model declares no `range` on `ExecutionNumber`, so the constraint walk ahead of a
-/// handler reports nothing about the value and the bound is the handler's to apply — the
-/// same division of labour as [`check_step_timeout_minutes`].
+/// The BOUND is the shared store's, stated once for both planes; what belongs to this
+/// plane is only the wording of the refusal, exactly as
+/// [`check_step_timeout_minutes`]/[`step_timeout_refusal`] divide the same work.
 pub fn check_execution_number(execution_number: Option<i64>) -> Result<(), String> {
     match execution_number {
-        Some(number) if number < FIRST_EXECUTION_NUMBER => {
+        Some(number) if !is_modeled_execution_number(number) => {
             Err(EXECUTION_NUMBER_OUT_OF_RANGE_MESSAGE.to_string())
         }
         _ => Ok(()),
@@ -219,8 +218,10 @@ pub fn version_mismatch_message(expected: i64, stored: i64) -> String {
 /// was.
 ///
 /// The service's own writes are deliberately NOT this: a timer expiring
-/// ([`JobExecutionRecord::time_out_if_due`]) or a job being cancelled
-/// ([`JobExecutionRecord::cancel`]) is not a device update and moves no version.
+/// ([`JobExecutionRecord::time_out_if_due`]) is not a device update and moves no
+/// version. A cancel ([`JobExecutionRecord::cancel`]) is not a device update either, but
+/// it DOES update the record, so it carries the record's version forward like any other
+/// update of it.
 pub fn apply_device_update(
     record: &mut JobExecutionRecord,
     status: &str,

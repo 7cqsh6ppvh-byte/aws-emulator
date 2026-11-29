@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelJobExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelJobExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelJobExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Cancels ONE execution of one job on one device — the record in the SHARED
+//! job-execution store the IoT Jobs data plane serves, so the device polling for work is
+//! told the execution is `CANCELED` rather than being handed a job the operator stopped.
+//! The write is the shared store's own cancel
+//! (`service_common::iot_job_executions::JobExecutionRecord::cancel`), the same one a
+//! cancel of the whole JOB makes to each execution it reaches: `status` becomes
+//! `CANCELED`, `forceCanceled` records the `force` the request carried, the armed timers
+//! are disarmed and the record's `versionNumber` advances — which is what
+//! `DescribeJobExecution` then reports.
+//!
+//! `statusDetails` is "a collection of name/value pairs that describe the status of the
+//! job execution. If not specified, the statusDetails are unchanged", so a map the
+//! request carries becomes the execution's map (bounded by the store's own
+//! `check_status_details`) and an absent member leaves the stored pairs alone.
+//!
+//! A `jobId` no creator recorded, and a `jobId`/`thingName` pair the store holds no
+//! execution for, are the modelled 404; `expectedVersion` and the execution's own status
+//! decide the two modelled 409s, and a `statusDetails` map the record cannot hold is the
+//! modelled 400 (all three in `crate::state::job_execution_cancellation`).
 //!
 //! ## Shape of an operation
 //!
@@ -189,18 +200,139 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelJobExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelJobExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelJobExecution"))
+        // `ctx` carries request metadata only; what this operation reads from it is the
+        // principal the audit record below names.
+        let unavailable = || -> CancelJobExecutionError {
+            CancelJobExecutionErrorModeled::ServiceUnavailableException(
+                ServiceUnavailableException {
+                    message: Some("the IoT emulator has no state store attached".to_string()),
+                },
+            )
+            .into()
+        };
+        let invalid_request = |reason: String| -> CancelJobExecutionError {
+            CancelJobExecutionErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(reason),
+            })
+            .into()
+        };
+
+        // The `statusDetails` the request carries are checked against what a job
+        // execution's `DetailsMap` admits — the pair count, each name's own key shape and
+        // the published ceiling on a value — BEFORE any lookup: the check is decided from
+        // the request alone, so a map no execution could hold is one answer whatever the
+        // store holds (`crate::state::status_details_refusal`).
+        if let Some(reason) = crate::state::status_details_refusal(input.status_details.as_ref()) {
+            return Err(invalid_request(reason));
+        }
+
+        // The job the execution belongs to lives in the SHARED jobs store every creator
+        // of an IoT job records one in.
+        let Some(jobs) = crate::state::job_store(&*self.engine) else {
+            return Err(unavailable());
+        };
+        // The executions live in the SHARED store the IoT Jobs data plane serves, so this
+        // cancel moves the very record the device polls, starts and updates.
+        let Some(executions) = crate::state::job_execution_store(&*self.engine) else {
+            return Err(unavailable());
+        };
+
+        let now = ::service_common::iot_job_executions::now_epoch_seconds();
+
+        // LOCK ORDER: the shared jobs store first, the shared execution store second, as
+        // `crate::state::job_store` documents. A job execution belongs to a job of this
+        // account's jobs store, so a `jobId` that store does not hold has no job
+        // execution to cancel — which is also what keeps a COMMAND execution, keyed in
+        // the shared execution store by its own minted `executionId`, from being
+        // cancelled here as a job execution.
+        if !jobs.lock().contains(&input.job_id) {
+            return Err(CancelJobExecutionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::missing_job_execution_job_message(
+                        &input.job_id,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let mut store = executions.lock();
+        // A timer the job or the device armed moves an execution to `TIMED_OUT` by
+        // itself, so the transitions the clock has already made due are recorded before
+        // the status below is judged: each was owed at its own deadline whether or not
+        // this call happened, so an execution the clock finished is refused as finished
+        // rather than being cancelled by this call.
+        store.time_out_due_executions(&input.thing_name, now);
+
+        // This operation names no `executionNumber`, so it addresses the LATEST execution
+        // of that job on that device — the one `DescribeJobExecution` reports for the
+        // same pair, so what a cancel moves is what a reader of the pair sees.
+        let Some(index) = store.execution_index(&input.thing_name, &input.job_id, None) else {
+            return Err(CancelJobExecutionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::missing_job_execution_message(
+                        &input.thing_name,
+                        &input.job_id,
+                    )),
+                },
+            )
+            .into());
+        };
+        let Some(record) = store.record_mut(&input.thing_name, index) else {
+            return Err(unavailable());
+        };
+
+        // Why this cancel may not proceed — a stale `expectedVersion`, or a status the
+        // execution's own lifecycle refuses the move from — is decided in one place
+        // (`crate::state::cancel_refusal`) and BEFORE anything is written, so a refused
+        // cancel leaves the execution exactly as it stands.
+        if let Some(refusal) = crate::state::cancel_refusal(record, input.force, input.expected_version)
+        {
+            return Err(match refusal {
+                crate::state::CancelJobExecutionRefusal::VersionConflict(reason) => {
+                    CancelJobExecutionErrorModeled::VersionConflictException(
+                        VersionConflictException {
+                            message: Some(reason),
+                        },
+                    )
+                    .into()
+                }
+                crate::state::CancelJobExecutionRefusal::InvalidStateTransition(reason) => {
+                    CancelJobExecutionErrorModeled::InvalidStateTransitionException(
+                        InvalidStateTransitionException {
+                            message: Some(reason),
+                        },
+                    )
+                    .into()
+                }
+            });
+        }
+
+        // The details the request carries become the execution's; an absent member leaves
+        // the stored pairs unchanged. The same bounds as the pre-lookup check above, so
+        // this cannot refuse what that one admitted — it is applied through the store's
+        // own writer rather than by reaching into the map, so one rule holds for every
+        // writer of these pairs.
+        record
+            .try_replace_status_details(input.status_details.as_ref())
+            .map_err(invalid_request)?;
+        record.cancel(input.force, now);
+        let version = record.version_number;
+
+        // Audit record for a state-changing call: who asked, what changed, and how it
+        // ended. The presented access-key id is an identifier, never a secret, and
+        // nothing of the execution's own detail pairs is logged.
+        ::tracing::info!(
+            target: "audit",
+            operation = Self::NAME,
+            outcome = "canceled",
+            principal = %::engine::extract_akid(&ctx.parts().headers),
+            resource = %input.thing_name,
+            job_id = %input.job_id,
+            force = input.force,
+            version_number = version,
+            "cancelled a job execution"
+        );
+        Ok(CancelJobExecutionOutput)
     }
 }

@@ -235,6 +235,23 @@ pub fn is_pending_status(status: &str) -> bool {
     PENDING_STATUSES.contains(&status)
 }
 
+/// True when `execution_number` names an ordinal an execution can carry.
+///
+/// A device's executions of a job are numbered from [`FIRST_EXECUTION_NUMBER`] upward
+/// (`executionNumber` is "a number that identifies a particular job execution on a
+/// particular device", written as "a string consisting of the digits 0 through 9"), so a
+/// value below the first ordinal names no execution ordinal at all and is a request the
+/// service cannot act on — not a lookup that missed. Nothing bounds the ordinals from
+/// ABOVE: they count up without a published ceiling, so a number higher than any
+/// execution the named job carries is a lookup that misses.
+///
+/// Neither IoT model declares a `range` on its `ExecutionNumber` shape, so the constraint
+/// walk ahead of a handler reports nothing about the value and the bound is each plane's
+/// to apply — in the wording that plane states a request-validation refusal with.
+pub fn is_modeled_execution_number(execution_number: i64) -> bool {
+    execution_number >= FIRST_EXECUTION_NUMBER
+}
+
 /// True for a status that ENDS an execution: every status that is not one of the two
 /// [`PENDING_STATUSES`]. The writing service validates a status against its model's
 /// `JobExecutionStatus` enum before it reaches this store, so "not pending" and "one
@@ -709,16 +726,22 @@ impl JobExecutionRecord {
     ///
     /// `CANCELED` is terminal, so the armed timers are disarmed with it: a cancelled
     /// execution has no deadline left to reach and can never be reported `TIMED_OUT`
-    /// afterwards. `versionNumber` is left alone — "Job execution versions are
-    /// incremented each time they are updated by a device"
-    /// (`JobExecution$versionNumber`), and a cancel is the service's write, not a
-    /// device's.
+    /// afterwards.
+    ///
+    /// `versionNumber` ADVANCES with the move: it is the execution record's version — the
+    /// one `CancelJobExecution$expectedVersion` is matched against ("Each time you update
+    /// the job execution, its version is incremented") — so every update of the record,
+    /// whichever caller made it, carries it forward and a client holding the version it
+    /// read before the cancel is told its copy is stale. The one write that leaves it
+    /// alone is the service's own timer materialising a transition the clock already made
+    /// due ([`Self::time_out_if_due`]), which no caller asked for.
     pub fn cancel(&mut self, force: bool, now: i64) {
         self.status = STATUS_CANCELED.to_string();
         self.last_updated_at = now;
         self.force_canceled = Some(force);
         self.step_timeout_expires_at = None;
         self.execution_timeout_expires_at = None;
+        self.version_number = self.version_number.saturating_add(1);
     }
 
     /// Move the execution to `IN_PROGRESS` at `now`, recording the start and arming
@@ -2248,10 +2271,22 @@ mod tests {
                     "case {stored:?} (force={force}): only a cancelled execution is \
                      stamped at the cancel, got {record:?}"
                 );
+                // Only an execution this cancel MOVED is updated, so only its version
+                // advances: the version is the record's own, carried forward by every
+                // update of it whoever made it.
                 assert_eq!(
-                    record.version_number, FIRST_VERSION_NUMBER,
-                    "case {stored:?} (force={force}): a cancel is not a device update, \
-                     got {record:?}"
+                    record.version_number,
+                    if moved_here {
+                        FIRST_VERSION_NUMBER + 1
+                    } else {
+                        FIRST_VERSION_NUMBER
+                    },
+                    "case {stored:?} (force={force}): expected version {}, got {record:?}",
+                    if moved_here {
+                        FIRST_VERSION_NUMBER + 1
+                    } else {
+                        FIRST_VERSION_NUMBER
+                    }
                 );
             }
 

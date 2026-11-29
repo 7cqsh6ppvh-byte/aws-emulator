@@ -1892,6 +1892,17 @@ pub use job_targets::target_list_over_limit_message;
 pub mod job_deletion;
 pub use job_deletion::undeletable_job_status_message;
 
+/// WHICH `executionNumber` a request may address a job execution by.
+pub mod job_execution_number;
+pub use job_execution_number::{check_execution_number, INVALID_EXECUTION_NUMBER_MESSAGE};
+
+/// WHEN a cancel of ONE job execution may proceed, and how one that may not is refused.
+pub mod job_execution_cancellation;
+pub use job_execution_cancellation::{
+    cancel_refusal, status_details_refusal, too_many_status_details_message,
+    uncancelable_job_execution_message, version_conflict_message, CancelJobExecutionRefusal,
+};
+
 /// The ARN of a thing group: `arn:aws:iot:<region>:<account>:thinggroup/<thingGroupName>`.
 ///
 /// `thinggroup` (one word, lowercase) is the resource type AWS IoT's thing-group
@@ -4041,9 +4052,12 @@ pub fn job_store<Eng: Send + Sync + 'static>(
 /// `thingArn` is "The ARN of the thing on which the job execution is running", built
 /// from the thing NAME the execution is keyed by and the region the request is signed
 /// for ([`thing_arn`]) — a job may target a thing that is not in the registry, so the
-/// ARN comes from the execution and not from a registry lookup. `statusDetails` is
-/// reported only while the execution carries a name/value pair, matching the data
-/// plane's projection of the same record. `approximateSecondsBeforeTimedOut` is "the
+/// ARN comes from the execution and not from a registry lookup. `statusDetails` targets
+/// the STRUCTURE `JobExecutionStatusDetails` here (and not a map, as it does on the
+/// device-facing plane), so the structure is reported for every execution and it is the
+/// `detailsMap` INSIDE it that is reported only while the execution carries a name/value
+/// pair: a client that reads the map through the member the model declares finds the
+/// member the model declares. `approximateSecondsBeforeTimedOut` is "the
 /// estimated number of seconds that remain before the job execution status will be
 /// changed to TIMED_OUT … This value will not be included if the job execution has
 /// reached a terminal status", which is exactly what
@@ -4057,8 +4071,9 @@ pub fn to_job_execution(record: &JobExecutionRecord, region: &str, now: i64) -> 
         job_id: Some(record.job_id.clone()),
         status: Some(record.status.clone()),
         force_canceled: record.force_canceled,
-        status_details: (!record.status_details.is_empty()).then(|| JobExecutionStatusDetails {
-            details_map: Some(record.status_details_map()),
+        status_details: Some(JobExecutionStatusDetails {
+            details_map: (!record.status_details.is_empty())
+                .then(|| record.status_details_map()),
         }),
         thing_arn: Some(thing_arn(region, &record.thing_name)),
         queued_at: Some(::aws_smithy_types::DateTime::from_secs(record.queued_at)),

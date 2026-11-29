@@ -10,7 +10,9 @@
 //! exactly where it was.
 //!
 //! A `jobId` no creator recorded, and a `(thingName, jobId, executionNumber)` triple the
-//! store holds no execution for, are the modelled 404; an execution that has NOT finished
+//! store holds no execution for, are the modelled 404; an `executionNumber` that names no
+//! execution ORDINAL at all is instead the modelled 400 (see
+//! `crate::state::check_execution_number`); an execution that has NOT finished
 //! is the modelled 409 unless `force` is set, as `force` documents ("you can only delete a
 //! job execution which is in a terminal state … or an exception will occur") and
 //! `InvalidStateTransitionException` repeats ("deleting a job or a job execution which is
@@ -220,6 +222,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::service_common::iot_job_executions::now_epoch_seconds();
+
+        // `executionNumber` "refers to the execution of a particular job on a particular
+        // device", and those are numbered from the first ordinal upward: a value below it
+        // names no ordinal at all, so the request is MALFORMED — the modelled
+        // `InvalidRequestException` (400) and not the not-found (404) an addressable
+        // triple that holds no execution answers. Decided from the request alone, ahead
+        // of every store lookup ([`crate::state::check_execution_number`]), exactly as
+        // the read of the same record decides it.
+        if let Err(reason) = crate::state::check_execution_number(Some(input.execution_number)) {
+            return Err(DeleteJobExecutionErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(reason),
+                },
+            )
+            .into());
+        }
 
         // LOCK ORDER: the shared jobs store first, the shared execution store second,
         // as `crate::state::job_store` documents. A job execution belongs to a job of

@@ -7,7 +7,9 @@
 //! targeted that thing — with `executionNumber` selecting one of a re-targeted job's
 //! executions and the latest reported when the request names none, as the member
 //! documents. A `jobId`/`thingName` pair the store has no execution for is the
-//! modelled `ResourceNotFoundException` (404).
+//! modelled `ResourceNotFoundException` (404), while an `executionNumber` naming no
+//! execution ORDINAL at all is a malformed request — the modelled
+//! `InvalidRequestException` (400), see `crate::state::check_execution_number`.
 //!
 //! Unlike the data plane's device-facing read of the same record, a FINISHED execution
 //! is reported here rather than refused: this model declares no terminal-state error,
@@ -192,6 +194,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::service_common::iot_job_executions::now_epoch_seconds();
+
+        // `executionNumber` selects one of a device's executions of the job, and those
+        // are numbered from the first ordinal upward: a value below it names no ordinal
+        // at all, so the request is MALFORMED rather than addressing an execution the
+        // store does not hold — the modelled `InvalidRequestException` (400) and not the
+        // not-found (404) a caller may retry. Decided from the request alone, ahead of
+        // every store lookup ([`crate::state::check_execution_number`]).
+        if let Err(reason) = crate::state::check_execution_number(input.execution_number) {
+            return Err(DescribeJobExecutionErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(reason),
+                },
+            )
+            .into());
+        }
 
         // LOCK ORDER: the shared jobs store first, the shared execution store second,
         // as `crate::state::job_store` documents. A job execution belongs to a job of

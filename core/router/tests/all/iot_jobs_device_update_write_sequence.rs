@@ -307,9 +307,10 @@ impl Row {
         body
     }
 
-    /// The `statusDetails` the execution reports afterwards: the map the request
-    /// carried, wrapped as this model's `JobExecutionStatusDetails`, or JSON `null`
-    /// while it holds no pair at all (the create stored none).
+    /// The `statusDetails` the execution reports afterwards, as the control plane's
+    /// `JobExecutionStatusDetails` structure: the structure carries the map the request
+    /// carried, and the structure with NO map inside it while the execution holds no pair
+    /// at all (the create stored none).
     fn expected_details(&self) -> Value {
         match self
             .details
@@ -317,7 +318,7 @@ impl Row {
             .filter(|map| !map.as_object().is_some_and(serde_json::Map::is_empty))
         {
             Some(map) => json!({"detailsMap": map}),
-            None => Value::Null,
+            None => json!({}),
         }
     }
 
@@ -472,11 +473,18 @@ async fn a_device_update_is_one_write_whichever_operation_applies_it() {
                 before.text("status"),
                 before.number("versionNumber"),
                 before.member("startedAt").is_null(),
-                before.member("statusDetails").is_null(),
+                before.member("statusDetails").clone(),
             ),
-            (200, STATUS_QUEUED.to_string(), Some(FIRST_VERSION_NUMBER), true, true),
+            (
+                200,
+                STATUS_QUEUED.to_string(),
+                Some(FIRST_VERSION_NUMBER),
+                true,
+                json!({}),
+            ),
             "case {case:?}: the device must find a queued, never-started execution at \
-             version {FIRST_VERSION_NUMBER}, got {} {:?}",
+             version {FIRST_VERSION_NUMBER} whose statusDetails structure holds no map, \
+             got {} {:?}",
             before.status,
             before.body
         );
@@ -536,8 +544,8 @@ async fn a_device_update_is_one_write_whichever_operation_applies_it() {
             );
         }
 
-        // The details: the map the request carried, and no map at all while it carried
-        // none or carried one with no pair in it.
+        // The details: the map the request carried, and the structure with no map inside
+        // it while it carried none or carried one with no pair in it.
         assert_eq!(
             read.member("statusDetails"),
             &row.expected_details(),

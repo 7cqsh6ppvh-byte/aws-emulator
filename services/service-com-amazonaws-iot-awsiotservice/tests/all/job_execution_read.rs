@@ -11,6 +11,12 @@
 //!
 //! The rules under test:
 //!
+//! * `statusDetails` targets the STRUCTURE `JobExecutionStatusDetails`, so the structure
+//!   is reported for every execution and the `detailsMap` inside it is reported only
+//!   while the execution carries a name/value pair;
+//! * an `executionNumber` below the first execution ordinal names no ordinal at all, so
+//!   it is refused 400 `InvalidRequestException` rather than reported as a missing
+//!   execution;
 //! * the reported `execution` is the STORED record projected onto the model's
 //!   `JobExecution` — `jobId`, `status`, `statusDetails`, `thingArn`, `queuedAt`,
 //!   `startedAt`, `lastUpdatedAt`, `executionNumber`, `versionNumber` and
@@ -339,10 +345,19 @@ async fn a_created_execution_is_read_back_from_the_store() {
             );
             assert!(
                 read.member("startedAt").is_null()
-                    && read.member("statusDetails").is_null()
                     && read.member("forceCanceled").is_null(),
-                "case {label:?}: a queued execution has no start, details or force-cancel, \
+                "case {label:?}: a queued execution has no start or force-cancel, \
                  got {:?}",
+                read.body
+            );
+            // `statusDetails` targets the STRUCTURE `JobExecutionStatusDetails`, so the
+            // structure is reported for every execution and it is the `detailsMap`
+            // inside it that a never-detailed execution carries none of.
+            assert!(
+                read.member("statusDetails").is_object()
+                    && read.member("statusDetails")["detailsMap"].is_null(),
+                "case {label:?}: a queued execution reports statusDetails with no \
+                 detailsMap, got {:?}",
                 read.body
             );
             // The job's in-progress timer is armed by the START, not by the create, so
@@ -571,8 +586,10 @@ async fn the_reported_execution_follows_the_stored_record() {
         );
         if case.details.is_empty() {
             assert!(
-                read.member("statusDetails").is_null(),
-                "case {label:?}: an execution with no detail pair reports no map, got {:?}",
+                read.member("statusDetails").is_object()
+                    && read.member("statusDetails")["detailsMap"].is_null(),
+                "case {label:?}: an execution with no detail pair reports the \
+                 statusDetails structure with no map inside it, got {:?}",
                 read.body
             );
         } else {
