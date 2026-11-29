@@ -508,13 +508,14 @@ async fn a_message_tag_outside_the_form_its_member_states_is_refused() {
     // `MessageTag$Name`/`MessageTag$Value`: "It can only contain ASCII letters (a–z, A–Z),
     // numbers (0–9), underscores (_), or dashes (-)" and "It can contain no more than 256
     // characters". The name names ONE tag of the message, so a second tag of the same name
-    // is no tag set either.
+    // is no tag set either. A VALUE admits two marks a name does not, the `.` and the `@` an
+    // address is written with, which is what each member's own refusal enumerates
+    // (`send_email_message_tag_form`).
     //
-    // Every row sends from an identity the account HAS verified, with production access given
-    // and no configuration set named: the tags' form is read after the sending identity has
-    // passed its gate, so a send whose identities are not verified is refused as an unverified
-    // send instead ([`the_identity_gate_is_weighed_before_the_message_tags`]) and this suite
-    // would be asserting that refusal rather than the tag's.
+    // Every row sends from an identity the account has NOT verified, like the rest of this
+    // suite: the tags a send states for its message belong to the request's own form, so they
+    // are read ahead of the sending identity's gate
+    // (`send_email_message_tag_form::the_tag_form_is_read_before_the_identity_gate`).
     let long = "a".repeat(257);
     let cases: Vec<(String, Value, String)> = vec![
         (
@@ -540,25 +541,19 @@ async fn a_message_tag_outside_the_form_its_member_states_is_refused() {
         (
             "a name past 256 characters".to_string(),
             json!([{"Name": long, "Value": "ok"}]),
-            format!(
-                "Invalid tag name <{long}>: only alphanumeric ASCII characters, '_',  '-' are \
-                 allowed."
-            ),
+            "Tag name cannot exceed 256 characters.".to_string(),
         ),
         (
-            "a dot in the value".to_string(),
-            json!([{"Name": "campaign", "Value": "spring.2026"}]),
-            "Invalid tag value <spring.2026>: only alphanumeric ASCII characters, '_',  '-' \
-             are allowed."
+            "a space in the value".to_string(),
+            json!([{"Name": "campaign", "Value": "spring 2026"}]),
+            "Invalid tag value <spring 2026>: only alphanumeric ASCII characters, '_',  '-' , \
+             '.', '@' are allowed."
                 .to_string(),
         ),
         (
             "a value past 256 characters".to_string(),
             json!([{"Name": "campaign", "Value": long}]),
-            format!(
-                "Invalid tag value <{long}>: only alphanumeric ASCII characters, '_',  '-' are \
-                 allowed."
-            ),
+            "Tag value cannot exceed 256 characters.".to_string(),
         ),
         (
             "two tags of one name".to_string(),
@@ -568,88 +563,11 @@ async fn a_message_tag_outside_the_form_its_member_states_is_refused() {
     ];
 
     for (case, tags, message) in cases {
-        let ses = verified().await;
-        crate::send_sandbox_destination_gate::given_production_access(&ses.engine);
-        let mut body = request(VERIFIED_SENDER);
-        body.as_object_mut()
-            .expect("a request object")
-            .remove("ConfigurationSetName");
+        let ses = Ses::new();
+        let mut body = request(UNVERIFIED);
         body["EmailTags"] = tags;
         let reply = ses.send(body).await;
         refused(&case, &reply, &message);
-    }
-}
-
-/// RULE: the send path weighs the sending identity's VERIFICATION before it reads the form of
-/// the message tags, so a send whose identities are not verified is refused as an unverified
-/// send even when a tag it carries is outside the character set `MessageTag` documents — and the
-/// tag refusal is still what a send from a verified identity earns.
-///
-/// The rows span what the rule generalises over: which member carries the offending tag (the
-/// name and the value), and whether the sending identity is one the account has verified.
-#[tokio::test]
-async fn the_identity_gate_is_weighed_before_the_message_tags() {
-    let unverified_sender = format!(
-        "Email address is not verified. The following identities failed the check in \
-         region {}: {UNVERIFIED}",
-        HOME.to_uppercase()
-    );
-    let rows: Vec<(&str, Value, &str)> = vec![
-        (
-            "a tag name no tag may take",
-            json!([{"Name": "not a tag", "Value": "ok"}]),
-            "Invalid tag name <not a tag>: only alphanumeric ASCII characters, '_',  '-' are \
-             allowed.",
-        ),
-        (
-            "a tag value no tag may take",
-            json!([{"Name": "campaign", "Value": "spring.2026"}]),
-            "Invalid tag value <spring.2026>: only alphanumeric ASCII characters, '_',  '-' are \
-             allowed.",
-        ),
-    ];
-
-    for (case, tags, tag_refusal) in rows {
-        // The sender the account has NOT verified: the identity gate is what answers, and the
-        // tag's own refusal never reaches the wire.
-        let ses = verified().await;
-        crate::send_sandbox_destination_gate::given_production_access(&ses.engine);
-        let mut body = request(UNVERIFIED);
-        body.as_object_mut()
-            .expect("a request object")
-            .remove("ConfigurationSetName");
-        body["EmailTags"] = tags.clone();
-        let reply = ses.send(body).await;
-        assert_eq!(
-            (reply.status, reply.error_code().as_str()),
-            (400, "MessageRejected"),
-            "case {case:?} from an unverified identity: expected the unverified-identity \
-             refusal, got {} {:?}",
-            reply.status,
-            reply.body
-        );
-        assert_eq!(
-            reply.message(),
-            unverified_sender,
-            "case {case:?} from an unverified identity: expected {unverified_sender:?}, got {:?}",
-            reply.message()
-        );
-
-        // And the same tag from a sender the account HAS verified: the identities pass their
-        // gate, so the tag's own refusal is what answers.
-        let ses = verified().await;
-        crate::send_sandbox_destination_gate::given_production_access(&ses.engine);
-        let mut body = request(VERIFIED_SENDER);
-        body.as_object_mut()
-            .expect("a request object")
-            .remove("ConfigurationSetName");
-        body["EmailTags"] = tags;
-        let reply = ses.send(body).await;
-        refused(
-            &format!("{case} from a verified identity"),
-            &reply,
-            tag_refusal,
-        );
     }
 }
 
@@ -660,6 +578,8 @@ async fn the_message_tags_the_form_admits_let_the_request_through() {
         ("an empty value", json!([{"Name": "campaign", "Value": ""}])),
         ("two tags of different names", json!([{"Name": "a", "Value": "1"}, {"Name": "b", "Value": "2"}])),
         ("a name of exactly 256 characters", json!([{"Name": "x".repeat(256), "Value": "ok"}])),
+        ("a value carrying the marks of an address", json!([{"Name": "sender", "Value": "ada.l@example.com"}])),
+        ("a value of exactly 256 characters", json!([{"Name": "campaign", "Value": "y".repeat(256)}])),
     ] {
         let ses = Ses::new();
         let mut body = request(UNVERIFIED);
@@ -1518,10 +1438,10 @@ async fn the_identity_gate_is_weighed_before_a_bulk_entrys_tags() {
         ),
         (
             "the call's own tags carrying a value no tag may take",
-            Some(json!([{"Name": "campaign", "Value": "spring.2026"}])),
+            Some(json!([{"Name": "campaign", "Value": "spring 2026"}])),
             None,
-            "Invalid tag value <spring.2026>: only alphanumeric ASCII characters, '_',  '-' are \
-             allowed.",
+            "Invalid tag value <spring 2026>: only alphanumeric ASCII characters, '_',  '-' , \
+             '.', '@' are allowed.",
         ),
         (
             "one entry's replacement tags carrying a name no tag may take",
@@ -1533,9 +1453,9 @@ async fn the_identity_gate_is_weighed_before_a_bulk_entrys_tags() {
         (
             "one entry's replacement tags carrying a value no tag may take",
             None,
-            Some(json!([{"Name": "campaign", "Value": "spring.2026"}])),
-            "Invalid tag value <spring.2026>: only alphanumeric ASCII characters, '_',  '-' are \
-             allowed.",
+            Some(json!([{"Name": "campaign", "Value": "spring 2026"}])),
+            "Invalid tag value <spring 2026>: only alphanumeric ASCII characters, '_',  '-' , \
+             '.', '@' are allowed.",
         ),
     ];
 

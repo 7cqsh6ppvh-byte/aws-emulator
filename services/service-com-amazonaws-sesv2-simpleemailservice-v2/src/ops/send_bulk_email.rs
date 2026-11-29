@@ -1117,10 +1117,12 @@ fn validate_entry_members(input: &SendBulkEmailInput) -> Result<(), SendBulkEmai
 /// (`BulkEmailEntry$ReplacementTags`), in the order the request lists the entries.
 ///
 /// Read AFTER the sending identity has passed its gate, which is where SES is recorded
-/// reading it: a call whose identities are not verified is refused as an unverified send even
-/// when a tag it carries is outside the character set `MessageTag` documents, so the tag
-/// grammar never preempts the verification refusal. A defect is the caller's mistake about
-/// the whole call rather than about one destination, so it refuses the call
+/// reading THIS call's tags: a bulk call whose identities are not verified is refused as an
+/// unverified send even when an entry replaces the call's tags with a set outside the
+/// character set `MessageTag` documents. (A SINGLE send states its tags for the one message
+/// it sends, and its own recording settles them with the rest of the request's form, ahead of
+/// that gate — `crate::ops::send_email`.) A defect is the caller's mistake about the whole
+/// call rather than about one destination, so it refuses the call
 /// ([`crate::state::send_validation::tags_defect`]).
 fn validate_tags(input: &SendBulkEmailInput) -> Result<(), SendBulkEmailError> {
     if let Some(defect) = crate::state::send_validation::tags_defect(
