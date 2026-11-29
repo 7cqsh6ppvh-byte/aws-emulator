@@ -28,7 +28,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_b2bi_b2bi::state::{
-    partnership_not_found, profile_not_found, profile_reference_not_found, transformer_not_found,
+    job_transformer_not_found, partnership_not_found, profile_not_found,
+    profile_reference_not_found, transformer_not_found,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -331,7 +332,7 @@ async fn every_operation_refuses_an_unheld_resource_at_the_same_status() {
                 "inputFile": { "bucketName": "inbound-bucket", "key": "in/850.edi" },
                 "outputLocation": { "bucketName": "outbound-bucket", "key": "out/" }
             }),
-            transformer_not_found(UNKNOWN_TRANSFORMER),
+            job_transformer_not_found(UNKNOWN_TRANSFORMER),
         ),
     ];
 

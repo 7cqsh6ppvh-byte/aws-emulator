@@ -18,7 +18,7 @@
 //! request.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 /// Whether a document is the file format a request declared it to be — the check the
 /// test-harness operations (`TestConversion`, `TestMapping`) share.
@@ -105,15 +105,6 @@ pub const MAX_PAGE_SIZE: usize = 100;
 /// bounds the per-request work the List operations do under the state lock (their filter
 /// and token-resume scans walk at most this many ids).
 pub const MAX_RECORDS_PER_STORE: usize = 1_000;
-
-/// How long after `StartTransformerJob` a transformer job reports `running`.
-///
-/// The job's work is done by the call that started it, but AWS answers that call with a
-/// job in the non-terminal `running` status and reveals the outcome to a later
-/// `GetTransformerJob`; this is the span this emulator holds `running` for, so a caller
-/// polling straight after the start observes the status AWS returns. It is never zero and
-/// nothing sleeps for it: the due instant is stored on the job and compared when read.
-pub const TRANSFORMER_JOB_RUNNING_FOR: Duration = Duration::from_millis(250);
 
 /// The most `@idempotencyToken` replays remembered at once.
 ///
@@ -204,10 +195,6 @@ pub struct Transformer {
     pub request_digest: String,
 }
 
-/// The `TransformerJobStatus` a job reports while the clock still owes its outcome:
-/// `running`, one of the three values the model declares (`failed | running | succeeded`).
-pub const TRANSFORMER_JOB_RUNNING: &str = "running";
-
 /// The `TransformerJobStatus` of a run that produced its output file.
 pub const TRANSFORMER_JOB_SUCCEEDED: &str = "succeeded";
 
@@ -227,10 +214,11 @@ pub const MAX_TRANSFORMER_JOBS: usize = 1_000;
 /// What one `StartTransformerJob` run did, as `GetTransformerJob` reports it.
 ///
 /// The run itself is performed by the call that starts it — the input object is read, the
-/// transformation evaluated and the output file written there — and its OUTCOME is what is
-/// persisted here, beside the instant the job stops reporting `running`
-/// ([`TRANSFORMER_JOB_RUNNING_FOR`]). Nothing about the record changes after that instant:
-/// the reader only chooses which of the two states the stored job is in.
+/// transformation evaluated and the output file written there — so the status this record
+/// carries is the one the run REACHED, and a read reports it as soon as the job exists:
+/// the recorded client sees the outcome on its first `GetTransformerJob`, with no wait,
+/// because the run was over before it could ask. Nothing about the record changes after it
+/// is written.
 #[derive(Debug, Clone)]
 pub struct TransformerJob {
     pub transformer_job_id: String,
@@ -242,43 +230,21 @@ pub struct TransformerJob {
     /// with this job) from a different one (a token already used, refused with
     /// `ConflictException`) — the same test `CreateTransformer` applies to its own token.
     pub request_digest: String,
-    /// The terminal status the run reached: [`TRANSFORMER_JOB_SUCCEEDED`] or
+    /// The status the run reached: [`TRANSFORMER_JOB_SUCCEEDED`] or
     /// [`TRANSFORMER_JOB_FAILED`].
-    pub terminal_status: String,
-    /// The output files the run wrote, reported once the job is no longer `running`.
+    pub status: String,
+    /// The output files the run wrote.
     pub output_files: Vec<S3Location>,
     /// Why the run failed, for a run that did.
     pub message: Option<String>,
-    /// When the job stops reporting `running` and reports its terminal status.
-    pub settles_at: Instant,
 }
 
 impl TransformerJob {
-    /// The status a read at `now` reports: `running` until the outcome is due, then the
-    /// terminal status the run reached.
-    pub fn status_at(&self, now: Instant) -> &str {
-        if now < self.settles_at {
-            TRANSFORMER_JOB_RUNNING
-        } else {
-            &self.terminal_status
-        }
-    }
-
-    /// The output files a read at `now` reports: none while the job is still `running`,
-    /// because a caller may not follow a path the job has not yet reported.
-    pub fn output_files_at(&self, now: Instant) -> Option<Vec<S3Location>> {
-        if now < self.settles_at || self.output_files.is_empty() {
-            return None;
-        }
-        Some(self.output_files.clone())
-    }
-
-    /// The `message` a read at `now` reports: only a settled, failed run has one.
-    pub fn message_at(&self, now: Instant) -> Option<String> {
-        if now < self.settles_at {
-            return None;
-        }
-        self.message.clone()
+    /// The `outputFiles` a read reports: the files the run wrote, and nothing at all for a
+    /// run that wrote none — the member is absent rather than an empty list, because a
+    /// caller has no path to follow.
+    pub fn reported_output_files(&self) -> Option<Vec<S3Location>> {
+        (!self.output_files.is_empty()).then(|| self.output_files.clone())
     }
 }
 
@@ -670,9 +636,13 @@ pub fn request_digest(rendered: &str) -> String {
 /// request under a token this store already minted a resource for can neither be served as
 /// a replay (the parameters differ) nor mint a second resource, which is what
 /// `ConflictException` (HTTP 409) is modelled for.
-pub fn token_already_used(resource_type: &str, id: &str) -> String {
-    format!("this clientToken already created {resource_type} {id} with different parameters")
-}
+///
+/// ONE fixed sentence with no variable part, the companion of [`CLIENT_TOKEN_IN_FLIGHT`]:
+/// the token is a value the CALLER generated, so echoing it tells the caller nothing, and
+/// the resource the token settled on is one this caller never received, so the refusal
+/// keeps its identifier opaque.
+pub const CLIENT_TOKEN_DIFFERENT_REQUEST: &str =
+    "This clientToken has been used with a different request.";
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
@@ -740,15 +710,28 @@ pub fn partnership_not_found(partnership_id: &str) -> String {
 }
 
 /// The `ResourceNotFoundException` message for a `transformerId` an operation resolves as
-/// its OWN identifier — `GetTransformer`, `UpdateTransformer`, `DeleteTransformer`,
-/// `StartTransformerJob`.
+/// its OWN identifier — `GetTransformer`, `UpdateTransformer`, `DeleteTransformer`.
 ///
 /// The recorded form for that path states the fixed phrase first and the id last, unlike
-/// the three above. A transformer has TWO recorded templates, one per path an id arrives
-/// on; the one for a reference another resource holds is
-/// [`transformer_reference_not_found`].
+/// the three above. A transformer has one recorded template per path an id arrives on: the
+/// one for a reference another resource holds is [`transformer_reference_not_found`], and
+/// the one the job start states is [`job_transformer_not_found`].
 pub fn transformer_not_found(transformer_id: &str) -> String {
     format!("Transformer not found with ID {transformer_id}")
+}
+
+/// The `ResourceNotFoundException` message `StartTransformerJob` reports a `transformerId`
+/// this store holds no transformer for.
+///
+/// Its own recorded wording — the job start resolves the transformer it is asked to RUN,
+/// and the recorded sentence for that path opens with the absence ("no transformer found")
+/// rather than with the resource, as the paths that address the record itself do
+/// ([`transformer_not_found`]). One template per code path, which is how every other id of
+/// this service is reported too ([`profile_not_found`] beside
+/// [`profile_reference_not_found`], [`capability_not_found`] beside
+/// [`capability_update_not_found`]).
+pub fn job_transformer_not_found(transformer_id: &str) -> String {
+    format!("No Transformer found with ID {transformer_id}")
 }
 
 /// The `ResourceNotFoundException` message for a `transformerId` ANOTHER resource's

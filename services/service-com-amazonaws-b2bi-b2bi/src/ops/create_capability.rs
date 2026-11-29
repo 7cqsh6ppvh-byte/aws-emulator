@@ -161,10 +161,10 @@ impl From<CreateCapabilityErrorModeled> for CreateCapabilityError {
 /// code, which only AWS can assign.
 /// The modelled refusal for a repeat of a `clientToken` that asks for something else — the
 /// wording every create of this service refuses it with
-/// ([`crate::state::token_already_used`]).
-fn token_already_used(minted: &str) -> CreateCapabilityError {
+/// ([`crate::state::CLIENT_TOKEN_DIFFERENT_REQUEST`]).
+fn token_already_used() -> CreateCapabilityError {
     CreateCapabilityErrorModeled::ConflictException(ConflictException {
-        message: crate::state::token_already_used("capability", minted),
+        message: crate::state::CLIENT_TOKEN_DIFFERENT_REQUEST.to_string(),
     })
     .into()
 }
@@ -384,7 +384,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(crate::state::TokenReplay::Completed(minted)) => {
                     if let Some(existing) = state.capabilities.get(&minted) {
                         if existing.request_digest != digest {
-                            return Err(token_already_used(&minted));
+                            return Err(token_already_used());
                         }
                         return Ok(stored_capability_response(existing));
                     }

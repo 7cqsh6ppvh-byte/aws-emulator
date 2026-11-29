@@ -305,10 +305,10 @@ fn store_full() -> CreateTransformerError {
 
 /// The modelled refusal for a repeat of a `clientToken` that asks for something else — the
 /// wording every create of this service refuses it with
-/// ([`crate::state::token_already_used`]).
-fn token_already_used(existing: &crate::state::Transformer) -> CreateTransformerError {
+/// ([`crate::state::CLIENT_TOKEN_DIFFERENT_REQUEST`]).
+fn token_already_used() -> CreateTransformerError {
     CreateTransformerErrorModeled::ConflictException(ConflictException {
-        message: crate::state::token_already_used("transformer", &existing.transformer_id),
+        message: crate::state::CLIENT_TOKEN_DIFFERENT_REQUEST.to_string(),
     })
     .into()
 }
@@ -497,7 +497,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         if existing.request_digest == digest {
                             return Ok(stored_transformer_response(existing));
                         }
-                        return Err(token_already_used(existing));
+                        return Err(token_already_used());
                     }
                     // The token settled on a transformer this store no longer holds, so
                     // there is nothing to replay: this request takes the token over.

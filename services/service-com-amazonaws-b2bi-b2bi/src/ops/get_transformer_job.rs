@@ -4,11 +4,11 @@
 //! Reports the run `StartTransformerJob` performed: the status it reached, the output
 //! files it wrote and, for a run that failed, why.
 //!
-//! A reporting operation. The only thing it materialises is the transition the CLOCK
-//! already made due: a job reports the non-terminal `running` status for
-//! [`crate::state::TRANSFORMER_JOB_RUNNING_FOR`] after the call that started it and its
-//! terminal status afterwards, which is read off the stored job rather than written to it,
-//! so two reads of a settled job agree and a read never moves a job on.
+//! A reporting operation, and a pure one: the status, the output files and the message are
+//! read off the stored job and nothing is written, so two reads agree and a read never
+//! moves a job on. There is no transition left for it to materialise — the run is performed
+//! by the call that starts the job, so the status the record carries is the one the run
+//! reached, which is what a client's first read of a job observes.
 //!
 //! ## Shape of an operation
 //!
@@ -202,11 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let now = ::std::time::Instant::now();
         Ok(GetTransformerJobOutput {
-            status: job.status_at(now).to_string(),
-            output_files: job.output_files_at(now),
-            message: job.message_at(now),
+            status: job.status.clone(),
+            output_files: job.reported_output_files(),
+            message: job.message.clone(),
         })
     }
 }

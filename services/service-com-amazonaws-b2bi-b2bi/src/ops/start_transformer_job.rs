@@ -6,19 +6,22 @@
 //! transformer is configured for and writes the output file back — then answers with the
 //! job's id, which `GetTransformerJob` reports the run under.
 //!
-//! Three preconditions are the caller's, and are refused before anything is read or
-//! written: a `transformerId` this service does not hold is the modelled
+//! Four preconditions are the caller's, and are refused before a job id is minted or
+//! anything is written: a `transformerId` this service does not hold is the modelled
 //! `ResourceNotFoundException` (404); a transformer that is not ACTIVE is the modelled
 //! `ValidationException` (400) — "for the transformer to be used in a capability, its
-//! status must active" (`CreateTransformerResponse$status`), and a job is such a use; and
-//! a location whose Amazon S3 bucket is not in the Region the call is signed for is the
+//! status must active" (`CreateTransformerResponse$status`), and a job is such a use; a
+//! location whose Amazon S3 bucket is not in the Region the call is signed for is the
 //! modelled `ValidationException` too, because a job reads and writes through S3 in the
-//! Region of the endpoint the call reached and a bucket lives in exactly one Region.
+//! Region of the endpoint the call reached and a bucket lives in exactly one Region; and an
+//! `inputFile` that names no stored object is the modelled `ResourceNotFoundException` as
+//! well, because the object a required location addresses has to be there for the request
+//! to be one this service can serve at all.
 //!
 //! The run itself is performed by THIS call (nothing is deferred to a task that could
-//! outlive the request), and its outcome is revealed to `GetTransformerJob` once the job
-//! stops reporting the non-terminal `running` status it is answered with
-//! ([`crate::state::TRANSFORMER_JOB_RUNNING_FOR`]). A transformation this emulator cannot
+//! outlive the request), so the job the call answers with has already reached the status
+//! `GetTransformerJob` reports for it — a client's first read of the job sees its outcome,
+//! which is what the recorded one does. A transformation this emulator cannot
 //! perform — an XSLT mapping, or the outbound direction, which generates EDI — ends in the
 //! job's own modelled `failed` state with a message that says so, never in a success that
 //! wrote something nothing computed.
@@ -284,12 +287,57 @@ async fn location_is_in_region(
         .is_some_and(|held_in| held_in == region)
 }
 
+/// What resolving the job's `inputFile` produced, before any job exists.
+enum InputFile {
+    /// The text of the file the job transforms.
+    Text(String),
+    /// The object is stored where the request said and this emulator did not read it, for
+    /// the reason the message gives — the JOB's own failure, not the request's.
+    Unread(String),
+}
+
+/// Resolve the object `input_file` names BEFORE a job exists.
+///
+/// `inputFile` is a required `S3Location` naming the one stored object a job reads
+/// ("specifies the location of the input file for the transformation"), so whether that
+/// object is there is a precondition of the REQUEST and not an outcome of the job: an
+/// object object storage does not hold is the modelled `ResourceNotFoundException` —
+/// "occurs when the requested resource does not exist, or cannot be found" — worded as
+/// this service words a missing object ([`crate::state::s3_object_not_found`], the sentence
+/// the reader already built), and no job id is minted for it.
+///
+/// Everything else the read can report is about an object that IS there: this emulator
+/// would not or could not read it, which the job reports as its own `failed` outcome, the
+/// same as a transformation it cannot perform.
+async fn resolve_input_file(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    input_file: &S3Location,
+) -> Result<InputFile, StartTransformerJobError> {
+    match crate::state::read_edi_object(ctx, region, input_file, "inputFile").await {
+        Ok(text) => Ok(InputFile::Text(text)),
+        Err(crate::state::ObjectError::NotFound(message)) => Err(
+            StartTransformerJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException { message },
+            )
+            .into(),
+        ),
+        // A location that addresses no object at all is the caller's mistake too, and the
+        // same refusal the members' own validation makes.
+        Err(crate::state::ObjectError::Incomplete(message)) => Err(validation(message)),
+        Err(failure) => Ok(InputFile::Unread(format!(
+            "The input file could not be read: {}",
+            failure.message()
+        ))),
+    }
+}
+
 /// The modelled refusal for a repeat of a `clientToken` that asks for something else — the
 /// wording every operation of this service that carries an `@idempotencyToken` refuses it
-/// with ([`crate::state::token_already_used`]).
-fn token_already_used(started: &str) -> StartTransformerJobError {
+/// with ([`crate::state::CLIENT_TOKEN_DIFFERENT_REQUEST`]).
+fn token_already_used() -> StartTransformerJobError {
     StartTransformerJobErrorModeled::ConflictException(ConflictException {
-        message: crate::state::token_already_used("transformer job", started),
+        message: crate::state::CLIENT_TOKEN_DIFFERENT_REQUEST.to_string(),
     })
     .into()
 }
@@ -363,17 +411,18 @@ impl Outcome {
     }
 }
 
-/// Run one transformer job: read the input file, perform the transformation the
-/// transformer is configured for, and write the output file.
+/// Run one transformer job over `text`, the input file the request's precondition already
+/// resolved: perform the transformation the transformer is configured for, and write the
+/// output file.
 ///
 /// The work is done by the call that starts the job — nothing is deferred to a task that
-/// could outlive the request — and what it REPORTS is revealed to `GetTransformerJob` once
-/// the job stops reporting `running` ([`crate::state::TRANSFORMER_JOB_RUNNING_FOR`]).
+/// could outlive the request — and what it REPORTS is what `GetTransformerJob` answers for
+/// the job from then on.
 async fn run_job(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     transformer: &crate::state::Transformer,
-    input: &S3Location,
+    text: String,
     output: &S3Location,
     job_id: &str,
 ) -> Outcome {
@@ -381,15 +430,6 @@ async fn run_job(
         JobPlan::Unsupported(reason) => return Outcome::failed(reason),
         JobPlan::Parse => None,
         JobPlan::ParseThenJsonata(template) => Some(template),
-    };
-    let text = match crate::state::read_edi_object(ctx, region, input, "inputFile").await {
-        Ok(text) => text,
-        Err(failure) => {
-            return Outcome::failed(format!(
-                "The input file could not be read: {}",
-                failure.message()
-            ))
-        }
     };
     // Parsing and rendering the input are synchronous CPU work over a caller-supplied
     // document, so they run on a blocking thread, leaving the request interruptible; the
@@ -617,7 +657,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(crate::state::TokenReplay::Completed(started)) => {
                     if let Some(job) = state.transformer_jobs.get(&started) {
                         if job.request_digest != digest {
-                            return Err(token_already_used(&started));
+                            return Err(token_already_used());
                         }
                         return Ok(StartTransformerJobOutput {
                             transformer_job_id: started,
@@ -635,10 +675,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             claim = Some(crate::state::IdempotencyClaim::held(store.clone(), key));
         }
 
-        // PHASE 2, under the lock: enforce the transformer's status precondition and mint
-        // the job id. The run itself takes in-process calls to Amazon S3, so no state lock
-        // may span it.
-        let (transformer, job_id) = {
+        // PHASE 2, under the lock: enforce the transformer's status precondition. The job
+        // id is minted only once every precondition the CALLER owns has been met, and the
+        // run itself takes in-process calls to Amazon S3, so no state lock may span it.
+        let transformer = {
             let state = store.lock();
 
             // The transformer the job runs has to resolve, and has to be ACTIVE: "for the
@@ -650,7 +690,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(transformer) = state.transformers.get(&input.transformer_id) else {
                 return Err(StartTransformerJobErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::transformer_not_found(&input.transformer_id),
+                        message: crate::state::job_transformer_not_found(&input.transformer_id),
                     },
                 )
                 .into());
@@ -661,13 +701,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.transformer_id
                 )));
             }
-            let transformer = transformer.clone();
-
-            let mut job_id = crate::state::new_transformer_job_id();
-            while state.transformer_jobs.contains_key(&job_id) {
-                job_id = crate::state::new_transformer_job_id();
-            }
-            (transformer, job_id)
+            transformer.clone()
         };
 
         // PHASE 3, with no lock held: both of the job's locations have to be in the Region
@@ -692,34 +726,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // PHASE 4, with no lock held: the run. It reads the input file, performs the
-        // transformation the transformer is configured for and writes the output file, all
-        // through the emulator's own S3 service.
-        let outcome = run_job(
-            ctx,
-            &region,
-            &transformer,
-            &input.input_file,
-            &input.output_location,
-            &job_id,
-        )
-        .await;
+        // PHASE 4, with no lock held: resolve the object `inputFile` names. It is the last
+        // precondition the caller owns, so it is answered in the same phase as the others —
+        // before a job id exists. An object object storage does not hold is the modelled
+        // `ResourceNotFoundException`, the claim is released by its `Drop` on the way out,
+        // and nothing is written under the requested output prefix.
+        let input_file = resolve_input_file(ctx, &region, &input.input_file).await?;
 
-        // PHASE 5, under the lock again: persist what the run reported, and settle the
+        // PHASE 5, under the lock: mint the job's id, now that the request itself is one
+        // this service serves.
+        let job_id = {
+            let state = store.lock();
+            let mut job_id = crate::state::new_transformer_job_id();
+            while state.transformer_jobs.contains_key(&job_id) {
+                job_id = crate::state::new_transformer_job_id();
+            }
+            job_id
+        };
+
+        // PHASE 6, with no lock held: the run. It performs the transformation the
+        // transformer is configured for over the input file this call already read, and
+        // writes the output file through the emulator's own S3 service.
+        let outcome = match input_file {
+            InputFile::Text(text) => {
+                run_job(
+                    ctx,
+                    &region,
+                    &transformer,
+                    text,
+                    &input.output_location,
+                    &job_id,
+                )
+                .await
+            }
+            InputFile::Unread(reason) => Outcome::failed(reason),
+        };
+
+        // PHASE 7, under the lock again: persist what the run reported, and settle the
         // token's claim on the job it started — so the job and the token a later repeat
-        // replays it through become visible together. The job reports `running` until its
-        // outcome is due, which is the status AWS answers the start call with, and the
-        // terminal status afterwards.
+        // replays it through become visible together. The status the run reached is the one
+        // a read reports from here on: the run is over, so nothing is owed.
         {
             let mut state = store.lock();
             state.record_transformer_job(crate::state::TransformerJob {
                 transformer_job_id: job_id.clone(),
                 transformer_id: input.transformer_id,
                 request_digest: digest,
-                terminal_status: outcome.status.to_string(),
+                status: outcome.status.to_string(),
                 output_files: outcome.output_files,
                 message: outcome.message,
-                settles_at: ::std::time::Instant::now() + crate::state::TRANSFORMER_JOB_RUNNING_FOR,
             });
             if let Some(claim) = claim.as_mut() {
                 claim.settle(&mut state, &job_id);

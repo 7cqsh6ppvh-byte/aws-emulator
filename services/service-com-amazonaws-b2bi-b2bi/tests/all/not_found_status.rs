@@ -23,8 +23,9 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_b2bi_b2bi::scaffolded::{wire_status, NOT_FOUND_STATUS};
 use service_com_amazonaws_b2bi_b2bi::state::{
-    capability_not_found, partnership_not_found, profile_not_found, profile_reference_not_found,
-    transformer_job_not_found, transformer_not_found, transformer_reference_not_found,
+    capability_not_found, job_transformer_not_found, partnership_not_found, profile_not_found,
+    profile_reference_not_found, transformer_job_not_found, transformer_not_found,
+    transformer_reference_not_found,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -215,6 +216,8 @@ async fn every_not_found_refusal_of_this_service_carries_one_client_error_status
             transformer_job_not_found("0123456789abcdef012345678", ACCOUNT),
         ),
         (
+            // The job start resolves the transformer it is asked to RUN, which the
+            // recording words with its own sentence.
             "StartTransformerJob on a never-minted transformerId",
             "StartTransformerJob",
             json!({
@@ -222,7 +225,17 @@ async fn every_not_found_refusal_of_this_service_carries_one_client_error_status
                 "inputFile": { "bucketName": "inbound-bucket", "key": "in/850.edi" },
                 "outputLocation": { "bucketName": "outbound-bucket", "key": "out/" }
             }),
-            transformer_not_found(unknown_transformer),
+            job_transformer_not_found(unknown_transformer),
+        ),
+        (
+            "StartTransformerJob on a deleted transformerId",
+            "StartTransformerJob",
+            json!({
+                "transformerId": deleted_transformer.clone(),
+                "inputFile": { "bucketName": "inbound-bucket", "key": "in/850.edi" },
+                "outputLocation": { "bucketName": "outbound-bucket", "key": "out/" }
+            }),
+            job_transformer_not_found(&deleted_transformer),
         ),
     ];
 

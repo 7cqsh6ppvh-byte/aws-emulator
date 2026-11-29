@@ -14,9 +14,12 @@
 //! * a job on an active transformer performs the transformation the transformer is
 //!   configured for — the X12 input conversion, then its JSONATA mapping evaluated by a
 //!   real JSONata interpreter — writes the result under `outputLocation` and reports it:
-//!   `running` until its outcome is due, then `succeeded` with the output file it wrote;
+//!   the run is done by the call that starts the job, so the job reports `succeeded` with
+//!   the output file it wrote;
 //! * a transformation this emulator cannot perform ends in the job's own modelled `failed`
-//!   state with a message that says why, never in a success that wrote nothing;
+//!   state with a message that says why, never in a success that wrote nothing — while an
+//!   `inputFile` that names no stored object is the caller's own precondition, REFUSED
+//!   before a job exists;
 //! * `GetTransformerJob` resolves a job only under the transformer it ran.
 
 use serde_json::{json, Value};
@@ -96,9 +99,9 @@ fn inbound(mapping: Option<Value>) -> Value {
 
 /// Poll `GetTransformerJob` until it reports a terminal status, and answer the response.
 ///
-/// A job reports the non-terminal `running` status for a span after the call that started
-/// it, exactly as AWS answers that call with a job that has not finished, so a caller
-/// reads it twice: this is what a client's own poll loop does.
+/// The run is performed by the call that started the job, so the first read already
+/// reports the outcome; the loop is what a client's own poll loop does, and it waits for
+/// the CONDITION rather than for any span.
 pub(crate) async fn await_job(
     router: &smithy_server_runtime::MultiServiceRouter,
     transformer_id: &str,
@@ -389,12 +392,6 @@ async fn a_transformation_this_emulator_cannot_perform_fails_the_job() {
             inbound(None),
             "inbound/not-edi.txt",
             "The EDI file could not be parsed.",
-        ),
-        (
-            "an input file that is not there",
-            inbound(None),
-            "inbound/absent.edi",
-            "could not be read",
         ),
         (
             "a JSONATA mapping that is not a JSONata expression",
@@ -797,6 +794,348 @@ async fn a_transformers_status_move_is_what_the_job_reads() {
             code, expected,
             "with the transformer {status:?} a job must answer {expected}, got {code} \
              {response}"
+        );
+    }
+}
+
+/// The prefix the two tests below ask a job to write its output under.
+const ABSENT_INPUT_OUTPUT_PREFIX: &str = "jobs-out/";
+
+/// The one object those tests really store, so a row can address its sibling and its
+/// prefix.
+const STORED_INPUT_KEY: &str = "inbound/stored/850.edi";
+
+/// Create an ACTIVE transformer configured with `configuration`, and answer its id — the
+/// status a job's own precondition needs.
+async fn given_active_transformer(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    name: &str,
+    configuration: Value,
+) -> String {
+    let transformer_id = given_transformer_with(router, name, configuration).await;
+    set_status(router, &transformer_id, "active").await;
+    transformer_id
+}
+
+/// A `StartTransformerJob` request over the object at `key`, writing under
+/// [`ABSENT_INPUT_OUTPUT_PREFIX`].
+fn start_request_out(transformer_id: &str, key: &str) -> Value {
+    json!({
+        "transformerId": transformer_id,
+        "inputFile": { "bucketName": BUCKET, "key": key },
+        "outputLocation": { "bucketName": BUCKET, "key": ABSENT_INPUT_OUTPUT_PREFIX }
+    })
+}
+
+/// The listing under [`ABSENT_INPUT_OUTPUT_PREFIX`], as the XML Amazon S3 answers it.
+async fn listing_under_output_prefix(
+    router: &smithy_server_runtime::MultiServiceRouter,
+) -> String {
+    let (status, listed) = s3(
+        router,
+        "GET",
+        &format!("/{BUCKET}?list-type=2&prefix={ABSENT_INPUT_OUTPUT_PREFIX}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "the listing must succeed, got {status}");
+    String::from_utf8_lossy(&listed).to_string()
+}
+
+/// RULE: an operation that must READ the object a required `S3Location` member names
+/// resolves it before it mints anything, so a job whose `inputFile` names an object object
+/// storage does not hold is REFUSED with the modelled `ResourceNotFoundException` carrying
+/// the service's one missing-object sentence — never accepted and then reported as the
+/// started job's own failure. No `transformerJobId` is answered and nothing is written
+/// under the requested output prefix.
+///
+/// The rows differ along what the rule generalises over: the shape of the key that
+/// addresses nothing (deeply prefixed, no prefix at all, a sibling of the object that IS
+/// stored, its prefix, and a directory marker) and the transformer's configuration —
+/// including transformations this emulator cannot perform at all, so the refusal is shown
+/// to precede the job's own plan. The same sentence over the other two operations that
+/// read an input object is asserted by `tests/all/client_error_bodies.rs`.
+#[tokio::test]
+async fn a_job_over_an_input_object_that_is_not_there_is_refused() {
+    use service_com_amazonaws_b2bi_b2bi::state::s3_object_not_found;
+
+    let router = b2bi_router();
+    given_object(&router, STORED_INPUT_KEY, X12_850).await;
+
+    // Each row: the case, the transformer's configuration, and the key that addresses
+    // nothing.
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "no mapping, a deeply prefixed key",
+            inbound(None),
+            "inbound/2026/01/27/interchange-0001.edi",
+        ),
+        (
+            "a JSONATA mapping, a key with no prefix at all",
+            inbound(Some(json!({ "templateLanguage": "JSONATA", "template": "$" }))),
+            "850",
+        ),
+        (
+            "a JSONATA mapping, a sibling of the object that IS stored",
+            inbound(Some(json!({ "templateLanguage": "JSONATA", "template": "$" }))),
+            "inbound/stored/851.edi",
+        ),
+        (
+            // The prefix of a stored object is not an object: a listing finds something
+            // under it, a read of it finds nothing.
+            "no mapping, the prefix of the object that IS stored",
+            inbound(None),
+            "inbound/stored",
+        ),
+        (
+            "no mapping, a key that is a directory marker",
+            inbound(None),
+            "inbound/stored/",
+        ),
+        (
+            "an XSLT mapping, which this emulator cannot evaluate",
+            inbound(Some(json!({
+                "templateLanguage": "XSLT",
+                "template": "<xsl:stylesheet version=\"1.0\"/>"
+            }))),
+            "inbound/xslt-input.edi",
+        ),
+        (
+            "an outputConversion, which this emulator cannot generate",
+            json!({
+                "outputConversion": {
+                    "toFormat": "X12",
+                    "formatOptions": {
+                        "x12": { "transactionSet": "X12_850", "version": "VERSION_4010" }
+                    }
+                }
+            }),
+            "inbound/outbound-input.edi",
+        ),
+        (
+            // The deprecated configuration style carries the same precondition.
+            "the deprecated configuration members, a key nothing is stored at",
+            json!({ "fileFormat": "JSON", "mappingTemplate": "$" }),
+            "inbound/legacy-input.edi",
+        ),
+    ];
+
+    for (index, (case, configuration, key)) in cases.into_iter().enumerate() {
+        let transformer_id =
+            given_active_transformer(&router, &format!("absent-input-{index}"), configuration)
+                .await;
+
+        let (status, body) = call(
+            &router,
+            "StartTransformerJob",
+            start_request_out(&transformer_id, key),
+        )
+        .await;
+        assert_eq!(
+            status, NOT_FOUND_STATUS,
+            "case {case:?}: a missing input object must be refused with {NOT_FOUND_STATUS}, \
+             got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected a ResourceNotFoundException, got {body}"
+        );
+        // `ResourceNotFoundException`'s member is `message`
+        // (`smithy_query(query="shape",shape="ResourceNotFoundException")`).
+        assert_eq!(
+            body["message"].as_str().unwrap_or_default(),
+            s3_object_not_found(BUCKET, key),
+            "case {case:?}: expected the missing-object sentence, got {body}"
+        );
+        assert!(
+            body["transformerJobId"].is_null(),
+            "case {case:?}: a refused start answers with no job id, got {body}"
+        );
+
+        let listing = listing_under_output_prefix(&router).await;
+        assert!(
+            !listing.contains("<Key>"),
+            "case {case:?}: a refused start must write nothing under \
+             {ABSENT_INPUT_OUTPUT_PREFIX}, got {listing}"
+        );
+    }
+}
+
+/// RULE (the other side of that precondition): the refusal is about the REQUEST, so
+/// nothing is recorded for it — the `clientToken` it carried stays free, and once the
+/// object is stored the very same request under that token is served, starts a job the
+/// reader reports, and only then does the token name that job.
+///
+/// The rows differ along the shape of the key the input object is finally stored at, which
+/// is what the rule generalises over.
+#[tokio::test]
+async fn a_refused_start_records_no_job_and_frees_its_client_token() {
+    let router = b2bi_router();
+    let transformer_id = given_active_transformer(&router, "retried-input", inbound(None)).await;
+
+    for (index, (case, key)) in [
+        ("a prefixed key", "inbound/retry/850.edi"),
+        ("a key with no prefix", "retry-850.edi"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // The bucket exists and the object does not, so the first attempt is refused for
+        // the input object alone.
+        given_object(&router, &format!("inbound/other-{index}.edi"), X12_850).await;
+        let token = format!("retry-token-{index}");
+        let mut request = start_request_out(&transformer_id, key);
+        request["clientToken"] = json!(token);
+
+        let (status, refused) = call(&router, "StartTransformerJob", request.clone()).await;
+        assert_eq!(
+            status, NOT_FOUND_STATUS,
+            "case {case:?}: the first attempt must be refused, got {status} {refused}"
+        );
+
+        // The caller uploads the input file and retries the IDENTICAL request, token and
+        // all: no job was recorded under that token, so the retry is served rather than
+        // refused as a conflict or answered with the id of a job that never ran.
+        given_object(&router, key, X12_850).await;
+        let (status, started) = call(&router, "StartTransformerJob", request.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the retry over the uploaded object must be served, got {status} \
+             {started}"
+        );
+        let job_id = started["transformerJobId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !job_id.is_empty(),
+            "case {case:?}: the served retry must answer with a job id, got {started}"
+        );
+
+        // The job that retry started is the one the reader reports, and it succeeded.
+        let report = await_job(&router, &transformer_id, &job_id).await;
+        assert_eq!(
+            report["status"],
+            json!("succeeded"),
+            "case {case:?}: the retried job must succeed, got {report}"
+        );
+
+        // And the token now names THAT job: the identical request replays it.
+        let (status, replayed) = call(&router, "StartTransformerJob", request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the replay must be served, got {status} {replayed}"
+        );
+        assert_eq!(
+            replayed["transformerJobId"],
+            json!(job_id),
+            "case {case:?}: the replay must answer with job {job_id:?}, got {replayed}"
+        );
+    }
+}
+
+/// RULE: the run is performed by the call that starts the job, so the status the run
+/// reached is what the client's FIRST `GetTransformerJob` reports — there is no span in
+/// which a finished run is reported as unfinished — and a second read reports exactly the
+/// same thing, because a read never moves a job on.
+///
+/// The rows differ along what the rule generalises over: the outcome the run reaches
+/// (`succeeded` with an output file, `failed` with a message and no output file) and why it
+/// reaches it.
+#[tokio::test]
+async fn the_first_read_of_a_job_reports_what_the_run_reached() {
+    let router = b2bi_router();
+    given_object(&router, "inbound/first-read.edi", X12_850).await;
+
+    // Each row: the case, the configuration, and the status the run reaches.
+    let cases: Vec<(&str, Value, &str)> = vec![
+        ("no mapping: the parsed document", inbound(None), "succeeded"),
+        (
+            "a JSONATA mapping",
+            inbound(Some(json!({ "templateLanguage": "JSONATA", "template": "$" }))),
+            "succeeded",
+        ),
+        (
+            "an XSLT mapping, which this emulator cannot evaluate",
+            inbound(Some(json!({
+                "templateLanguage": "XSLT",
+                "template": "<xsl:stylesheet version=\"1.0\"/>"
+            }))),
+            "failed",
+        ),
+        (
+            "an outputConversion, which this emulator cannot generate",
+            json!({
+                "outputConversion": {
+                    "toFormat": "X12",
+                    "formatOptions": {
+                        "x12": { "transactionSet": "X12_850", "version": "VERSION_4010" }
+                    }
+                }
+            }),
+            "failed",
+        ),
+    ];
+
+    for (index, (case, configuration, expected)) in cases.into_iter().enumerate() {
+        let transformer_id =
+            given_transformer_with(&router, &format!("first-read-{index}"), configuration).await;
+        set_status(&router, &transformer_id, "active").await;
+
+        let (code, started) = call(
+            &router,
+            "StartTransformerJob",
+            start_request(&transformer_id, "inbound/first-read.edi"),
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: the job must start, got {code} {started}"
+        );
+        let job_id = started["transformerJobId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+
+        // The FIRST read, with nothing waited for.
+        let request = json!({ "transformerId": transformer_id, "transformerJobId": job_id });
+        let (code, first) = call(&router, "GetTransformerJob", request.clone()).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: the first read must succeed, got {code} {first}"
+        );
+        assert_eq!(
+            first["status"],
+            json!(expected),
+            "case {case:?}: the first read must report {expected:?}, got {first}"
+        );
+        if expected == "succeeded" {
+            assert!(
+                first["outputFiles"][0]["key"].is_string(),
+                "case {case:?}: a succeeded run reports the file it wrote, got {first}"
+            );
+        } else {
+            assert!(
+                first["message"].as_str().is_some_and(|m| !m.is_empty()),
+                "case {case:?}: a failed run reports why, got {first}"
+            );
+            assert_eq!(
+                first["outputFiles"],
+                Value::Null,
+                "case {case:?}: a failed run reports no output file, got {first}"
+            );
+        }
+
+        // And the read changed nothing: the next one reports the same job.
+        let (code, again) = call(&router, "GetTransformerJob", request).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: the second read must succeed, got {code} {again}"
+        );
+        assert_eq!(
+            again, first,
+            "case {case:?}: two reads of one job must agree, got {first} then {again}"
         );
     }
 }

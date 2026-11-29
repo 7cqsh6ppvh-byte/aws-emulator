@@ -192,10 +192,10 @@ fn quota_exceeded() -> CreateProfileError {
 
 /// The modelled refusal for a repeat of a `clientToken` that asks for something else — the
 /// wording every create of this service refuses it with
-/// ([`crate::state::token_already_used`]).
-fn token_already_used(minted: &str) -> CreateProfileError {
+/// ([`crate::state::CLIENT_TOKEN_DIFFERENT_REQUEST`]).
+fn token_already_used() -> CreateProfileError {
     CreateProfileErrorModeled::ConflictException(ConflictException {
-        message: crate::state::token_already_used("profile", minted),
+        message: crate::state::CLIENT_TOKEN_DIFFERENT_REQUEST.to_string(),
     })
     .into()
 }
@@ -479,7 +479,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(crate::state::TokenReplay::Completed(minted)) => {
                     if let Some(existing) = state.profiles.get(&minted) {
                         if existing.request_digest != digest {
-                            return Err(token_already_used(&minted));
+                            return Err(token_already_used());
                         }
                         return Ok(stored_profile_response(existing));
                     }
@@ -636,14 +636,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 Ok(response)
             }
-            // Nothing was stored here either, so the same release applies.
-            Settled::TokenUsed(minted) => {
+            // Nothing was stored here either, so the same release applies. The id the
+            // token already settled on is not part of the refusal.
+            Settled::TokenUsed(_) => {
                 if provisioned_here {
                     if let Some(name) = log_group_name.as_deref() {
                         release_log_group(ctx, &region, name).await;
                     }
                 }
-                Err(token_already_used(&minted))
+                Err(token_already_used())
             }
         }
     }

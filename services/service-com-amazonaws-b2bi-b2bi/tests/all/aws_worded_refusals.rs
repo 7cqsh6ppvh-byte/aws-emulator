@@ -18,6 +18,8 @@
 //!   update, the partnership create and the narrowed listing state the other;
 //! * a create duplicating one still in flight under the same `@idempotencyToken` is
 //!   refused with one FIXED sentence that carries neither the token nor the resource type;
+//! * a SETTLED `@idempotencyToken` sent again with a DIFFERENT request is refused with one
+//!   FIXED sentence too, naming neither the token nor what the first request minted;
 //! * a transformer configured with both the deprecated members and the ones that replace
 //!   them is refused with one FIXED sentence that reports none of the members the request
 //!   supplied;
@@ -428,6 +430,169 @@ async fn a_duplicate_of_an_in_flight_idempotent_create_is_refused_with_one_sente
                  got {status} {replayed}"
             );
         }
+    }
+}
+
+/// RULE: a SETTLED `@idempotencyToken` sent again with a DIFFERENT request is refused with
+/// `ConflictException` (HTTP 409) and ONE FIXED sentence — the companion of the in-flight
+/// one, carrying neither the token the caller generated nor the identifier of what the
+/// first request produced, which the refusal keeps opaque: this caller never received that
+/// resource, so a client branching on the text matches the sentence itself.
+///
+/// The rows differ along what the rule generalises over: which operation carries the
+/// `@idempotencyToken` (every one of this service's that does), and which member of the
+/// request the second call changed.
+#[tokio::test]
+async fn a_settled_token_sent_with_another_request_is_refused_with_one_sentence() {
+    use crate::edi_parsing::{given_object, BUCKET, X12_850};
+    use crate::onboarding_loop::{capability_configuration, given_capability_buckets};
+    use crate::transformer_jobs::set_status;
+
+    let expected = service_com_amazonaws_b2bi_b2bi::state::CLIENT_TOKEN_DIFFERENT_REQUEST;
+
+    let router = b2bi_router();
+    let profile_id = given_profile(&router, "settled-token").await;
+    let capability_id = given_capability(&router, "settled-token-capability").await;
+    let transformer_id = given_transformer(&router, "settled-token-transformer").await;
+    given_capability_buckets(&router).await;
+    given_object(&router, "inbound/settled-token.edi", X12_850).await;
+    let job_transformer = given_transformer(&router, "settled-token-job").await;
+    set_status(&router, &job_transformer, "active").await;
+
+    // (case, operation, the request the token settles on, the member the second request
+    //  changes, its new value, the output member carrying what the first call minted)
+    let rows: Vec<(&str, &str, Value, &str, Value, &str)> = vec![
+        (
+            "a profile under a changed name",
+            "CreateProfile",
+            json!({
+                "name": "settled profile",
+                "phone": "555-555-0177",
+                "businessName": "Settled Corp",
+                "logging": "DISABLED"
+            }),
+            "name",
+            json!("another profile"),
+            "profileId",
+        ),
+        (
+            "a capability under a changed name",
+            "CreateCapability",
+            json!({
+                "name": "settled-capability",
+                "type": "edi",
+                "configuration": capability_configuration(
+                    &transformer_id,
+                    "X12_850",
+                    "VERSION_4010"
+                )
+            }),
+            "name",
+            json!("another-capability"),
+            "capabilityId",
+        ),
+        (
+            "a partnership under a changed email",
+            "CreatePartnership",
+            json!({
+                "profileId": profile_id.clone(),
+                "name": "settled partner",
+                "email": "settled@example.com",
+                "capabilities": [capability_id.clone()]
+            }),
+            "email",
+            json!("someone-else@example.com"),
+            "partnershipId",
+        ),
+        (
+            "a transformer under a changed name",
+            "CreateTransformer",
+            json!({
+                "name": "settled-transformer",
+                "inputConversion": {
+                    "fromFormat": "X12",
+                    "formatOptions": {
+                        "x12": { "transactionSet": "X12_850", "version": "VERSION_4010" }
+                    }
+                }
+            }),
+            "name",
+            json!("another-transformer"),
+            "transformerId",
+        ),
+        (
+            "a transformer job under a changed outputLocation",
+            "StartTransformerJob",
+            json!({
+                "transformerId": job_transformer.clone(),
+                "inputFile": { "bucketName": BUCKET, "key": "inbound/settled-token.edi" },
+                "outputLocation": { "bucketName": BUCKET, "key": "first/" }
+            }),
+            "outputLocation",
+            json!({ "bucketName": BUCKET, "key": "conflict/" }),
+            "transformerJobId",
+        ),
+    ];
+
+    for (index, (case, operation, request, member, changed, id_member)) in
+        rows.into_iter().enumerate()
+    {
+        let token = format!("settled-token-{index}");
+        let mut first = request;
+        first["clientToken"] = json!(token);
+
+        let (status, created) = call(&router, operation, first.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the request the token settles on must be served, got {status} \
+             {created}"
+        );
+        let minted = text(&created, id_member);
+        assert!(
+            !minted.is_empty(),
+            "case {case:?}: the served request must answer with an {id_member}, got {created}"
+        );
+
+        // The same token with ONE member of the request changed: a different request.
+        let mut second = first.clone();
+        second[member] = changed;
+        let (status, refused) = call(&router, operation, second).await;
+        assert_eq!(
+            status, 409,
+            "case {case:?}: a different request under a settled token must conflict, got \
+             {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ConflictException",
+            "case {case:?}: expected a ConflictException, got {refused}"
+        );
+        let message = message_of(&refused);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected message {expected:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(&minted),
+            "case {case:?}: the sentence must not name what the first request minted \
+             ({minted:?}), got {message:?}"
+        );
+        assert!(
+            !message.contains(&token),
+            "case {case:?}: the sentence must not echo the caller's token, got {message:?}"
+        );
+
+        // The token still names the first request: the identical repeat replays it.
+        let (status, replayed) = call(&router, operation, first).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the identical repeat must replay, got {status} {replayed}"
+        );
+        assert_eq!(
+            text(&replayed, id_member),
+            minted,
+            "case {case:?}: the replay must answer with {minted:?}, got {replayed}"
+        );
     }
 }
 
