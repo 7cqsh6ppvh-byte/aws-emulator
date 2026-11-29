@@ -10,7 +10,7 @@
 //! below carries a value from the request only where it is the variable part of that
 //! sentence, and the not-found sentence has no variable part at all.
 //!
-//! Five refusal classes live here:
+//! Refusal classes live here:
 //!
 //! * a resource that does not exist: the one fixed sentence [`resource_not_found`] for a
 //!   resource INSIDE an instance, for one in the phone-number inventory, and for an
@@ -18,7 +18,14 @@
 //!   names the instance the request addressed — for an operation whose addressed resource
 //!   IS an instance whose identifier a delete RETIRED
 //!   ([`super::ComAmazonawsConnectAmazonconnectserviceState::missing_instance_refusal`]
-//!   is the one place that choice is made);
+//!   is the one place that choice is made); plus the two sentences the operations whose
+//!   failures carry the lowercase wire member state — the error shape's own documented
+//!   sentence ([`specified_resource_not_found`]) and, for an operation that reports WHICH
+//!   kind of resource it could not resolve, [`resource_not_found_of_type`];
+//! * a value a member-level constraint refuses, stated in the validation envelope
+//!   ([`constraint_violation`] with [`enum_value_set_rule`] / [`at_least_rule`]), which
+//!   names the member path and the rule and never the rejected value, and the page-size
+//!   sentence [`max_results_below_minimum`] an operation states for that bound instead;
 //! * a parameter whose value is not one the service accepts ([`invalid_parameter`]),
 //!   which names the offending member;
 //! * a value the service cannot read as a member of the set its member admits
@@ -173,6 +180,52 @@ pub fn value_below_minimum_length(parameter: &str, minimum: usize) -> InvalidPar
     }
 }
 
+/// Connect's refusal for a request body it cannot act on: the modelled `InvalidRequestException`
+/// (HTTP 400) carrying the fixed sentence `Invalid request body`.
+///
+/// Entirely fixed text — it names neither the member nor the value — so a value the service
+/// cannot read is not reflected back to the caller. It is what an operation states for a value
+/// its own members' modelled bounds exclude, where the recorded wire words the whole body as the
+/// thing it could not read rather than reporting the member.
+pub fn invalid_request_body() -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(INVALID_REQUEST_BODY_MESSAGE.to_string()),
+        reason: None,
+    }
+}
+
+/// See [`invalid_request_body`].
+pub const INVALID_REQUEST_BODY_MESSAGE: &str = "Invalid request body";
+
+/// The sentence an operation states for an instance it could not resolve where the refusal
+/// names the KIND of resource and nothing else: `Instance not found.`
+///
+/// Fixed text with no variable part, so the identifier the request carried is not quoted back.
+/// It is one of the three sentences this service states for a resource that does not exist, and
+/// which one an operation states follows the operation (see [`resource_not_found`] and
+/// [`specified_resource_not_found`]).
+pub fn addressed_instance_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(INSTANCE_NOT_FOUND_MESSAGE.to_string()),
+    }
+}
+
+/// See [`addressed_instance_not_found`].
+pub const INSTANCE_NOT_FOUND_MESSAGE: &str = "Instance not found.";
+
+/// Connect's refusal for a request that did not carry a parameter the operation requires:
+/// `Missing mandatory parameter <member>`.
+///
+/// Fixed text plus one variable part — the member's own name as the model spells it. A member
+/// the service requires is not always one the MODEL marks `@required`, so this sentence is
+/// stated for the parameter the operation could not act without, whichever of the two it is.
+pub fn missing_mandatory_parameter(member: &str) -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(format!("Missing mandatory parameter {member}")),
+        reason: None,
+    }
+}
+
 /// The `Message` Connect gives a request it cannot read as addressing anything at all —
 /// a `@required` path label that is present but holds nothing but whitespace.
 ///
@@ -257,6 +310,137 @@ pub fn page_size_below_minimum(member: &str, minimum: i32) -> InvalidRequestExce
         reason: None,
     }
 }
+
+/// The `Message` a Connect `ResourceNotFoundException` carries on the operations whose
+/// refusals carry it in the lowercase wire member (`crate::service::wire`): the error shape's
+/// OWN documented sentence
+/// (`smithy_query(query="shape",shape="ResourceNotFoundException")` -> doc "The specified
+/// resource was not found.").
+///
+/// Entirely fixed text, with no variable part: it names neither the kind of resource nor the
+/// identifier that was asked for. It is a DIFFERENT sentence from
+/// [`RESOURCE_NOT_FOUND_MESSAGE`], which is what the instance plane and the resources inside an
+/// instance state — the two are not interchangeable, and which one an operation states follows
+/// the operation, not the resource.
+pub const SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE: &str = "The specified resource was not found.";
+
+/// Connect's refusal for a resource that does not exist, on an operation that states the error
+/// shape's own documented sentence ([`SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE`]).
+pub fn specified_resource_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    }
+}
+
+/// Connect's refusal for an operation that resolves the resources its input members name and
+/// reports the TYPE of the one it could not resolve: `Resource not found of Type: <type>`.
+///
+/// Fixed text plus one variable part — the resource type of the input member that resolved to
+/// nothing, spelled as the model spells that member's target (`ContactId`, `InstanceId`). The
+/// rejected identifier itself is never quoted, so a value the caller sent is not reflected
+/// back: only which KIND of resource was missing is reported.
+pub fn resource_not_found_of_type(resource_type: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!("Resource not found of Type: {resource_type}")),
+    }
+}
+
+/// The envelope Connect's request validation states a member-level constraint violation in:
+/// `1 validation error detected: Value at '<member>' failed to satisfy constraint: <rule>`.
+///
+/// `member` is the path the request named the value under, as the service spells it — for a
+/// member bound to the query string, its `@httpQuery` name — and `rule` is the rule it broke
+/// ([`enum_value_set_rule`], [`at_least_rule`], [`at_most_rule`],
+/// [`length_at_least_rule`]). The rejected VALUE is not part of the sentence: the envelope
+/// states where the bad value was and what it had to satisfy, never what the caller sent, so no
+/// caller input is reflected back into the error body.
+///
+/// This is the sentence of the layer in FRONT of the service's own handlers, and the recorded
+/// refusals that carry it name that layer's own validation shape in `x-amzn-errortype` rather
+/// than one of the operation's modelled errors — which is why a handler answers it through
+/// [`crate::scaffolded::Scaffolded::validation`], the channel for a refusal this model declares
+/// no shape for, rather than building a modelled error with it.
+pub fn constraint_violation(member: &str, rule: &str) -> String {
+    format!("1 validation error detected: Value at '{member}' failed to satisfy constraint: {rule}")
+}
+
+/// The [`constraint_violation`] rule clause for a value that is not a member of the set its
+/// member admits: `Member must satisfy enum value set: [A, B]`.
+///
+/// `values` is the set the service accepts, in the order it enumerates them, so the sentence
+/// tells the caller exactly which values it may send.
+pub fn enum_value_set_rule(values: &[&str]) -> String {
+    format!("Member must satisfy enum value set: [{}]", values.join(", "))
+}
+
+/// The [`constraint_violation`] rule clause for a number below the minimum its member admits:
+/// `Member must have value greater than or equal to <minimum>`.
+pub fn at_least_rule(minimum: i32) -> String {
+    format!("Member must have value greater than or equal to {minimum}")
+}
+
+/// The other end of the same bound as [`at_least_rule`], in that layer's symmetric clause:
+/// `Member must have value less than or equal to <maximum>`.
+pub fn at_most_rule(maximum: i32) -> String {
+    format!("Member must have value less than or equal to {maximum}")
+}
+
+/// The [`constraint_violation`] rule clause for a collection holding fewer entries than its
+/// member admits: `Member must have length greater than or equal to <minimum>`.
+pub fn length_at_least_rule(minimum: usize) -> String {
+    format!("Member must have length greater than or equal to {minimum}")
+}
+
+/// The [`constraint_violation`] rule clause for a member the request left out where the service
+/// requires a value: `Member must not be null`.
+pub fn not_null_rule() -> String {
+    "Member must not be null".to_string()
+}
+
+/// The path the validation layer names a member of one ELEMENT of a list by:
+/// `<member>.<position>.member.<child>`, where `position` counts the elements from one.
+///
+/// The convention is the layer's own, and it is the same one the request boundary's walk builds
+/// for a nested violation (`keySchema.2.member.keyType`), so a refusal this service states for
+/// an element's member points a caller at the same place the boundary would.
+pub fn element_member_path(member: &str, position: usize, child: &str) -> String {
+    format!("{member}.{position}.member.{child}")
+}
+
+/// Connect's refusal for a `MaxResults` below the minimum its member's modelled `@range`
+/// declares, on an operation that states its own sentence for that bound rather than the
+/// validation envelope: `MaxResults must be at least <minimum>`.
+///
+/// `minimum` is the member's modelled lower bound (`MaxResult100`, `@range` min 1), so the
+/// sentence states the limit the value actually broke; the rejected value is not quoted. This
+/// is a different sentence from [`page_size_below_minimum`], which is what the instance
+/// plane's own listings state — an operation states the one its own wire carries.
+pub fn max_results_below_minimum(minimum: i32) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!("MaxResults must be at least {minimum}")),
+    }
+}
+
+/// The other end of the same bound, in the same operation's own words: `MaxResults cannot
+/// exceed <maximum>`.
+///
+/// `maximum` is the member's modelled upper bound (`MaxResult100`, `@range` max 100). An
+/// operation that states THIS sentence refuses a page size past the bound rather than trimming
+/// the page to it, which is what tells it from the instance plane's own listings (see
+/// [`super::LIST_INSTANCES_MAX_RESULTS_MAX`], where the maximum bounds the page the service
+/// builds and not the request).
+pub fn max_results_above_maximum(maximum: i32) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!("MaxResults cannot exceed {maximum}")),
+    }
+}
+
+/// The modelled `@range` bounds of `com.amazonaws.connect#MaxResult100`, the shape the page
+/// size of these operations targets
+/// (`smithy_query(query="shape",shape="MaxResult100")` -> range min 1 max 100).
+pub const MAX_RESULT_100_MINIMUM: i32 = 1;
+/// See [`MAX_RESULT_100_MINIMUM`].
+pub const MAX_RESULT_100_MAXIMUM: i32 = 100;
 
 /// The parameter name Connect publishes for a queue's `Name` member: the member is
 /// `Name`, but the service calls it `QueueName` when it refuses one — so a refusal of
@@ -507,6 +691,114 @@ mod tests {
                 actual.as_deref(),
                 Some(expected),
                 "member {member:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// The not-found sentence an operation that reports WHICH kind of resource it could not
+    /// resolve states: fixed text plus the resource type, and never the identifier asked for.
+    #[test]
+    fn a_typed_not_found_names_the_resource_type_and_no_identifier() {
+        for resource_type in ["ContactId", "InstanceId", "DataTableId"] {
+            let expected = format!("Resource not found of Type: {resource_type}");
+            let actual = resource_not_found_of_type(resource_type).message;
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected.as_str()),
+                "type {resource_type:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+        let documented = specified_resource_not_found().message;
+        assert_eq!(
+            documented.as_deref(),
+            Some("The specified resource was not found."),
+            "got {documented:?}"
+        );
+    }
+
+    /// The validation envelope names the member path and the rule it broke, and NEVER the
+    /// rejected value — whatever the rule and however long the value was.
+    #[test]
+    fn the_validation_envelope_states_the_member_and_the_rule_only() {
+        let cases: Vec<(&str, &str, String, String)> = vec![
+            (
+                "an off-enum value set",
+                "status",
+                enum_value_set_rule(&["INITIATED", "PASSED"]),
+                "1 validation error detected: Value at 'status' failed to satisfy constraint: \
+                 Member must satisfy enum value set: [INITIATED, PASSED]"
+                    .to_string(),
+            ),
+            (
+                "a one-member value set",
+                "channel",
+                enum_value_set_rule(&["VOICE"]),
+                "1 validation error detected: Value at 'channel' failed to satisfy constraint: \
+                 Member must satisfy enum value set: [VOICE]"
+                    .to_string(),
+            ),
+            (
+                "a number below its range minimum",
+                "maxResults",
+                at_least_rule(MAX_RESULT_100_MINIMUM),
+                "1 validation error detected: Value at 'maxResults' failed to satisfy \
+                 constraint: Member must have value greater than or equal to 1"
+                    .to_string(),
+            ),
+            (
+                "a number above its range maximum",
+                "maxResults",
+                at_most_rule(MAX_RESULT_100_MAXIMUM),
+                "1 validation error detected: Value at 'maxResults' failed to satisfy \
+                 constraint: Member must have value less than or equal to 100"
+                    .to_string(),
+            ),
+            (
+                "a collection below its length minimum",
+                "values",
+                length_at_least_rule(1),
+                "1 validation error detected: Value at 'values' failed to satisfy constraint: \
+                 Member must have length greater than or equal to 1"
+                    .to_string(),
+            ),
+            (
+                "another modelled minimum",
+                "pageSize",
+                at_least_rule(5),
+                "1 validation error detected: Value at 'pageSize' failed to satisfy constraint: \
+                 Member must have value greater than or equal to 5"
+                    .to_string(),
+            ),
+        ];
+        for (case, member, rule, expected) in cases {
+            let actual = constraint_violation(member, &rule);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// The page-size sentences these operations state name the modelled bound and nothing the
+    /// caller sent.
+    #[test]
+    fn the_max_results_sentences_name_the_modelled_bounds() {
+        for minimum in [MAX_RESULT_100_MINIMUM, 5] {
+            let expected = format!("MaxResults must be at least {minimum}");
+            let actual = max_results_below_minimum(minimum).message;
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected.as_str()),
+                "minimum {minimum}: expected {expected:?}, got {actual:?}"
+            );
+        }
+        for maximum in [MAX_RESULT_100_MAXIMUM, 10] {
+            let expected = format!("MaxResults cannot exceed {maximum}");
+            let actual = max_results_above_maximum(maximum).message;
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected.as_str()),
+                "maximum {maximum}: expected {expected:?}, got {actual:?}"
             );
         }
     }

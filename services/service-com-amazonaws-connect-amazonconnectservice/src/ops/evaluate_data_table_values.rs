@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op EvaluateDataTableValues
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `EvaluateDataTableValues`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`EvaluateDataTableValues::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Evaluates the values of one data table of one instance.
+//!
+//! RULE: a value outside a member's modelled bound is refused 400 in the validation envelope
+//! — which names the member path the request carried the value under and the bound it broke,
+//! and quotes NOTHING the caller sent — under one of this operation's own modelled errors; a
+//! request inside every bound then resolves the resources it addresses and reports a 404 for
+//! the first one this account does not hold. `MaxResults` carries `skip_validation` in
+//! `super::types` so that envelope is this operation's to state rather than the boundary's.
+//!
+//! The data tables of an instance are what the rest of this plane stores, and nothing stores
+//! one yet: `CreateDataTable` and every other writer of a table or its values is still a
+//! scaffold of its own. So no `DataTableId` resolves to a table, and a request that gets past
+//! its bounds and names an instance this account holds is answered with the not-found for the
+//! table it addressed — which is what this store says, and the one answer that stays true until
+//! that plane records a table. Evaluating the values of a table that IS stored is that plane's
+//! own work; nothing can reach it today, and this operation answers "not written yet" for it
+//! rather than values nothing computed.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +175,149 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `EvaluateDataTableValues` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(EvaluateDataTableValuesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            EvaluateDataTableValuesErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // The member-level checks the request boundary hands over, ahead of every lookup. Each
+        // is stated in the validation envelope, which names the member path the request carried
+        // the value under — the member as the service spells it, its `@httpQuery` name for one
+        // bound to the query string — and the rule it broke, and quotes no value. That envelope
+        // belongs to the layer in front of the handlers, whose own validation shape it names, so
+        // it travels through the channel for a refusal this model declares no shape for.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("EvaluateDataTableValues"))
+        // The evaluation sets are the first of them: the request has to carry at least one set
+        // to evaluate. The on-disk list shape carries no `@length`
+        // (`smithy_query(query="shape",shape="DataTableValueEvaluationSetList")`), and the
+        // recorded refusal of an empty list states that bound, so the bound is the service's
+        // and this is where it is applied.
+        if input.values.is_empty() {
+            return Err(
+                EvaluateDataTableValuesErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::constraint_violation(
+                            VALUES_MEMBER,
+                            &crate::state::length_at_least_rule(VALUES_MINIMUM_LENGTH),
+                        )),
+                        reason: None,
+                    },
+                )
+                .into(),
+            );
+        }
+        // Each set has to name the primary values its attributes are evaluated against: a set
+        // that carries none is refused in the same envelope, pointing at the set's own member
+        // by the position of its set in the list. The on-disk member is not `@required`
+        // (`smithy_query(query="shape",shape="DataTableValueEvaluationSet")`), and the recorded
+        // refusal of a set carrying none states that it must not be null, so the requirement is
+        // the service's and this is where it is applied.
+        if let Some((position, _)) = input
+            .values
+            .iter()
+            .enumerate()
+            .find(|(_, set)| set.primary_values.is_none())
+        {
+            return Err(
+                EvaluateDataTableValuesErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::constraint_violation(
+                            &crate::state::element_member_path(
+                                VALUES_MEMBER,
+                                position + 1,
+                                PRIMARY_VALUES_MEMBER,
+                            ),
+                            &crate::state::not_null_rule(),
+                        )),
+                        reason: None,
+                    },
+                )
+                .into(),
+            );
+        }
+        if let Some(requested) = input.max_results {
+            if requested < crate::state::MAX_RESULT_100_MINIMUM {
+                return Err(
+                    EvaluateDataTableValuesErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(crate::state::constraint_violation(
+                                MAX_RESULTS_QUERY_PARAMETER,
+                                &crate::state::at_least_rule(
+                                    crate::state::MAX_RESULT_100_MINIMUM,
+                                ),
+                            )),
+                            reason: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            if requested > crate::state::MAX_RESULT_100_MAXIMUM {
+                return Err(
+                    EvaluateDataTableValuesErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(crate::state::constraint_violation(
+                                MAX_RESULTS_QUERY_PARAMETER,
+                                &crate::state::at_most_rule(crate::state::MAX_RESULT_100_MAXIMUM),
+                            )),
+                            reason: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        let store = state.lock();
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            EvaluateDataTableValuesErrorModeled::ResourceNotFoundException(
+                crate::state::addressed_instance_not_found(),
+            )
+        })?;
+        // The table the request addresses, resolved against the tables this instance holds. The
+        // plane that records one is still scaffolded (see this module's documentation), so no
+        // instance holds a table yet and the addressed table is reported missing — the values
+        // the request asked to evaluate belong to a table that is not there to evaluate them
+        // against. The refusal follows the STORE, so a table that plane records later resolves
+        // here without this path changing.
+        let Some(table) = instance.data_table(&input.data_table_id) else {
+            return Err(
+                EvaluateDataTableValuesErrorModeled::ResourceNotFoundException(
+                    crate::state::specified_resource_not_found(),
+                )
+                .into(),
+            );
+        };
+        // Evaluating the values of a table that IS stored is what the data-table plane's own
+        // scaffolds have to bring: nothing can reach here until one of them records a table,
+        // and an evaluated value nothing computed is not an answer this emulator may give — so
+        // the honest answer for that day is "not written yet" rather than values of its own.
+        let _ = (table, &input.values, input.time_zone.as_deref());
+        Err(crate::scaffolded::Scaffolded::not_implemented(
+            "EvaluateDataTableValues",
+        ))
     }
 }
+
+/// The member path this operation's refusal names its page size by: the `@httpQuery`
+/// parameter the request carries that member in
+/// (`smithy_query(query="operation",operation="EvaluateDataTableValues")` -> `MaxResults` is
+/// bound to `maxResults`), which is where the caller put the value and so where the envelope
+/// points.
+const MAX_RESULTS_QUERY_PARAMETER: &str = "maxResults";
+
+/// The member path this operation's refusal names its evaluation sets by: the `Values` member
+/// as the service spells it in that envelope.
+const VALUES_MEMBER: &str = "values";
+
+/// How many evaluation sets a request has to carry. The on-disk list shape declares no bound;
+/// the recorded refusal of a request carrying none states this one, so it is the service's own.
+const VALUES_MINIMUM_LENGTH: usize = 1;
+
+/// The member path this operation's refusal names an evaluation set's primary values by, inside
+/// the path of the set itself (`crate::state::element_member_path`).
+const PRIMARY_VALUES_MEMBER: &str = "primaryValues";

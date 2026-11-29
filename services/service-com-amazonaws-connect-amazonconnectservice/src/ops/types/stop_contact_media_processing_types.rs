@@ -11,7 +11,24 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#StopContactMediaProcessingRequest")]
+// `skip_validation` names both members, because this operation judges each itself:
+//
+// * `ContactId` is RESOLVED — the contact it names is looked up and a contact that cannot be
+//   resolved is reported as the missing resource it is, so the member's modelled `@length`
+//   bound (`ContactId`, 1..256) must not be enforced at the request boundary ahead of that
+//   lookup. Enforced there, a value past the bound is answered 400 with the boundary's generic
+//   constraint envelope — a different status CLASS from the 404 the recorded service answers,
+//   which is what tells a client "no such contact" from "this request can never work" — and it
+//   reflects the whole rejected identifier back into the error body.
+// * `InstanceId` outside ITS bound (`InstanceId`, 1..100) is refused 400, but in this
+//   operation's own fixed sentence for a body it cannot read, which names neither the member
+//   nor the value.
+//
+// Both are judged in the handler instead: see `crate::ops::stop_contact_media_processing`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#StopContactMediaProcessingRequest",
+    skip_validation = ["ContactId", "InstanceId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StopContactMediaProcessingInput {
     pub instance_id: Option<String>,

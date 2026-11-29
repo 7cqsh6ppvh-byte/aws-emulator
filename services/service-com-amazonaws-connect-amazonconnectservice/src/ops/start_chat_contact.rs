@@ -455,6 +455,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: client_token.map(str::to_string),
             started_at: now,
             ends_at: now + crate::state::chat_duration(input.chat_duration_in_minutes),
+            // A new chat processes its own messages: only `StopContactMediaProcessing` stops
+            // that, on the contact it names.
+            media_processing_stopped: false,
         };
         instance.chat_contacts.insert(contact_id.clone(), record.clone());
         let attachments_shared = instance.chat_attachments_shared();

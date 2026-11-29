@@ -128,6 +128,11 @@ pub struct ChatContactRecord {
     pub started_at: SystemTime,
     /// When the chat's own window closes: `started_at` plus its chat duration.
     pub ends_at: SystemTime,
+    /// Whether a `StopContactMediaProcessing` has stopped this contact's in-flight message
+    /// processing. It lives on the contact, so it is dropped with the contact and cannot
+    /// outlive it; `StartContactMediaProcessing` (a scaffold of its own) is what clears it
+    /// again.
+    pub media_processing_stopped: bool,
 }
 
 /// The real-time message streaming a chat was started with.

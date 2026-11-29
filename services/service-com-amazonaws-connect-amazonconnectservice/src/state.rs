@@ -102,12 +102,33 @@ pub use phone_number_syntax::{
 /// `crate::state` like everything else here.
 mod refusals;
 pub use refusals::{
-    instance_id_is_not_valid, instance_label_refusal, instance_not_found, invalid_enum_value,
-    invalid_parameter, invalid_request, page_size_below_minimum, resource_not_found,
-    value_above_maximum_length, value_below_minimum_length, INSTANCE_ID_MAX_LENGTH,
-    INSTANCE_ID_NOT_VALID_MESSAGE, INVALID_REQUEST_MESSAGE, QUEUE_NAME_MAX_LENGTH,
-    QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER, RESOURCE_NOT_FOUND_MESSAGE,
+    addressed_instance_not_found, at_least_rule, at_most_rule, constraint_violation,
+    element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
+    instance_not_found, invalid_enum_value, invalid_parameter, invalid_request,
+    invalid_request_body, length_at_least_rule, max_results_above_maximum,
+    max_results_below_minimum, missing_mandatory_parameter, not_null_rule,
+    page_size_below_minimum, resource_not_found, resource_not_found_of_type,
+    specified_resource_not_found, value_above_maximum_length, value_below_minimum_length,
+    INSTANCE_ID_MAX_LENGTH, INSTANCE_ID_NOT_VALID_MESSAGE, INSTANCE_NOT_FOUND_MESSAGE,
+    INVALID_REQUEST_BODY_MESSAGE, INVALID_REQUEST_MESSAGE, MAX_RESULT_100_MAXIMUM,
+    MAX_RESULT_100_MINIMUM, QUEUE_NAME_MAX_LENGTH, QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER,
+    RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
 };
+
+/// The test-case executions an instance holds, the filters a listing of them applies and the
+/// status values this service accepts for one: one concern of its own, so its own file,
+/// re-exported so a handler reaches it through `crate::state` like everything else here.
+mod test_case_executions;
+pub use test_case_executions::{
+    is_test_case_execution_status, TestCaseExecutionFilters, TestCaseExecutionRecord,
+    LIST_TEST_CASE_EXECUTIONS_DEFAULT_PAGE_SIZE, TEST_CASE_EXECUTION_STATUS_VALUES,
+};
+
+/// The data tables an instance holds and how an operation resolves the one a request addresses:
+/// one concern of its own, so its own file, re-exported so a handler reaches it through
+/// `crate::state` like everything else here.
+mod data_tables;
+pub use data_tables::DataTableRecord;
 
 use crate::ops::types::{
     AvailableNumberSummary, ClaimedPhoneNumberSummary, ContactFlow, ContactFlowSummary,
@@ -1075,6 +1096,15 @@ pub struct InstanceRecord {
     /// integration-association id — the records `CreateIntegrationAssociation` writes.
     /// Bounded by [`INTEGRATION_ASSOCIATIONS_PER_INSTANCE_QUOTA`].
     pub integration_associations: BTreeMap<String, IntegrationAssociationRecord>,
+    /// This instance's test-case executions, keyed by execution id — the records
+    /// `StartTestCaseExecution` (a scaffold of its own) writes and
+    /// `ListTestCaseExecutions` pages over (see
+    /// [`Self::test_case_execution_entries`]).
+    pub test_case_executions: BTreeMap<String, TestCaseExecutionRecord>,
+    /// This instance's data tables, keyed by data table id — the records the data-table plane
+    /// writes (`CreateDataTable` and the rest of it are scaffolds of their own) and
+    /// [`Self::data_table`] resolves.
+    pub data_tables: BTreeMap<String, DataTableRecord>,
 }
 
 impl InstanceRecord {
@@ -1117,6 +1147,8 @@ impl InstanceRecord {
             attached_files_configurations: BTreeMap::new(),
             instance_attributes: BTreeMap::new(),
             integration_associations: BTreeMap::new(),
+            test_case_executions: BTreeMap::new(),
+            data_tables: BTreeMap::new(),
         }
     }
 

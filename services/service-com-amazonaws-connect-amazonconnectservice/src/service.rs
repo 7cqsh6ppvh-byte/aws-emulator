@@ -41,9 +41,13 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, Refusal, Refused, Service, ViolationKind,
 };
 use std::sync::Arc;
+
+/// The wire form of the failures of this service's newer operations: which body member they
+/// report a failure's text in. Its own file because it is one concern of its own.
+pub mod wire;
 
 /// The first `/`-separated segment of `path`, or `None` for a path with no non-empty
 /// first segment (`"/"`, `""`).
@@ -126,26 +130,51 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // The operations the newer stack serves are answered through the layer that states
+        // that stack's wire facts (`wire`); every other request resolves through the generated
+        // routing table, which that layer also delegates to, so no routing decision is made
+        // here.
+        wire::claims(self, req).then(wire::layer)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it.
+        //
+        // RULE: a request that does not carry a member the model requires never reaches the
+        // handlers of the operations the newer stack serves (`wire`) at all — the gateway in
+        // front of them refuses the BODY it could not read, under its own error shape and with
+        // the fixed sentence `Invalid request body`, rather than with the framework's per-member
+        // constraint report, which names the member path and whether the value was null. The
+        // recorded refusals of those operations carry that shape and that sentence whichever
+        // member it was, so the rule is stated once here for all of them.
+        //
+        // The DOCUMENT that refusal travels in is the gateway's too — it names no shape in the
+        // body — which this seam cannot state (it is handed the violations alone, and returns a
+        // code and a message): the class is noted for the per-operation layer, which can.
+        //
+        // Every other refusal, and every operation whose own wording for this class is not
+        // recorded, keeps the framework's: which operation is being served is read from the
+        // scope that layer opens, so no wording is stated for an operation it does not cover.
+        match refusal {
+            Refusal::Invalid(violations)
+                if wire::serving_one_of_these_operations()
+                    && !violations.is_empty()
+                    && violations
+                        .iter()
+                        .all(|violation| violation.kind == ViolationKind::MissingRequiredMember) =>
+            {
+                service_common::restated_refusal::note_refusal(wire::BODY_REJECTION_NOTE);
+                Some(Refused {
+                    code: wire::BODY_REJECTION_SHAPE.to_string(),
+                    message: crate::state::invalid_request_body()
+                        .message
+                        .unwrap_or_default(),
+                })
+            }
+            _ => None,
+        }
     }
 
     fn override_routing_error(

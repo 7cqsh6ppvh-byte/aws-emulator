@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTestCaseExecutions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTestCaseExecutions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTestCaseExecutions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the test-case executions of one instance, narrowed by the filters the request
+//! carries.
+//!
+//! RULE: the values the request carries are judged BEFORE the instance it addresses is
+//! resolved, and a value the service accepts never shortens that walk — so a filter value
+//! this service serves reaches the lookup and is answered 404 when the instance does not
+//! exist, while a value outside the accepted set is answered 400 in the validation envelope,
+//! which names the member and the accepted set and NOT the value the caller sent. The
+//! accepted `Status` set is `crate::state::TEST_CASE_EXECUTION_STATUS_VALUES`, which is wider
+//! than the model's own enum; both members this operation judges carry `skip_validation` in
+//! `super::types`.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +168,106 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTestCaseExecutions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTestCaseExecutionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTestCaseExecutions"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListTestCaseExecutionsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // The member-level checks the request boundary hands over, in the order the input
+        // declares the members, and ahead of every lookup: a value outside the set its member
+        // admits is stated in the validation envelope, which names the member path the request
+        // carried the value under — its `@httpQuery` name — and the accepted set, and quotes
+        // nothing the caller sent. That envelope is the layer in front of the handlers, whose
+        // own validation shape it names, so it travels through the channel for a refusal this
+        // model declares no shape for rather than as one of this operation's modelled errors.
+        if let Some(status) = input.status.as_deref() {
+            if !crate::state::is_test_case_execution_status(status) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::constraint_violation(
+                        STATUS_QUERY_PARAMETER,
+                        &crate::state::enum_value_set_rule(
+                            crate::state::TEST_CASE_EXECUTION_STATUS_VALUES,
+                        ),
+                    ),
+                ));
+            }
+        }
+        // The page size is the one bound this operation states in its OWN sentences rather than
+        // in that envelope, one for each end, and it REFUSES a value past either end rather
+        // than trimming the page to it.
+        if let Some(requested) = input.max_results {
+            if requested < crate::state::MAX_RESULT_100_MINIMUM {
+                return Err(
+                    ListTestCaseExecutionsErrorModeled::InvalidParameterException(
+                        crate::state::max_results_below_minimum(
+                            crate::state::MAX_RESULT_100_MINIMUM,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+            if requested > crate::state::MAX_RESULT_100_MAXIMUM {
+                return Err(
+                    ListTestCaseExecutionsErrorModeled::InvalidParameterException(
+                        crate::state::max_results_above_maximum(
+                            crate::state::MAX_RESULT_100_MAXIMUM,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        let cursor = match input.next_token.as_deref() {
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListTestCaseExecutionsErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some("NextToken is not a token this service issued".to_string()),
+                        reason: None,
+                    },
+                )
+            })?),
+            None => None,
+        };
+
+        let store = state.lock();
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            ListTestCaseExecutionsErrorModeled::ResourceNotFoundException(
+                crate::state::specified_resource_not_found(),
+            )
+        })?;
+        // The executions this instance holds that the request's filters keep. An instance
+        // whose test-case plane has recorded none reports an empty page, which is what its
+        // store says.
+        let entries = instance.test_case_execution_entries(crate::state::TestCaseExecutionFilters {
+            test_case_id: input.test_case_id.as_deref(),
+            test_case_name: input.test_case_name.as_deref(),
+            started_after: input.start_time,
+            started_before: input.end_time,
+            status: input.status.as_deref(),
+        });
+        drop(store);
+
+        let (executions, next_token) = crate::state::paginate(
+            entries,
+            cursor.as_deref(),
+            input.max_results,
+            crate::state::LIST_TEST_CASE_EXECUTIONS_DEFAULT_PAGE_SIZE,
+        );
+
+        Ok(ListTestCaseExecutionsOutput {
+            test_case_executions: Some(executions),
+            next_token,
+        })
     }
 }
+
+/// The member path this operation's refusal names its status filter by: the `@httpQuery`
+/// parameter the request carries that member in
+/// (`smithy_query(query="operation",operation="ListTestCaseExecutions")` -> `Status` is bound
+/// to `status`), which is where the caller put the value and so where the envelope points.
+const STATUS_QUERY_PARAMETER: &str = "status";

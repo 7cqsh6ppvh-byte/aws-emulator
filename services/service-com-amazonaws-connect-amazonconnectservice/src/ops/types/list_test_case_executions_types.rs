@@ -11,7 +11,24 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#ListTestCaseExecutionsRequest")]
+// `skip_validation` names the two members this operation judges itself, because the
+// boundary's generic walk cannot state either refusal the way this service's wire does:
+//
+// * `Status` targets an enum whose on-disk value set is STALE — the recorded service accepts
+//   and enumerates `PROCESSING` as well (see
+//   `crate::state::TEST_CASE_EXECUTION_STATUS_VALUES`) — so the boundary would refuse a value
+//   the service serves, and its envelope would quote both the rejected value and the wrong
+//   set back to the caller;
+// * `MaxResults` is refused with this operation's own sentences for the two ends of that bound
+//   (`crate::state::max_results_below_minimum` / `max_results_above_maximum`), not with the
+//   validation envelope, and a value past either end is REFUSED rather than trimmed to it.
+//
+// Both are checked in the handler ahead of any lookup, in that order, so a request that
+// breaks one is refused 400 and one that breaks neither reaches the instance it addresses.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#ListTestCaseExecutionsRequest",
+    skip_validation = ["Status", "MaxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListTestCaseExecutionsInput {
     pub instance_id: String,

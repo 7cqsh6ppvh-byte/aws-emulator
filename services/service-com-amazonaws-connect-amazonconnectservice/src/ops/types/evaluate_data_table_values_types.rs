@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#EvaluateDataTableValuesRequest")]
+// `skip_validation = ["MaxResults"]`: the boundary's own envelope for a value outside this
+// member's modelled `@range` (`MaxResult100`, 1..100) QUOTES the rejected value and names an
+// error shape this service models for no operation. The recorded refusal is the same envelope
+// with the value left out, under one of this operation's own modelled errors, so the handler
+// states it instead (`crate::state::constraint_violation`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#EvaluateDataTableValuesRequest",
+    skip_validation = ["MaxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct EvaluateDataTableValuesInput {
     pub instance_id: String,

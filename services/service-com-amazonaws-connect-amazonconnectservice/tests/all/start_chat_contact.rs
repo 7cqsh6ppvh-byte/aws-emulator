@@ -772,6 +772,7 @@ fn seeded_chat(id: &str, running: bool, now: SystemTime) -> ChatContactRecord {
         client_token: None,
         started_at: now - window,
         ends_at: if running { now + window } else { now - window },
+        media_processing_stopped: false,
     }
 }
 
