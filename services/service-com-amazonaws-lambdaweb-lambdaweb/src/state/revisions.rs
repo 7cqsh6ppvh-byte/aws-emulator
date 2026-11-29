@@ -19,11 +19,14 @@ use super::{ComAmazonawsLambdawebLambdawebState, Revision, WebFunction};
 ///
 /// The member's documentation says the caller "can specify either of the following: The
 /// revision identifier. The revision ARN." (source: `smithy_query(query="doc",
-/// shape="DeleteWebFunctionRevisionRequest", member="revisionId")`), so a value in the
-/// ARN form resolves to the id in its `revision/<revisionId>` resource segment — the
-/// layout [`super::revision_arn`] mints. Anything else is already an id.
+/// shape="DeleteWebFunctionRevisionRequest", member="revisionId")`, worded identically
+/// for `GetWebFunctionRevisionRequest`), so a value in the ARN form resolves to the id in
+/// its `revision/<revisionId>` resource segment — the layout [`super::revision_arn`]
+/// mints. Anything else is already an id. Every operation that addresses a stored
+/// revision reads its `revisionId` through this, so the reader and the delete cannot
+/// disagree about which forms name the one record.
 pub fn resolve_revision_id(value: &str) -> &str {
-    if !value.starts_with("arn:") {
+    if !super::is_arn_form(value) {
         return value;
     }
     value

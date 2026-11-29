@@ -1385,6 +1385,242 @@ async fn a_function_arn_names_the_region_the_request_was_signed_for() {
     }
 }
 
+/// Poll `GetWebFunctionRevision` until the revision's state has SETTLED — anything
+/// but the transient `Pending` — and report the answer it settled with, so a later
+/// read of the same revision reports the same body.
+///
+/// The end of the transition is owed to the CLOCK, so this waits for the CONDITION:
+/// it looks again until it holds, or until a deadline far longer than the service's
+/// own span has passed. Nothing here is decided by how fast the host runs.
+async fn settled_revision(emulator: &Emulator, name: &str, revision_id: &str) -> Reply {
+    let deadline = std::time::Instant::now() + 20 * PROVISIONING_DELAY + Duration::from_secs(20);
+    loop {
+        let reply = emulator
+            .get_revision(&percent_encoded(name), &percent_encoded(revision_id))
+            .await;
+        assert_eq!(
+            reply.status, 200,
+            "revision {revision_id} of {name}: expected 200 while settling, got {} with {:?}",
+            reply.status, reply.body
+        );
+        if reply.string("state").as_deref() != Some("Pending") {
+            return reply;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "revision {revision_id} of {name}: the state never left Pending, last answer {:?}",
+            reply.body
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// What one row of the identifier-form table expects: the revision whose stored
+/// record the value resolves to, or no record at all.
+#[derive(Debug, Clone, Copy)]
+enum Resolves<'row> {
+    /// The revision stored under this id.
+    To(&'row str),
+    /// Nothing: no record is held under the id the value resolves to.
+    ToNothing,
+}
+
+#[tokio::test]
+async fn a_revision_can_be_named_by_its_id_or_by_its_revision_arn() {
+    // The member's documentation says the caller "can specify either of the
+    // following: The revision identifier. The revision ARN." (source: smithy_query
+    // doc for GetWebFunctionRevisionRequest$revisionId), worded the same for
+    // DeleteWebFunctionRevisionRequest$revisionId. So both forms of the revision, and
+    // both documented forms of the function it is read under, name the ONE stored
+    // record — and the ARN form resolves through the id it carries, so it names
+    // nothing when no revision is stored under that id.
+    let emulator = Emulator::new();
+    let name = "revision-named-either-way";
+    let other = "revision-named-elsewhere";
+    let function_arn = expected_arn(REGION, name);
+
+    let mut created_ids = Vec::new();
+    for function in [name, other] {
+        let created = emulator
+            .create(json!({
+                "functionName": function,
+                "revisionConfig": revision_config(
+                    None,
+                    build_config("python3.13", "demo-bucket", "app.zip", None),
+                    json!({ "executionRoleArn": role_arn("either") }),
+                ),
+            }))
+            .await;
+        assert_eq!(
+            created.status, 202,
+            "case {function:?}: CreateWebFunction expected 202, got {} with {:?}",
+            created.status, created.body
+        );
+        created_ids.push(
+            created
+                .field("revision")
+                .and_then(|revision| revision.get("revisionId"))
+                .and_then(Value::as_str)
+                .expect("revisionId")
+                .to_string(),
+        );
+    }
+    let initial_revision = created_ids[0].clone();
+    let other_revision = created_ids[1].clone();
+
+    // A second revision of the first function, so the rows can tell two stored
+    // records of ONE function apart.
+    let added = emulator
+        .create_revision(
+            name,
+            json!({
+                "buildConfig": build_config("nodejs22.x", "demo-bucket", "app.zip", None),
+                "serviceConfig": { "executionRoleArn": role_arn("either") },
+            }),
+        )
+        .await;
+    assert_eq!(
+        added.status, 202,
+        "CreateWebFunctionRevision expected 202, got {} with {:?}",
+        added.status, added.body
+    );
+    let added_revision = added.string("revisionId").expect("revisionId");
+    let added_arn = added.string("revisionArn").expect("revisionArn");
+    let initial_arn = format!("{function_arn}/revision/{initial_revision}");
+    let other_function_arn = expected_arn(REGION, other);
+    let other_arn = format!("{other_function_arn}/revision/{other_revision}");
+
+    // Every read below is taken after the clock-driven transition has been
+    // materialised, so the answer one form is served is the answer to compare the
+    // other forms against.
+    let expected_initial = settled_revision(&emulator, name, &initial_revision).await;
+    let expected_added = settled_revision(&emulator, name, &added_revision).await;
+    settled_revision(&emulator, other, &other_revision).await;
+
+    // The rows span what the rule generalises over: which FORM names the revision
+    // (the bare id, the revision ARN), which form names the function it is read
+    // under, which of the function's two revisions is named, and the values that
+    // resolve to no stored record at all (an id nothing holds, an ARN carrying such
+    // an id, another function's revision ARN, and an ARN that carries no revision
+    // segment).
+    let absent_id = "00000000-0000-0000-0000-00000000dead";
+    let absent_arn = format!("{function_arn}/revision/{absent_id}");
+    let rows: Vec<(&str, String, String, Resolves<'_>)> = vec![
+        (
+            "the newer revision by its id",
+            name.to_string(),
+            added_revision.clone(),
+            Resolves::To(&added_revision),
+        ),
+        (
+            "the newer revision by its ARN",
+            name.to_string(),
+            added_arn.clone(),
+            Resolves::To(&added_revision),
+        ),
+        (
+            "the newer revision by its ARN, under the function ARN",
+            function_arn.clone(),
+            added_arn.clone(),
+            Resolves::To(&added_revision),
+        ),
+        (
+            "the initial revision by its id",
+            name.to_string(),
+            initial_revision.clone(),
+            Resolves::To(&initial_revision),
+        ),
+        (
+            "the initial revision by its ARN",
+            name.to_string(),
+            initial_arn.clone(),
+            Resolves::To(&initial_revision),
+        ),
+        (
+            "the initial revision by its ARN, under the function ARN",
+            function_arn.clone(),
+            initial_arn.clone(),
+            Resolves::To(&initial_revision),
+        ),
+        (
+            "an id nothing is stored under",
+            name.to_string(),
+            absent_id.to_string(),
+            Resolves::ToNothing,
+        ),
+        (
+            "a revision ARN whose id nothing is stored under",
+            name.to_string(),
+            absent_arn.clone(),
+            Resolves::ToNothing,
+        ),
+        (
+            "another function's revision ARN",
+            name.to_string(),
+            other_arn.clone(),
+            Resolves::ToNothing,
+        ),
+        (
+            "an ARN carrying no revision segment",
+            name.to_string(),
+            function_arn.clone(),
+            Resolves::ToNothing,
+        ),
+    ];
+
+    for (case, function, identifier, resolves) in rows {
+        let read = emulator
+            .get_revision(&percent_encoded(&function), &percent_encoded(&identifier))
+            .await;
+        match resolves {
+            Resolves::To(revision_id) => {
+                assert_eq!(
+                    read.status, 200,
+                    "case {case:?}: expected 200, got {} with {:?}",
+                    read.status, read.body
+                );
+                let expected = if revision_id == added_revision {
+                    &expected_added
+                } else {
+                    &expected_initial
+                };
+                assert_eq!(
+                    read.body, expected.body,
+                    "case {case:?}: every form names the one stored record, expected {:?}, got \
+                     {:?}",
+                    expected.body, read.body
+                );
+                assert_eq!(
+                    read.string("revisionId").as_deref(),
+                    Some(revision_id),
+                    "case {case:?}: expected the revision {revision_id}, got {:?}",
+                    read.body
+                );
+            }
+            Resolves::ToNothing => {
+                assert_eq!(
+                    read.status, 404,
+                    "case {case:?}: expected 404, got {} with {:?}",
+                    read.status, read.body
+                );
+                assert_eq!(
+                    read.error(),
+                    "ResourceNotFoundException",
+                    "case {case:?}: expected ResourceNotFoundException, got {:?}",
+                    read.body
+                );
+                let expected =
+                    format!("The revision {identifier} of web function {function} doesn't exist.");
+                let actual = read.string("message").unwrap_or_default();
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected the message {expected:?}, got {actual:?}"
+                );
+            }
+        }
+    }
+}
+
 // `CreateWebFunction`'s initial endpoint — the `endpointConfig` member, the
 // `endpoint` member of its answer and the `GetWebFunctionEndpoint` read-back — is
 // covered by the `web_function_endpoint` suite beside this one.

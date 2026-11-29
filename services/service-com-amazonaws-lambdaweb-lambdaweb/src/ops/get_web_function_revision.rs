@@ -193,8 +193,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this revision, which was due whether or not anybody called.
         state.materialise_due_transitions(::std::time::SystemTime::now());
 
-        // The caller may name the function by name or by ARN; both resolve to the
-        // one stored record.
+        // Either resource may be named by name or by ARN; both resolve to the one
+        // stored record.
         let name = crate::state::resolve_function_name(&input.function_name);
         let Some(function) = state.functions.get(name) else {
             return Err(GetWebFunctionRevisionErrorModeled::ResourceNotFoundException(
@@ -206,7 +206,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let Some(revision) = function.revisions.get(&input.revision_id) else {
+        let revision_id = crate::state::resolve_revision_id(&input.revision_id);
+        let Some(revision) = function.revisions.get(revision_id) else {
             return Err(GetWebFunctionRevisionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: crate::state::revision_not_found_message(
