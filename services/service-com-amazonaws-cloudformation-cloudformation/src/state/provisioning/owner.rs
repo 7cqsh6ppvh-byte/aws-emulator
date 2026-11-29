@@ -112,6 +112,12 @@ impl Owner {
             Self::Ec2VpcNetwork(kind) => {
                 ec2_vpc_network::create(ctx, region, kind, resource, propagated).await
             }
+            // All three IPAM types are taggable: each publishes a `Tags` property and each
+            // resource is one Amazon EC2's `CreateTags` addresses, so each carries the tags
+            // CloudFormation gives it beside its own ([`ec2_ipam::create`]).
+            Self::Ec2Ipam(kind) => {
+                ec2_ipam::create(ctx, region, kind, resource, propagated).await
+            }
             Self::Ec2Instance => {
                 ec2_instance::create(ctx, region, resource, propagated).await
             }
@@ -405,6 +411,13 @@ impl Owner {
             Self::Ec2VpcNetwork(kind) => {
                 ec2_vpc_network::readiness(ctx, region, kind, physical_resource_id).await
             }
+            // Each IPAM resource comes up in a `create-in-progress` state, in which that
+            // service refuses a scope's pool and a pool's CIDR, so that arm asks — and
+            // provisions the CIDRs a POOL's declaration asks for once the pool is complete,
+            // which is the only state that service takes them in ([`ec2_ipam::readiness`]).
+            Self::Ec2Ipam(kind) => {
+                ec2_ipam::readiness(ctx, region, kind, physical_resource_id, declared).await
+            }
             // `RunInstances` answers the instance `pending`, in which nothing runs on it, so
             // this arm waits for Amazon EC2 to report it `running`
             // ([`ec2_instance::readiness`]).
@@ -644,6 +657,11 @@ impl Owner {
             // address and allocation id, an attachment nothing at all), and the create
             // answered it, so there is nothing to read once the resource is up.
             Self::Ec2VpcNetwork(_) => Ok(BTreeMap::new()),
+            // Each IPAM type's published values — the IPAM's ARN, default scopes, resource
+            // discovery and counts, the scope's ARN and type, the pool's ARN and depth — are
+            // the ones its own create answered, so there is nothing left to read once one is
+            // up.
+            Self::Ec2Ipam(_) => Ok(BTreeMap::new()),
             // An INSTANCE is the one Amazon EC2 type here with more to read once it is up:
             // its addresses and DNS names are not assigned until it is running
             // ([`ec2_instance::ready_attributes`]).
@@ -817,6 +835,12 @@ impl Owner {
             // ([`ec2_vpc_network::removal`]).
             Self::Ec2VpcNetwork(kind) => {
                 ec2_vpc_network::removal(ctx, region, kind, physical_resource_id).await
+            }
+            // Each IPAM delete moves the resource into a `delete-in-progress` state rather
+            // than taking it away as it answers, so that arm waits for that service to report
+            // it gone ([`ec2_ipam::removal`]).
+            Self::Ec2Ipam(kind) => {
+                ec2_ipam::removal(ctx, region, kind, physical_resource_id).await
             }
             // `TerminateInstances` moves the instance into `shutting-down`, so this arm waits
             // for Amazon EC2 to report it `terminated` ([`ec2_instance::removal`]).
@@ -1066,6 +1090,12 @@ impl Owner {
             Self::Ec2VpcNetwork(kind) => {
                 ec2_vpc_network::update(ctx, region, kind, resource, declared).await
             }
+            // An IPAM takes its changed members through `ModifyIpam`, so it keeps the identity
+            // that service minted; a changed SCOPE or POOL property is create-only here and
+            // replaces the resource instead ([`ec2_ipam::update`]).
+            Self::Ec2Ipam(kind) => {
+                ec2_ipam::update(ctx, region, kind, resource, declared).await
+            }
             // An INSTANCE takes the policies `ModifyInstanceAttribute` writes while it runs,
             // and its tags ([`ec2_instance::update`]); the properties that are part of the
             // machine it runs as are either create-only or applied by stopping the instance,
@@ -1299,6 +1329,11 @@ impl Owner {
             Self::Ec2VpcNetwork(kind) => {
                 ec2_vpc_network::retag(ctx, region, kind, resource, declared, propagated).await
             }
+            // The tags of an IPAM, a scope and a pool that already exist are reconciled
+            // through those same two calls ([`ec2_ipam::retag`]).
+            Self::Ec2Ipam(_) => {
+                ec2_ipam::retag(ctx, region, resource, declared, propagated).await
+            }
             Self::Ec2Instance => {
                 ec2_instance::retag(ctx, region, resource, declared, propagated).await
             }
@@ -1492,6 +1527,10 @@ impl Owner {
             Self::Ec2VpcNetwork(kind) => {
                 ec2_vpc_network::delete(ctx, region, kind, resource).await
             }
+            // Nor of an IPAM, a scope or a pool: there is no such call for one, so a
+            // `Snapshot` deletion policy on one of them deletes the resource with no snapshot
+            // invented for it ([`ec2_ipam::delete`]).
+            Self::Ec2Ipam(kind) => ec2_ipam::delete(ctx, region, kind, resource).await,
             // Nor of an INSTANCE: `CreateImage` and `CreateSnapshot` are calls of their own
             // that this teardown does not make, so a `Snapshot` deletion policy on one
             // terminates the instance with no image or snapshot invented for it.
@@ -1731,9 +1770,13 @@ impl Owner {
             // identity or of the call that made them, an INSTANCE's were all set by the
             // launch, and a SPOT FLEET's are the configuration its own request carried, so
             // none has an arm that reports a configuration to compare.
-            Self::Ec2VpcNetwork(_) | Self::Ec2Instance | Self::Ec2SpotFleet => {
-                return Ok(ActualConfiguration::Unchecked)
-            }
+            // Nor of an IPAM, a scope or a pool: an IPAM's members are the ones `ModifyIpam`
+            // takes and a scope's and a pool's are create-only, so none has an arm that
+            // reports a configuration to compare.
+            Self::Ec2VpcNetwork(_)
+            | Self::Ec2Instance
+            | Self::Ec2SpotFleet
+            | Self::Ec2Ipam(_) => return Ok(ActualConfiguration::Unchecked),
             Self::CognitoIdentityPool(kind) => {
                 cognito_identity_pool::actual_configuration(ctx, region, kind, resource).await?
             }
@@ -1898,6 +1941,8 @@ impl Owner {
             Self::Ec2VpcNetwork(_) | Self::Ec2Instance | Self::Ec2SpotFleet => {
                 message.to_string()
             }
+            // And so do Amazon EC2's three IPAM providers.
+            Self::Ec2Ipam(_) => message.to_string(),
             // Amazon Cognito Identity's and Amazon Cognito user pools' do the same.
             Self::CognitoIdentityPool(_) | Self::CognitoUserPool(_) => message.to_string(),
             // A nested stack is provisioned by CloudFormation itself rather than by a provider

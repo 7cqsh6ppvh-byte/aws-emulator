@@ -3430,10 +3430,9 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// Ordered by id, the stable order every reader of them reports in.
     ///
     /// `CreateIpamPolicy` is the operation that adds one and `DeleteIpamPolicy` the one
-    /// that starts removing it; the create is still a scaffold, so a fresh account holds
-    /// none — which is why `DeleteIpamPolicy` answers `InvalidIpamPolicyId.NotFound` for
-    /// every well-formed id until it is written, exactly as the real service does for a
-    /// policy that does not exist.
+    /// that starts removing it; a fresh account holds none, so `DeleteIpamPolicy` answers
+    /// `InvalidIpamPolicyId.NotFound` for every well-formed id until a create has written
+    /// one, exactly as the real service does for a policy that does not exist.
     pub ipam_policies: BTreeMap<String, IpamPolicyRecord>,
     /// The ONE policy of [`Self::ipam_policies`] that is ENABLED for the account, and the
     /// Organizations target the enablement was made for — see [`EnabledIpamPolicyRecord`]
@@ -3443,6 +3442,21 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// `GetEnabledIpamPolicy` reports it; a fresh account has enabled nothing, so it starts
     /// `None` and that report says no policy is enabled.
     pub enabled_ipam_policy: Option<EnabledIpamPolicyRecord>,
+    /// The allocation rules of every IPAM policy, by the (`IpamPolicyId`, locale, resource
+    /// type) triple one document is identified by — see the `ipam_policy_documents` module
+    /// for why that triple is the key and [`IpamPolicyDocumentStore`] for the map itself.
+    ///
+    /// `ModifyIpamPolicyAllocationRules` writes one and `GetIpamPolicyAllocationRules`
+    /// reports them; "allocation rules are optional configurations within an IPAM policy"
+    /// (`IpamPolicyDocument$AllocationRules`), so a freshly created policy holds none and
+    /// that read answers an empty set until a modify writes one.
+    pub ipam_policy_allocation_rules: IpamPolicyDocumentStore,
+    /// A `CreateIpamPolicy` `ClientToken` and the `IpamPolicyId` that call minted, so a
+    /// replay of the same request answers with that policy instead of creating a second one:
+    /// "a unique, case-sensitive identifier to ensure the idempotency of the request"
+    /// (`CreateIpamPolicyRequest$ClientToken`) — the same arrangement
+    /// [`Self::ipam_scope_client_tokens`] is for a scope.
+    pub ipam_policy_client_tokens: HashMap<String, String>,
     /// Every IPAM scope the account holds, by `IpamScopeId`, as the modelled [`IpamScope`]
     /// shape itself — "the highest-level container within IPAM" (`IpamScope`), which is what
     /// `CreateIpamPool` resolves its `IpamScopeId` against and takes the pool's IPAM, Region
@@ -4436,6 +4450,9 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             ipam_policies: BTreeMap::new(),
             // A fresh account holds no policy, so none of them is enabled either.
             enabled_ipam_policy: None,
+            // Nor does any policy hold an allocation rule: a created policy starts with none.
+            ipam_policy_allocation_rules: BTreeMap::new(),
+            ipam_policy_client_tokens: HashMap::new(),
             ipam_scopes: BTreeMap::new(),
             ipam_scope_create_complete_at: BTreeMap::new(),
             ipam_scope_delete_at: BTreeMap::new(),

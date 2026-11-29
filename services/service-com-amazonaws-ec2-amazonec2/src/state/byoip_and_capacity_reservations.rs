@@ -1272,6 +1272,29 @@ pub const INVALID_PUBLIC_IPV4_POOL_NOT_FOUND: &str = "InvalidPublicIpv4Pool.NotF
 /// is the one thing that tells a client which path refused it.
 pub const INVALID_PUBLIC_IPV4_POOL_ID_NOT_FOUND: &str = "InvalidPublicIpv4PoolID.NotFound";
 
+/// EC2's error code for a value a request that READS the pools named that is no public IPv4
+/// pool id AT ALL, so there is nothing to look up.
+///
+/// The `.Malformed` half of the pair above, the way every other id of this service is answered
+/// in two classes ([`INVALID_POOL_ID_MALFORMED`] is the customer-owned pools'): "not an id of
+/// this kind" is a fact about the request and is answered BEFORE any lookup, so a caller can
+/// always tell it from "no such pool".
+pub const INVALID_PUBLIC_IPV4_POOL_ID_MALFORMED: &str = "InvalidPublicIpv4PoolID.Malformed";
+
+/// Whether `value` READS AS a public IPv4 pool id — one this service could have issued.
+///
+/// `ipv4pool-ec2-` followed by lowercase hexadecimal digits, however many of them: the digit
+/// COUNT is not what decides the class, exactly as it is not for a customer-owned pool id
+/// ([`coip_pool_id_reads_as_one`]), so a well-formed id of another length is reported absent
+/// rather than unreadable.
+pub fn public_ipv4_pool_id_reads_as_one(value: &str) -> bool {
+    value
+        .strip_prefix(&format!("{PUBLIC_IPV4_POOL_RESOURCE_TYPE}-"))
+        .is_some_and(|digits| {
+            !digits.is_empty() && digits.chars().all(|digit| digit.is_ascii_hexdigit() && !digit.is_ascii_uppercase())
+        })
+}
+
 /// The message every refusal of an absent public IPv4 pool carries, whichever code it is
 /// refused under: fixed text around the pool id the REQUEST sent, so the caller can tell
 /// which of several ids was not found from the text alone.
@@ -1303,6 +1326,33 @@ pub fn invalid_public_ipv4_pool_id_not_found<E>(pool_id: &str) -> Scaffolded<E> 
         400,
         public_ipv4_pool_not_found_message(pool_id),
     )
+}
+
+/// Refuse one entry of a public IPv4 pool SELECTOR list that is no pool id at all: HTTP 400
+/// `InvalidPublicIpv4PoolID.Malformed`, in the sentence this service words for a pool id it
+/// cannot read ([`coip_pool_id_is_invalid_message`], the one template of that class — the
+/// pool id the REQUEST sent and nothing about the form that was expected).
+pub fn invalid_public_ipv4_pool_id_malformed<E>(pool_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PUBLIC_IPV4_POOL_ID_MALFORMED,
+        400,
+        super::coip_pool_id_is_invalid_message(pool_id),
+    )
+}
+
+/// The refusal a request that READS the public IPv4 pools answers for a `PoolIds` entry it
+/// could not serve: `.Malformed` for a value that is no pool id at all, and `.NotFound` for
+/// one that reads as a pool id this account holds no pool for.
+///
+/// The ONE place that choice is made, the way [`coip_pool_id_does_not_exist`] makes it for a
+/// customer-owned pool: the id's own FORM decides the class
+/// ([`public_ipv4_pool_id_reads_as_one`]), never the operation that resolved it.
+pub fn public_ipv4_pool_id_does_not_exist<E>(pool_id: &str) -> Scaffolded<E> {
+    if public_ipv4_pool_id_reads_as_one(pool_id) {
+        invalid_public_ipv4_pool_id_not_found(pool_id)
+    } else {
+        invalid_public_ipv4_pool_id_malformed(pool_id)
+    }
 }
 
 /// `value` as an address range of a public IPv4 pool, in the canonical form the pool store

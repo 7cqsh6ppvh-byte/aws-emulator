@@ -343,6 +343,41 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         EC2_DHCP_OPTIONS => &["DhcpOptionsId"],
         EC2_VPN_GATEWAY => &["VPNGatewayId"],
         EC2_NETWORK_ACL | EC2_NETWORK_INTERFACE | EC2_VPC_ENDPOINT => &["Id"],
+        // Source: `AWS::EC2::IPAM`'s own "Return values" section — the IPAM's ARN and id, the
+        // two default scopes it comes up with, its default resource discovery and the
+        // association of it, and the two counts. Only the ID has a form a rule here can
+        // compute; the rest are values only that service knows, so each carries the
+        // service-assigned stand-in until the create answers
+        // ([`crate::state::provisioning::ec2_ipam`]).
+        EC2_IPAM => &[
+            "Arn",
+            "DefaultResourceDiscoveryAssociationId",
+            "DefaultResourceDiscoveryId",
+            "IpamId",
+            "PrivateDefaultScopeId",
+            "PublicDefaultScopeId",
+            "ResourceDiscoveryAssociationCount",
+            "ScopeCount",
+        ],
+        // Source: `AWS::EC2::IPAMScope`'s own "Return values" section.
+        EC2_IPAM_SCOPE => &[
+            "Arn",
+            "IpamArn",
+            "IpamScopeId",
+            "IpamScopeType",
+            "IsDefault",
+            "PoolCount",
+        ],
+        // Source: `AWS::EC2::IPAMPool`'s own "Return values" section.
+        EC2_IPAM_POOL => &[
+            "Arn",
+            "IpamArn",
+            "IpamPoolId",
+            "IpamScopeArn",
+            "IpamScopeType",
+            "PoolDepth",
+            "State",
+        ],
         // Source: each rule type's own "Return values" section — "Id: the ID of the security
         // group rule", which is the `sgr-…` identifier Amazon EC2 mints for the rule the
         // authorize call added and what that type's `Ref` returns as well.
@@ -1558,6 +1593,14 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // the `eni-` id, and "Ref returns the ID of the network interface" — so the identifier
         // in force is the one that service answered the create with.
         || resource_type == EC2_NETWORK_INTERFACE
+        // The three Amazon VPC IPAM types are in the same position: `CreateIpam`,
+        // `CreateIpamScope` and `CreateIpamPool` take no identifier for the resource they
+        // make and answer the `ipam-`/`ipam-scope-`/`ipam-pool-` id that service minted, which
+        // is what each type's `Ref` returns — a declaration states the IPAM a scope is in and
+        // the scope a pool is in, never an id of its own.
+        || resource_type == EC2_IPAM
+        || resource_type == EC2_IPAM_SCOPE
+        || resource_type == EC2_IPAM_POOL
         // The two types that declare ONE security-group rule as a resource of its own are in
         // the same position: neither create takes an identifier for the rule — the declaration
         // states the group it is on and the permission it grants — Amazon EC2 mints the
@@ -3299,6 +3342,13 @@ pub const EC2_NAT_GATEWAY: &str = "AWS::EC2::NatGateway";
 pub const EC2_VPC_ENDPOINT: &str = "AWS::EC2::VPCEndpoint";
 pub const EC2_DHCP_OPTIONS: &str = "AWS::EC2::DHCPOptions";
 pub const EC2_VPN_GATEWAY: &str = "AWS::EC2::VPNGateway";
+
+/// The three Amazon VPC IPAM types, whose own names live beside the arms that provision them
+/// ([`crate::state::provisioning::ec2_ipam`]), so this catalogue and that provisioner cannot
+/// name the same type differently.
+pub(in crate::state) use crate::state::provisioning::ec2_ipam::{
+    EC2_IPAM, EC2_IPAM_POOL, EC2_IPAM_SCOPE,
+};
 
 /// `AWS::EC2::SubnetRouteTableAssociation`: the association that puts one route table on one
 /// subnet. Not a `<prefix>-` resource of its own in the sense the types above are — the

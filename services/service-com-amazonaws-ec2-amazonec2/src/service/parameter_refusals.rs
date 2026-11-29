@@ -168,6 +168,12 @@ fn nonexistent_instance_types(
 /// so a client branching on EC2's parameter-error codes matches the refusal and the handler
 /// that resolves the same member answers it identically.
 ///
+/// A value outside the `IpamPolicyResourceType` catalog an IPAM policy's allocation rules are
+/// stated for is EC2's own `InvalidParameterValue` in the sentence it words for that parameter
+/// type ([`crate::state::ipam_policy_resource_type_refusal_message`]), keyed on that catalog
+/// the same way ([`crate::state::is_ipam_policy_resource_type_catalog`]) — so the boundary and
+/// the handler that resolves the member answer one code and one wording for it.
+///
 /// A `MaxResults` below the smallest page the operation publishes is the other refusal this
 /// service states: EC2 answers its own code and sentence for it, naming the value and the
 /// bound ([`crate::state::max_results_refusal`]). It is keyed on the member the constraint
@@ -401,6 +407,25 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
                     &crate::state::parameter_member_name(&violation.path),
                     violation.value.as_deref().unwrap_or_default(),
                     &allowed.iter().map(String::as_str).collect::<Vec<&str>>(),
+                ),
+            })
+        }
+        ViolationKind::EnumValue(allowed)
+            if crate::state::is_ipam_policy_resource_type_catalog(allowed) =>
+        {
+            // A resource type outside the `IpamPolicyResourceType` catalog is EC2's own
+            // `InvalidParameterValue` rather than a validation clause, in the sentence EC2
+            // words for that parameter type
+            // ([`crate::state::ipam_policy_resource_type_refusal_message`], which the handlers
+            // that resolve those members answer with too, so a caller reads one code and one
+            // wording whichever side of dispatch refused the value). The value it names is
+            // already elided to the framework's `MAX_ECHOED_VALUE`, so echoing it cannot
+            // amplify a request into an arbitrarily long response, and the catalog itself is
+            // not stated back.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: crate::state::ipam_policy_resource_type_refusal_message(
+                    violation.value.as_deref().unwrap_or_default(),
                 ),
             })
         }

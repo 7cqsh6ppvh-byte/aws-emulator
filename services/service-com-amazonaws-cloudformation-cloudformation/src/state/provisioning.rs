@@ -309,6 +309,11 @@ pub(super) mod dynamodb_table;
 /// `AWS::EC2::Instance`: the instance a stack declares, launched in Amazon EC2 itself
 /// ([`ec2_instance`]).
 mod ec2_instance;
+/// The three Amazon VPC IPAM types a stack declares — the IPAM, a scope of one and a pool in
+/// a scope: created in Amazon EC2 itself ([`ec2_ipam`]). Visible to the rest of this service's
+/// state because the types' own NAMES live here, beside the arms that provision them (the
+/// resource-type registry names all three).
+pub(in crate::state) mod ec2_ipam;
 /// `AWS::EC2::SpotFleet`: the Spot Fleet request a stack declares, made in Amazon EC2 itself
 /// ([`ec2_spot_fleet`]).
 mod ec2_spot_fleet;
@@ -1411,6 +1416,10 @@ pub(super) enum Owner {
     /// VPC, and the Elastic IP address. Which of them it is travels with the owner, so the
     /// algorithm resolves the type once and every call below is about that same resource.
     Ec2VpcNetwork(ec2_vpc_network::Kind),
+    /// One of the three Amazon VPC IPAM types [`ec2_ipam`] creates in Amazon EC2: the IPAM, a
+    /// scope of one, and a pool in a scope. Which of them it is travels with the owner, as it
+    /// does for the types above.
+    Ec2Ipam(ec2_ipam::Kind),
     /// `AWS::ECS::TaskDefinition`, whose arms are [`ecs_task_definition`]'s: the revision
     /// Amazon ECS registers for the resource, whose ARN — revision and all — is the identity
     /// that service assigned it.
@@ -1587,6 +1596,9 @@ pub(super) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = ec2_vpc_network::kind_of(resource_type) {
         return Some(Owner::Ec2VpcNetwork(kind));
+    }
+    if let Some(kind) = ec2_ipam::kind_of(resource_type) {
+        return Some(Owner::Ec2Ipam(kind));
     }
     if resource_type == ec2_instance::EC2_INSTANCE {
         return Some(Owner::Ec2Instance);

@@ -33,10 +33,10 @@ use std::time::Duration;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use ec2::ops::types::{Tag, TrafficMirrorSession};
 use ec2::state::{
-    ComAmazonawsEc2Amazonec2State as Ec2State, AMAZON_SIDE_ASN_RANGE, DEPENDENCY_VIOLATION,
+    ComAmazonawsEc2Amazonec2State as Ec2State, AMAZON_SIDE_ASN_RANGE,
     INVALID_NETWORK_INSIGHTS_ACCESS_SCOPE_ID_NOT_FOUND,
     INVALID_TRAFFIC_MIRROR_FILTER_ID_NOT_FOUND, ROUTE_SERVER_STATE_AVAILABLE,
-    ROUTE_SERVER_STATE_DELETED, ROUTE_SERVER_STATE_DELETING,
+    ROUTE_SERVER_STATE_DELETED, ROUTE_SERVER_STATE_DELETING, TRAFFIC_MIRROR_FILTER_IN_USE,
     TRAFFIC_MIRROR_FILTER_TAGGABLE_RESOURCE, TRANSITION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -467,14 +467,19 @@ async fn a_traffic_mirror_filter_a_session_mirrors_by_is_not_deleted() {
             session_ids.push(seeded);
         }
 
+        let mut held_sessions = session_ids.clone();
+        held_sessions.sort();
         refused(
             case,
             &router,
             "DeleteTrafficMirrorFilter",
             &[param("TrafficMirrorFilterId", &held)],
             400,
-            DEPENDENCY_VIOLATION,
-            &format!("The trafficMirrorFilter '{held}' has dependencies and cannot be deleted."),
+            TRAFFIC_MIRROR_FILTER_IN_USE,
+            &format!(
+                "Cannot delete {held}. Filter is in use by {}",
+                held_sessions.first().cloned().unwrap_or_default()
+            ),
         )
         .await;
 

@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateIpamPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateIpamPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateIpamPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: this operation CREATES an IPAM policy of the IPAM the request names — this
+//! is the ONLY file to touch for it.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +145,187 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateIpamPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateIpamPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateIpamPolicy"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state;
+
+        // `ctx` carries request metadata only; this operation reads none of it — a policy
+        // belongs to its IPAM, so "the Region of the IPAM policy"
+        // (`IpamPolicy$IpamPolicyRegion`) comes from the stored IPAM rather than from the
+        // Region this call was signed for. The store is reached through the engine held on
+        // `self`.
+        let _ = ctx;
+
+        // The request's own FORM first, before anything is resolved and before the DryRun arm
+        // below: "not an IPAM id at all" is a malformed request rather than an IPAM that does
+        // not exist, which is the order every resource of this crate asks the two questions
+        // in (`crate::state::require_well_formed_id`).
+        let ipam_id = input.ipam_id.as_str();
+        state::require_well_formed_id(
+            state::IPAM_ID_PREFIX,
+            ipam_id,
+            state::INVALID_IPAM_ID_MALFORMED,
+        )?;
+
+        // "A unique, case-sensitive identifier to ensure the idempotency of the request"
+        // (`$ClientToken`): the token map keeps whatever it is given for the process's
+        // lifetime, so its length is bounded the way every other create in this crate bounds
+        // it.
+        if input
+            .client_token
+            .as_ref()
+            .is_some_and(|token| token.chars().count() > state::MAX_CLIENT_TOKEN_CHARS)
+        {
+            return Err(state::invalid_parameter_value(format!(
+                "clientToken accepts at most {max} characters",
+                max = state::MAX_CLIENT_TOKEN_CHARS,
+            )));
+        }
+
+        // "The tags to assign to the IPAM policy" (`$TagSpecifications`): the policy is the
+        // only resource this call creates, so a specification naming any other resource type
+        // is refused rather than accepted and discarded — by the one helper every create in
+        // this crate bounds its tag payload with.
+        let tags: Vec<Tag> = state::tags_from_specifications(
+            input.tag_specifications.as_deref(),
+            state::RESOURCE_TYPE_IPAM_POLICY,
+            Self::NAME,
+        )?;
+
+        // "A check for whether you have the required permissions for the action without
+        // actually making the request and provides an error response. If you have the
+        // required permissions, the error response is DryRunOperation" (`$DryRun`): the flag
+        // asks about PERMISSION, not about the resources the request names, so it is answered
+        // once the request's own form has been checked and before anything is resolved — the
+        // same place the IPAM scope create beside this one answers it. Every caller of this
+        // emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // The clock first, the way every other state-touching handler in this crate starts: a
+        // policy whose `create-complete` move has fallen due is already in that state, so a
+        // `ClientToken` replay below answers the policy as it ACTUALLY stands rather than as
+        // the create left it.
+        store.materialize_due_transitions();
+
+        // "The ID of the IPAM for which you're creating the policy" (`$IpamId`): an IPAM this
+        // account holds none of is refused with the IPAM's own `NotFound` code, and the
+        // policy's Region is then taken from that IPAM rather than from the request — a policy
+        // cannot report an IPAM the store does not hold.
+        let ipam = store
+            .ipams
+            .get(ipam_id)
+            .cloned()
+            .ok_or_else(|| state::invalid_ipam_id_not_found(ipam_id))?;
+
+        // Idempotency: one token names the one policy it minted, so a replay reports that
+        // policy and creates nothing.
+        if let Some(policy_id) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.ipam_policy_client_tokens.get(token).cloned())
+        {
+            let record = store.ipam_policy(&policy_id).ok_or_else(|| {
+                Scaffolded::internal_error(format!(
+                    "a client token names IPAM policy '{policy_id}', which is not stored"
+                ))
+            })?;
+            // A token is only idempotent for the REQUEST it was first given with: replayed
+            // with different parameters it names a policy the caller did not ask for, which
+            // EC2 refuses rather than answers.
+            if !same_request(&record.view, ipam_id, &tags) {
+                return Err(state::idempotent_parameter_mismatch());
+            }
+            return Ok(CreateIpamPolicyOutput {
+                ipam_policy: Some(record.view.clone()),
+            });
+        }
+
+        // The store's ceilings, asked before the first write: nothing in this emulator
+        // reclaims a policy, so both the COUNT of records and the caller-chosen BYTES they
+        // retain are bounded.
+        if !store.has_ipam_policy_capacity() {
+            return Err(state::resource_limit_exceeded(format!(
+                "This emulator holds {max} IPAM policies, which is as many as it stores",
+                max = state::MAX_STORED_RECORDS_PER_STORE,
+            )));
+        }
+
+        let view = IpamPolicy {
+            // "The ID of the IPAM this policy belongs to" (`IpamPolicy$IpamId`), and the
+            // policy's Region, which is the IPAM's own home Region.
+            ipam_id: Some(ipam_id.to_string()),
+            ipam_policy_region: ipam.ipam_region.clone(),
+            tags: Some(tags),
+            // Derived by the store's one writer: the id, the ARN and the owning account.
+            ipam_policy_id: None,
+            ipam_policy_arn: None,
+            owner_id: None,
+            // "Creates an IPAM policy" is work AWS reports as under way: the
+            // `IpamPolicyState` catalog carries `create-in-progress` beside
+            // `create-complete`, so the policy comes up in the TRANSIENT state with the clock
+            // owing it the terminal one — the same arrangement the IPAM scope and IPAM pool
+            // creates of this crate make. The span is never zero, so a caller reading straight
+            // after this call still sees `create-in-progress`.
+            state: Some(state::IPAM_POLICY_STATE_CREATE_IN_PROGRESS.to_string()),
+            // "A message about the state of the IPAM policy"
+            // (`IpamPolicy$StateMessage`): none while the creation is simply under way — this
+            // emulator reports a message only for the states it has one for
+            // (`crate::state::IPAM_POLICY_DELETE_IN_PROGRESS_MESSAGE`).
+            state_message: None,
+        };
+
+        let record = state::IpamPolicyRecord {
+            view,
+            pending: Some(state::PendingStateMove::starting_now(
+                state::IPAM_POLICY_STATE_CREATE_COMPLETE,
+            )),
+        };
+        let policy_id = store
+            .insert_created_ipam_policy(input.client_token.as_deref(), record)
+            .ok_or_else(|| {
+                state::resource_limit_exceeded(format!(
+                    "This emulator holds {held} of at most {max} bytes of caller-supplied \
+                     data, so it cannot store this IPAM policy",
+                    held = store.stored_bytes(),
+                    max = state::MAX_STORED_BYTES,
+                ))
+            })?;
+
+        // Read the answer back OUT of the store, so the caller sees the policy a later reader
+        // will see rather than the request object.
+        store
+            .ipam_policy(&policy_id)
+            .map(|record| CreateIpamPolicyOutput {
+                ipam_policy: Some(record.view.clone()),
+            })
+            .ok_or_else(|| {
+                Scaffolded::internal_error(format!(
+                    "the newly created IPAM policy '{policy_id}' could not be read back"
+                ))
+            })
     }
+}
+
+/// Does `policy` — the policy a replayed `ClientToken` names — hold what THIS request asks
+/// for?
+///
+/// Every member the request decides is compared, so a token replayed with any different
+/// parameter is refused with `IdempotentParameterMismatch` rather than answered with a policy
+/// the caller did not ask for; the same contract `create_ipam_scope`'s `same_request` has for
+/// a scope. The members this service derives (the id, the ARN, the owner, the Region and the
+/// state) are not compared: they follow from the ones that are.
+fn same_request(policy: &IpamPolicy, ipam_id: &str, tags: &[Tag]) -> bool {
+    let tag_pairs = |tags: &[Tag]| {
+        let mut pairs: Vec<(Option<String>, Option<String>)> = tags
+            .iter()
+            .map(|tag| (tag.key.clone(), tag.value.clone()))
+            .collect();
+        pairs.sort();
+        pairs
+    };
+    policy.ipam_id.as_deref() == Some(ipam_id)
+        && tag_pairs(policy.tags.as_deref().unwrap_or_default()) == tag_pairs(tags)
 }

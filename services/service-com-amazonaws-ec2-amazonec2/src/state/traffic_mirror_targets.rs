@@ -101,6 +101,35 @@ pub fn traffic_mirror_target_limit_exceeded<E>(message: impl Into<String>) -> Sc
     Scaffolded::service_error(TRAFFIC_MIRROR_TARGET_LIMIT_EXCEEDED, 400, message)
 }
 
+/// EC2's code for a Traffic Mirror target a Traffic Mirror session still mirrors to
+/// (`TrafficMirrorTargetInUse` in that service's published error-code list), the target's
+/// side of the per-resource in-use code [`super::TRAFFIC_MIRROR_FILTER_IN_USE`] is the
+/// filter's.
+pub const TRAFFIC_MIRROR_TARGET_IN_USE: &str = "TrafficMirrorTargetInUse";
+
+/// Refuse a delete of a Traffic Mirror target a session still mirrors to: HTTP 400
+/// [`TRAFFIC_MIRROR_TARGET_IN_USE`].
+///
+/// "You cannot delete a Traffic Mirror target that is in use by a Traffic Mirror session"
+/// (`DeleteTrafficMirrorTarget`), which EC2 states as `Cannot delete <target>. Target is in
+/// use by <session>` — the target's side of the sentence
+/// [`super::traffic_mirror_filter_in_use`] states for a filter, built from the id the REQUEST
+/// named and the first session the store holds against it.
+pub fn traffic_mirror_target_in_use<E>(
+    traffic_mirror_target_id: &str,
+    traffic_mirror_session_id: &str,
+) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        TRAFFIC_MIRROR_TARGET_IN_USE,
+        400,
+        format!(
+            "Cannot delete {target_id}. Target is in use by {session_id}",
+            target_id = super::echoed_resource_id(traffic_mirror_target_id),
+            session_id = super::echoed_resource_id(traffic_mirror_session_id),
+        ),
+    )
+}
+
 /// Refuse a request that named a Traffic Mirror target id this account holds no target for:
 /// HTTP 400 [`INVALID_TRAFFIC_MIRROR_TARGET_ID_NOT_FOUND`].
 ///

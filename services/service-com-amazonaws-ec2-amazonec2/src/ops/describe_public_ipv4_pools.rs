@@ -174,17 +174,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 filters.len()
             )));
         }
-        // A filter name this operation does not document is refused whether or not any pool
-        // would have matched it, so an unsupported filter can never read as "no results".
-        // Each value is compiled into its pattern ONCE here, rather than recompiled for every
-        // candidate pool.
+        // An unrecognized filter NAME is not validated by this operation: AWS answers it 200
+        // with the pools the recognized filters select, so a name this operation does not
+        // document narrows nothing and is skipped here rather than refused. Each documented
+        // filter's values are compiled into their patterns ONCE, rather than recompiled for
+        // every candidate pool.
         let mut compiled: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
         for filter in filters {
             let name = filter.name.as_deref().unwrap_or_default();
             if !is_documented_filter(name) {
-                return Err(crate::state::invalid_parameter_value(format!(
-                    "The filter '{name}' is invalid"
-                )));
+                continue;
             }
             let values: &[String] = filter.values.as_deref().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {
@@ -232,7 +231,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account is an error, not an absent row. A set, so narrowing below costs one lookup
         // per pool rather than a scan of the asked-for list.
         //
-        // The code is the READ path's `InvalidPublicIpv4PoolID.NotFound`, which is not the
+        // WHICH refusal depends on the id's own FORM, which is the choice the one place that
+        // makes it answers (`crate::state::public_ipv4_pool_id_does_not_exist`): a value that
+        // is no pool id at all is `InvalidPublicIpv4PoolID.Malformed`, and one that reads as a
+        // pool id the account holds none for is the READ path's
+        // `InvalidPublicIpv4PoolID.NotFound` — which is not the
         // `InvalidPublicIpv4Pool.NotFound` a request that ACTS on the pool is refused with
         // (`DeletePublicIpv4Pool`, `DeprovisionPublicIpv4PoolCidr`): the two paths answer
         // different codes for the same absent pool, and the message they share is why the
@@ -241,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .find(|id| !store.public_ipv4_pools.contains_key(id.as_str()))
         {
-            return Err(crate::state::invalid_public_ipv4_pool_id_not_found(unknown));
+            return Err(crate::state::public_ipv4_pool_id_does_not_exist(unknown));
         }
         let wanted: HashSet<&str> = requested.iter().map(String::as_str).collect();
 
@@ -328,7 +331,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// (`PoolMaxResults`, `range 1..10`), which is also the most EC2 returns in one page.
 const DEFAULT_MAX_RESULTS: usize = 10;
 
-/// The one fixed filter name this operation documents, from `$Filters`:
+/// The one fixed filter name this operation applies, from `$Filters`:
 ///
 /// ```text
 /// smithy_query(query="doc",shape="DescribePublicIpv4PoolsRequest",member="Filters",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
@@ -336,17 +339,19 @@ const DEFAULT_MAX_RESULTS: usize = 10;
 ///
 /// That member documents exactly two filters — this one and the `tag:<key>` family below,
 /// whose variable part is matched by prefix — and nothing else, not even the `pool-id` the
-/// CoIP pools' own describe documents, so every other name is refused. Each entry here must
-/// be answered by [`filter_values`].
+/// CoIP pools' own describe documents. A name outside this set is IGNORED rather than
+/// refused: this operation does not validate filter names, so a forward-compatible or
+/// service-specific name still answers the pool set the recognized filters select. Each entry
+/// here must be answered by [`filter_values`].
 const PUBLIC_IPV4_POOL_FILTERS: [&str; 1] = ["tag-key"];
 
 /// The prefix of the tag filter: "Use the tag key in the filter name and the tag value as
 /// the filter value" (`$Filters`).
 const TAG_FILTER_PREFIX: &str = "tag:";
 
-/// Is `name` a filter this operation documents? "Filter names are case-sensitive"
+/// Is `name` a filter this operation applies? "Filter names are case-sensitive"
 /// (`Filter$Name`), so the comparison is exact — and a `tag:` prefix with no key names no
-/// tag, so it is as undocumented as any other misspelling.
+/// tag, so it is as unrecognized as any other misspelling, and as such ignored.
 fn is_documented_filter(name: &str) -> bool {
     name.strip_prefix(TAG_FILTER_PREFIX)
         .is_some_and(|key| !key.is_empty())
@@ -379,9 +384,9 @@ fn filter_values<'a>(record: &'a PublicIpv4PoolRecord, name: &str) -> Vec<Cow<'a
             .filter_map(|tag| tag.key.as_deref())
             .map(Cow::Borrowed)
             .collect(),
-        // Unreachable: `is_documented_filter` has already refused every other name. An
-        // undefined name compares against nothing, so it could never widen a result even if
-        // that check were bypassed.
+        // Unreachable: only a name `is_documented_filter` admitted is compiled into a
+        // selector. An unrecognized name compares against nothing, so it could never widen a
+        // result even if that check were bypassed.
         _ => Vec::new(),
     }
 }

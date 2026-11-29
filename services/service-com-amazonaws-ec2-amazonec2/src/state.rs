@@ -2167,6 +2167,14 @@ pub use ipv6_pools::*;
 pub mod traffic_mirror_sessions;
 pub use traffic_mirror_sessions::*;
 
+/// The CONTENT of an IPAM policy — the state a create leaves one in, and the allocation-rule
+/// documents its rules live in, keyed by the (locale, resource type) pair
+/// `ModifyIpamPolicyAllocationRules` writes against. Re-exported, so a handler reaches them
+/// as `crate::state::<item>` like every other primitive here. The policies themselves live in
+/// the "IPAM policies" section of this module.
+pub mod ipam_policy_documents;
+pub use ipam_policy_documents::*;
+
 /// The Traffic Mirror target store's own primitives — the id prefix, the bounds, the byte
 /// charge and the error channel the Traffic Mirror target operations share, with the one
 /// write and the one removal path a target enters and leaves the store by. Re-exported, so
@@ -4291,6 +4299,10 @@ impl ComAmazonawsEc2Amazonec2State {
         if let Some(target) = enabled_target {
             self.disable_ipam_policy(policy_id, target.as_deref());
         }
+        // Its allocation rules go with it for the same reason, on the same terms: a policy on
+        // its way out has no rules anything allocates by, so `GetIpamPolicyAllocationRules`
+        // reports none from here on and the bytes they held go back to the budget.
+        self.drop_ipam_policy_documents(policy_id);
         let record = self.ipam_policies.get_mut(policy_id)?;
         let message = IPAM_POLICY_DELETE_IN_PROGRESS_MESSAGE.to_string();
         let charged = message.len();

@@ -23,15 +23,18 @@
 //!    nothing.
 //! 3. `DeprovisionPublicIpv4PoolCidr` TAKES EXACTLY THE NAMED RANGE OUT OF THE NAMED POOL:
 //!    it answers the pool id and the range it removed, the pool keeps every other range,
-//!    and the totals follow. A range named with host bits set is the canonical block.
+//!    and the totals follow. A range named with host bits set is the canonical block. A
+//!    range the pool does not hold is a NO-OP success: the operation models no error, so it
+//!    echoes the pool with no deprovisioned address and removes nothing, which is what makes
+//!    a replayed teardown idempotent.
 //! 4. WHAT IT REFUSES: a pool id the account holds no pool for is HTTP 400
-//!    `InvalidPublicIpv4Pool.NotFound`, a `Cidr` that is not an IPv4 CIDR block or that the
-//!    pool does not hold is `InvalidParameterValue`, and a `DryRun` is answered from the
+//!    `InvalidPublicIpv4Pool.NotFound`, a `Cidr` that is not an IPv4 CIDR block is
+//!    `InvalidParameterValue`, and a `DryRun` is answered from the
 //!    permission check alone (HTTP 412 `DryRunOperation`) with nothing removed. Each
 //!    refusal carries the `RequestID` EC2's error response documents, fresh per response.
-//! 5. THE DESCRIBE REPORTS THE STORE: narrowed by the `PoolIds` and the documented
-//!    `tag:<key>` / `tag-key` filters the request names, cut into `MaxResults`-sized pages
-//!    in pool-id order.
+//! 5. THE DESCRIBE REPORTS THE STORE: narrowed by the `PoolIds` and the `tag:<key>` /
+//!    `tag-key` filters the request names, cut into `MaxResults`-sized pages
+//!    in pool-id order. A filter name it does not document is IGNORED, not refused.
 //!
 //! Every table row is a distinct input along what those generalise over — which prefix
 //! length, which base address, how many ranges a pool holds, which of them is removed,
@@ -450,18 +453,29 @@ async fn deprovisioning_takes_exactly_the_named_range_out() {
             );
         }
 
-        // Asking again finds no such range: the removal is not something a repeat undoes or
-        // repeats.
+        // Asking again removes nothing: the pool no longer holds that range, and this
+        // operation treats a range it does not hold as the state the caller asked for.
         let (status, body) = deprovision_cidr(&router, &pool_id, requested).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: a range already taken out is no range of the pool, got {status} \
+            status, 200,
+            "case {case:?}: a range already taken out is a no-op success, got {status} \
              with body {body}"
         );
         assert_eq!(
-            error_code(&body),
-            INVALID_PARAMETER_VALUE,
-            "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {body}"
+            element(&body, "poolId").unwrap_or_default(),
+            pool_id,
+            "case {case:?}: the no-op still echoes the pool, got {body}"
+        );
+        assert_eq!(
+            elements(&body, "item"),
+            Vec::<String>::new(),
+            "case {case:?}: a repeat removes nothing, so it reports no address, got {body}"
+        );
+        let mut held = stored_cidrs(&engine, &pool_id);
+        held.sort();
+        assert_eq!(
+            held, expected,
+            "case {case:?}: a repeat leaves the pool holding {expected:?}, got {held:?}"
         );
     }
 }
@@ -509,22 +523,17 @@ async fn a_pool_the_account_does_not_hold_is_refused() {
     }
 }
 
-/// RULE 4, the range: a `Cidr` that is not an IPv4 CIDR block, or one the pool does not
-/// hold, is refused and nothing is removed.
+/// RULE 4, the range: a `Cidr` that is not an IPv4 CIDR block is refused and nothing is
+/// removed, while a well-formed block the pool does not hold removes nothing and succeeds.
 #[tokio::test]
 async fn a_cidr_that_is_no_range_of_the_pool_is_refused() {
-    // The two reasons, one row per form: values that are not an IPv4 block at all (no
-    // prefix length, a prefix past the address, an IPv6 block, text), and blocks that ARE
-    // IPv4 blocks but not ranges THIS pool holds (one inside a range it holds, one
-    // containing it, one it never had).
-    const REFUSED: [(&str, &str); 7] = [
+    // The values that are not an IPv4 block at all — no prefix length, a prefix past the
+    // address, an IPv6 block, text — which is the one reason this call is refused for.
+    const REFUSED: [(&str, &str); 4] = [
         ("no prefix length", "192.0.2.0"),
         ("a prefix past the address", "192.0.2.0/33"),
         ("an IPv6 block", "2001:db8::/32"),
         ("text", "banana"),
-        ("a block inside a range the pool holds", "192.0.2.128/25"),
-        ("a block containing a range the pool holds", "192.0.0.0/16"),
-        ("a block the pool never held", "198.51.100.0/24"),
     ];
     for (case, cidr) in REFUSED {
         let (router, engine) = emulator();
@@ -550,6 +559,42 @@ async fn a_cidr_that_is_no_range_of_the_pool_is_refused() {
             held.len(),
             SEEDED.len(),
             "case {case:?}: a refused call must remove nothing, got {held:?}"
+        );
+    }
+
+    // An IPv4 block the pool does not hold — one inside a range it holds, one containing it,
+    // and one it never had — is NOT a refusal: there is nothing to remove, so the call
+    // succeeds echoing the pool with no deprovisioned address, and the pool keeps every range.
+    const UNPROVISIONED: [(&str, &str); 3] = [
+        ("a block inside a range the pool holds", "192.0.2.128/25"),
+        ("a block containing a range the pool holds", "192.0.0.0/16"),
+        ("a block the pool never held", "198.51.100.0/24"),
+    ];
+    for (case, cidr) in UNPROVISIONED {
+        let (router, engine) = emulator();
+        let pool_id = seed_pool(&engine, &SEEDED, Vec::new(), None);
+
+        let (status, body) = deprovision_cidr(&router, &pool_id, cidr).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a range the pool does not hold is a no-op success, got {status} \
+             with body {body}"
+        );
+        assert_eq!(
+            element(&body, "poolId").unwrap_or_default(),
+            pool_id,
+            "case {case:?}: the no-op echoes the pool the request named, got {body}"
+        );
+        assert_eq!(
+            elements(&body, "item"),
+            Vec::<String>::new(),
+            "case {case:?}: nothing was removed, so no address is reported, got {body}"
+        );
+        let held = stored_cidrs(&engine, &pool_id);
+        assert_eq!(
+            held.len(),
+            SEEDED.len(),
+            "case {case:?}: the pool keeps every range it held, got {held:?}"
         );
     }
 }
@@ -832,22 +877,30 @@ async fn the_describe_reports_the_store_narrowed_and_filtered() {
         );
     }
 
-    // A filter name the member does not document is refused rather than read as "no
-    // results" — including one a SIBLING describe documents.
+    // A filter name the member does not document is IGNORED rather than refused — including
+    // one a SIBLING describe documents: this operation does not validate filter names, so the
+    // call answers the pool set the recognized filters select, which with no recognized filter
+    // left is every pool.
     for (case, name) in [
         ("a filter of another describe", "coip-pool.pool-id"),
         ("a plausible but undocumented filter", "pool-id"),
         ("a tag prefix with no key", "tag:"),
+        ("a forward-compatible filter name", "totally-bogus-filter-key"),
     ] {
-        let (status, body) = describe(&router, &filters(&[(name, &["anything"])])).await;
+        let reported = described_ids(&router, case, &filters(&[(name, &["anything"])])).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            reported, all,
+            "case {case:?}: an unrecognized filter name narrows nothing, expected {all:?}, \
+             got {reported:?}"
         );
+        // Beside a filter the operation DOES apply, the recognized one still narrows.
+        let both = filters(&[("tag-key", &["Tier"]), (name, &["anything"])]);
+        let reported = described_ids(&router, case, &both).await;
         assert_eq!(
-            error_code(&body),
-            INVALID_PARAMETER_VALUE,
-            "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {body}"
+            reported,
+            vec![third.clone()],
+            "case {case:?}: the recognized filter beside an ignored one still narrows, \
+             expected {third:?}, got {reported:?}"
         );
     }
 }

@@ -39,10 +39,10 @@
 
 use ec2::ops::types::{Tag, TrafficMirrorSession};
 use ec2::state::{
-    ComAmazonawsEc2Amazonec2State as Ec2State, DEPENDENCY_VIOLATION, DRY_RUN_OPERATION,
-    DRY_RUN_OPERATION_MESSAGE, DRY_RUN_OPERATION_STATUS,
-    INVALID_TRAFFIC_MIRROR_FILTER_ID_NOT_FOUND, MISSING_PARAMETER, TRAFFIC_DIRECTION_EGRESS,
-    TRAFFIC_DIRECTION_INGRESS, TRAFFIC_MIRROR_FILTER_TAGGABLE_RESOURCE,
+    ComAmazonawsEc2Amazonec2State as Ec2State, DRY_RUN_OPERATION, DRY_RUN_OPERATION_MESSAGE,
+    DRY_RUN_OPERATION_STATUS, INVALID_TRAFFIC_MIRROR_FILTER_ID_NOT_FOUND, MISSING_PARAMETER,
+    TRAFFIC_DIRECTION_EGRESS, TRAFFIC_DIRECTION_INGRESS,
+    TRAFFIC_MIRROR_FILTER_IN_USE, TRAFFIC_MIRROR_FILTER_TAGGABLE_RESOURCE,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -469,8 +469,14 @@ async fn a_filter_a_session_mirrors_by_is_refused_under_a_probe_as_well() {
             .map(|index| seed_session(case, &engine, &filter_id, index))
             .collect();
 
-        let dependency_message =
-            format!("The trafficMirrorFilter '{filter_id}' has dependencies and cannot be deleted.");
+        // The sentence names the session the store holds FIRST against the filter, which for
+        // a filter more than one session mirrors by is the lowest of their ids.
+        let mut held = sessions.clone();
+        held.sort();
+        let dependency_message = format!(
+            "Cannot delete {filter_id}. Filter is in use by {}",
+            held.first().cloned().unwrap_or_default()
+        );
         for probe in [None, Some("true"), Some("false")] {
             let probed = match probe {
                 Some(flag) => format!("{case} with DryRun={flag}"),
@@ -486,7 +492,7 @@ async fn a_filter_a_session_mirrors_by_is_refused_under_a_probe_as_well() {
                 "DeleteTrafficMirrorFilter",
                 &params,
                 400,
-                DEPENDENCY_VIOLATION,
+                TRAFFIC_MIRROR_FILTER_IN_USE,
                 &dependency_message,
             )
             .await;

@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyIpamPolicyAllocationRules
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyIpamPolicyAllocationRules`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyIpamPolicyAllocationRules::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: this operation WRITES the allocation rules of one (locale, resource type)
+//! pair of an IPAM policy — this is the ONLY file to touch for it.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +146,168 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyIpamPolicyAllocationRules` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyIpamPolicyAllocationRulesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyIpamPolicyAllocationRules"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state;
+
+        // `ctx` carries request metadata only; this operation reads none of it — the policy is
+        // named in the request and the locale the rules are written for is a member of it
+        // rather than the Region the call was signed for. The store is reached through the
+        // engine held on `self`.
+        let _ = ctx;
+
+        // The request's own FORM first, before anything is resolved and before the DryRun arm
+        // below: "not an id of this kind" is a malformed request rather than a policy that
+        // does not exist.
+        let policy_id = input.ipam_policy_id.as_str();
+        state::require_well_formed_ipam_policy_id(policy_id)?;
+
+        // "The locale for which to modify the allocation rules" (`$Locale`) is `@required`
+        // but modelled `clientOptional`, so a request that left it out reaches this handler as
+        // an empty string rather than being refused at the boundary.
+        let locale = input.locale.as_str();
+        if locale.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter locale",
+            ));
+        }
+        // A locale is "an Amazon Web Services Region where you want this IPAM pool to be
+        // available for allocations" (`CreateIpamPoolRequest$Locale`) — the same value space
+        // this surface's locales are read in — so a value that is no Region code names no
+        // locale, and is refused in the words that reading refuses one in.
+        if !state::region_name_is_well_formed(locale) {
+            return Err(state::invalid_parameter_value(format!(
+                "The locale {locale} is not valid.",
+                locale = state::echoed_resource_id(locale),
+            )));
+        }
+
+        // "The resource type for which to modify the allocation rules" (`$ResourceType`),
+        // `@required` and `clientOptional` in the same way, and one member of the
+        // `IpamPolicyResourceType` enum: a value outside that catalog is refused in the one
+        // wording this crate gives an unpublished enum value.
+        let resource_type = input.resource_type.as_str();
+        if resource_type.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter resourceType",
+            ));
+        }
+        if !IPAM_POLICY_RESOURCE_TYPE_VALUES.contains(&resource_type) {
+            return Err(state::invalid_parameter_value(
+                state::ipam_policy_resource_type_refusal_message(resource_type),
+            ));
+        }
+
+        // "The new allocation rules to apply to the IPAM policy" (`$AllocationRules`). The
+        // list is caller-sized and each entry is a pool id this store would retain, so it is
+        // bounded before any of it is read — the way every caller-sized list of this crate is.
+        let requested: &[IpamPolicyAllocationRuleRequest] =
+            input.allocation_rules.as_deref().unwrap_or_default();
+        if requested.len() > state::MAX_IPAM_POLICY_ALLOCATION_RULES {
+            return Err(state::invalid_parameter_value(format!(
+                "AllocationRules carries {} rules, above the maximum of {max}",
+                requested.len(),
+                max = state::MAX_IPAM_POLICY_ALLOCATION_RULES,
+            )));
+        }
+        // "The ID of the source IPAM pool for the requested allocation rule"
+        // (`IpamPolicyAllocationRuleRequest$SourceIpamPoolId`): a rule IS the pool it draws
+        // from, so a rule naming none is no rule, and one whose form is not a pool id at all
+        // is malformed before any lookup.
+        let mut rules: Vec<IpamPolicyAllocationRule> = Vec::with_capacity(requested.len());
+        for rule in requested {
+            let source = rule.source_ipam_pool_id.as_deref().unwrap_or_default();
+            if source.is_empty() {
+                return Err(state::missing_parameter(
+                    "The request must contain the parameter \
+                     allocationRule.sourceIpamPoolId",
+                ));
+            }
+            state::require_well_formed_id(
+                state::IPAM_POOL_ID_PREFIX,
+                source,
+                state::INVALID_IPAM_POOL_ID_MALFORMED,
+            )?;
+            rules.push(IpamPolicyAllocationRule {
+                source_ipam_pool_id: Some(source.to_string()),
+            });
+        }
+
+        // "A check for whether you have the required permissions for the action without
+        // actually making the request" (`$DryRun`): a question about the CALLER, answered once
+        // the request's own members have been checked and before anything is resolved or
+        // written; every caller of this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock first: a policy whose `create-complete` or `delete-complete` has fallen
+        // due is already there, so every question below is asked of the state the store is
+        // ACTUALLY in.
+        store.materialize_due_transitions();
+
+        // The policy the request names: an id this account holds no policy for is `.NotFound`,
+        // and one a delete has been asked for has no rules left to write — the same state
+        // question `EnableIpamPolicy` refuses an enablement with.
+        let record = state::lookup_ipam_policy(&store, policy_id)?;
+        if record.is_deleting() {
+            let current = record.state().to_string();
+            return Err(state::incorrect_state(format!(
+                "The IPAM policy '{policy_id}' is in state '{current}', which is not a state \
+                 its allocation rules can be modified in"
+            )));
+        }
+
+        // Each rule's pool has to EXIST: a rule is what a service allocates addresses out of,
+        // so a policy may not be left pointing at a pool this account holds none of — the pool
+        // and the policy are resources of this same store, which is where that is checked.
+        if let Some(unknown) = rules
+            .iter()
+            .filter_map(|rule| rule.source_ipam_pool_id.as_deref())
+            .find(|pool_id| !store.ipam_pools.contains_key(*pool_id))
+        {
+            return Err(state::id_not_found(
+                state::INVALID_IPAM_POOL_ID_NOT_FOUND,
+                state::IPAM_POOL_ID_KIND,
+                unknown,
+            ));
+        }
+
+        // The store's ceiling on the documents one policy holds, asked before the write:
+        // nothing in this emulator reclaims one, so the count of (locale, resource type) pairs
+        // a caller can open is bounded. A pair the policy already holds a document for needs
+        // no room — that write replaces its rules.
+        if !store.has_ipam_policy_document_room(policy_id, locale, resource_type) {
+            return Err(state::resource_limit_exceeded(format!(
+                "The IPAM policy '{policy_id}' holds allocation rules for {max} locale and \
+                 resource type pairs, which is as many as this emulator stores",
+                max = state::MAX_IPAM_POLICY_DOCUMENTS_PER_POLICY,
+            )));
+        }
+        let charge = state::ipam_policy_document_payload_bytes(locale, resource_type, &rules);
+        if store.would_exceed_stored_bytes(charge) {
+            return Err(state::resource_limit_exceeded(format!(
+                "This emulator holds {held} of at most {max} bytes of caller-supplied data, \
+                 so it cannot store {charge} more",
+                held = store.stored_bytes(),
+                max = state::MAX_STORED_BYTES,
+            )));
+        }
+
+        // The write, and the document READ BACK OUT of the store, so what this call reports is
+        // what a later `GetIpamPolicyAllocationRules` reports.
+        store.set_ipam_policy_allocation_rules(policy_id, locale, resource_type, rules);
+        store
+            .ipam_policy_document(policy_id, locale, resource_type)
+            .map(|document| ModifyIpamPolicyAllocationRulesOutput {
+                ipam_policy_document: Some(document),
+            })
+            .ok_or_else(|| {
+                Scaffolded::internal_error(format!(
+                    "the allocation rules just written for IPAM policy '{policy_id}' could \
+                     not be read back"
+                ))
+            })
     }
 }

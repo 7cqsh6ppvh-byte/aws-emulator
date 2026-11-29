@@ -431,27 +431,33 @@ async fn every_reported_pool_carries_the_description_it_holds() {
 }
 
 /// RULE 5: the READ of the pools and a request that ACTS on one answer DIFFERENT not-found
-/// codes for the same absent pool, under the one message both carry.
+/// codes for the same absent pool, under the one message both carry — and the read answers
+/// its own `.Malformed` class for a value that is no pool id at all.
 #[tokio::test]
 async fn the_read_and_the_delete_answer_their_own_not_found_codes() {
     /// The code `DescribePublicIpv4Pools` refuses an absent pool with.
     const READ_CODE: &str = "InvalidPublicIpv4PoolID.NotFound";
+    /// The code that read refuses a value that is no pool id at all with.
+    const READ_MALFORMED_CODE: &str = "InvalidPublicIpv4PoolID.Malformed";
     /// The code `DeletePublicIpv4Pool` refuses the same absent pool with.
     const MUTATION_CODE: &str = "InvalidPublicIpv4Pool.NotFound";
 
     // Rows: one id of each shape a caller could send — the 17-hex-digit form EC2 mints, a
     // short legacy-length one, an id of another pool family, and a value that is no pool id
-    // at all — so the codes are about the pool not being the account's rather than about the
-    // id's shape. The last row is a pool the account DID hold and deleted, so "absent"
-    // covers both the never-held and the just-removed id.
-    let unheld: [(&str, &str); 4] = [
+    // at all. The first two READ AS a pool id this account holds none of, so the read reports
+    // them absent; the last two are no pool id at all, which the read answers its
+    // `.Malformed` class for, before any lookup. The delete path answers its own not-found
+    // code for every one of them. The final row is a pool the account DID hold and deleted,
+    // so "absent" covers both the never-held and the just-removed id.
+    let unheld: [(&str, &str, bool); 4] = [
         (
             "a well-formed id nothing holds",
             "ipv4pool-ec2-00000000000000000",
+            true,
         ),
-        ("a short id", "ipv4pool-ec2-1a2b3c4d"),
-        ("an IPv6 pool id", "ipv6pool-ec2-0abcdef1234567890"),
-        ("a value that is no pool id", "not-a-pool"),
+        ("a short id", "ipv4pool-ec2-1a2b3c4d", true),
+        ("an IPv6 pool id", "ipv6pool-ec2-0abcdef1234567890", false),
+        ("a value that is no pool id", "not-a-pool", false),
     ];
 
     let (router, _engine) = emulator();
@@ -476,17 +482,33 @@ async fn the_read_and_the_delete_answer_their_own_not_found_codes() {
     )
     .await;
 
-    let mut rows: Vec<(&str, String)> = unheld
+    let mut rows: Vec<(&str, String, bool)> = unheld
         .iter()
-        .map(|(case, pool_id)| (*case, (*pool_id).to_string()))
+        .map(|(case, pool_id, reads_as_one)| {
+            (*case, (*pool_id).to_string(), *reads_as_one)
+        })
         .collect();
-    rows.push(("a deleted pool", held));
+    rows.push(("a deleted pool", held, true));
 
-    for (case, pool_id) in rows {
-        let expected_message = format!("The pool ID '{pool_id}' does not exist.");
-        for (action, expected_code) in [
-            ("DescribePublicIpv4Pools", READ_CODE),
-            ("DeletePublicIpv4Pool", MUTATION_CODE),
+    for (case, pool_id, reads_as_one) in rows {
+        let absent_message = format!("The pool ID '{pool_id}' does not exist.");
+        let unreadable_message = format!("The pool ID '{pool_id}' is invalid.");
+        let read_expectation = if reads_as_one {
+            (READ_CODE, absent_message.clone())
+        } else {
+            (READ_MALFORMED_CODE, unreadable_message)
+        };
+        for (action, expected_code, expected_message) in [
+            (
+                "DescribePublicIpv4Pools",
+                read_expectation.0,
+                read_expectation.1.clone(),
+            ),
+            (
+                "DeletePublicIpv4Pool",
+                MUTATION_CODE,
+                absent_message.clone(),
+            ),
         ] {
             let params = match action {
                 "DescribePublicIpv4Pools" => indexed("PoolId", &[&pool_id]),

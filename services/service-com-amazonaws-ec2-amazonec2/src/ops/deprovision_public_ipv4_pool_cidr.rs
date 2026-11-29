@@ -189,21 +189,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) = store.public_ipv4_pools.get(pool_id) else {
             return Err(state::invalid_public_ipv4_pool_not_found(pool_id));
         };
-        // A block the pool does not hold is not a CIDR there is anything to deprovision FROM
-        // it. The whole provisioned range is what comes back out — the pool's
-        // `PoolAddressRanges` are the ranges it was given, and nothing in this surface splits
-        // one — so a block that merely falls inside a provisioned range is refused too rather
-        // than silently taking that range away.
-        if !record.cidrs.contains(&cidr) {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({requested}) for parameter cidr is invalid. \
-                 The CIDR {cidr} is not provisioned to the pool {pool_id}."
-            )));
-        }
+        // A block the pool does not hold is a block there is NOTHING to deprovision from it,
+        // which is the state the call asks for: this operation models no error at all, and
+        // AWS answers it 200 echoing the pool with an EMPTY set of deprovisioned addresses,
+        // so a teardown replayed after a partial failure is idempotent. The whole provisioned
+        // range is what comes back out — the pool's `PoolAddressRanges` are the ranges it was
+        // given, and nothing in this surface splits one — so a block that merely falls inside
+        // a provisioned range removes nothing either, rather than silently taking that range
+        // away.
+        let removes = record.cidrs.contains(&cidr);
 
         // The range leaves the pool. The store's own remover is what gives the bytes it held
         // back to the budget, so no path can drop a range uncharged; it answers `false` only
-        // for a range the pool does not hold, which the check above has already ruled out.
+        // for a range the pool does not hold, which is the no-op case above.
         //
         // The BYOIP record of a range this pool was created for is deliberately left ALONE.
         // The two are different resources on the caller's own teardown path: "Before you can
@@ -216,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // empty) — which is what the real service reports between the two calls. What the two
         // stores may never disagree on is the pool's IDENTITY, and that is untouched here:
         // the range keeps naming this pool, and the pool keeps the id it was minted with.
-        if !store.deprovision_public_ipv4_pool_cidr(pool_id, &cidr) {
+        if removes && !store.deprovision_public_ipv4_pool_cidr(pool_id, &cidr) {
             return Err(state::internal_error(
                 "the address range checked a moment ago could not be deprovisioned",
             ));
@@ -224,10 +222,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(DeprovisionPublicIpv4PoolCidrOutput {
             // "The ID of the pool that you deprovisioned the CIDR from" (`$PoolId`) and "The
-            // deprovisioned CIDRs" (`$DeprovisionedAddresses`) — the one range this call took
-            // out, in the canonical form the pool held it in.
+            // deprovisioned CIDRs" (`$DeprovisionedAddresses`) — the ranges this call took
+            // out, in the canonical form the pool held them in, which for a block the pool
+            // never held is none.
             pool_id: Some(pool_id.to_string()),
-            deprovisioned_addresses: Some(vec![cidr]),
+            deprovisioned_addresses: Some(if removes { vec![cidr] } else { Vec::new() }),
         })
     }
 }

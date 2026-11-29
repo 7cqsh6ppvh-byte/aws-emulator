@@ -1773,6 +1773,59 @@ pub(crate) fn return_values(
             let id = ec2_network_identity("vpce", "Id", name, &mut attributes);
             (id, attributes)
         }
+        // The three Amazon VPC IPAM types, whose identity Amazon EC2 assigns the same way:
+        // "Ref returns the IPAM ID" / "the IPAM scope ID" / "the IPAM pool ID", and each
+        // type's identifier attribute IS that id. Every OTHER attribute they publish — the
+        // ARNs, the two default scopes an IPAM comes up with, its default resource discovery,
+        // the scope's type and default flag, the pool's depth and state, and the counts — is a
+        // value only that service knows, so each carries the service-assigned stand-in until
+        // the create answers and the deployment re-points it
+        // ([`crate::state::provisioning::ec2_ipam`]), exactly as a webhook's `Url` does.
+        EC2_IPAM => {
+            let id = ec2_network_identity("ipam", "IpamId", name, &mut attributes);
+            for attribute in [
+                "Arn",
+                "DefaultResourceDiscoveryAssociationId",
+                "DefaultResourceDiscoveryId",
+                "PrivateDefaultScopeId",
+                "PublicDefaultScopeId",
+                "ResourceDiscoveryAssociationCount",
+                "ScopeCount",
+            ] {
+                attributes.insert(
+                    attribute.to_string(),
+                    service_assigned_document(name, attribute),
+                );
+            }
+            (id, attributes)
+        }
+        EC2_IPAM_SCOPE => {
+            let id = ec2_network_identity("ipam-scope", "IpamScopeId", name, &mut attributes);
+            for attribute in ["Arn", "IpamArn", "IpamScopeType", "IsDefault", "PoolCount"] {
+                attributes.insert(
+                    attribute.to_string(),
+                    service_assigned_document(name, attribute),
+                );
+            }
+            (id, attributes)
+        }
+        EC2_IPAM_POOL => {
+            let id = ec2_network_identity("ipam-pool", "IpamPoolId", name, &mut attributes);
+            for attribute in [
+                "Arn",
+                "IpamArn",
+                "IpamScopeArn",
+                "IpamScopeType",
+                "PoolDepth",
+                "State",
+            ] {
+                attributes.insert(
+                    attribute.to_string(),
+                    service_assigned_document(name, attribute),
+                );
+            }
+            (id, attributes)
+        }
         // An Amazon EBS volume, whose identity Amazon EC2 assigns the same way: "Ref returns
         // the volume ID", and the type's one `Fn::GetAtt` attribute IS that id.
         EC2_VOLUME => {

@@ -93,6 +93,36 @@ pub fn invalid_traffic_mirror_filter_id_not_found<E>(
     )
 }
 
+/// EC2's code for a Traffic Mirror filter a Traffic Mirror session still mirrors by
+/// (`TrafficMirrorFilterInUse` in that service's published error-code list): Traffic
+/// Mirroring publishes an in-use code PER RESOURCE rather than reusing the generic
+/// `DependencyViolation` the VPC resources answer, so a client can tell which of the three
+/// resources of a mirroring session it has to detach first.
+pub const TRAFFIC_MIRROR_FILTER_IN_USE: &str = "TrafficMirrorFilterInUse";
+
+/// Refuse a delete of a Traffic Mirror filter a session still mirrors by: HTTP 400
+/// [`TRAFFIC_MIRROR_FILTER_IN_USE`].
+///
+/// "You cannot delete a Traffic Mirror filter that is in use by a Traffic Mirror session"
+/// (`DeleteTrafficMirrorFilter`), which EC2 states as `Cannot delete <filter>. Filter is in
+/// use by <session>` — the fixed text around two ids: the filter the REQUEST named, and the
+/// session that holds it, read off the store. A filter more than one session mirrors by names
+/// the FIRST of them, which is the one the caller has to delete before it can ask again.
+pub fn traffic_mirror_filter_in_use<E>(
+    traffic_mirror_filter_id: &str,
+    traffic_mirror_session_id: &str,
+) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        TRAFFIC_MIRROR_FILTER_IN_USE,
+        400,
+        format!(
+            "Cannot delete {filter_id}. Filter is in use by {session_id}",
+            filter_id = super::echoed_resource_id(traffic_mirror_filter_id),
+            session_id = super::echoed_resource_id(traffic_mirror_session_id),
+        ),
+    )
+}
+
 /// Refuse a create that would take the store past [`MAX_TRAFFIC_MIRROR_FILTERS`] or past
 /// the store's byte budget: HTTP 400 [`TRAFFIC_MIRROR_FILTER_LIMIT_EXCEEDED`].
 pub fn traffic_mirror_filter_limit_exceeded<E>(message: impl Into<String>) -> Scaffolded<E> {

@@ -161,17 +161,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "You cannot delete a Traffic Mirror target that is in use by a Traffic Mirror
         // session" (`DeleteTrafficMirrorTarget`): a target a stored session mirrors to is one
-        // something still depends on, which EC2 answers `DependencyViolation` for, worded the
-        // way this error class is worded for every other resource of this service — the
-        // resource THE REQUEST named, and no dependent id.
-        if !store
+        // something still depends on, and Traffic Mirroring publishes an in-use code of its
+        // OWN for each of its resources (`TrafficMirrorTargetInUse`) rather than the generic
+        // `DependencyViolation` the VPC resources answer — so that is the code, naming the
+        // target THE REQUEST gave and the session that holds it.
+        if let Some(session_id) = store
             .traffic_mirror_sessions_using_target(&input.traffic_mirror_target_id)
-            .is_empty()
+            .first()
         {
-            return Err(state::dependency_violation(format!(
-                "The trafficMirrorTarget '{target_id}' has dependencies and cannot be deleted.",
-                target_id = input.traffic_mirror_target_id,
-            )));
+            return Err(state::traffic_mirror_target_in_use(
+                &input.traffic_mirror_target_id,
+                session_id,
+            ));
         }
 
         // DryRun sits AFTER the named target has been resolved and every refusal asked, and

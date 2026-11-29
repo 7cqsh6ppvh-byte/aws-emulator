@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetIpamPolicyAllocationRules
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetIpamPolicyAllocationRules`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetIpamPolicyAllocationRules::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: this operation REPORTS the allocation-rule documents of one IPAM policy —
+//! this is the ONLY file to touch for it.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +149,259 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetIpamPolicyAllocationRules` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetIpamPolicyAllocationRulesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetIpamPolicyAllocationRules"))
+        use crate::state::{
+            CompiledFilter, MatchBudget, MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES,
+            MAX_FILTER_VALUE_BYTES, MAX_PAGE_SIZE,
+        };
+
+        // `ctx` carries request metadata only; this operation reads none of it — a document is
+        // named by its policy, its locale and its resource type, all three members of the
+        // request. The store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "The token for the next page of results" (`$NextToken`) — anything else is refused
+        // rather than read as a position, and it is refused before any other member is looked
+        // at, so whether a bogus token is caught never depends on the rest of the request.
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_page_token(token)
+                    .ok_or_else(crate::state::invalid_pagination_token)?,
+            ),
+        };
+
+        // The request's own FORM, before anything is resolved: "not an id of this kind" is a
+        // malformed request rather than a policy that does not exist.
+        let policy_id = input.ipam_policy_id.as_str();
+        crate::state::require_well_formed_ipam_policy_id(policy_id)?;
+
+        // "The resource type for which to get the allocation rules" (`$ResourceType`) is one
+        // member of the `IpamPolicyResourceType` enum where the request names one at all — a
+        // value outside that catalog narrows to nothing, so it is refused rather than reported
+        // as an empty set.
+        let resource_type = input.resource_type.as_deref().unwrap_or_default();
+        if !resource_type.is_empty()
+            && !IPAM_POLICY_RESOURCE_TYPE_VALUES.contains(&resource_type)
+        {
+            return Err(crate::state::invalid_parameter_value(
+                crate::state::ipam_policy_resource_type_refusal_message(resource_type),
+            ));
+        }
+        // "The locale for which to get the allocation rules" (`$Locale`), read in the same
+        // value space the write reads it in: a value that is no Region code names no locale.
+        let locale = input.locale.as_deref().unwrap_or_default();
+        if !locale.is_empty() && !crate::state::region_name_is_well_formed(locale) {
+            return Err(crate::state::invalid_parameter_value(format!(
+                "The locale {locale} is not valid.",
+                locale = crate::state::echoed_resource_id(locale),
+            )));
+        }
+
+        // Matching cost is filters x values x held values x stored documents and the model
+        // bounds none of them (`Filters` is a plain `FilterList`), so every request-controlled
+        // factor is capped HERE, before any work proportional to it is done and before the
+        // store is locked — the same ceilings every other filtered read of this crate
+        // enforces, and their PRODUCT is charged to one [`MatchBudget`] below.
+        let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
+        if filters.len() > MAX_FILTERS {
+            return Err(crate::state::invalid_parameter_value(format!(
+                "The request carries {} filters, above the maximum of {MAX_FILTERS}",
+                filters.len()
+            )));
+        }
+        // A filter name this operation does not resolve is refused whether or not any document
+        // would have matched it, so an unsupported filter can never read as "no results".
+        let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
+        for filter in filters {
+            let name = filter.name.as_deref().unwrap_or_default();
+            if !is_documented_filter(name) {
+                return Err(crate::state::invalid_parameter_value(format!(
+                    "The filter '{name}' is invalid"
+                )));
+            }
+            let values = filter.values.as_deref().unwrap_or_default();
+            if values.len() > MAX_FILTER_VALUES {
+                return Err(crate::state::invalid_parameter_value(format!(
+                    "The filter '{name}' carries {} values, above the maximum of \
+                     {MAX_FILTER_VALUES}",
+                    values.len()
+                )));
+            }
+            if let Some(oversize) = values
+                .iter()
+                .find(|value| value.len() > MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(crate::state::invalid_parameter_value(format!(
+                    "A value of the filter '{name}' carries {} bytes, above the maximum of \
+                     {MAX_FILTER_VALUE_BYTES}",
+                    oversize.len()
+                )));
+            }
+            selectors.push(CompiledFilter::new(name.to_string(), values.to_vec()));
+        }
+
+        // "A check for whether you have the required permissions for the action without
+        // actually making the request" (`$DryRun`). Every caller of this emulator is
+        // permitted, so a dry run reports that outcome and reads nothing; it sits AFTER every
+        // parameter has been validated.
+        if input.dry_run.unwrap_or(false) {
+            return Err(crate::state::dry_run_operation());
+        }
+
+        let handle = crate::state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock-owed moves this read is allowed to apply — the same call every other read
+        // of this crate makes: a policy whose `create-complete` or `delete-complete` has
+        // fallen due is already in that state whether or not anybody called, so applying it
+        // here changes nothing a later caller would not have seen anyway.
+        store.materialize_due_transitions();
+
+        // "The ID of the IPAM policy for which to get allocation rules" (`$IpamPolicyId`): an
+        // id this account holds no policy for is an error, not an empty page — which is what
+        // lets a client tell a dangling reference from a policy with no rules defined.
+        crate::state::lookup_ipam_policy(&store, policy_id)?;
+
+        // The documents the policy holds, narrowed by the `Locale` and `ResourceType` the
+        // request names and by every filter then holding ("If you specify multiple filters,
+        // the filters are joined with an AND" — `Filter`). Every comparison is charged to ONE
+        // budget, so the product of stored documents, filters, values and value length is
+        // bounded however the caller combines them — which is also what bounds how long this
+        // holds the store's lock.
+        let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
+        let mut selected: Vec<IpamPolicyDocument> = Vec::new();
+        for document in store.ipam_policy_documents(policy_id) {
+            if budget.exhausted() {
+                break;
+            }
+            if !locale.is_empty() && document.locale.as_deref() != Some(locale) {
+                continue;
+            }
+            if !resource_type.is_empty()
+                && document.resource_type.as_deref() != Some(resource_type)
+            {
+                continue;
+            }
+            if crate::state::matches_every_filter(&selectors, &mut budget, &|name| {
+                filter_values(&document, name)
+            }) {
+                selected.push(document);
+            }
+        }
+        // A spent budget means the answer is INCOMPLETE, which is not something to report as a
+        // result: the request asked for more filtering than one call will do, and is told so
+        // rather than given a silently truncated page.
+        if budget.exhausted() {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                format!(
+                    "The request's filters would take more than {MAX_FILTER_MATCH_STEPS} \
+                     comparisons to evaluate; narrow them or page with MaxResults"
+                ),
+            ));
+        }
+
+        // Page in (locale, resource type) order, which is the order the store holds the
+        // documents in and the position the cursor below names: the API mints no id for a
+        // document, so that pair IS its identity.
+        selected.sort_by_key(page_cursor);
+        let from = match start_at.as_deref() {
+            None => 0,
+            Some(cursor) => {
+                selected.partition_point(|document| page_cursor(document).as_str() < cursor)
+            }
+        };
+        let page = selected.get(from..).unwrap_or_default();
+
+        // "The maximum number of results to return in a single call" (`$MaxResults`). A
+        // request that names none gets the largest page this service serves, so the
+        // `NextToken` path below behaves the same whether or not a page size was asked for.
+        // The model's `range 5..1000` has already refused anything outside it, so the only
+        // value that cannot convert is one the boundary validator would have rejected.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .unwrap_or(MAX_PAGE_SIZE)
+            .min(MAX_PAGE_SIZE);
+
+        // "The token to use to retrieve the next page of results" (`$NextToken`): a token only
+        // when a document follows this page.
+        let next_token = page
+            .get(limit)
+            .map(|document| crate::state::encode_page_token(&page_cursor(document)));
+
+        Ok(GetIpamPolicyAllocationRulesOutput {
+            ipam_policy_documents: Some(page.iter().take(limit).cloned().collect()),
+            next_token,
+        })
+    }
+}
+
+/// The position one document holds in the paging order: its locale and its resource type,
+/// joined by a byte neither can carry — a locale is a Region code and a resource type is one
+/// member of the `IpamPolicyResourceType` enum, so the pair reads back unambiguously and the
+/// order is the store's own.
+fn page_cursor(document: &IpamPolicyDocument) -> String {
+    format!(
+        "{locale}\u{1f}{resource_type}",
+        locale = document.locale.as_deref().unwrap_or_default(),
+        resource_type = document.resource_type.as_deref().unwrap_or_default(),
+    )
+}
+
+/// The filter names this operation resolves.
+///
+/// `$Filters` documents no list of its own — "One or more filters for the allocation rules"
+/// is all of it
+/// (`smithy_query(query="doc",shape="GetIpamPolicyAllocationRulesRequest",member="Filters")`)
+/// — so the names are the ones EC2's filtering convention gives: each member of the resource
+/// the operation reports, spelled in kebab-case. The list is therefore derived mechanically
+/// from the `IpamPolicyDocument` shape
+/// (`smithy_query(query="shape",shape="IpamPolicyDocument")`), one entry per scalar member,
+/// plus the one member of its `AllocationRules` entries
+/// (`IpamPolicyAllocationRule$SourceIpamPoolId`), which is what a client would filter a
+/// document by. A document carries no tags — it is not a taggable resource — so the `tag:`
+/// family every describe of a TAGGED resource accepts is not among them. Every entry must be
+/// answered by [`filter_values`].
+const ALLOCATION_RULE_FILTERS: [&str; 4] = [
+    "ipam-policy-id",
+    "locale",
+    "resource-type",
+    "source-ipam-pool-id",
+];
+
+/// Is `name` a filter this operation resolves? "Filter names are case-sensitive"
+/// (`Filter$Name`), so the comparison is exact.
+fn is_documented_filter(name: &str) -> bool {
+    ALLOCATION_RULE_FILTERS.contains(&name)
+}
+
+/// The values the EC2 filter `name` compares against this document.
+///
+/// A filter naming an attribute this document does not carry compares against NO values, so
+/// it selects nothing — the same answer AWS gives for any absent attribute. The AND/OR
+/// evaluation of these values, and the budget that bounds it, live in
+/// [`crate::state::matches_every_filter`], which every filtered read of this crate shares.
+fn filter_values<'a>(
+    document: &'a IpamPolicyDocument,
+    name: &str,
+) -> Vec<::std::borrow::Cow<'a, str>> {
+    use ::std::borrow::Cow;
+    let one = |value: Option<&'a str>| {
+        value.map_or_else(Vec::new, |value| vec![Cow::Borrowed(value)])
+    };
+    match name {
+        "ipam-policy-id" => one(document.ipam_policy_id.as_deref()),
+        "locale" => one(document.locale.as_deref()),
+        "resource-type" => one(document.resource_type.as_deref()),
+        "source-ipam-pool-id" => document
+            .allocation_rules
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|rule| rule.source_ipam_pool_id.as_deref().map(Cow::Borrowed))
+            .collect(),
+        // Unreachable: `is_documented_filter` has already refused every other name. An
+        // undefined name compares against nothing, so it could never widen a result even if
+        // that check were bypassed.
+        _ => Vec::new(),
     }
 }

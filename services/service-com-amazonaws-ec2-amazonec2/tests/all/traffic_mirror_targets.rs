@@ -420,12 +420,21 @@ async fn a_target_a_session_mirrors_to_cannot_be_deleted() {
             );
             assert_eq!(
                 error_code(&body),
-                "DependencyViolation",
-                "case {case:?}: expected DependencyViolation, got {body}"
+                "TrafficMirrorTargetInUse",
+                "case {case:?}: expected TrafficMirrorTargetInUse, got {body}"
             );
             assert_eq!(
                 error_message(&body),
-                format!("The trafficMirrorTarget '{in_use}' has dependencies and cannot be deleted."),
+                {
+                    // The sentence names the session the store holds first against the
+                    // target, which is the lowest of their ids.
+                    let mut held = sessions.clone();
+                    held.sort();
+                    format!(
+                        "Cannot delete {in_use}. Target is in use by {}",
+                        held.first().cloned().unwrap_or_default()
+                    )
+                },
                 "case {case:?}: expected the message to name the target the request gave, got \
                  {body}"
             );
@@ -446,8 +455,8 @@ async fn a_target_a_session_mirrors_to_cannot_be_deleted() {
             );
             assert_eq!(
                 error_code(&body),
-                "DependencyViolation",
-                "case {case:?}: expected DependencyViolation from the dry run, got {body}"
+                "TrafficMirrorTargetInUse",
+                "case {case:?}: expected TrafficMirrorTargetInUse from the dry run, got {body}"
             );
 
             // Every session that named the target is deleted in turn: the target stays

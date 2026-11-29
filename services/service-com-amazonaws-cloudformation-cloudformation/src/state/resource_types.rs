@@ -97,6 +97,7 @@ use super::provisioner::redshift_serverless::{
 };
 use super::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TARGET;
 use super::provisioning::sagemaker_studio::SAGEMAKER_SPACE;
+use super::provisioning::ec2_ipam::{EC2_IPAM, EC2_IPAM_POOL, EC2_IPAM_SCOPE};
 use super::template::{
     DeclaredResource, Template, ACMPCA_CERTIFICATE, ACMPCA_CERTIFICATE_AUTHORITY,
     ACMPCA_CERTIFICATE_AUTHORITY_ACTIVATION, ACMPCA_PERMISSION, AIOPS_INVESTIGATION_GROUP,
@@ -607,6 +608,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::EC2::EgressOnlyInternetGateway",
     "AWS::EC2::FlowLog",
     "AWS::EC2::Host",
+    // Amazon VPC IPAM: the IPAM, a scope of one and a pool in a scope, all three created in
+    // Amazon EC2 itself (`super::provisioning::ec2_ipam`).
+    EC2_IPAM,
+    EC2_IPAM_POOL,
+    EC2_IPAM_SCOPE,
     "AWS::EC2::Instance",
     "AWS::EC2::InternetGateway",
     "AWS::EC2::KeyPair",
