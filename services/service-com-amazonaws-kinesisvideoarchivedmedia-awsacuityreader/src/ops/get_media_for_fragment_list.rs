@@ -118,7 +118,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::{service_state, ArchivedStream, StreamLookupError, MAX_PAYLOAD_BYTES};
+use crate::state::{
+    invalid_fragment_numbers_message, service_state, ArchivedStream, StreamLookupError,
+    MAX_PAYLOAD_BYTES,
+};
 
 // The writer of one served chunk — the archived Matroska container with this
 // plane's per-fragment metadata in it. It sits with the other readers and
@@ -131,11 +134,6 @@ use crate::state::{service_state, ArchivedStream, StreamLookupError, MAX_PAYLOAD
 pub mod chunk_metadata;
 
 use chunk_metadata::ChunkSource;
-
-/// The fixed head of the refusal that carries the fragment numbers naming no
-/// fragment on the stream; the rest of the message is those numbers, in request
-/// order, inside the brackets this prefix opens.
-const INVALID_FRAGMENT_NUMBERS_PREFIX: &str = "Fragment numbers are invalid : [";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -301,10 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !invalid.is_empty() {
                 return Err(GetMediaForFragmentListErrorModeled::InvalidArgumentException(
                     InvalidArgumentException {
-                        message: Some(format!(
-                            "{INVALID_FRAGMENT_NUMBERS_PREFIX}{}]",
-                            invalid.join(", ")
-                        )),
+                        message: Some(invalid_fragment_numbers_message(&invalid)),
                     },
                 )
                 .into());

@@ -202,6 +202,26 @@ const STREAM_ARN_MEMBER: &str = "StreamARN";
 /// what keeps a token and a stream name out of an error channel that states neither.
 pub const UNDECODABLE_CONTINUATION_TOKEN_MESSAGE: &str = "Illegal embedded sign character";
 
+/// `InvalidArgumentException` (HTTP 400) for a `StartSelector$AfterFragmentNumber` that
+/// names no fragment on the stream the request addressed.
+///
+/// One condition — a fragment number the request carried that the stream's log does not
+/// hold — stated in this family's ONE sentence for it, rendered where that sentence is
+/// stated once for both read planes
+/// ([`::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state::invalid_fragment_numbers_message`]),
+/// exactly as a stream that is not there to serve is stated once for both. The sentence
+/// carries the offending number as the REQUEST sent it and nothing this service's state
+/// holds: not the stream's registered name, not its ARN, and not which fragments it does
+/// hold, so a refusal tells a caller which of its own values missed the requirement and
+/// nothing about the stream.
+fn invalid_fragment_number(after: &str) -> GetMediaError {
+    invalid_argument(
+        ::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state::invalid_fragment_numbers_message(
+            &[after],
+        ),
+    )
+}
+
 /// `ResourceNotFoundException` (HTTP 404). The modelled shape documents exactly one
 /// condition — "The stream with the given name does not exist" — so it is answered for
 /// an unresolvable stream identifier and for nothing else.
@@ -670,11 +690,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             // The stream exists, so this is an invalid argument and
                             // not the one condition `ResourceNotFoundException`
                             // documents ("The stream with the given name does not
-                            // exist").
-                            invalid_argument(format!(
-                                "Fragment number {after} is not on stream {}.",
-                                stream.name
-                            ))
+                            // exist"). The sentence states the fragment number the
+                            // REQUEST carried and nothing this store holds.
+                            invalid_fragment_number(after)
                         })?
                 }
                 // "PRODUCER_TIMESTAMP or SERVER_TIMESTAMP - Start with the chunk

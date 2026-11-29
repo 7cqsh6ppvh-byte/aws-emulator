@@ -1304,6 +1304,33 @@ impl StreamingSession {
 /// without following a dependency.
 pub const STREAM_NOT_FOUND_MESSAGE: &str = "The requested stream is not found or not active.";
 
+/// The fixed head of the refusal fragment numbers a request named that no fragment
+/// on the addressed stream answers to carries, reported as
+/// `InvalidArgumentException` (400): this text, then those numbers as the request
+/// sent them, in request order, inside the brackets it opens, and nothing else.
+///
+/// The numbers are the CALLER's own values — the half of the sentence that says
+/// which values missed the requirement — and no value this service's state holds
+/// reaches it, so the refusal tells a caller nothing about the stream it addressed
+/// or about which fragments that stream does hold.
+///
+/// One condition, one sentence, on both of this family's read planes, as a stream
+/// that is not there to serve is one sentence on both ([`STREAM_NOT_FOUND_MESSAGE`]):
+/// the archive read plane's `GetMediaForFragmentList` names a LIST of fragment
+/// numbers and the media endpoint's `GetMedia` start selector names ONE, and either
+/// way what is refused is a number the stream's log does not hold.
+pub const INVALID_FRAGMENT_NUMBERS_PREFIX: &str = "Fragment numbers are invalid : [";
+
+/// The whole sentence [`INVALID_FRAGMENT_NUMBERS_PREFIX`] heads, over the fragment
+/// numbers a request carried, in the order it carried them.
+///
+/// The one renderer of that sentence for both read planes of this family, so two
+/// refusals of the one condition cannot word it two ways.
+#[must_use]
+pub fn invalid_fragment_numbers_message(numbers: &[&str]) -> String {
+    format!("{INVALID_FRAGMENT_NUMBERS_PREFIX}{}]", numbers.join(", "))
+}
+
 /// The refusal a request that does not name exactly one stream carries.
 ///
 /// `StreamName` and `StreamARN` are each documented as "You must specify either
