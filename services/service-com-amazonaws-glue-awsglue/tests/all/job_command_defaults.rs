@@ -11,11 +11,11 @@
 //! supplied included — while a member the request declared nothing for and the service
 //! documents no value for stays ABSENT. `JobCommand$PythonVersion` ("The Python version
 //! being used to run a Python shell job. Allowed values are 2 or 3") is such a nested
-//! member: a command that named no version is stored with the one the GLUE VERSION the
-//! stored definition RUNS ON calls for — 3 where that version runs no Python 2, else the
-//! historical default of 2 — written inside the structure the caller sent, and a command
-//! that named a version keeps it. The version a definition runs on is the one its write
-//! stated, else the one the service filled in for it.
+//! member: a command that named no version is stored with the one the GLUE VERSION THE WRITE
+//! ITSELF STATED calls for — 3 where that version runs no Python 2 — and with the historical
+//! default of 2 where the write stated no Glue version at all, whatever version the service
+//! then fills in for the definition; either way it is written inside the structure the caller
+//! sent, and a command that named a version keeps it.
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: the job
 //! command, the Python version the request named (each value the member's `@pattern`
@@ -65,10 +65,9 @@ async fn command_of(router: &MultiServiceRouter, name: &str) -> Value {
 /// The rows differ along the job command: the two Spark commands and the Python shell one
 /// (`JobCommand$Name`: "For an Apache Spark ETL job, this must be `glueetl` … for a Python
 /// shell job, it must be `pythonshell` … for an Apache Spark streaming ETL job, this must be
-/// `gluestreaming`"), and along the Glue version the stored definition runs on, which is
-/// what decides WHICH version is filled in: the one the create states, the one the service
-/// fills in for a create that states none, and the literal that leaves the choice to the
-/// service.
+/// `gluestreaming`"), and along the Glue version the CREATE STATES, which is what decides
+/// WHICH version is filled in: none at all, each of the published versions, and the literal
+/// that leaves the choice to the service.
 #[tokio::test]
 async fn a_command_that_named_no_python_version_is_stored_with_the_services_own() {
     let router = emulator();
@@ -80,15 +79,16 @@ async fn a_command_that_named_no_python_version_is_stored_with_the_services_own(
         // (the Glue version the create states, the version that calls for). The published
         // versions either run Python 2 (0.9, 1.0) or run Python 3 alone (2.0 and later),
         // and a create that states none keeps the historical default.
-        let versions: [(Option<&str>, &str); 7] = [
-            // A create that states no version is stored on the service's own default, which
-            // runs no Python 2, so that is the runtime the job gets.
-            (None, PYTHON_VERSION_3),
+        let versions: [(Option<&str>, &str); 8] = [
+            // A create that states no version of its own keeps the historical default,
+            // however modern the version the service then stores the definition on.
+            (None, DEFAULT_PYTHON_VERSION),
             (Some("auto"), PYTHON_VERSION_3),
             (Some("0.9"), DEFAULT_PYTHON_VERSION),
             (Some("1.0"), DEFAULT_PYTHON_VERSION),
             (Some("2.0"), PYTHON_VERSION_3),
             (Some("5.0"), PYTHON_VERSION_3),
+            (Some("5.1"), PYTHON_VERSION_3),
             (Some(DEFAULT_GLUE_VERSION), PYTHON_VERSION_3),
         ];
         for (index, (glue_version, expected)) in versions.into_iter().enumerate() {
@@ -103,13 +103,27 @@ async fn a_command_that_named_no_python_version_is_stored_with_the_services_own(
             }
             ok(&router, "CreateJob", &request).await;
 
-            let command = command_of(&router, &job).await;
+            let stored = get_job(&router, &job).await;
+            let command = stored
+                .get("Command")
+                .cloned()
+                .unwrap_or_else(|| panic!("a read of a job must report its Command, got {stored}"));
             assert_eq!(
                 command.get("PythonVersion").and_then(Value::as_str),
                 Some(expected),
                 "case {command_name} on Glue {glue_version:?}: a command that named no \
                  PythonVersion must be stored with the one that Glue version calls for, \
                  expected {expected:?}, got {command}"
+            );
+            // The version the definition is STORED on is the one the create stated, else the
+            // service's own — so where the create stated none, the stored version is the
+            // modern one while the filled Python version is the historical default: it is
+            // the STATED version that decides, not the stored one.
+            assert_eq!(
+                stored.get("GlueVersion").and_then(Value::as_str),
+                Some(glue_version.unwrap_or(DEFAULT_GLUE_VERSION)),
+                "case {command_name} on Glue {glue_version:?}: the stored definition reports \
+                 the Glue version the create left it on, got {stored}"
             );
             assert_eq!(
                 command.get("Name").and_then(Value::as_str),
@@ -166,23 +180,21 @@ async fn a_command_that_named_a_python_version_keeps_it() {
 /// A Ray job's command is stored with the `Runtime` it named and no Python version filled
 /// in: "In Ray jobs, `Runtime` is used to specify the versions of Ray, Python and additional
 /// libraries available in your environment" (`JobCommand$Runtime`), so that structure's
-/// versions are not this member's to supply.
+/// versions are not this member's to supply — whichever write submitted it, and whatever
+/// Glue version it stated beside it.
 #[tokio::test]
 async fn a_ray_command_is_stored_with_its_runtime_and_no_python_version() {
     let router = emulator();
     let job = "ray-runtime";
+    let ray_command = json!({
+        "Name": "glueray",
+        "ScriptLocation": SCRIPT_LOCATION,
+        "Runtime": "Ray2.4",
+    });
     ok(
         &router,
         "CreateJob",
-        &json!({
-            "Name": job,
-            "Role": ROLE_ARN,
-            "Command": {
-                "Name": "glueray",
-                "ScriptLocation": SCRIPT_LOCATION,
-                "Runtime": "Ray2.4",
-            },
-        }),
+        &json!({ "Name": job, "Role": ROLE_ARN, "Command": ray_command.clone() }),
     )
     .await;
 
@@ -198,13 +210,43 @@ async fn a_ray_command_is_stored_with_its_runtime_and_no_python_version() {
         Some("Ray2.4"),
         "the runtime the create sent must round-trip, got {command}"
     );
+
+    // The write that OVERWRITES the definition fills none in either, whichever Glue version
+    // it states beside the command.
+    for stated in [None, Some("auto"), Some("4.0")] {
+        let case = format!("an update stating GlueVersion {stated:?}");
+        let mut update = json!({ "Role": ROLE_ARN, "Command": ray_command.clone() });
+        if let Some(stated) = stated {
+            update["GlueVersion"] = json!(stated);
+        }
+        ok(
+            &router,
+            "UpdateJob",
+            &json!({ "JobName": job, "JobUpdate": update }),
+        )
+        .await;
+
+        let overwritten = command_of(&router, job).await;
+        assert_eq!(
+            overwritten.get("PythonVersion"),
+            None,
+            "case {case}: a Ray command states its versions in its Runtime, so no \
+             PythonVersion is filled in, got {overwritten}"
+        );
+        assert_eq!(
+            overwritten.get("Runtime").and_then(Value::as_str),
+            Some("Ray2.4"),
+            "case {case}: the runtime the update sent must round-trip, got {overwritten}"
+        );
+    }
 }
 
 /// The write that OVERWRITES a definition fills the Python version in exactly as the create
 /// does — "the previous job definition is completely overwritten by this information"
-/// (`UpdateJob`) — and WHICH version it fills in follows the Glue version the overwritten
-/// definition is left ON: the one the update states, else the one it retains
-/// (`JobUpdate$GlueVersion`).
+/// (`UpdateJob`) — and WHICH version it fills in follows the Glue version THE UPDATE ITSELF
+/// STATES: an update that states none carries the historical default, whatever version the
+/// definition retains (`JobUpdate$GlueVersion`: it "retains the value from the existing job
+/// definition").
 ///
 /// The rows differ along the version the submitted command named (none, and each value the
 /// member admits) and along the Glue version the update states beside it.
@@ -231,12 +273,13 @@ async fn an_update_fills_the_version_the_glue_version_it_states_calls_for() {
     // states, the version the stored definition must then report).
     let rows: Vec<(&str, Option<&str>, Option<&str>, &str)> = vec![
         (
-            // The definition was created without a Glue version, so it runs on the one the
-            // service filled in and the update retains it.
+            // The update states no Glue version of its own, so the command it submitted is
+            // filled in with the historical default — the definition retaining the version
+            // the create was stored on does not move it.
             "an update naming neither version",
             None,
             None,
-            PYTHON_VERSION_3,
+            DEFAULT_PYTHON_VERSION,
         ),
         (
             "an update stating a Glue version that runs no Python 2",
@@ -249,6 +292,12 @@ async fn an_update_fills_the_version_the_glue_version_it_states_calls_for() {
             None,
             Some("1.0"),
             DEFAULT_PYTHON_VERSION,
+        ),
+        (
+            "an update stating the latest published Glue version",
+            None,
+            Some("5.1"),
+            PYTHON_VERSION_3,
         ),
         ("an update naming 2", Some("2"), Some("4.0"), "2"),
         ("an update naming 3", Some("3"), None, "3"),
@@ -298,12 +347,12 @@ async fn the_filled_version_is_part_of_the_definition_a_repeat_create_is_compare
         ("the repeat names no version either", None, None),
         (
             "the repeat states the version the service filled in",
-            Some(PYTHON_VERSION_3),
+            Some(DEFAULT_PYTHON_VERSION),
             None,
         ),
         (
             "the repeat names another version",
-            Some(DEFAULT_PYTHON_VERSION),
+            Some(PYTHON_VERSION_3),
             Some("IdempotentParameterMismatchException"),
         ),
     ];
@@ -356,12 +405,12 @@ async fn the_filled_version_is_part_of_the_definition_a_repeat_create_is_compare
         }
 
         // Whichever answer it earned, the stored definition is the one the first create
-        // stored: that create named no Glue version, so it was stored on the service's own,
-        // which runs no Python 2.
+        // stored: that create stated no Glue version, so the version filled into its command
+        // is the historical default.
         let stored = command_of(&router, &job).await;
         assert_eq!(
             stored.get("PythonVersion").and_then(Value::as_str),
-            Some(PYTHON_VERSION_3),
+            Some(DEFAULT_PYTHON_VERSION),
             "case {case:?}: the second create changes nothing, got {stored}"
         );
     }

@@ -40,7 +40,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
-    DEFAULT_GLUE_VERSION, DEFAULT_PYTHON_VERSION, PYTHON_VERSION_3,
+    default_python_version, DEFAULT_GLUE_VERSION, DEFAULT_PYTHON_VERSION,
 };
 
 use crate::wire::{call, emulator, error_code, ok};
@@ -237,20 +237,18 @@ async fn a_created_job_definition_reads_back_with_what_it_was_given_and_the_docu
             );
         }
         // A command that named a Python version keeps it; one that named none is stored
-        // with the version the Glue version the stored definition RUNS ON calls for — 3
-        // where that version runs no Python 2, else the historical default. A Ray job's
-        // versions are its `Runtime`'s to state, so none is filled in for it.
-        let runs_no_python_2 = row
-            .glue_version
-            .split('.')
-            .next()
-            .and_then(|major| major.parse::<u32>().ok())
-            .is_some_and(|major| major >= 2);
+        // with the version the Glue version THIS REQUEST STATED calls for — read through the
+        // crate's own mapping, so the literal that leaves the choice to the service is read
+        // as the version it stands for — and with the historical default where the request
+        // stated no Glue version at all, whatever version the service then filled in. A Ray
+        // job's versions are its `Runtime`'s to state, so none is filled in for it.
+        let stated_glue_version = row.request.get("GlueVersion").and_then(Value::as_str);
         let expected_python_version = match sent_command.get("PythonVersion") {
             Some(named) => named.as_str(),
             None if sent_command["Name"] == json!("glueray") => None,
-            None if runs_no_python_2 => Some(PYTHON_VERSION_3),
-            None => Some(DEFAULT_PYTHON_VERSION),
+            None => Some(
+                stated_glue_version.map_or(DEFAULT_PYTHON_VERSION, default_python_version),
+            ),
         };
         assert_eq!(
             stored_command.get("PythonVersion").and_then(Value::as_str),
