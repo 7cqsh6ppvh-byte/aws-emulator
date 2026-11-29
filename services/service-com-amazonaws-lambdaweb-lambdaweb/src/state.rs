@@ -837,23 +837,39 @@ pub fn state_filters<State>(
     let mut wanted = Vec::with_capacity(filters.len());
     for filter in filters {
         if filter.name != STATE_FILTER_NAME {
-            return Err(format!(
-                "Member must satisfy the supported filter names [{STATE_FILTER_NAME}]: filters.name"
-            ));
+            return Err(unsupported_filter_name_message(&[STATE_FILTER_NAME]));
         }
         let mut states = Vec::with_capacity(filter.values.len());
         for value in &filter.values {
             let Some(state) = from_wire(value) else {
-                return Err(format!(
-                    "Member must satisfy enum value set [{}]: filters.values",
-                    values.join(", ")
-                ));
+                return Err(filter_value_message(values));
             };
             states.push(state);
         }
         wanted.push(states);
     }
     Ok(wanted)
+}
+
+/// The sentence a filter naming a field a listing does not support is refused with,
+/// `supported` being the filter names that listing's `filters` member documents.
+///
+/// Worded once here, so every listing of this service refuses an unsupported filter
+/// name alike however many names it supports.
+pub fn unsupported_filter_name_message(supported: &[&str]) -> String {
+    format!(
+        "Member must satisfy the supported filter names [{}]: filters.name",
+        supported.join(", ")
+    )
+}
+
+/// The sentence a filter value outside the enum the filtered field is modelled as is
+/// refused with, `values` being that enum's value set.
+pub fn filter_value_message(values: &[&str]) -> String {
+    format!(
+        "Member must satisfy enum value set [{}]: filters.values",
+        values.join(", ")
+    )
 }
 
 /// Where a listing page resumes: the digest of the key the page starts

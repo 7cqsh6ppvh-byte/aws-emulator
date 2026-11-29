@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListWebFunctionEndpoints
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListWebFunctionEndpoints`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListWebFunctionEndpoints::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! One page of the endpoints of a web function, in name order, optionally narrowed by
+//! the documented filters. A read: the only write it makes is materialising the state
+//! transitions the clock had already made due.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +161,99 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListWebFunctionEndpoints` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListWebFunctionEndpointsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListWebFunctionEndpoints"))
+        let _ = ctx;
+        // The documented rule for the name form of an addressing member (see
+        // `crate::state::addressed_function_name_violation`), taken before the store
+        // is consulted.
+        if let Some(message) = crate::state::addressed_function_name_violation(&input.function_name)
+        {
+            return Err(ListWebFunctionEndpointsErrorModeled::ValidationException(
+                ValidationException { message },
+            )
+            .into());
+        }
+
+        // Each filter has to name one of the fields this listing documents, with values
+        // from that field's modelled enum; an endpoint matches when its value of every
+        // filtered field is among that filter's values.
+        let requested = input.filters.unwrap_or_default();
+        let filters = crate::state::endpoint_filters(&requested).map_err(|message| {
+            ListWebFunctionEndpointsErrorModeled::ValidationException(ValidationException {
+                message,
+            })
+        })?;
+
+        let page_size = crate::state::page_size(input.max_results);
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListWebFunctionEndpointsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the web function store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let mut state = state.lock();
+        // The only write a read makes: the state transitions the clock already owed,
+        // which were due whether or not anybody listed.
+        state.materialise_due_transitions(::std::time::SystemTime::now());
+
+        // The caller may name the function by name or by ARN; both resolve to the one
+        // stored record, and a listing of the endpoints of a function that is not
+        // stored is a missing resource rather than an empty page.
+        let name = crate::state::resolve_function_name(&input.function_name);
+        let Some(function) = state.functions.get(name) else {
+            return Err(
+                ListWebFunctionEndpointsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // The one sentence every operation that resolves a function
+                        // reports an absent one with.
+                        message: crate::state::function_not_found_message(&input.function_name),
+                        resource_id: None,
+                        resource_type: None,
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // `endpoints` is a `BTreeMap` keyed by `endpointName`, so `values()` walks this
+        // function's endpoints in name order — one stable order for the page and for
+        // the cursor minted from it.
+        let matching: Vec<&crate::state::Endpoint> = function
+            .endpoints
+            .values()
+            .filter(|endpoint| endpoint.matches(&filters))
+            .collect();
+        let keys: Vec<&str> = matching
+            .iter()
+            .map(|endpoint| endpoint.endpoint_name.as_str())
+            .collect();
+
+        // An absent token starts at the first matching endpoint; a token this service
+        // minted names where to resume. Anything else is not a cursor at all.
+        let Some(page) = crate::state::page_bounds(&keys, input.next_token.as_deref(), page_size)
+        else {
+            return Err(
+                ListWebFunctionEndpointsErrorModeled::ValidationException(ValidationException {
+                    message: "Member must be a nextToken returned by a previous \
+                              ListWebFunctionEndpoints call: nextToken"
+                        .to_string(),
+                })
+                .into(),
+            );
+        };
+
+        let endpoints: Vec<FunctionEndpointSummary> = matching
+            .get(page.start..page.end)
+            .unwrap_or_default()
+            .iter()
+            .map(|endpoint| endpoint.summary())
+            .collect();
+
+        Ok(ListWebFunctionEndpointsOutput {
+            endpoints,
+            next_token: page.next_token,
+        })
     }
 }
+

@@ -21,11 +21,16 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_lambdaweb_lambdaweb::ops::types::{
+    AUTH_TYPE_VALUES, AUTO_DEPLOYMENT_MODE_VALUES, ENDPOINT_STATE_VALUES, ENDPOINT_TYPE_VALUES,
+    ENDPOINT_UPDATE_STATUS_VALUES,
+};
 use service_com_amazonaws_lambdaweb_lambdaweb::state::endpoint_plane::serve_request;
 use service_com_amazonaws_lambdaweb_lambdaweb::state::{
-    service_state, MAX_ENDPOINTS_PER_FUNCTION, PROVISIONING_DELAY,
+    service_state, MAX_ENDPOINTS_PER_FUNCTION, MAX_MAX_RESULTS, PROVISIONING_DELAY,
 };
 
+use super::absent_function_message::absent_function_message;
 use super::endpoint_data_plane::{forbidden_page, REQUEST_ID_HEADER};
 use super::web_function_lifecycle::{
     build_config, expected_arn, percent_encoded, role_arn, Emulator, Reply,
@@ -3011,3 +3016,629 @@ async fn an_empty_configuration_object_means_the_same_on_every_write_path() {
         assert_configurations(endpoint_name, "GetWebFunctionEndpoint", &read.body, &absent);
     }
 }
+
+// ---------------------------------------------------------------------------
+// `ListWebFunctionEndpoints`: one page of the endpoints THIS web function holds,
+// in one stable order, narrowed by the documented filters. The listing reads the
+// SAME endpoint slice the creates above wrote and `GetWebFunctionEndpoint`
+// reports, so an endpoint summary that is not computed from persisted state
+// cannot pass.
+// ---------------------------------------------------------------------------
+
+/// `POST /web-functions/{functionName}/list-endpoints` — `ListWebFunctionEndpoints`
+/// (model: `smithy_query(query="operation", operation="ListWebFunctionEndpoints")`).
+async fn list_endpoints(emulator: &Emulator, function_name: &str, body: Value) -> Reply {
+    emulator
+        .send(
+            "POST",
+            &format!(
+                "/web-functions/{}/list-endpoints",
+                percent_encoded(function_name)
+            ),
+            REGION,
+            Some(body),
+        )
+        .await
+}
+
+/// Every `endpointName` of a listing page, in the order the page reported them.
+fn page_endpoint_names(reply: &Reply) -> Vec<String> {
+    reply
+        .field("endpoints")
+        .and_then(Value::as_array)
+        .map(|endpoints| {
+            endpoints
+                .iter()
+                .map(|endpoint| {
+                    endpoint
+                        .get("endpointName")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A `CreateWebFunctionEndpoint` that must succeed, named by the row's own case.
+async fn endpoint_must_be_created(emulator: &Emulator, case: &str, function: &str, body: Value) {
+    let created = create_endpoint(emulator, function, body.clone()).await;
+    assert_eq!(
+        created.status, 202,
+        "case {case:?}: CreateWebFunctionEndpoint {body:?} expected 202, got {} with {:?}",
+        created.status, created.body
+    );
+}
+
+/// Walk every page of `ListWebFunctionEndpoints` for `function` with `page_size`,
+/// following `nextToken`, and return the endpoint names in the order they were
+/// reported.
+///
+/// The walk also holds the listing to the token rule: a page that hands out a cursor is
+/// a FULL page, because a cursor is handed out exactly while a matching endpoint
+/// remains.
+async fn walk_endpoint_pages(
+    emulator: &Emulator,
+    case: &str,
+    function: &str,
+    page_size: usize,
+    filters: Option<Value>,
+) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut next_token: Option<String> = None;
+    // One page per endpoint the quota allows plus spare turns: a cursor that never
+    // terminates is a bug, not a reason to loop forever.
+    for _ in 0..256 {
+        let mut body = json!({ "maxResults": page_size });
+        if let Some(filters) = &filters {
+            body["filters"] = filters.clone();
+        }
+        if let Some(token) = &next_token {
+            body["nextToken"] = json!(token);
+        }
+        let reply = list_endpoints(emulator, function, body).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case}: ListWebFunctionEndpoints expected 200, got {} with {:?}",
+            reply.status, reply.body
+        );
+        let page = page_endpoint_names(&reply);
+        next_token = reply.string("nextToken");
+        if next_token.is_some() {
+            assert_eq!(
+                page.len(),
+                page_size,
+                "case {case}: a page that hands out a cursor is full, got {} of {page_size} \
+                 in {:?}",
+                page.len(),
+                reply.body
+            );
+        }
+        assert!(
+            page.len() <= page_size,
+            "case {case}: a page is never longer than maxResults, got {} of {page_size}",
+            page.len()
+        );
+        names.extend(page);
+        if next_token.is_none() {
+            return names;
+        }
+    }
+    panic!("case {case}: ListWebFunctionEndpoints never stopped handing out nextToken");
+}
+
+/// RULE: a listing reports one page of the endpoints THIS web function holds, in one
+/// stable order, and hands out a `nextToken` exactly while a matching endpoint remains
+/// — so following the token walks every endpoint of the function exactly once,
+/// whatever the page size.
+#[tokio::test]
+async fn every_endpoint_is_paged_through_exactly_once() {
+    // The rows span the two axes the paging rule generalises over: how many endpoints a
+    // function holds (none, one, part of a page, several pages' worth, up to one short
+    // of the per-function quota) and how large a page is (one at a time up to the
+    // modelled maximum). The endpoints are created in DESCENDING name order, so a
+    // listing that reported the order the creates arrived in would fail.
+    let emulator = Emulator::new();
+    let counts = [0usize, 1, 2, 5, 9];
+    let page_sizes = [1usize, 2, 3, 7, MAX_MAX_RESULTS];
+
+    for count in counts {
+        let function = format!("paged-{count}");
+        function_with_a_revision(&emulator, &function).await;
+        let mut expected: Vec<String> = Vec::new();
+        for index in (0..count).rev() {
+            let name = format!("ep-{index}");
+            endpoint_must_be_created(
+                &emulator,
+                &function,
+                &function,
+                json!({
+                    "endpointName": name,
+                    "endpointType": "HomeRegion",
+                    "authType": "IamAuth",
+                }),
+            )
+            .await;
+            expected.push(name);
+        }
+        expected.sort();
+
+        for page_size in page_sizes {
+            let case = format!("{count} endpoints, maxResults {page_size}");
+            let walked = walk_endpoint_pages(&emulator, &case, &function, page_size, None).await;
+            assert_eq!(
+                walked, expected,
+                "case {case}: every endpoint is reported once, in name order, got {walked:?}"
+            );
+            let unique: BTreeSet<&String> = walked.iter().collect();
+            assert_eq!(
+                unique.len(),
+                walked.len(),
+                "case {case}: no endpoint is reported twice, got {walked:?}"
+            );
+        }
+
+        // `maxResults` is `@default(50)`, so a request that names none asks for the
+        // largest page the model allows — every endpoint of these rows at once.
+        let whole = list_endpoints(&emulator, &function, json!({})).await;
+        assert_eq!(
+            whole.status, 200,
+            "case {count} endpoints, no maxResults: expected 200, got {} with {:?}",
+            whole.status, whole.body
+        );
+        assert_eq!(
+            page_endpoint_names(&whole),
+            expected,
+            "case {count} endpoints, no maxResults: the default page holds them all, got {:?}",
+            whole.body
+        );
+        assert_eq!(
+            whole.string("nextToken"),
+            None,
+            "case {count} endpoints, no maxResults: no endpoint remains, got {:?}",
+            whole.body
+        );
+    }
+}
+
+/// RULE: an endpoint belongs to exactly one web function, so a listing reports the
+/// endpoints of the function the request names — by either documented spelling of that
+/// name — and a function the store does not hold is the modelled not-found rather than
+/// an empty page.
+#[tokio::test]
+async fn a_listing_reports_only_the_endpoints_of_the_function_asked_for() {
+    let emulator = Emulator::new();
+    // The rows are two functions with different endpoint sets, grown interleaved so
+    // neither function's endpoints are a contiguous run of the creates.
+    let left = "fn-left";
+    let right = "fn-right";
+    function_with_a_revision(&emulator, left).await;
+    function_with_a_revision(&emulator, right).await;
+    let config = |name: &str| {
+        json!({
+            "endpointName": name,
+            "endpointType": "HomeRegion",
+            "authType": "IamAuth",
+        })
+    };
+    endpoint_must_be_created(&emulator, "left-one", left, config("one")).await;
+    endpoint_must_be_created(&emulator, "right-one", right, config("one")).await;
+    endpoint_must_be_created(&emulator, "left-two", left, config("two")).await;
+    endpoint_must_be_created(&emulator, "right-three", right, config("three")).await;
+    endpoint_must_be_created(&emulator, "right-two", right, config("two")).await;
+
+    let expected = [
+        (left, vec!["one".to_string(), "two".to_string()]),
+        (
+            right,
+            vec!["one".to_string(), "three".to_string(), "two".to_string()],
+        ),
+    ];
+    for (function, names) in &expected {
+        // Both documented spellings of the one name resolve to the one stored record:
+        // "The function name … The function ARN." (source: smithy_query doc for
+        // ListWebFunctionEndpointsRequest$functionName).
+        for spelling in [function.to_string(), expected_arn(REGION, function)] {
+            let reply = list_endpoints(
+                &emulator,
+                &spelling,
+                json!({ "maxResults": MAX_MAX_RESULTS }),
+            )
+            .await;
+            assert_eq!(
+                reply.status, 200,
+                "case {spelling:?}: expected 200, got {} with {:?}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                &page_endpoint_names(&reply),
+                names,
+                "case {spelling:?}: only this function's endpoints are reported, got {:?}",
+                reply.body
+            );
+        }
+    }
+
+    for spelling in [
+        "no-such-function".to_string(),
+        expected_arn(REGION, "no-such-function"),
+    ] {
+        let reply = list_endpoints(&emulator, &spelling, json!({})).await;
+        assert_eq!(
+            reply.status, 404,
+            "case {spelling:?}: expected 404, got {} with {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error(),
+            "ResourceNotFoundException",
+            "case {spelling:?}: expected ResourceNotFoundException, got {:?}",
+            reply.body
+        );
+        assert_eq!(
+            reply.string("message"),
+            Some(absent_function_message(&spelling)),
+            "case {spelling:?}: the one sentence an absent function is reported with, got {:?}",
+            reply.body
+        );
+    }
+}
+
+/// RULE: a filter narrows the listing to the endpoints whose value of the field it
+/// names is among its values, and an endpoint is reported only when it satisfies EVERY
+/// supplied filter.
+#[tokio::test]
+async fn the_documented_filters_narrow_the_endpoint_listing() {
+    let emulator = Emulator::new();
+    let function = "filtered";
+    function_with_a_revision(&emulator, function).await;
+    // Four endpoints spanning the filtered fields independently, so no field's values
+    // partition the function the same way another's do: narrowing on one field can
+    // never be mistaken for narrowing on another.
+    let rows: [(&str, Value); 4] = [
+        (
+            "alpha",
+            json!({
+                "endpointName": "alpha",
+                "endpointType": "HomeRegion",
+                "authType": "IamAuth",
+                "autoDeploymentMode": "Disabled",
+            }),
+        ),
+        (
+            "bravo",
+            json!({
+                "endpointName": "bravo",
+                "endpointType": "HomeRegion",
+                "authType": "ApplicationManaged",
+                "autoDeploymentMode": "LatestRevision",
+            }),
+        ),
+        (
+            "charlie",
+            json!({
+                "endpointName": "charlie",
+                "endpointType": "MultiRegion",
+                "authType": "IamAuth",
+                "autoDeploymentMode": "Disabled",
+                "regions": ["eu-west-1"],
+            }),
+        ),
+        (
+            "delta",
+            json!({
+                "endpointName": "delta",
+                "endpointType": "PerRegion",
+                "authType": "ApplicationManaged",
+                "autoDeploymentMode": "Disabled",
+                "regions": ["us-west-2"],
+            }),
+        ),
+    ];
+    for (case, config) in &rows {
+        endpoint_must_be_created(&emulator, case, function, config.clone()).await;
+    }
+    // Every endpoint is waited into `Active`, so the `state` rows below assert a state
+    // the store really holds rather than a race: the transition is owed to the CLOCK,
+    // so each is polled for the CONDITION.
+    for (case, _) in &rows {
+        poll_until_active(&emulator, function, case).await;
+    }
+    // `updateStatus` is absent until an endpoint is updated, so ONE endpoint is given
+    // an update and waited into `Successful`; the other three carry no update status at
+    // all and so match no filter on it.
+    let updated = update_endpoint(
+        &emulator,
+        function,
+        "alpha",
+        json!({ "description": "updated once" }),
+    )
+    .await;
+    assert_eq!(
+        updated.status, 202,
+        "UpdateWebFunctionEndpoint expected 202, got {} with {:?}",
+        updated.status, updated.body
+    );
+    poll_until_update_status(&emulator, function, "alpha", "Successful").await;
+
+    let all = vec![
+        "alpha".to_string(),
+        "bravo".to_string(),
+        "charlie".to_string(),
+        "delta".to_string(),
+    ];
+    let names = |wanted: &[&str]| -> Vec<String> {
+        wanted.iter().map(|name| (*name).to_string()).collect()
+    };
+    // One row per (field, values) the rule generalises over: each documented field, one
+    // value and several, a value nothing matches, and two filters at once — which the
+    // rule conjoins.
+    let cases: Vec<(Value, Vec<String>)> = vec![
+        (
+            json!([{ "name": "authType", "values": ["IamAuth"] }]),
+            names(&["alpha", "charlie"]),
+        ),
+        (
+            json!([{ "name": "authType", "values": ["ApplicationManaged"] }]),
+            names(&["bravo", "delta"]),
+        ),
+        (
+            json!([{ "name": "authType", "values": ["IamAuth", "ApplicationManaged"] }]),
+            all.clone(),
+        ),
+        (
+            json!([{ "name": "autoDeploymentMode", "values": ["LatestRevision"] }]),
+            names(&["bravo"]),
+        ),
+        (
+            json!([{ "name": "autoDeploymentMode", "values": ["Disabled"] }]),
+            names(&["alpha", "charlie", "delta"]),
+        ),
+        (
+            json!([{ "name": "endpointType", "values": ["HomeRegion"] }]),
+            names(&["alpha", "bravo"]),
+        ),
+        (
+            json!([{ "name": "endpointType", "values": ["MultiRegion"] }]),
+            names(&["charlie"]),
+        ),
+        (
+            json!([{ "name": "endpointType", "values": ["PerRegion"] }]),
+            names(&["delta"]),
+        ),
+        (
+            json!([{ "name": "endpointType", "values": ["MultiRegion", "PerRegion"] }]),
+            names(&["charlie", "delta"]),
+        ),
+        (
+            json!([{ "name": "state", "values": ["Active"] }]),
+            all.clone(),
+        ),
+        (json!([{ "name": "state", "values": ["Pending"] }]), vec![]),
+        (json!([{ "name": "state", "values": ["Deleting", "Failed"] }]), vec![]),
+        (
+            json!([{ "name": "updateStatus", "values": ["Successful"] }]),
+            names(&["alpha"]),
+        ),
+        (
+            json!([{ "name": "updateStatus", "values": ["InProgress", "Failed"] }]),
+            vec![],
+        ),
+        (
+            json!([
+                { "name": "authType", "values": ["IamAuth"] },
+                { "name": "endpointType", "values": ["HomeRegion"] },
+            ]),
+            names(&["alpha"]),
+        ),
+        (
+            json!([
+                { "name": "authType", "values": ["IamAuth"] },
+                { "name": "autoDeploymentMode", "values": ["LatestRevision"] },
+            ]),
+            vec![],
+        ),
+        (
+            json!([
+                { "name": "state", "values": ["Active"] },
+                { "name": "updateStatus", "values": ["Successful"] },
+            ]),
+            names(&["alpha"]),
+        ),
+    ];
+
+    for (filters, expected) in cases {
+        let reply = list_endpoints(
+            &emulator,
+            function,
+            json!({ "maxResults": MAX_MAX_RESULTS, "filters": filters.clone() }),
+        )
+        .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {filters:?}: expected 200, got {} with {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            page_endpoint_names(&reply),
+            expected,
+            "case {filters:?}: expected {expected:?}, got {:?}",
+            reply.body
+        );
+
+        // A narrowed listing paginates like any other: a page at a time reports the
+        // same matches in the same order.
+        let case = format!("{filters:?} one at a time");
+        let walked =
+            walk_endpoint_pages(&emulator, &case, function, 1, Some(filters.clone())).await;
+        assert_eq!(
+            walked, expected,
+            "case {case}: expected {expected:?}, got {walked:?}"
+        );
+    }
+}
+
+/// RULE: a filter may name only a field the listing's own `filters` member documents,
+/// and each of its values has to be one of that field's modelled enum values —
+/// anything else is the modelled `ValidationException`, never an empty page.
+#[tokio::test]
+async fn only_the_documented_filter_names_and_modelled_values_are_accepted() {
+    let emulator = Emulator::new();
+    let function = "filter-values";
+    function_with_a_revision(&emulator, function).await;
+    endpoint_must_be_created(
+        &emulator,
+        "only",
+        function,
+        json!({
+            "endpointName": "only",
+            "endpointType": "HomeRegion",
+            "authType": "IamAuth",
+        }),
+    )
+    .await;
+
+    // The accepted catalogue is driven from the model's own enums, not from the values
+    // this endpoint happens to carry: "Supported filter names: authType,
+    // autoDeploymentMode, endpointType, state, and updateStatus" (source: smithy_query
+    // doc for ListWebFunctionEndpointsRequest$filters), each field's values being its
+    // enum's (`AuthType`, `AutoDeploymentMode`, `EndpointType`, `EndpointState`,
+    // `EndpointUpdateStatus`, mirrored by the `*_VALUES` lists).
+    let catalogue: [(&str, &[&str]); 5] = [
+        ("authType", AUTH_TYPE_VALUES),
+        ("autoDeploymentMode", AUTO_DEPLOYMENT_MODE_VALUES),
+        ("endpointType", ENDPOINT_TYPE_VALUES),
+        ("state", ENDPOINT_STATE_VALUES),
+        ("updateStatus", ENDPOINT_UPDATE_STATUS_VALUES),
+    ];
+    for (name, values) in catalogue {
+        for value in values {
+            let reply = list_endpoints(
+                &emulator,
+                function,
+                json!({ "filters": [{ "name": name, "values": [value] }] }),
+            )
+            .await;
+            assert_eq!(
+                reply.status, 200,
+                "case {name}={value}: a modelled value is accepted, got {} with {:?}",
+                reply.status, reply.body
+            );
+        }
+    }
+
+    // A filter NAME the listing does not support, and a value that is not one of the
+    // named field's own enum values — including values that belong to ANOTHER of these
+    // fields' enums, which is what makes the value set per-field rather than shared.
+    let refused = [
+        json!({ "name": "endpointName", "values": ["only"] }),
+        json!({ "name": "domainName", "values": ["localhost"] }),
+        json!({ "name": "AuthType", "values": ["IamAuth"] }),
+        json!({ "name": "authtype", "values": ["IamAuth"] }),
+        json!({ "name": "State", "values": ["Active"] }),
+        json!({ "name": "authType", "values": ["iamauth"] }),
+        json!({ "name": "authType", "values": ["HomeRegion"] }),
+        json!({ "name": "authType", "values": ["IamAuth", "NotAnAuthType"] }),
+        json!({ "name": "autoDeploymentMode", "values": ["Enabled"] }),
+        json!({ "name": "endpointType", "values": ["Active"] }),
+        json!({ "name": "state", "values": ["Successful"] }),
+        json!({ "name": "state", "values": ["active"] }),
+        json!({ "name": "updateStatus", "values": ["Active"] }),
+        json!({ "name": "updateStatus", "values": ["Pending"] }),
+    ];
+    for filter in refused {
+        let reply = list_endpoints(&emulator, function, json!({ "filters": [filter.clone()] })).await;
+        assert_eq!(
+            reply.status, 400,
+            "case {filter:?}: expected 400, got {} with {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error(),
+            "ValidationException",
+            "case {filter:?}: expected ValidationException, got {:?}",
+            reply.body
+        );
+    }
+}
+
+/// RULE: a `nextToken` resumes the listing it was minted from, and a token this service
+/// did not mint is the modelled `ValidationException`.
+#[tokio::test]
+async fn a_next_token_of_the_endpoint_listing_has_to_be_one_this_service_minted() {
+    let emulator = Emulator::new();
+    let function = "cursor-rules";
+    function_with_a_revision(&emulator, function).await;
+    for name in ["one", "three", "two"] {
+        endpoint_must_be_created(
+            &emulator,
+            name,
+            function,
+            json!({
+                "endpointName": name,
+                "endpointType": "HomeRegion",
+                "authType": "IamAuth",
+            }),
+        )
+        .await;
+    }
+
+    // The rows all satisfy the model's `NextToken` pattern `^[a-f0-9-]{36}$`, so the
+    // boundary passes them; none of them is a cursor this service minted.
+    for token in [
+        "aaaaaaaaa-aaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "------------------------------------",
+        "0000000000000000000000000000000000-0",
+        "0-0000000000000000000000000000000000",
+    ] {
+        let reply = list_endpoints(
+            &emulator,
+            function,
+            json!({ "maxResults": 1, "nextToken": token }),
+        )
+        .await;
+        assert_eq!(
+            reply.status, 400,
+            "case {token:?}: expected 400, got {} with {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error(),
+            "ValidationException",
+            "case {token:?}: expected ValidationException, got {:?}",
+            reply.body
+        );
+    }
+
+    // A cursor this service DID mint resumes at the next endpoint of the stored order.
+    let first = list_endpoints(&emulator, function, json!({ "maxResults": 2 })).await;
+    assert_eq!(
+        page_endpoint_names(&first),
+        vec!["one".to_string(), "three".to_string()],
+        "case minted: the first page holds the first two endpoints, got {:?}",
+        first.body
+    );
+    let token = first
+        .string("nextToken")
+        .expect("a third endpoint remains, so a cursor is expected");
+    let second = list_endpoints(
+        &emulator,
+        function,
+        json!({ "maxResults": 2, "nextToken": token }),
+    )
+    .await;
+    assert_eq!(
+        page_endpoint_names(&second),
+        vec!["two".to_string()],
+        "case minted: the cursor resumes at the next endpoint, got {:?}",
+        second.body
+    );
+    assert_eq!(
+        second.string("nextToken"),
+        None,
+        "case minted: nothing remains after the last endpoint, got {:?}",
+        second.body
+    );
+}
+

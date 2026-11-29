@@ -142,6 +142,13 @@ fn calls_for(identifier: &str) -> Vec<Call> {
             body: None,
         },
         Call {
+            operation: "ListWebFunctionEndpoints",
+            address: Address::NameOrArn,
+            method: "POST",
+            path: format!("/web-functions/{label}/list-endpoints"),
+            body: Some(json!({})),
+        },
+        Call {
             operation: "GetResourcePolicy",
             address: Address::ArnOnly,
             method: "GET",

@@ -14,7 +14,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    FunctionEndpointSummary, RegionalEndpoint, RevisionWeight, ScalingConfig, ThrottleConfig,
+    Filter, FunctionEndpointSummary, RegionalEndpoint, RevisionWeight, ScalingConfig,
+    ThrottleConfig, AUTH_TYPE_VALUES, AUTO_DEPLOYMENT_MODE_VALUES, ENDPOINT_STATE_VALUES,
+    ENDPOINT_TYPE_VALUES, ENDPOINT_UPDATE_STATUS_VALUES,
 };
 
 use super::{
@@ -211,6 +213,18 @@ impl Endpoint {
     /// The Regions this endpoint is configured for, as the modelled `RegionList`.
     pub fn region_list(&self) -> Vec<String> {
         self.regions.keys().cloned().collect()
+    }
+
+    /// Whether this endpoint is one a listing narrowed by `filters` reports: its
+    /// value of every filtered field is among that filter's values, so an endpoint
+    /// carrying no value of a filtered field matches no filter on it.
+    pub fn matches(&self, filters: &[EndpointFilter<'_>]) -> bool {
+        filters.iter().all(|filter| {
+            filter
+                .field
+                .of(self)
+                .is_some_and(|value| filter.values.iter().any(|wanted| wanted == value))
+        })
     }
 
     /// This endpoint as the `FunctionEndpointSummary` a create reports.
@@ -534,6 +548,121 @@ pub fn addressed_endpoint_name_violation(identifier: &str) -> Option<String> {
 /// operation that resolves an endpoint reports the absent endpoint alike.
 pub fn endpoint_not_found_message(identifier: &str, function_name: &str) -> String {
     format!("The endpoint {identifier} doesn't exist on web function {function_name}.")
+}
+
+/// One field of an endpoint a listing may be narrowed by.
+///
+/// The variants are exactly the filter names the endpoint listing documents:
+/// "Supported filter names: `authType`, `autoDeploymentMode`, `endpointType`,
+/// `state`, and `updateStatus`." (source: `smithy_query(query="doc",
+/// shape="ListWebFunctionEndpointsRequest", member="filters")`), and each is
+/// modelled as an enum, so [`Self::values`] is the only value set a filter on it
+/// may carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointFilterField {
+    AuthType,
+    AutoDeploymentMode,
+    EndpointType,
+    State,
+    UpdateStatus,
+}
+
+impl EndpointFilterField {
+    /// Every field an endpoint filter may name, in the order the member documents
+    /// them — which is the order the refusal of an unsupported name lists.
+    pub const ALL: &'static [Self] = &[
+        Self::AuthType,
+        Self::AutoDeploymentMode,
+        Self::EndpointType,
+        Self::State,
+        Self::UpdateStatus,
+    ];
+
+    /// The documented filter name for this field.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AuthType => "authType",
+            Self::AutoDeploymentMode => "autoDeploymentMode",
+            Self::EndpointType => "endpointType",
+            Self::State => super::STATE_FILTER_NAME,
+            Self::UpdateStatus => "updateStatus",
+        }
+    }
+
+    /// The field `name` names, or `None` when it names none of them — which is how a
+    /// filter on an unsupported field is refused.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|field| field.name() == name)
+    }
+
+    /// The model's enum value set for this field: the only values a filter on it may
+    /// carry (`AUTH_TYPE_VALUES`, `AUTO_DEPLOYMENT_MODE_VALUES`,
+    /// `ENDPOINT_TYPE_VALUES`, `ENDPOINT_STATE_VALUES` and
+    /// `ENDPOINT_UPDATE_STATUS_VALUES` in `ops::types`).
+    pub fn values(self) -> &'static [&'static str] {
+        match self {
+            Self::AuthType => AUTH_TYPE_VALUES,
+            Self::AutoDeploymentMode => AUTO_DEPLOYMENT_MODE_VALUES,
+            Self::EndpointType => ENDPOINT_TYPE_VALUES,
+            Self::State => ENDPOINT_STATE_VALUES,
+            Self::UpdateStatus => ENDPOINT_UPDATE_STATUS_VALUES,
+        }
+    }
+
+    /// `endpoint`'s value of this field, as the wire value a filter matches against.
+    ///
+    /// `None` for a field the endpoint carries no value of — `updateStatus` is
+    /// optional and absent until an update of the endpoint, so a filter on it matches
+    /// no endpoint that has never been updated.
+    pub fn of(self, endpoint: &Endpoint) -> Option<&str> {
+        match self {
+            Self::AuthType => Some(endpoint.auth_type.as_str()),
+            Self::AutoDeploymentMode => Some(endpoint.auto_deployment_mode.as_str()),
+            Self::EndpointType => Some(endpoint.endpoint_type.as_str()),
+            Self::State => Some(endpoint.state.wire()),
+            Self::UpdateStatus => endpoint.update_status.as_deref(),
+        }
+    }
+}
+
+/// One supplied filter of an endpoint listing, validated: the field it narrows, and
+/// the values an endpoint's value of that field has to be among.
+#[derive(Debug, Clone)]
+pub struct EndpointFilter<'a> {
+    field: EndpointFilterField,
+    values: &'a [String],
+}
+
+/// The filters an endpoint listing applies, or the `ValidationException` message the
+/// request earns.
+///
+/// A filter may name only a documented field ([`EndpointFilterField`]), and each of
+/// its values has to be one of that field's modelled enum values. The result holds
+/// one entry per supplied filter, so an endpoint matches when its value of EVERY
+/// filtered field is among that filter's values.
+pub fn endpoint_filters(filters: &[Filter]) -> Result<Vec<EndpointFilter<'_>>, String> {
+    let supported: Vec<&str> = EndpointFilterField::ALL
+        .iter()
+        .map(|field| field.name())
+        .collect();
+    let mut applied = Vec::with_capacity(filters.len());
+    for filter in filters {
+        let Some(field) = EndpointFilterField::from_name(&filter.name) else {
+            return Err(super::unsupported_filter_name_message(&supported));
+        };
+        if filter
+            .values
+            .iter()
+            .any(|value| !field.values().contains(&value.as_str()))
+        {
+            return Err(super::filter_value_message(field.values()));
+        }
+        applied.push(EndpointFilter {
+            field,
+            values: &filter.values,
+        });
+    }
+    Ok(applied)
 }
 
 /// Why `config` is not an endpoint this service can create in `home_region`, or
