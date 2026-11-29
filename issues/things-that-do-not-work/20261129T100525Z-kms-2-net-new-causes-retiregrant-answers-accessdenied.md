@@ -1,0 +1,57 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: kms-grant-error-paths
+Issue-Step: task#6
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: kms-grant-error-paths kms-symmetric-data-plane-refusals
+Issue-Shape-Id: com.amazonaws.kms#TrentService
+Issue-Key: kms|RetireGrant|4xx->4xx|$.__type
+Issue-Key: kms|GenerateDataKeyPair|2xx->2xx|$.PrivateKeyPlaintext
+Issue-Related: 20261029T235222Z-kms-crypto-operation-responses-omit-the-keyorigin-projection.md
+Issue-Commit: bb47613690733c15f9c9f24e2de1e22270029b18
+
+# kms: 2 net-new causes — RetireGrant answers AccessDenied for an unknown grant token, and GenerateDataKeyPair's private-key body diverges
+
+> _Note: this issue was identified against the code base at commit `bb47613690733c15f9c9f24e2de1e22270029b18`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+RetireGrant
+
+## Description
+TWO net-new root causes on the KMS grant/data-key surface, both replayed from the wire corpus simparity-wire-aws-v1. BOTH fixture#step bindings (kms-grant-error-paths#task#6 and kms-symmetric-data-plane-refusals#task#10) must replay clean before this issue is closed — they are different handlers reaching different defects, so the representative binding alone does not exercise the issue.
+
+Cause 1 of 2: RetireGrant classifies a well-formed grant token that resolves to no held grant as an authorization failure instead of an invalid grant token.
+  AWS: Smithy: RetireGrant (services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json) takes GrantToken (GrantTokenType, @length 1..8192) and models InvalidGrantTokenException (errorKind client, httpError 400, awsQueryError code InvalidGrantToken), documented 'The request was rejected because the specified grant token is not valid.' The operation doc says permission to retire 'is determined primarily by the grant', and the operation also models NotFoundException (404) and InvalidGrantIdException (400) — so KMS has a dedicated error class for a token it cannot turn into a grant, and the recording uses it: the recorded 400 response for this step carries __type 'InvalidGrantTokenException'. A grant token that KMS cannot resolve to an existing grant (an unknown, stale, or already-retired-grant token) is reported as a token that is not valid, NOT as an access denial. Message requirement for this error class: the fixed text AWS words for an invalid grant token, with no variable parts drawn from the request; the replay flags ONLY $.__type for this step, so the message the emulator already emits on its InvalidGrantTokenException path in this service ('The specified grant token is not valid.') satisfies the recorded assertion and must be kept — what must change is the error CLASS, not the wording.
+  Emulator: answers 400 with $.__type 'AccessDeniedException'. The handler states the choice in its own words: services/service-com-amazonaws-kms-trentservice/src/ops/retire_grant.rs lines 322-355 — when state.grant_for_token() finds nothing, it tests crate::state::names_a_grant_token(token) and, when the value LOOKS like a token, returns crate::scaffolded::Scaffolded::access_denied(crate::state::retire_grant_access_denied_message(..)), reserving InvalidGrantTokenException for a value that is not token-shaped at all. The recorded wire shows AWS does the opposite for a token-shaped value that names no grant.
+  Why: a client that retires grants by token cannot distinguish 'this token is stale/unknown — mint a new grant or fall back to GrantId+KeyId' from 'this principal may not retire grants — escalate the IAM problem'. SDK retry/cleanup code keyed on InvalidGrantTokenException (and anything that treats AccessDeniedException as fatal/alarm-worthy) takes the wrong branch, and teardown paths that tolerate an already-retired grant abort instead.
+  Fix: the RetireGrant handler's refusal classification — services/service-com-amazonaws-kms-trentservice/src/ops/retire_grant.rs, the `by_token` match at lines 322-355 (and the equivalent by-id/by-token disagreement branch at 359-366 only insofar as it reuses the same token verdict): a GrantToken that resolves to no grant must answer the modeled InvalidGrantTokenException (400), not the synthetic access denial.
+  Traces: kms-grant-error-paths#task#6 (RetireGrant, representative).
+
+Cause 2 of 2: GenerateDataKeyPair's 200 body carries a PrivateKeyPlaintext that does not match the recorded response's assertion for that member, and omits the key-origin projection.
+  AWS: Smithy: GenerateDataKeyPairResponse members PrivateKeyPlaintext (PlaintextType, blob, @length 1..4096, @sensitive), PublicKey (PublicKeyType, blob, @length 1..8192), PrivateKeyCiphertextBlob (CiphertextType, blob) and KeyPairSpec (DataKeyPairSpec enum: RSA_2048/RSA_3072/RSA_4096/ECC_NIST_P256/ECC_NIST_P384/ECC_NIST_P521/ECC_SECG_P256K1/SM2/ECC_NIST_EDWARDS25519/ML_KEM_512/ML_KEM_768/ML_KEM_1024). The operation doc: PrivateKeyPlaintext is 'the plaintext copy of the private key' of the pair whose public half the same response returns, and the pair is of the type the request's KeyPairSpec names. So the requirement is structural, not a value: the DER/PKCS#8 private key in the response must be the private half of that response's PublicKey and must be of the algorithm and size the requested KeyPairSpec denotes. KeyOrigin is NOT a modeled member — for that half the AWS requirement is recorded behavior only: the recorded 200 body carries KeyOrigin with the serving key's Origin ('AWS_KMS' in the recording).
+  Emulator: the replay reports, for this 200 response, $.PrivateKeyPlaintext: value_mismatch (expected '<shaped-not-asserted>', i.e. the recorded corpus asserts the member's shape rather than its per-run bytes, got the base64 PKCS#8 blob 'MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg...' — an ECC NIST P-256 private key) and $.KeyOrigin: missing (expected 'AWS_KMS', got None), while KeyPairSpec, PublicKey and PrivateKeyCiphertextBlob matched. Hypothesis: the pair is generated by crate::state::generate_key_pair(&key_pair_spec) (called from services/service-com-amazonaws-kms-trentservice/src/ops/generate_data_key_pair.rs lines 420-438, result projected at 469-484) and the private half it encodes does not have the shape AWS's does for the requested spec — either the private key is not encoded as the same PKCS#8 structure AWS returns for that KeyPairSpec, or it is not derived from the public key the same response carries (the response echoes input.key_pair_spec at line 478 regardless of what was generated, so a spec/material disagreement is invisible in KeyPairSpec).
+  Why: a client decrypts PrivateKeyCiphertextBlob or reads PrivateKeyPlaintext and loads it with a standard PKCS#8 parser to sign/decrypt against the PublicKey it also received. A private key whose encoding or algorithm does not agree with that public key (or with the requested KeyPairSpec) fails to parse, or parses and then produces signatures/ciphertexts the public half cannot verify or open — a silent cryptographic failure rather than an API error. With KeyOrigin absent, a caller cannot tell whether the wrapping CMK's material is KMS-generated or customer-supplied.
+  Fix: the GenerateDataKeyPair data-key-pair generator and its response serializer — crate::state::generate_key_pair in services/service-com-amazonaws-kms-trentservice/src/state.rs and the output construction in src/ops/generate_data_key_pair.rs: the generated pair must be of the requested DataKeyPairSpec with the PKCS#8/SPKI encodings AWS returns for it, PrivateKeyPlaintext must be the private half of the returned PublicKey, and the response must project the sealing key's Origin as KeyOrigin.
+  Traces: kms-symmetric-data-plane-refusals#task#10 (GenerateDataKeyPair).
+
+Related but does NOT cover these steps: 20261029T235222Z-kms-crypto-operation-responses-omit-the-keyorigin-projection.md owns the KeyOrigin-only clusters (its replay keys are kms|GenerateDataKeyPair|2xx->2xx|$.KeyOrigin etc.) and does not carry kms-symmetric-data-plane-refusals#task#10, whose cluster also fails on $.PrivateKeyPlaintext; 20261127T133034Z-kms-grant-tokens-narrow-authorization-instead-of-adding.md concerns GrantTokens on the data-plane authorization path, not RetireGrant's token-to-grant lookup, and carries no RetireGrant replay key.
+
+## Evidence
+Wire replay of simparity-wire-aws-v1 against the emulator built from this checkout (summary: 758 steps, 669 passed, 87 mismatched, score 88.3%).
+
+Cause 1 — kms-grant-error-paths#task#6, operation RetireGrant, verdict mismatch, expected_status 400, actual_status 400:
+  $.__type: value_mismatch (expected 'InvalidGrantTokenException', got 'AccessDeniedException')
+No other body key diverged for this step ($.message was not flagged). Source: services/service-com-amazonaws-kms-trentservice/src/ops/retire_grant.rs:322-355 returns Scaffolded::access_denied(retire_grant_access_denied_message(..)) whenever names_a_grant_token(token) is true but state.grant_for_token() finds no grant.
+
+Cause 2 — kms-symmetric-data-plane-refusals#task#10, operation GenerateDataKeyPair, verdict mismatch, expected_status 200, actual_status 200:
+  $.KeyOrigin: missing (expected 'AWS_KMS', got None)
+  $.PrivateKeyPlaintext: value_mismatch (expected '<shaped-not-asserted>', got 'MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg0x2qStG018KcVtkU98r3KwLPv6YOcAP0+aAt0AwQtxKhRANCAAQ8WIf3sAbl1KPA6a+dg06wizAud/c0/3gFBC/AFShid2zcm00DqTf/8tg6dLTMud+XHldjgCW/6SHw5vzvPe2l')
+The quoted blob is one run's generated material and is NOT itself the requirement — it is cited only to show the algorithm/encoding the emulator produced (a PKCS#8 ECC NIST P-256 private key) against a recorded member whose shape the corpus asserts. KeyPairSpec, PublicKey and PrivateKeyCiphertextBlob of the same response matched. Source: src/ops/generate_data_key_pair.rs:420-438 (crate::state::generate_key_pair) and :469-484 (output, KeyPairSpec echoed from the request, no KeyOrigin projected).
+
+## Steps to Reproduce
+1. Clone the repo and boot the emulator built from it.
+2. Replay the wire corpus simparity-wire-aws-v1.
+3. Cause 1: inspect fixture kms-grant-error-paths step task#6 — RetireGrant is called with a GrantToken that this endpoint holds no grant for; the response is 400 with __type 'AccessDeniedException' where the recording carries __type 'InvalidGrantTokenException'. By hand: CreateGrant, retire it once by its GrantToken (succeeds), then call RetireGrant again with the SAME GrantToken (or any well-formed token never issued here) — expect 400 InvalidGrantTokenException, observe 400 AccessDeniedException.
+4. Cause 2: inspect fixture kms-symmetric-data-plane-refusals step task#10 — GenerateDataKeyPair answers 200, but the body has no KeyOrigin member and its PrivateKeyPlaintext does not satisfy the recorded shape assertion for that member. By hand: create a symmetric ENCRYPT_DECRYPT key, call GenerateDataKeyPair with that KeyId and the step's KeyPairSpec, then (a) check the response for KeyOrigin ('AWS_KMS' for a KMS-generated key) and (b) parse PrivateKeyPlaintext as PKCS#8 and confirm it is the private half of the returned PublicKey and of the algorithm/size the requested KeyPairSpec names.
+5. Re-replay both bindings — kms-grant-error-paths#task#6 and kms-symmetric-data-plane-refusals#task#10 — to confirm a fix.
