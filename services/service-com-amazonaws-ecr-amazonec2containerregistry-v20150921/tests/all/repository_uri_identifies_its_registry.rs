@@ -7,11 +7,10 @@
 //! identity a repository reports is the `(account, Region, name)` triple — carried by
 //! `Repository$registryId`, the Region of `Repository$repositoryArn` and
 //! `Repository$repositoryName` — and `Repository$repositoryUri` ("The URI for the repository.
-//! You can use this URI for container image `push` and `pull` operations") is the ADDRESS
-//! that repository is reached at: the endpoint this emulator answers that caller's registry
-//! requests at, with the repository's own name as the path. Two registries holding one name
-//! are therefore told apart by that identity, reported beside the address, while the address
-//! itself is one endpoint serving every registry this emulator holds.**
+//! You can use this URI for container image `push` and `pull` operations") carries that same
+//! identity in its authority: the registry's own name, with the repository's own name as the
+//! path. Two registries holding one name are therefore told apart both by the identity reported
+//! beside the address and by the address itself.**
 //!
 //! Where the sibling suite `crate::repository_registry_uri` asserts the composed value
 //! against the authority this harness expects, this suite READS the reported value the way a
@@ -69,8 +68,8 @@ struct Reported {
     registry_id: String,
     /// The Region `Repository$repositoryArn` names, which is the registry holding it.
     region: String,
-    /// The authority ahead of the first `/` of the published URI — the address a client
-    /// dials, which says nothing about WHICH registry it is.
+    /// The authority ahead of the first `/` of the published URI — the registry a client
+    /// reads the repository's owner and Region off.
     authority: String,
     /// The repository the path after the first `/` asks for.
     repository: String,
@@ -136,16 +135,16 @@ fn reported_address(case: &str, body: &Value, pointer: &str) -> Reported {
 
 /// RULE: the identity a reported repository carries names the registry that holds it — the
 /// owning account and the Region — so across a grid of Regions crossed with repository names
-/// every identity is distinct, every repository is published at the one address this emulator
-/// answers registry requests at, and both are the same whichever operation reports it.
+/// every identity is distinct, every repository is published under the name of its own
+/// registry, and both are the same whichever operation reports it.
 #[tokio::test]
-async fn one_name_in_many_registries_is_published_at_one_address_each() {
+async fn one_name_in_many_registries_is_published_under_its_own_registrys_name() {
     let router = emulator();
     // Every identity this grid produced, so two registries reported as one are caught
     // however the response was spelled: the key is the identity, the value the row that
     // reported it.
     let mut published: BTreeMap<String, String> = BTreeMap::new();
-    // Every address it published, which is one endpoint for the whole grid.
+    // Every address it published, one per registry this grid reaches.
     let mut addresses: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     for region in REGIONS {
@@ -206,14 +205,12 @@ async fn one_name_in_many_registries_is_published_at_one_address_each() {
         REGIONS.len() * NAMES.len(),
         "expected one identity per Region and name, got {published:?}"
     );
-    // The distinctness above comes from the registry each repository belongs to rather than
-    // from where it is served: one endpoint answers for every registry this emulator holds,
-    // and the credential a `/v2` request presents says which registry it addresses.
+    // The distinctness above is carried by the address as well: a repository's authority names
+    // the registry that holds it, so the grid publishes one authority per Region.
     assert_eq!(
         addresses.len(),
-        1,
-        "expected every registry to publish the one endpoint this emulator answers registry \
-         requests at, got {addresses:?}"
+        REGIONS.len(),
+        "expected one published authority per Region's registry, got {addresses:?}"
     );
 }
 

@@ -4,26 +4,28 @@
 //! carry one.
 //!
 //! The rule under test: **every response that carries a `Repository` publishes
-//! `Repository$repositoryUri` as the endpoint this emulator answers that caller's registry
-//! requests at — host and port whole — followed by `/` and the repository's own name; the
-//! value is composed in ONE place, so the single-repository bodies, every element of a
-//! multi-repository page and the echo a delete answers with carry one and the same
-//! authority.** The member says what the value is for ("The URI for the repository. You can
-//! use this URI for container image `push` and `pull` operations"):
+//! `Repository$repositoryUri` as the NAME of the registry holding it — the owning account, the
+//! literal `dkr` and `ecr` labels, the Region, then the zone that registry is served in, with
+//! no port — followed by `/` and the repository's own name; the value is composed in ONE place,
+//! so the single-repository bodies, every element of a multi-repository page and the echo a
+//! delete answers with carry one and the same authority.** The member says what the value is
+//! for ("The URI for the repository. You can use this URI for container image `push` and `pull`
+//! operations"):
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 //! ```
 //!
-//! so a container client splits it on the first `/` and DIALS what is ahead of it. The
-//! authority therefore has to be an address a connection opened to it reaches this process at,
-//! which is why it is the endpoint this emulator answers on and never a name the client would
-//! first have to resolve: a host under a zone AWS publishes its own endpoints in resolves at
-//! genuine Amazon ECR, nowhere near the machine this emulator runs on, and a registry-shaped
-//! name of this emulator's own is served by nothing either — the core binds its listeners on
-//! the loopback interface and admits only a loopback `Host` there. WHICH registry holds the
-//! repository is reported BESIDE the address, by `Repository$registryId` (the owning account,
-//! `^[0-9]{12}$`) and the Region `Repository$repositoryArn` names, both off the stored record.
+//! so a container client splits it on the first `/` and reads what is ahead of it as the
+//! REGISTRY — the layout the registry URL format `AuthorizationData$proxyEndpoint` documents,
+//! which is what a consumer recovers the account and the Region from. The zone those labels sit
+//! over is never one AWS publishes its own endpoints in — such a name resolves at genuine
+//! Amazon ECR, nowhere near the machine this emulator runs on — but the zone this emulator
+//! announces its own names in, whose names resolve to the loopback interface the core binds its
+//! listeners on. WHICH registry holds the repository is reported BESIDE the address, by
+//! `Repository$registryId` (the owning account, `^[0-9]{12}$`) and the Region
+//! `Repository$repositoryArn` names, both off the stored record — and the authority is composed
+//! from those same two values.
 //!
 //! What this suite adds to its siblings — which drive the endpoint a call arrived on
 //! (`crate::published_registry_address`), the address the emulator is served at
@@ -36,18 +38,19 @@
 //! echoed `repository` — each crossed with the address this emulator is served at and with
 //! the repository-name forms `RepositoryName`'s pattern allows.
 //!
-//! Nothing here composes the expected authority from a constant of its own: every row compares
-//! the published authority against the endpoint the emulator reports to that same caller for a
-//! `docker login` (`AuthorizationData$proxyEndpoint`, "The registry URL to use for this
-//! authorization token in a `docker login` command"), so the two addresses this service
-//! publishes are held against each other. The last test then does what the value is FOR: a
-//! client holding only a page's entry splits it, dials the authority with the credential that
-//! same registry issued, and is served the manifest the repository holds.
+//! Nothing here composes the expected authority from a constant of its own: every row builds it
+//! out of the account the SAME response reports and the zone the address this emulator is
+//! served at announces. The last test then does what the value is FOR: a client holding only a
+//! page's entry splits it, dials the authority with the credential that same registry issued,
+//! and is served the manifest the repository holds.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{at, emulator_served_at, given_layer, ok, registry_get, REGION, REGISTRY_ID};
+use crate::wire::{
+    at, emulator_served_at, given_layer, ok, published_registry_authority_served_at, registry_get,
+    REGION, REGISTRY_ID,
+};
 
 /// The DNS suffixes AWS publishes its own endpoints under, spelled out here rather than
 /// imported so a published address slipping into one of them fails these rows.
@@ -67,8 +70,8 @@ const DOCKER_V2_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v
 const DOCKER_CONFIG_MEDIA_TYPE: &str = "application/vnd.docker.container.image.v1+json";
 
 /// The addresses the rows serve this emulator at — a loopback socket, another port on it, an
-/// IPv6 socket and a host an operator serves the process under — because the published
-/// authority is that address and nothing of the rows' own.
+/// IPv6 socket and a host an operator serves the process under — because the zone the published
+/// name sits over is the one that address announces and nothing of the rows' own.
 const SERVED_BASES: [&str; 4] = [
     "https://127.0.0.1:9297",
     "https://127.0.0.1:34567",
@@ -94,20 +97,6 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// The endpoint this emulator answers the caller's registry requests at, as the emulator
-/// itself reports it: the authority of `AuthorizationData$proxyEndpoint`, with its scheme
-/// removed.
-///
-/// Read from the service rather than composed here, so every row holds the two addresses this
-/// service publishes against each other instead of against a constant of this suite's.
-async fn login_endpoint(router: &MultiServiceRouter, case: &str) -> String {
-    let issued = ok(router, case, "GetAuthorizationToken", &json!({})).await;
-    let url = text(case, &issued, "/authorizationData/0/proxyEndpoint");
-    url.split_once("://")
-        .map(|(_scheme, authority)| authority.to_string())
-        .unwrap_or_else(|| panic!("case {case:?}: expected a registry URL, got {url:?}"))
-}
-
 /// The authorization token this registry issues the caller, as a `docker login` is handed it.
 async fn login_token(router: &MultiServiceRouter, case: &str) -> String {
     let issued = ok(router, case, "GetAuthorizationToken", &json!({})).await;
@@ -115,8 +104,8 @@ async fn login_token(router: &MultiServiceRouter, case: &str) -> String {
 }
 
 /// Assert that the `Repository` at `pointer` in `body` publishes `name` at `published` — the
-/// endpoint this emulator answers that caller at — with the repository's own name as the path,
-/// and the registry holding it reported beside the address.
+/// name of the registry holding it — with the repository's own name as the path, and the
+/// registry holding it reported beside the address.
 ///
 /// Answers the authority it was published at, so a caller can compare two serialization paths
 /// against each other as well as against the endpoint.
@@ -138,16 +127,19 @@ fn assert_published(
     );
     assert_eq!(
         authority, published,
-        "case {case:?}: expected {uri:?} to be published at the endpoint this emulator answers \
-         registry requests at, {published:?}, got {authority:?}"
+        "case {case:?}: expected {uri:?} to be published under the name of the registry holding \
+         it, {published:?}, got {authority:?}"
     );
-    let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
     assert!(
         !AWS_ENDPOINT_DNS_SUFFIXES
             .iter()
-            .any(|suffix| host.to_ascii_lowercase().ends_with(suffix)),
-        "case {case:?}: expected an address this emulator answers on, got {authority:?}, which \
+            .any(|suffix| authority.to_ascii_lowercase().ends_with(suffix)),
+        "case {case:?}: expected a name this emulator answers for, got {authority:?}, which \
          AWS publishes its own endpoints in"
+    );
+    assert!(
+        !authority.contains(':'),
+        "case {case:?}: a registry's name carries no port, got {authority:?}"
     );
 
     // The registry that HOLDS the repository, reported beside the address off the same record.
@@ -168,16 +160,16 @@ fn assert_published(
     authority.to_string()
 }
 
-/// RULE: every response shape that carries a `Repository` publishes it at the endpoint this
-/// emulator answers the caller's registry requests at — the create, a named read, EVERY
-/// element of a page carrying several repositories, the next page of a paged read, and the
-/// delete's echo — all at one authority, whatever address the emulator is served at.
+/// RULE: every response shape that carries a `Repository` publishes it under the name of the
+/// registry that holds it — the create, a named read, EVERY element of a page carrying several
+/// repositories, the next page of a paged read, and the delete's echo — all at one authority,
+/// in the zone whatever address the emulator is served at announces.
 #[tokio::test]
-async fn every_repository_shaped_response_publishes_the_endpoint_this_emulator_answers_at() {
+async fn every_repository_shaped_response_publishes_the_registry_holding_it() {
     for served_base in SERVED_BASES {
         let router = emulator_served_at(served_base);
         let case = format!("served at {served_base}");
-        let published = login_endpoint(&router, &case).await;
+        let published = published_registry_authority_served_at(served_base, REGION);
 
         // One repository per name, so the page below carries several of them at once.
         let mut created_authorities = Vec::new();

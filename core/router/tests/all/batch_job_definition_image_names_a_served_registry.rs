@@ -315,14 +315,30 @@ fn authorization(service: &str, region: &str) -> String {
     )
 }
 
-/// The authority of the address this emulator is served at, host and port: what a caller
-/// reaches this process at, read off the served base itself rather than imported, so a zone
-/// taken from anything else fails these rows.
-fn served_authority(served_base: &str) -> &str {
-    served_base
+/// The zone this emulator announces its own names in while it is served at `served_base`: the
+/// served host's own name, and the loopback zone — which RFC 6761 reserves for the interface
+/// the core binds its listeners on — where that host is an ADDRESS and so names no zone. Read
+/// off the served base itself rather than imported, so a zone taken from anything else fails
+/// these rows.
+fn announced_zone(served_base: &str) -> String {
+    let authority = served_base
         .split_once("://")
         .map_or(served_base, |(_scheme, authority)| authority)
-        .trim_end_matches('/')
+        .trim_end_matches('/');
+    let host = match authority.starts_with('[') {
+        true => authority
+            .split_once("]:")
+            .map_or(authority, |(host, _port)| host)
+            .trim_start_matches('[')
+            .trim_end_matches(']'),
+        false => authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _port)| host),
+    };
+    match host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() {
+        true => "localhost".to_string(),
+        false => host.to_ascii_lowercase(),
+    }
 }
 
 /// The string at `pointer`, or a panic naming the case and the body that carried none.
@@ -342,23 +358,35 @@ fn authority_and_path<'value>(case: &str, value: &'value str) -> (&'value str, &
     })
 }
 
-/// Assert that `address` is published on the authority Amazon ECR assigns a repository when
-/// this emulator is served at `served_base` — that served address, host and port whole, which
-/// is no name AWS publishes its own endpoints in — and answer that authority.
+/// Assert that `address` is published on the authority Amazon ECR assigns a repository of
+/// `region`'s registry while this emulator is served at `served_base` — that registry's own
+/// name (the owning account, the two fixed labels and the Region) over the zone the served
+/// address announces, which is no name AWS publishes its own endpoints in — and answer that
+/// authority.
 ///
-/// An address a service hands a client is one the client DIALS, so it has to lead back to this
-/// process; the composition itself is Amazon ECR's own rule and its own suites' subject
+/// An address a service hands a client is one the client reads the registry out of and then
+/// reaches; the composition itself is Amazon ECR's own rule and its own suites' subject
 /// (`src/state/registry_address.rs`, `tests/all/repository_uri_registry_layout.rs`). What is
-/// read here is the half a consumer of the address depends on, which is that dialling it
+/// read here is the half a consumer of the address depends on, which is that following it
 /// arrives at this emulator — which every row then does. Taken off the row's own served
 /// address rather than imported, so an address built on anything else fails these rows.
-fn assert_dialable_authority(case: &str, served_base: &str, address: &str) -> String {
+fn assert_dialable_authority(
+    case: &str,
+    served_base: &str,
+    region: &str,
+    address: &str,
+) -> String {
     let (authority, _path) = authority_and_path(case, address);
     assert_eq!(
         authority,
-        served_authority(served_base),
-        "case {case:?}: expected {address:?} to be published at the address this emulator is \
-         reached at, got {authority:?}"
+        format!("{ACCOUNT}.dkr.ecr.{region}.{}", announced_zone(served_base)),
+        "case {case:?}: expected {address:?} to be published under the name of the registry \
+         this account owns in {region:?}, over the zone the address this emulator is reached \
+         at announces, got {authority:?}"
+    );
+    assert!(
+        !authority.contains(':'),
+        "case {case:?}: a registry's name carries no port, got {authority:?}"
     );
     authority.to_string()
 }
@@ -571,7 +599,7 @@ async fn a_read_back_job_definition_names_the_registry_address_amazon_ecr_publis
             )
             .await;
         let uri = string_at(case, &created, "/repository/repositoryUri");
-        let published = assert_dialable_authority(case, row.served_base, &uri);
+        let published = assert_dialable_authority(case, row.served_base, row.region, &uri);
         let (_authority, path) = authority_and_path(case, &uri);
         assert_eq!(
             path, row.repository,
@@ -596,7 +624,7 @@ async fn a_read_back_job_definition_names_the_registry_address_amazon_ecr_publis
             "case {case:?}: expected the read to report the image the registration supplied, \
              got {described}"
         );
-        let image_authority = assert_dialable_authority(case, row.served_base, image);
+        let image_authority = assert_dialable_authority(case, row.served_base, row.region, image);
         assert_eq!(
             image_authority, published,
             "case {case:?}: expected the read to publish the authority Amazon ECR assigned \
@@ -709,7 +737,7 @@ async fn a_pull_at_the_image_a_job_definition_names_reaches_this_registry() {
 
         // Split exactly as a runtime does: the authority it dials, then the repository and
         // the reference inside it.
-        let authority = assert_dialable_authority(case, served_base, &image);
+        let authority = assert_dialable_authority(case, served_base, region, &image);
         let (_authority, addressed_repository) = authority_and_path(case, &image);
         let (repository_path, pulled) = match addressed {
             Addressed::Digest => addressed_repository

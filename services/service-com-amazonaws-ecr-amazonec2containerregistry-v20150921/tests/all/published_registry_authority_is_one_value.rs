@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two addresses this registry publishes, read as ONE value: the authority a repository's
-//! own URI is composed on and the authority the URL a `docker login` is pointed at carries.
+//! The two addresses this registry publishes, read as ONE credential domain: the authority a
+//! repository's own URI carries and the authority the URL a `docker login` is pointed at
+//! carries.
 //!
-//! The rule under test: **every member this service publishes that says WHERE a client reaches
-//! this registry carries the same authority.** `Repository$repositoryUri` is "The URI for the
-//! repository. You can use this URI for container image `push` and `pull` operations" and
+//! The rule under test: **the credential this registry issues a caller is honoured at every
+//! address that caller was published — the URL a `docker login` names and the authority of the
+//! repository's own URI alike.** `Repository$repositoryUri` is "The URI for the repository. You
+//! can use this URI for container image `push` and `pull` operations" and
 //! `AuthorizationData$proxyEndpoint` is "The registry URL to use for this authorization token
 //! in a `docker login` command" — one is the resource a client addresses, the other the
-//! registry it authenticates to before addressing it, and a client puts them together: it
-//! logs in at the URL the token names and then pushes to, or pulls from, the URI the
-//! repository names. A credential recorded against one host is no credential for another, so
-//! the push that follows a login at a DIFFERENT authority is refused the way one carrying no
-//! credential is. The two therefore have to be one authority, whatever reading mints it.
+//! registry it authenticates to before addressing it, and a client puts them together: it logs
+//! in at the URL the token names and then pushes to, or pulls from, the URI the repository
+//! names. The two values are deliberately NOT one string: the login URL is DIALLED as it was
+//! handed over, so it is the `host[:port]` this emulator is reached at, while a repository's
+//! URI is READ for the registry that holds it, so it is that registry's own name over the zone
+//! that endpoint announces and carries no port. What must hold across the pair is the thing a
+//! client depends on — that one login reaches the repository it was handed — so this registry's
+//! `/v2` plane answers at BOTH, for the same credential, and a credential honoured at only one
+//! of them would leave the push that follows a login refused the way one carrying no credential
+//! is.
 //!
 //! What this suite adds to its siblings is the row they have no case for. They drive the
 //! endpoint a CALL arrived on (`crate::published_registry_address`), the address the emulator
@@ -20,8 +27,8 @@
 //! (`crate::repository_uri_is_served`), and every one of their rows serves this emulator
 //! SOMEWHERE. The rows here add the case where it is served at no address at all — the router
 //! a host process embeds and drives in process — which is exactly the case in which one of the
-//! two values used to be substituted and the other not, and they assert the AGREEMENT rather
-//! than either value, so the rule holds however the authority is minted.
+//! two values used to be substituted and the other not, and they assert the PAIR rather than
+//! either value, so the rule holds however each is minted.
 //!
 //! The rows differ along what the rule generalises over: the address this emulator is served
 //! at (a loopback socket, a second port on it, a bracketed IPv6 literal, a host of an
@@ -29,10 +36,10 @@
 //! repository (two partitions, whose published DNS suffixes differ) and the repository name
 //! forms `RepositoryName`'s pattern allows.
 //!
-//! Each row then does what the pair is FOR: it logs in at the published URL's authority with
-//! the credential `GetAuthorizationToken` issued and pulls, at that same authority, the
-//! manifest it pushed — so the agreement is shown to be an agreement about an authority this
-//! registry answers on, not merely two equal strings.
+//! Each row then does what the pair is FOR: with the credential `GetAuthorizationToken` issued
+//! it pulls, at the login URL's authority AND at the repository URI's authority, the manifest
+//! it pushed — so each published address is shown to be one this registry answers on for that
+//! one credential, not merely a well-shaped string.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -116,8 +123,8 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 /// The authority of a published repository URI and the path behind it: the value a container
-/// client splits on the first `/` — it DIALS what is ahead of it and asks for the repository
-/// the path names.
+/// client splits on the first `/` — it reads what is ahead of it as the REGISTRY and asks for
+/// the repository the path names.
 fn split_published(case: &str, uri: &str) -> (String, String) {
     let (authority, path) = uri
         .split_once('/')
@@ -140,13 +147,13 @@ fn assert_not_an_aws_endpoint(case: &str, authority: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the authority a repository's URI is published at and the authority the login URL
-// carries are ONE value, on every operation that reports either, wherever this emulator is
-// served — including at no address at all.
+// RULE: the credential this registry issues is honoured at both addresses it published that
+// caller — the login URL and the authority of a repository's own URI — on every operation that
+// reports either, wherever this emulator is served, including at no address at all.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_login_url_and_every_repository_uri_carry_one_authority() {
+async fn one_credential_is_honoured_at_the_login_url_and_at_every_repository_uri() {
     for served in SERVED {
         for region in HOLDING_REGIONS {
             let router = emulator(served);
@@ -184,8 +191,10 @@ async fn the_login_url_and_every_repository_uri_carry_one_authority() {
                      address, got {registry_id:?} and {arn:?}"
                 );
 
-                // THE RULE: the URL a `docker login` of that same caller is pointed at carries
-                // the very authority the repository's URI was published at.
+                // THE PAIR: the URL a `docker login` of that same caller is pointed at is an
+                // ADDRESS this emulator is reached at, dialled as given, so it carries a port
+                // where the repository's own NAME carries none — and it names no zone AWS
+                // publishes its own endpoints in either.
                 let issued = ok_in_region(
                     &router,
                     &case,
@@ -195,13 +204,13 @@ async fn the_login_url_and_every_repository_uri_carry_one_authority() {
                 )
                 .await;
                 let proxy_endpoint = text(&case, &issued, "/authorizationData/0/proxyEndpoint");
-                let expected_login = format!("https://{authority}");
-                assert_eq!(
-                    proxy_endpoint, expected_login,
-                    "case {case:?}: expected the login URL to carry the authority the \
-                     repository URI {created_uri:?} was published at ({expected_login:?}), got \
-                     {proxy_endpoint:?}"
-                );
+                let login_authority = proxy_endpoint
+                    .strip_prefix("https://")
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected an https registry URL, got {proxy_endpoint:?}")
+                    })
+                    .to_string();
+                assert_not_an_aws_endpoint(&case, &login_authority);
 
                 // The read a client discovers the push target through publishes the same
                 // authority, so a client that logged in once addresses one host.
@@ -221,9 +230,10 @@ async fn the_login_url_and_every_repository_uri_carry_one_authority() {
                 );
 
                 // What the pair is FOR: one image pushed through the documented sequence, then
-                // pulled at the authority the login URL named, with the credential that URL was
-                // issued with. An agreement about an authority this registry does not answer on
-                // would fail here.
+                // pulled at EACH address this caller was published — the login URL's own
+                // authority and the one the repository's URI carries — with the credential that
+                // URL was issued with. An address this registry does not answer on for that
+                // credential would fail here.
                 let config_bytes = format!("config of {name} in {region}").into_bytes();
                 let config =
                     given_layer_in_region(&router, &case, region, name, &config_bytes).await;
@@ -252,27 +262,27 @@ async fn the_login_url_and_every_repository_uri_carry_one_authority() {
                 .await;
 
                 let token = text(&case, &issued, "/authorizationData/0/authorizationToken");
-                let dialled = expected_login
-                    .strip_prefix("https://")
-                    .unwrap_or(&expected_login)
-                    .to_string();
-                let (status, served_body) = registry_get(
-                    &router,
-                    &dialled,
-                    &format!("/v2/{name}/manifests/v1"),
-                    &token,
-                    Some(DOCKER_V2_MANIFEST),
-                )
-                .await;
-                assert_eq!(
-                    status, 200,
-                    "case {case:?}: a pull at the published authority {dialled:?} must reach this \
-                     registry, got HTTP {status} with {served_body:?}"
-                );
-                assert_eq!(
-                    served_body, manifest,
-                    "case {case:?}: expected the manifest pushed to {name:?}, got {served_body:?}"
-                );
+                for dialled in [login_authority.as_str(), authority.as_str()] {
+                    let (status, served_body) = registry_get(
+                        &router,
+                        dialled,
+                        &format!("/v2/{name}/manifests/v1"),
+                        &token,
+                        Some(DOCKER_V2_MANIFEST),
+                    )
+                    .await;
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: a pull at the published address {dialled:?} must reach \
+                         this registry with the credential it issued, got HTTP {status} with \
+                         {served_body:?}"
+                    );
+                    assert_eq!(
+                        served_body, manifest,
+                        "case {case:?}: expected the manifest pushed to {name:?} from \
+                         {dialled:?}, got {served_body:?}"
+                    );
+                }
 
                 // The echoed repository a teardown logs publishes that one authority too.
                 let removed = ok_in_region(

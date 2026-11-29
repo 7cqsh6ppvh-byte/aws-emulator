@@ -37,7 +37,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    at, emulator, ok_in_region, published_registry_authority, registry_get, registry_host_in,
+    at, emulator, ok_in_region, published_registry_authority_in, registry_get, registry_host_in,
     REGISTRY_ID,
 };
 
@@ -184,7 +184,10 @@ async fn a_cached_repositorys_published_uri_names_the_registry_that_minted_it() 
         )
         .await;
         let uri = reported_uri(case, &described);
-        let expected = format!("{}/{repository}", published_registry_authority());
+        let expected = format!(
+            "{}/{repository}",
+            published_registry_authority_in(mirror.region)
+        );
         assert_eq!(
             uri, expected,
             "case {case:?}: expected the mirror to be published at {expected:?}, got {uri:?}"
@@ -264,17 +267,17 @@ async fn a_cached_repositorys_published_uri_names_the_registry_that_minted_it() 
     }
 }
 
-/// One endpoint a caller reads a mirror on: the `Host` it addressed, and the authority the
-/// address reported to it is published at — which for a caller on a host AWS publishes its own
-/// endpoints at is the address this emulator is served at
-/// (`crate::wire::ANNOUNCED_REGISTRY_ENDPOINT`), and otherwise the endpoint it is already
+/// One endpoint a caller reads a mirror on: the `Host` it addressed, and the zone the name
+/// reported to it is published under — which for a caller on a host AWS publishes its own
+/// endpoints at is the zone the address this emulator is served at announces
+/// (`crate::wire::ANNOUNCED_ZONE`), and otherwise the zone of the endpoint it is already
 /// talking to.
 struct ReadingEndpoint {
     case: &'static str,
     host: &'static str,
-    /// The endpoint this emulator answers that caller's registry requests at, which is the
-    /// authority the reported URI carries.
-    published: &'static str,
+    /// The zone this emulator announces its own registry names in to that caller, which the
+    /// reported URI's authority sits over.
+    zone: &'static str,
 }
 
 /// The endpoints the second test reads each mirror on: this service's own regional endpoint
@@ -284,22 +287,22 @@ const READING_ENDPOINTS: &[ReadingEndpoint] = &[
     ReadingEndpoint {
         case: "this service's own regional endpoint host",
         host: "api.ecr.us-west-2.amazonaws.com",
-        published: "127.0.0.1:9297",
+        zone: "localhost",
     },
     ReadingEndpoint {
         case: "the emulator's own socket",
         host: "127.0.0.1:9297",
-        published: "127.0.0.1:9297",
+        zone: "localhost",
     },
     ReadingEndpoint {
         case: "a loopback name on another port",
         host: "localhost:39355",
-        published: "localhost:39355",
+        zone: "localhost",
     },
     ReadingEndpoint {
         case: "a host of this service an operator serves the emulator at",
         host: "ecr.localhost:39355",
-        published: "ecr.localhost:39355",
+        zone: "ecr.localhost",
     },
 ];
 
@@ -351,10 +354,10 @@ async fn describe_at(
 
 #[tokio::test]
 async fn a_cached_repositorys_published_uri_is_named_in_the_zone_of_the_endpoint_that_read_it() {
-    // The authority is the endpoint the reader is answered at, so every reader is handed an
-    // address that leads back to the process it is already talking to. The identity reported
-    // beside it is the record's: the mirror's own ARN names the Region holding it whoever
-    // read it.
+    // The authority is the mirror's own registry name, written in the zone the reader is
+    // answered in, so every reader is handed a name that leads back to the process it is
+    // already talking to. The identity reported beside it is the record's: the mirror's own ARN
+    // names the Region holding it whoever read it.
     for mirror in MIRRORS {
         let router = emulator();
         let repository = mirror.repository();
@@ -365,7 +368,10 @@ async fn a_cached_repositorys_published_uri_is_named_in_the_zone_of_the_endpoint
             let described =
                 describe_at(&router, &case, endpoint.host, mirror.region, &repository).await;
             let uri = reported_uri(&case, &described);
-            let expected = format!("{}/{repository}", endpoint.published);
+            let expected = format!(
+                "{REGISTRY_ID}.dkr.ecr.{}.{}/{repository}",
+                mirror.region, endpoint.zone
+            );
             assert_eq!(
                 uri, expected,
                 "case {case:?}: expected the mirror to be published at {expected:?}, got \

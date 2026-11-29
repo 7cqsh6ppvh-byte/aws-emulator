@@ -15,15 +15,14 @@
 //! reported beside the registry URL a `docker login` points at.
 //!
 //! That URL is where `docker login` and every pull after it GO, so it names the address this
-//! caller can reach the registry API at: the authority this emulator publishes this registry
-//! at (`crate::state::registry_login_url`, which composes it with
-//! `crate::state::published_repository_authority` over
+//! caller can reach the registry API at: the endpoint this emulator answers that caller's
+//! registry requests at, behind a scheme (`crate::state::registry_login_url` over
 //! `crate::state::announced_registry_endpoint`), rather than the host AWS publishes its own
 //! registries at, which resolves nowhere near this process — and `crate::service`'s registry
-//! data plane is what answers there. A repository's `repositoryUri` is published on that same
-//! authority, through that same composer, with the repository's name as its path and no scheme
-//! (`crate::state::registry_address`) — so the host this URL points a `docker login` at is the
-//! host the push or pull that follows addresses, and this plane answers at either address.
+//! data plane is what answers there. A repository's `repositoryUri` is the registry's own NAME
+//! instead, in the zone that same endpoint announces, because it is read for the registry it
+//! names rather than dialled (`crate::state::registry_address`) — and this plane answers at
+//! either address, for the same credential.
 //! WHICH registry the token speaks for is recorded with the issue, and a pull
 //! presenting it addresses that registry (`crate::state::registry_v2`).
 //!
@@ -226,16 +225,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             expires_at,
             &principal_arn,
         );
-        // The registry URL a `docker login` is pointed at: the authority this emulator
-        // publishes this registry at — the caller's own registry, which is this account's in
-        // the Region the call was signed for — composed by the one function a repository's own
-        // URI is composed by, so a login at this URL is a login at the host that URI names
-        // (see the module docs).
-        let proxy_endpoint = crate::state::registry_login_url(
-            &crate::state::announced_registry_endpoint(ctx),
-            crate::state::registry_id(),
-            &region,
-        );
+        // The registry URL a `docker login` is pointed at: the endpoint this emulator answers
+        // this caller's registry requests at, behind a scheme — an address dialled as it is
+        // handed over, where this registry's own data plane answers (see the module docs).
+        let proxy_endpoint =
+            crate::state::registry_login_url(&crate::state::announced_registry_endpoint(ctx));
 
         // Issuing a registry credential is the security-relevant event of this
         // operation, so it is attributable in the emulator's log: which operation, the

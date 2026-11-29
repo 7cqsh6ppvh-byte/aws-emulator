@@ -2254,21 +2254,24 @@ impl Repo {
 
     /// The `Repository` every operation that reports this repository returns.
     ///
-    /// `repositoryUri` is composed here rather than stored on the record, from
-    /// `announced_authority` — the endpoint this emulator answers the CALLER's registry
-    /// requests at ([`announced_registry_endpoint`]) — and this record's own name: the member
-    /// is an ADDRESS a container client splits on the first `/` and DIALS, so the authority
-    /// ahead of that `/` is an endpoint this process answers on, port included, and the path
-    /// after it is exactly the repository's name (see
-    /// [`registry_address`](crate::state::registry_address)). It is composed by the one
-    /// function that mints the authority this registry is published at
-    /// ([`registry_address::published_repository_authority`]), which the URL a `docker login`
-    /// is pointed at is composed by too ([`registry_address::registry_login_url`]), so the two
-    /// addresses this service publishes cannot disagree — not even for an emulator served on no
-    /// port at all, which has no endpoint to publish and is published this registry's own name
-    /// instead. Which registry HOLDS the
+    /// `repositoryUri` is composed here rather than stored on the record, from this record's
+    /// own registry id, Region and name, over the zone this emulator announces its own names
+    /// in — read off `announced_authority`, the endpoint this emulator answers the CALLER's
+    /// registry requests at ([`announced_registry_endpoint`]). The member is the registry's
+    /// own name followed by `/` and the repository's name: a container client splits it on the
+    /// first `/` and takes what is ahead of that `/` as the REGISTRY, so the authority carries
+    /// the owning account, the two fixed labels and the Region, and no port (see
+    /// [`registry_address`](crate::state::registry_address)). The zone is never one AWS serves
+    /// its own registries in, and this registry's `/v2` plane answers a request addressed to
+    /// the published name whatever host it arrived on. It is composed by the one function that
+    /// mints the name this registry is published under
+    /// ([`registry_address::published_repository_authority`]); the URL a `docker login` is
+    /// pointed at is an ADDRESS dialled as given instead
+    /// ([`registry_address::registry_login_url`]), and the credential it was issued with is
+    /// honoured whichever of the two a client addresses. Which registry HOLDS the
     /// repository is reported BESIDE it by the members that carry that identity, read off this
-    /// same record and moved by no reader: `registryId`, and the ARN, which names the Region.
+    /// same record and moved by no reader: `registryId`, and the ARN, which names the Region —
+    /// so the authority and those members cannot disagree.
     pub fn to_repository(&self, announced_authority: &str) -> Repository {
         let published = registry_address::published_repository_authority(
             announced_authority,

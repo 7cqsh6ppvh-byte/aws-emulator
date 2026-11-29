@@ -25,18 +25,17 @@
 //! the requested list — its length, its order against the store's, and how often one name
 //! appears in it — rather than the names themselves.
 //!
-//! **`Repository$repositoryUri` is the ADDRESS a client reaches the repository at: the
-//! endpoint this emulator answers that caller's registry requests at, followed by `/` and the
-//! repository's own name.** The member says what the value is for ("The URI for the
-//! repository. You can use this URI for container image `push` and `pull` operations"), and a
-//! client DIALS it, splitting it on the first `/` — so the authority is an address a
-//! connection opened to it reaches rather than a name to resolve. This suite asserts that out
-//! of the very response that carries the value: the authority is the endpoint this emulator
-//! answers on, the path is the repository's own name, the registry HOLDING it is reported
-//! beside the address (`registryId` is the account its ARN names, and that ARN names the
-//! Region), and the address is never a name in a zone AWS publishes its own endpoints in — a
-//! name there resolves at the real Amazon ECR rather than at the machine this emulator runs
-//! on.
+//! **`Repository$repositoryUri` names the REGISTRY holding the repository — the owning
+//! account, the fixed `dkr` and `ecr` labels and the Region, over the zone that registry is
+//! served in — followed by `/` and the repository's own name.** The member says what the value
+//! is for ("The URI for the repository. You can use this URI for container image `push` and
+//! `pull` operations"), and a client reads it by splitting it on the first `/`, taking what is
+//! ahead of that `/` as the registry. This suite asserts that out of the very response that
+//! carries the value: the authority is composed from the identity reported beside it
+//! (`registryId` is the account its ARN names, and that ARN names the Region), the path is the
+//! repository's own name, and the authority is never a name in a zone AWS publishes its own
+//! endpoints in — a name there resolves at the real Amazon ECR rather than at the machine this
+//! emulator runs on.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -99,8 +98,8 @@ fn member(case: &str, repository: &Value, name: &str) -> String {
         .to_string()
 }
 
-/// Assert that `repository` reports the address a client reaches it at: the endpoint this
-/// emulator answers the caller's registry requests at, followed by the repository's own name.
+/// Assert that `repository` reports the value a client reaches it by: the name of the registry
+/// holding it, followed by the repository's own name.
 ///
 /// Read exactly as a container client reads the value — split on the first `/` — and the
 /// identity the SAME response reports beside it held against itself, so the assertion is
@@ -135,22 +134,22 @@ fn assert_published_uri(case: &str, repository: &Value, name: &str) {
         path, name,
         "case {case:?}: expected the path of {uri:?} to be the repository's own name"
     );
-    // The authority is the endpoint this emulator answers this caller's registry requests at,
-    // host and port whole, which is the one address a client of these calls can dial.
+    // The authority is the name of the registry holding the repository: the account and the
+    // Region this very response reports, between the fixed labels and the zone this emulator
+    // announces its own names in.
     assert_eq!(
         authority,
-        crate::wire::published_registry_authority(),
-        "case {case:?}: expected the authority of {uri:?} to be the endpoint this emulator \
-         answers registry requests at, got {authority:?}"
+        crate::wire::published_registry_authority_in(arn_region),
+        "case {case:?}: expected the authority of {uri:?} to name the registry holding it, got \
+         {authority:?}"
     );
     // And never a name in a zone AWS publishes its own endpoints in: a name there resolves at
     // the real Amazon ECR rather than at this process.
-    let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
     assert!(
         !AWS_ENDPOINT_DNS_SUFFIXES
             .iter()
-            .any(|suffix| host.ends_with(suffix)),
-        "case {case:?}: expected {authority:?} to be an address this emulator answers on, got \
+            .any(|suffix| authority.ends_with(suffix)),
+        "case {case:?}: expected {authority:?} to be a name this emulator answers for, got \
          a name in a zone AWS publishes its own endpoints in"
     );
 }
@@ -308,7 +307,7 @@ async fn account_of(router: &MultiServiceRouter, case: &str) -> String {
 }
 
 #[tokio::test]
-async fn every_reported_repository_uri_is_the_endpoint_this_emulator_answers_at() {
+async fn every_reported_repository_uri_names_the_registry_holding_it() {
     // The class the address rule generalises over: the Region the repository is held in,
     // which its ARN names, crossed with the name forms `RepositoryName`'s pattern allows,
     // which become the path. One Region of four partitions, so no case is the harness's own

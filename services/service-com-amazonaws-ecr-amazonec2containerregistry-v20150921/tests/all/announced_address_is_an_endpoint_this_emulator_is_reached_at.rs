@@ -46,7 +46,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    at, emulator_served_at, given_layer_in_region, registry_get, REGISTRY_ID,
+    announced_zone_served_at, at, emulator_served_at, given_layer_in_region, registry_get,
+    REGISTRY_ID,
 };
 
 // The zones AWS publishes its own endpoints in are a sibling suite's list, imported rather
@@ -224,20 +225,21 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 /// The authority of the URI `uri` the repository `name` of `region`'s registry was published
-/// at, asserted to be the endpoint this emulator answers that caller's registry requests at —
-/// and to take nothing from the host the caller addressed.
+/// at, asserted to be that registry's own name in the zone of the endpoint this emulator
+/// answers that caller's registry requests at — and to take nothing from the host the caller
+/// addressed.
 ///
-/// Three readings, each of them what makes the value usable by whoever was handed it:
+/// Four readings, each of them what makes the value usable by whoever was handed it:
 ///
-/// * it is `<authority>/<name>`, so a client that splits it on the first `/` dials the
-///   authority and asks for the repository the path names;
-/// * the authority is one of the two endpoints this emulator is reached at, whole — never the
-///   account or the Region of the host the caller happened to address, which would be a name
-///   this process does not answer for;
-/// * a client on this machine can reach it: it names the loopback interface this emulator's
-///   listeners are bound on
+/// * it is `<authority>/<name>`, so a client that splits it on the first `/` reads the
+///   authority as the registry and asks it for the repository the path names;
+/// * the authority names the registry the RECORD is held in — the account this registry serves
+///   and the Region the repository is held in — never the account or the Region of the host the
+///   caller happened to address;
+/// * a client on this machine can reach it: the zone those labels sit over is the loopback zone
+///   this emulator's listeners are bound on
 ///   (`service_common::data_plane_addressing::names_the_loopback_interface`, the tree's one
-///   reading of that) or it is the address this emulator is served at;
+///   reading of that) or the host this emulator is served under;
 /// * it names no zone AWS publishes its own endpoints in, so nothing sends the next push out
 ///   of the emulated environment carrying the credential it is holding.
 fn published_registry_authority(
@@ -255,20 +257,23 @@ fn published_registry_authority(
         "case {case:?}: expected the path of {uri:?} to be the repository name {name:?}, got \
          {path:?}"
     );
+    let zone = announced_zone_served_at(pairing.published);
     assert_eq!(
-        authority, pairing.published,
-        "case {case:?}: expected the authority of {uri:?} to be the endpoint this emulator \
-         answers this caller's registry requests at — nothing of the host the caller addressed \
-         ({:?}), and nothing of the Region {region:?} the record is held in — got {authority:?}",
+        authority,
+        format!("{REGISTRY_ID}.dkr.ecr.{region}.{zone}"),
+        "case {case:?}: expected the authority of {uri:?} to name the registry this account \
+         owns in {region:?}, over the zone the endpoint this emulator answers this caller at \
+         announces ({zone:?}) — nothing of the host the caller addressed ({:?}) — got \
+         {authority:?}",
         pairing.reached
     );
     let served = served_authority(pairing.served_base);
     assert!(
         ::service_common::data_plane_addressing::names_the_loopback_interface(authority)
-            || authority == served,
-        "case {case:?}: expected an address a client on this machine reaches — the loopback \
-         interface this emulator's listeners are bound on, or the address it is served at \
-         ({served:?}) — got {authority:?}"
+            || served.starts_with(zone.as_str()),
+        "case {case:?}: expected a name a client on this machine resolves to this process — one \
+         under the loopback zone this emulator's listeners are bound on, or under the host it is \
+         served at ({served:?}) — got {authority:?}"
     );
     for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(

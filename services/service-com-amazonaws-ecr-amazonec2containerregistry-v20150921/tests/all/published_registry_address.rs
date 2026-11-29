@@ -16,12 +16,13 @@
 //!   reach. This suite is what varies that endpoint.
 //! * `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //!   container image `push` and `pull` operations") is read by splitting it on the first `/`:
-//!   a container client DIALS what is ahead of it and asks for the repository the path names.
-//!   So the authority is the endpoint this emulator answers that caller's registry requests
-//!   at — the same endpoint the login URL carries, host and port whole — and never a name AWS
-//!   serves its own registries in, which resolves nowhere near this process. WHICH registry
-//!   holds the repository is reported beside the address, by `registryId` and the ARN, read
-//!   off the stored record.
+//!   a container client takes what is ahead of it as the REGISTRY and asks it for the
+//!   repository the path names. So the authority is that registry's own name — the owning
+//!   account, the fixed `dkr` and `ecr` labels and the Region — over the zone this emulator
+//!   announces its own names in, read off the same endpoint the login URL carries, and never a
+//!   zone AWS serves its own registries in, which resolves nowhere near this process. WHICH
+//!   registry holds the repository is reported beside the address too, by `registryId` and the
+//!   ARN, read off the stored record.
 //!
 //! The class the rule generalises over is the endpoint the call arrived on crossed with the
 //! repository name and the operation reporting it, so the rows span the endpoint forms a
@@ -56,9 +57,9 @@ use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::EmulatedServ
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    at, endpoint_host, given_layer, given_layer_in_region, ok, ok_in_region, registry_get,
-    registry_host_in,
-    ANNOUNCED_REGISTRY_ENDPOINT, REGION, REGISTRY_ID,
+    announced_zone_served_at, at, endpoint_host, given_layer, given_layer_in_region, ok,
+    ok_in_region, registry_get, registry_host_in, ANNOUNCED_REGISTRY_ENDPOINT, REGION,
+    REGISTRY_ID,
 };
 
 /// One endpoint a caller reaches this emulator on: where the endpoint travels (the `Host`
@@ -78,18 +79,33 @@ impl Endpoint {
         format!("https://{}", self.announced_endpoint)
     }
 
-    /// The authority a repository of this registry is published at to such a call: the
-    /// endpoint this emulator answers that caller's registry requests at, host and port whole
-    /// — the authority a container client splits off and DIALS.
-    fn published_authority(&self) -> String {
-        self.announced_endpoint.clone()
+    /// The authority a repository of the registry this account owns in `region` is published
+    /// at to such a call: that registry's own name over the zone this emulator announces its
+    /// own names in to this caller — the authority a container client splits off and reads the
+    /// registry's identity out of.
+    fn published_authority_in(&self, region: &str) -> String {
+        format!(
+            "{REGISTRY_ID}.dkr.ecr.{region}.{}",
+            announced_zone_served_at(&self.announced_endpoint)
+        )
     }
 
-    /// The URI the repository `name` is reported at to such a call: the authority it is
-    /// published at ([`Endpoint::published_authority`]), followed by the repository's own name
-    /// as the path.
+    /// [`Endpoint::published_authority_in`] for the Region every call of this suite is signed
+    /// for ([`REGION`]).
+    fn published_authority(&self) -> String {
+        self.published_authority_in(REGION)
+    }
+
+    /// The URI the repository `name` of `region`'s registry is reported at to such a call: the
+    /// authority it is published at ([`Endpoint::published_authority_in`]), followed by the
+    /// repository's own name as the path.
+    fn repository_uri_in(&self, region: &str, name: &str) -> String {
+        format!("{}/{name}", self.published_authority_in(region))
+    }
+
+    /// [`Endpoint::repository_uri_in`] for the Region every call of this suite is signed for.
     fn repository_uri(&self, name: &str) -> String {
-        format!("{}/{name}", self.published_authority())
+        self.repository_uri_in(REGION, name)
     }
 }
 
@@ -314,7 +330,7 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 #[tokio::test]
-async fn every_reported_repository_uri_is_an_endpoint_this_emulator_answers_at() {
+async fn every_reported_repository_uri_names_the_registry_this_emulator_answers_for() {
     for endpoint in endpoints() {
         let router = emulator();
         for name in REPOSITORY_NAMES {
@@ -344,8 +360,9 @@ async fn every_reported_repository_uri_is_an_endpoint_this_emulator_answers_at()
             assert_eq!(
                 authority,
                 endpoint.published_authority(),
-                "case {case:?}: expected the host of {created_uri:?} to be the endpoint this \
-                 emulator answers this caller's registry requests at, got {authority:?}"
+                "case {case:?}: expected the authority of {created_uri:?} to name the registry \
+                 holding it, in the zone this emulator announces to this caller, got \
+                 {authority:?}"
             );
             assert_ne!(
                 authority,
@@ -674,7 +691,7 @@ async fn the_published_address_names_the_registry_that_holds_the_repository() {
             let router = emulator();
             for name in REPOSITORY_NAMES {
                 let case = format!("{}, {region}, repository {name}", endpoint.case);
-                let expected = endpoint.repository_uri(name);
+                let expected = endpoint.repository_uri_in(region, name);
 
                 let created = call_at_in_region(
                     &router,
@@ -700,9 +717,9 @@ async fn the_published_address_names_the_registry_that_holds_the_repository() {
                 );
                 assert_eq!(
                     authority,
-                    endpoint.published_authority(),
-                    "case {case:?}: expected the endpoint this emulator answers this caller's \
-                     registry requests at, got {authority:?}"
+                    endpoint.published_authority_in(region),
+                    "case {case:?}: expected the name of the registry holding the repository, \
+                     in the zone this emulator announces to this caller, got {authority:?}"
                 );
                 for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
                     assert!(
@@ -853,24 +870,19 @@ async fn each_registrys_published_address_is_dialled_with_that_registrys_credent
                 .unwrap_or_else(|| panic!("case {case:?}: {proxy_endpoint:?} is no https URL"));
             assert_eq!(
                 authority,
-                endpoint.published_authority(),
-                "case {case:?}: expected the endpoint this emulator answers this caller's \
-                 registry requests at, got {authority:?}"
+                endpoint.published_authority_in(region),
+                "case {case:?}: expected the name of the registry holding the repository, in \
+                 the zone this emulator announces to this caller, got {authority:?}"
             );
             // The two published values address one process: the login URL carries the
-            // endpoint this emulator answers that caller at, and the repository's own URI is
-            // that same endpoint with the repository's name as its path, so a client that
-            // logs in where the token says and pushes where the repository URI says stays
-            // inside this emulator.
+            // endpoint this emulator answers that caller at, and the repository's own URI
+            // names its registry in the zone that endpoint announces, so a client that logs
+            // in where the token says and pushes where the repository URI says stays inside
+            // this emulator.
             assert_eq!(
                 dialled, endpoint.announced_endpoint,
                 "case {case:?}: expected the login URL to carry the endpoint this emulator \
                  answers this caller at, got {dialled:?}"
-            );
-            assert_eq!(
-                authority, dialled,
-                "case {case:?}: expected the published address to be the endpoint {dialled:?} \
-                 the login URL names, got {authority:?}"
             );
             assert_eq!(
                 host_of(dialled),

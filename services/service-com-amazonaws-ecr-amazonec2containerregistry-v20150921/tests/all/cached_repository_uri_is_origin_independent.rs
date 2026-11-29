@@ -45,7 +45,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    at, emulator, ok_in_region, published_repository_uri, registry_host_in, REGISTRY_ID,
+    at, emulator, ok_in_region, published_repository_uri_in, registry_host_in, REGISTRY_ID,
 };
 
 /// The upstream the rules below cache from, and the `UpstreamRegistry` that URL belongs to:
@@ -249,9 +249,9 @@ fn assert_published_uri(case: &str, body: &Value, pointer: &str, row: &Cached) -
         .unwrap_or_else(|| panic!("case {case:?}: {arn:?} names no Region"))
         .to_string();
 
-    // The value, in full: the endpoint this emulator answers the caller's registry requests
-    // at, and the repository's own name as the path.
-    let expected = published_repository_uri(&repository);
+    // The value, in full: the name of the registry holding the repository, in the zone this
+    // emulator announces its own names in, and the repository's own name as the path.
+    let expected = published_repository_uri_in(&region, &repository);
     assert_eq!(
         uri, expected,
         "case {case:?}: expected {expected:?}, got {uri:?}"

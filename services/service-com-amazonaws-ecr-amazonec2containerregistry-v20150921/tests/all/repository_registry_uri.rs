@@ -2,27 +2,28 @@
 
 //! The URI Amazon ECR reports for a repository, end to end over the wire.
 //!
-//! The rule under test: **`Repository$repositoryUri` is the ADDRESS a client reaches the
-//! repository at — the endpoint this emulator answers that caller's registry requests at,
-//! followed by `/` and the repository's own name.** The member says what the value is for
-//! ("The URI for the repository. You can use this URI for container image `push` and `pull`
-//! operations"), and a container client reads it by splitting it on the first `/`: it DIALS
-//! the authority ahead of that `/` and asks for the repository the path names.
+//! The rule under test: **`Repository$repositoryUri` names the REGISTRY that holds the
+//! repository — the owning account, the literal `dkr` and `ecr` labels, the Region, then the
+//! zone that registry is served in — followed by `/` and the repository's own name.** The
+//! member says what the value is for ("The URI for the repository. You can use this URI for
+//! container image `push` and `pull` operations"), and a container client reads it by splitting
+//! it on the first `/`: what is ahead of that `/` is the registry it asks for the repository
+//! the path names.
 //!
-//! So the authority is an address a connection opened to it reaches, port included, rather
-//! than a name the client would first have to resolve. It is never a name AWS publishes its
-//! own endpoints in: the registry host AWS serves
-//! (`<registryId>.dkr.ecr.<region>.amazonaws.com`, the registry URL form the model states in
-//! `AuthorizationData$proxyEndpoint`) resolves at the real Amazon ECR rather than at the
-//! machine this emulator runs on, so a client handed it leaves the emulated environment
-//! entirely, carrying the credential its `docker login` was issued. The endpoint this
-//! emulator answers on is the one address a client on this machine can open a connection to,
-//! and this registry's `/v2` plane answers there whatever host a request arrived on.
+//! So the authority carries the registry's identity, in the layout the registry URL form the
+//! model states (`AuthorizationData$proxyEndpoint`,
+//! `<registryId>.dkr.ecr.<region>.amazonaws.com`) publishes it in, and no port. The zone those
+//! labels sit over is never one AWS publishes its own endpoints in: a name there resolves at
+//! the real Amazon ECR rather than at the machine this emulator runs on, so a client handed it
+//! leaves the emulated environment entirely, carrying the credential its `docker login` was
+//! issued. It is the zone THIS emulator announces its own names in, which resolves to the
+//! loopback interface the core binds its listeners on, and this registry's `/v2` plane answers
+//! there whatever host a request arrived on.
 //!
 //! WHICH registry HOLDS the repository is what the very same response reports beside the
 //! address — `Repository$registryId` is the owning account and `Repository$repositoryArn`
 //! names the Region — off the stored record, so one repository name taken in two Regions is
-//! still two repositories, with two ARNs, each reached at the one published endpoint with the
+//! still two repositories, with two ARNs and two published names, each reached with the
 //! credential its Region's `docker login` was issued.
 //!
 //! The class the rule generalises over is the Region the repository was created in crossed
@@ -51,7 +52,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
     at, call_in_region, emulator, given_layer_in_region, ok_in_region,
-    published_registry_authority, published_repository_uri, registry_get, registry_host_in,
+    published_registry_authority_in, published_repository_uri_in, registry_get, registry_host_in,
     REGISTRY_ID,
 };
 
@@ -99,9 +100,9 @@ fn reported_uri(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// Assert `uri` is the address this emulator publishes the repository `name` of `region`'s
-/// registry at, with the repository's name as its path: the endpoint this emulator answers
-/// the caller's registry requests at — and never the host AWS serves that Region's registry
+/// Assert `uri` is the value this emulator publishes the repository `name` of `region`'s
+/// registry at, with the repository's name as its path: that registry's own name over the zone
+/// this emulator announces its names in — and never the host AWS serves that Region's registry
 /// at, because no listener here answers for a name AWS serves.
 fn assert_published_address(case: &str, uri: &str, region: &str, name: &str) {
     let (authority, path) = uri
@@ -109,9 +110,9 @@ fn assert_published_address(case: &str, uri: &str, region: &str, name: &str) {
         .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
     assert_eq!(
         authority,
-        published_registry_authority(),
-        "case {case:?}: expected the host of {uri:?} to be the endpoint this emulator answers \
-         registry requests at, got {authority:?}"
+        published_registry_authority_in(region),
+        "case {case:?}: expected the authority of {uri:?} to name the registry of {region:?} \
+         holding it, got {authority:?}"
     );
     assert_eq!(
         path, name,
@@ -139,7 +140,7 @@ async fn every_operation_reports_the_address_the_repository_is_published_at() {
     for region in REGISTRY_REGIONS {
         for name in REPOSITORY_NAMES {
             let case = format!("{region}, repository {name}");
-            let expected = published_repository_uri(name);
+            let expected = published_repository_uri_in(region, name);
 
             let created = ok_in_region(
                 &router,
@@ -279,8 +280,8 @@ async fn a_client_recovers_the_registry_the_account_and_the_region_beside_the_re
 #[tokio::test]
 async fn one_name_in_two_registries_is_told_apart_by_its_identity() {
     // One name in several Regions is several repositories, and what tells them apart is the
-    // identity each reports — its own Region's ARN — beside the one address every registry
-    // this emulator holds is published at.
+    // identity each reports — its own Region's ARN, and the name of its own registry the URI
+    // carries.
     let router = emulator();
     let name = "shared-name";
     let mut arns: Vec<String> = Vec::new();
@@ -304,19 +305,17 @@ async fn one_name_in_two_registries_is_told_apart_by_its_identity() {
         )
         .await;
         let uri = reported_uri(&case, &described, "/repositories/0/repositoryUri");
-        let expected = published_repository_uri(name);
+        let expected = published_repository_uri_in(region, name);
         assert_eq!(
             uri, expected,
             "case {case:?}: expected {expected:?}, got {uri:?}"
         );
         assert_published_address(&case, &uri, region, name);
-        if let Some(first) = uris.first() {
-            assert_eq!(
-                &uri, first,
-                "case {case:?}: expected every registry to publish the one endpoint this \
-                 emulator answers registry requests at, {first:?}, got {uri:?}"
-            );
-        }
+        assert!(
+            !uris.contains(&uri),
+            "case {case:?}: expected a name no other Region's registry publishes, but {uri:?} \
+             was already reported for {uris:?}"
+        );
         uris.push(uri);
         let arn = at(&described, "/repositories/0/repositoryArn")
             .as_str()
@@ -357,7 +356,7 @@ async fn a_pull_at_the_reported_uri_reaches_the_repository_it_names() {
         let reported = reported_uri(&case, &created, "/repository/repositoryUri");
         assert_eq!(
             reported,
-            published_repository_uri(name),
+            published_repository_uri_in(region, name),
             "case {case:?}: expected the address this repository is published at, got \
              {reported:?}"
         );
@@ -400,9 +399,9 @@ async fn a_pull_at_the_reported_uri_reaches_the_repository_it_names() {
             .unwrap_or_else(|| panic!("case {case:?}: expected an authorizationToken, got {issued}"))
             .to_string();
         // The login URL is the endpoint this caller reached, behind a scheme: it is dialled as
-        // it is handed over. The repository's own URI is that same endpoint with the
-        // repository's name as its path, and this registry's `/v2` plane answers at either,
-        // which is what this pair says.
+        // it is handed over. The repository's own URI is the registry's NAME, in the zone that
+        // endpoint announces, and this registry's `/v2` plane answers at either, which is what
+        // this pair says.
         let proxy_endpoint = at(&issued, "/authorizationData/0/proxyEndpoint")
             .as_str()
             .unwrap_or_default()
@@ -414,10 +413,10 @@ async fn a_pull_at_the_reported_uri_reaches_the_repository_it_names() {
              answers this caller at, got {proxy_endpoint:?}"
         );
         assert_eq!(
-            proxy_endpoint,
-            format!("https://{reported_host}"),
-            "case {case:?}: expected the repository to be published at the endpoint the login \
-             URL names, got {reported:?} beside {proxy_endpoint:?}"
+            reported_host,
+            published_registry_authority_in(region),
+            "case {case:?}: expected the repository to be published under its registry's own \
+             name, got {reported:?}"
         );
 
         let pulled = pull_manifest(&router, reported_host, reported_path, &token).await;
@@ -491,7 +490,7 @@ async fn a_name_one_registry_holds_is_free_in_another_and_both_stay_readable() {
     for pair in REGION_PAIRS {
         let router = emulator();
         let case = format!("{}, repository {}", pair.case, pair.name);
-        let expected = published_repository_uri(pair.name);
+        let expected = published_repository_uri_in(pair.home, pair.name);
 
         let created = ok_in_region(
             &router,
@@ -593,19 +592,19 @@ async fn a_name_one_registry_holds_is_free_in_another_and_both_stay_readable() {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let expected_elsewhere = published_repository_uri(pair.name);
+        let expected_elsewhere = published_repository_uri_in(pair.other, pair.name);
         assert_eq!(
             other_uri, expected_elsewhere,
             "case {case:?}: expected {expected_elsewhere:?}, got {other_uri:?}"
         );
-        assert_eq!(
+        assert_ne!(
             other_uri, home_uri,
-            "case {case:?}: expected one name in two registries to be published at the one \
-             endpoint this emulator answers registry requests at, got {other_uri:?} beside \
-             {home_uri:?}"
+            "case {case:?}: expected one name in two registries to be published under each \
+             registry's own name, got {other_uri:?} for both"
         );
-        // Both are published at an address this emulator answers on, and what tells the two
-        // repositories apart is the identity reported beside it: the ARN names that Region.
+        // Each is published under the name of the registry that holds it, and what tells the
+        // two repositories apart is that name and the identity reported beside it: the ARN
+        // names that Region.
         for (region, uri) in [(pair.home, &home_uri), (pair.other, &other_uri)] {
             assert_published_address(&case, uri, region, pair.name);
         }
@@ -875,7 +874,7 @@ async fn a_cached_repository_is_reported_at_its_registrys_host() {
         let described = import_and_describe(&router, import, &repository).await;
 
         let reported = reported_uri(case, &described, "/repositories/0/repositoryUri");
-        let expected = published_repository_uri(&repository);
+        let expected = published_repository_uri_in(import.region, &repository);
         assert_eq!(
             reported, expected,
             "case {case:?}: expected {expected:?}, got {reported:?}"
@@ -921,9 +920,9 @@ async fn one_cached_path_in_two_regions_is_told_apart_by_its_registrys_identity(
             let uri = reported_uri(case, &described, "/repositories/0/repositoryUri");
             assert_eq!(
                 uri,
-                published_repository_uri(&repository),
-                "case {case:?}: expected the address this emulator publishes the repository \
-                 at in {region:?}, got {uri:?}"
+                published_repository_uri_in(region, &repository),
+                "case {case:?}: expected the name this emulator publishes the repository \
+                 under in {region:?}, got {uri:?}"
             );
             assert_published_address(case, &uri, region, &repository);
             assert_eq!(
@@ -980,8 +979,8 @@ async fn a_cached_repository_and_a_created_one_are_reported_the_same_way() {
     ] {
         assert_eq!(
             *uri,
-            published_repository_uri(repository),
-            "case {what:?}: expected the published address of {repository:?}, got {uri:?}"
+            published_repository_uri_in(import.region, repository),
+            "case {what:?}: expected the published name of {repository:?}, got {uri:?}"
         );
         assert_published_address(what, uri, import.region, repository);
     }
@@ -1069,7 +1068,7 @@ async fn the_reported_uri_is_the_reference_a_client_pulls_the_image_by() {
         )
         .await;
         let reported = reported_uri(&case, &created, "/repository/repositoryUri");
-        let expected = published_repository_uri(&repository);
+        let expected = published_repository_uri_in(row.region, &repository);
         assert_eq!(
             reported, expected,
             "case {case:?}: expected {expected:?}, got {reported:?}"
