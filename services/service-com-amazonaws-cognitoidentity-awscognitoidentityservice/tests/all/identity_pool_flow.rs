@@ -298,7 +298,23 @@ impl Emulator {
     /// A pool whose two roles are configured and seeded: the shape a pool has to be in for
     /// it to be able to vend credentials at all. Answers its `IdentityPoolId`.
     pub(crate) async fn pool_with_roles(&self, name: &str, allow_unauthenticated: bool) -> String {
-        let pool_id = self.pool(name, allow_unauthenticated).await;
+        self.pool_with_roles_declaring(name, allow_unauthenticated, &[])
+            .await
+    }
+
+    /// The same pool, DECLARING `providers` in its federated-provider configuration
+    /// ([`Self::pool_with_providers`]): the shape a pool has to be in to serve a call that
+    /// presents a login of one of them at all, since a pool that declares no identity
+    /// provider federates nobody.
+    pub(crate) async fn pool_with_roles_declaring(
+        &self,
+        name: &str,
+        allow_unauthenticated: bool,
+        providers: &[&str],
+    ) -> String {
+        let pool_id = self
+            .pool_with_providers(name, allow_unauthenticated, providers)
+            .await;
         let authenticated =
             self.seed_role(&seeded_role_arn(name, "auth"), cognito_trust_policy(&pool_id));
         let unauthenticated = self.seed_role(
@@ -614,7 +630,27 @@ async fn describe_identity_pool_reports_what_create_identity_pool_stored() {
 #[tokio::test]
 async fn get_id_is_idempotent_per_login_and_fresh_per_unauthenticated_call() {
     let emulator = Emulator::new();
-    let pool_id = emulator.pool("idempotence", true).await;
+    // The pool declares every provider the rows present a login of — a pool that declares
+    // none federates nobody — which is `SupportedLoginProviders` at its modelled maximum of
+    // ten names.
+    let pool_id = emulator
+        .pool_with_providers(
+            "idempotence",
+            true,
+            &[
+                "graph.facebook.com",
+                "accounts.google.com",
+                "appleid.apple.com",
+                "www.amazon.com",
+                "p0.example.com",
+                "p1.example.com",
+                "p2.example.com",
+                "p3.example.com",
+                "p4.example.com",
+                "p5.example.com",
+            ],
+        )
+        .await;
 
     // One row per shape of `Logins` the model allows (`LoginsMap`, len 0..10), plus the
     // unauthenticated call that sends none.
@@ -635,10 +671,11 @@ async fn get_id_is_idempotent_per_login_and_fresh_per_unauthenticated_call() {
         (
             "ten providers (the modelled map maximum)",
             Some(json!({
-                "p0.example.com": "0", "p1.example.com": "1", "p2.example.com": "2",
-                "p3.example.com": "3", "p4.example.com": "4", "p5.example.com": "5",
-                "p6.example.com": "6", "p7.example.com": "7", "p8.example.com": "8",
-                "p9.example.com": "9",
+                "graph.facebook.com": "ten-0", "accounts.google.com": "ten-1",
+                "appleid.apple.com": "ten-2", "www.amazon.com": "ten-3",
+                "p0.example.com": "ten-4", "p1.example.com": "ten-5",
+                "p2.example.com": "ten-6", "p3.example.com": "ten-7",
+                "p4.example.com": "ten-8", "p5.example.com": "ten-9",
             })),
         ),
         ("an empty Logins map", Some(json!({}))),
@@ -725,8 +762,12 @@ async fn get_id_is_idempotent_per_login_and_fresh_per_unauthenticated_call() {
 #[tokio::test]
 async fn get_id_refuses_an_unauthenticated_call_when_the_pool_forbids_it() {
     let emulator = Emulator::new();
-    let closed = emulator.pool("closed-pool", false).await;
-    let open = emulator.pool("open-pool", true).await;
+    let closed = emulator
+        .pool_with_providers("closed-pool", false, &["graph.facebook.com"])
+        .await;
+    let open = emulator
+        .pool_with_providers("open-pool", true, &["graph.facebook.com"])
+        .await;
 
     for (case, logins) in [("no Logins member", None), ("an empty Logins map", Some(json!({})))] {
         let mut request = Map::new();
@@ -769,7 +810,17 @@ async fn credentials_are_per_identity_and_freshly_minted_per_call() {
     let emulator = Emulator::new();
     // A vend is a session of the pool's role, so the pool is configured with the roles it
     // vends; what the session STANDS FOR is `super::vended_role_session`'s own rule.
-    let pool_id = emulator.pool_with_roles("credentials", true).await;
+    let pool_id = emulator
+        .pool_with_roles_declaring(
+            "credentials",
+            true,
+            &[
+                "graph.facebook.com",
+                "accounts.google.com",
+                "appleid.apple.com",
+            ],
+        )
+        .await;
 
     // One row per way of reaching an identity: unauthenticated, and federated with one
     // and with several providers.
@@ -868,7 +919,9 @@ async fn credentials_are_per_identity_and_freshly_minted_per_call() {
 #[tokio::test]
 async fn list_identities_pages_through_every_identity_exactly_once() {
     let emulator = Emulator::new();
-    let pool_id = emulator.pool("pagination", true).await;
+    let pool_id = emulator
+        .pool_with_providers("pagination", true, &["p.example.com"])
+        .await;
 
     let mut minted = Vec::new();
     for index in 0..7 {
@@ -933,7 +986,9 @@ async fn list_identities_pages_through_every_identity_exactly_once() {
 
     // A token this service did not issue for THIS pool is a bad input parameter, not an
     // empty page.
-    let other_pool = emulator.pool("other-pagination", true).await;
+    let other_pool = emulator
+        .pool_with_providers("other-pagination", true, &["p.example.com"])
+        .await;
     for index in 0..3 {
         emulator
             .identity(&other_pool, Some(json!({"p.example.com": format!("other-{index}")})))
@@ -977,7 +1032,21 @@ async fn list_identities_pages_through_every_identity_exactly_once() {
 #[tokio::test]
 async fn logins_presented_together_are_linked_to_one_identity() {
     let emulator = Emulator::new();
-    let pool_id = emulator.pool("implicit-linking", true).await;
+    let pool_id = emulator
+        .pool_with_providers(
+            "implicit-linking",
+            true,
+            &[
+                "graph.facebook.com",
+                "accounts.google.com",
+                "appleid.apple.com",
+                "www.amazon.com",
+                "api.twitter.com",
+                "p1.example.com",
+                "p2.example.com",
+            ],
+        )
+        .await;
 
     // A first login mints an identity; presenting it beside a second login links the
     // second to the same identity, so the second alone resolves to it afterwards.

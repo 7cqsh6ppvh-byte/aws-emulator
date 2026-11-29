@@ -621,7 +621,9 @@ async fn a_role_that_does_not_admit_this_pool_vends_nothing() {
 #[tokio::test]
 async fn a_served_vend_is_audited_as_an_sts_web_identity_assume() {
     let emulator = Emulator::new();
-    let pool_id = emulator.pool("audited-vend").await;
+    let pool_id = emulator
+        .pool_with_providers("audited-vend", &["graph.facebook.com"])
+        .await;
     let role_arn = emulator.seed_role("audited-role", Some(trust_policy(&pool_id)));
     emulator
         .ok(

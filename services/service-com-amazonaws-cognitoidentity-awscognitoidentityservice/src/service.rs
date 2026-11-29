@@ -80,8 +80,17 @@
 //! A clause about a COLLECTION member states the collection the request carried, which the
 //! framework's constraint walk has no rendering for and `override_refusal` cannot reach:
 //! [`validation`] owns that, in the per-operation wrapper this file hands the router.
+//!
+//! ## Answering a request that presented no credential
+//!
+//! Most of this API is `@optionalAuth` and the rest is signed; a request to one of the signed
+//! operations that presents NO SigV4 credential at all is the one authentication failure this
+//! endpoint words itself, because the class and the sentence AWS answers it with are its own.
+//! [`unsigned_request`] owns that, at the definition layer — the only one handed both the
+//! layer's verdict and the request it refused.
 
 pub mod error_type_header;
+pub mod unsigned_request;
 pub mod validation;
 
 /// The table of the status rule [`crate::scaffolded::wire_status`] states — test-only, the
@@ -90,6 +99,7 @@ pub mod validation;
 mod modeled_error_status;
 
 use error_type_header::ErrorTypeHeaderDefinition;
+use unsigned_request::MissingCredentialDefinition;
 use service_common::audited_operation::RecordedCall;
 use service_common::data_events::DeliveringDataEvents;
 use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
@@ -159,8 +169,11 @@ macro_rules! wrap_data_plane_operations {
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its three framework-level error renderers wrapped so a
     /// response no operation produced still names the request it answers and the exception
-    /// it is refused with.
-    entry: ErrorTypeHeaderDefinition<RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>>,
+    /// it is refused with, inside the layer that states the refusal of an UNSIGNED request
+    /// in this endpoint's own class ([`unsigned_request`]).
+    entry: MissingCredentialDefinition<
+        ErrorTypeHeaderDefinition<RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>>,
+    >,
     /// The same modelled operations the generated table holds, each wrapped in
     /// [`QuotingSubmittedValues`] — so a refusal states the value the request carried, and
     /// every response names the request it answers and the exception it is refused with.
@@ -217,8 +230,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             unlink_identity::UnlinkIdentity,
         );
         Self {
-            entry: ErrorTypeHeaderDefinition::new(RequestIdEnvelopeDefinition::header_only(
-                crate::ServiceDefinition::new(engine),
+            entry: MissingCredentialDefinition::new(ErrorTypeHeaderDefinition::new(
+                RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(engine)),
             )),
             quoting_submitted_values,
         }
@@ -231,9 +244,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // table, and the default error renderers — lives in the generated entry.
         // The router reads it through this one accessor. Do not edit the entry: what
         // is handed back is the shared `RequestIdEnvelopeDefinition` under this
-        // service's `ErrorTypeHeaderDefinition`, which read identity, protocol and
-        // the routing table straight off that entry and add the request-id and
-        // error-type headers to the three error renderers (see the module docs).
+        // service's `ErrorTypeHeaderDefinition` and, outside both, the layer that
+        // states the refusal of an unsigned request in this endpoint's own class
+        // ([`unsigned_request`]) — each of which reads identity, protocol and the
+        // routing table straight off that entry (see the module docs).
         &self.entry
     }
 
@@ -279,7 +293,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // itself, through the definition wrapper) unchanged. The wrapper declares the
         // wrapped operation's own auth schemes, so this service's anonymous credential
         // exchange stays anonymous.
-        if !self.entry.inner().routes(req) {
+        if !self.entry.inner().inner().routes(req) {
             return None;
         }
         let operation = self.entry.protocol().routing_key(req).ok()?;

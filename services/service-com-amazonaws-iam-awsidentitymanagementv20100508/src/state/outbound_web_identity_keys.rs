@@ -30,10 +30,18 @@ use super::*;
 
 /// The JWS algorithms a token vended against this issuer may be signed under: "Valid values
 /// are RS256 (RSA with SHA-256) and ES384 (ECDSA using P-384 curve with SHA-384)"
-/// (`GetWebIdentityTokenRequest$SigningAlgorithm`, the STS model) — which is every algorithm
-/// the shared signing seam can generate a key for, listed in its one order so the published
-/// set does not depend on how this file is written.
-pub const JWT_SIGNING_ALGORITHMS: &[&str] = ::service_common::jws_signing::SIGNABLE_ALGORITHMS;
+/// (`GetWebIdentityTokenRequest$SigningAlgorithm`, the STS model) — exactly the two that
+/// model documents, named through the shared signing seam's own constants so a published
+/// entry and the signature over a token cannot disagree, and listed in that seam's one
+/// (lexicographic) order so the published set does not depend on how this file is written.
+///
+/// The seam can generate keys for algorithms beyond these two, which another AWS issuer
+/// signs under; this issuer publishes a key for an algorithm its OWN model admits and for no
+/// other.
+pub const JWT_SIGNING_ALGORITHMS: &[&str] = &[
+    ::service_common::jws_signing::ES384,
+    ::service_common::jws_signing::RS256,
+];
 
 /// Every key the account's issuer publishes: one per algorithm a token may be signed under.
 ///

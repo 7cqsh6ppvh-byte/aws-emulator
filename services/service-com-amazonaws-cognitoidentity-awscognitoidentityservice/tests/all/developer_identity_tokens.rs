@@ -56,10 +56,16 @@ const ISSUER: &str = "https://cognito-identity.amazonaws.com";
 const PRINCIPAL: &str = "cognito-identity.amazonaws.com";
 
 /// The JWS algorithm this service signs the tokens it vends under — RSASSA-PKCS1-v1_5 using
-/// SHA-256 (RFC 7518 §3.3) — spelled out here so the wire-visible value is pinned by the
+/// SHA-512 (RFC 7518 §3.3) — spelled out here so the wire-visible value is pinned by the
 /// test rather than by the code under test. `pub(crate)` so a sibling suite asserting the
 /// same header names it once.
-pub(crate) const SIGNING_ALGORITHM: &str = "RS256";
+pub(crate) const SIGNING_ALGORITHM: &str = "RS512";
+
+/// The media type the JOSE header of a token this service vends names it by: a JWS, which
+/// is what the header of a recorded token carries rather than the `JWT` an issuer whose
+/// token is read as a JWT names (RFC 7515 §4.1.9 reads `typ` as the media type of the
+/// complete object). Spelled out here so the wire-visible value is pinned by the test.
+pub(crate) const SIGNING_HEADER_TYPE: &str = "JWS";
 
 /// What `TokenDuration`'s own documentation gives a token that does not name one: "If you
 /// don't provide an expiration time, the token is valid for 15 minutes."
@@ -88,6 +94,11 @@ type MintingCase<'a> = (&'a str, &'a str, Vec<Login<'a>>, Option<i64>);
 type InvalidLoginsCase<'a> = (&'a str, Option<&'a str>, Vec<Login<'a>>);
 
 /// Create a pool, optionally with a `DeveloperProviderName`, and return its minted id.
+///
+/// The pool is also fronted by the public login providers these suites present a login of
+/// beside a developer one — the names `GetId$Logins` publishes
+/// (`smithy_query(query="doc",shape="GetIdInput",member="Logins")`) — because a pool
+/// federates the users of the providers its configuration declares and nobody else's.
 /// `pub(crate)` so a sibling suite in this test target drives the same flow rather than a
 /// second copy of this helper.
 pub(crate) async fn pool_with_developer_provider(
@@ -95,9 +106,14 @@ pub(crate) async fn pool_with_developer_provider(
     name: &str,
     developer_provider: Option<&str>,
 ) -> String {
+    let declared: Map<String, Value> = ["graph.facebook.com", "accounts.google.com"]
+        .iter()
+        .map(|provider| ((*provider).to_string(), json!("declared-app-id")))
+        .collect();
     let mut request = json!({
         "IdentityPoolName": name,
         "AllowUnauthenticatedIdentities": true,
+        "SupportedLoginProviders": declared,
     });
     if let Some(developer_provider) = developer_provider {
         request["DeveloperProviderName"] = json!(developer_provider);
@@ -177,8 +193,8 @@ pub(crate) fn assert_signed_header(case: &str, header: &Value) {
     );
     assert_eq!(
         header["typ"],
-        json!("JWT"),
-        "case {case:?}: expected the JWT type, got {header}"
+        json!(SIGNING_HEADER_TYPE),
+        "case {case:?}: expected the {SIGNING_HEADER_TYPE} media type, got {header}"
     );
     assert!(
         header["kid"].as_str().is_some_and(|kid| !kid.is_empty()),

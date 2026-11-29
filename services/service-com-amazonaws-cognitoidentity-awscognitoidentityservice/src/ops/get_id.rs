@@ -266,7 +266,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetId<Eng> {
         // which a `Logins` entry carries in the provider name, together with the audience
         // that trust accepts — and last what the user pool an entry asking for server-side
         // token validation names says about the user its token stands for.
-        if let Some(refusal) = pool.refuse_logins(&registered, &integrated, &logins) {
+        //
+        // This call RESOLVES OR MINTS the identity from the logins presented, so there is
+        // nothing of this account's for an entry to be a login OF and the pool's own
+        // configuration is the whole of what can decide one: a pool configured with no
+        // identity provider at all federates nobody, so every entry presented to it
+        // authorizes nothing, whatever form the value presented takes
+        // ([`crate::state::PoolLoginTrust::refuse_undeclared`]).
+        if let Some(refusal) = pool.refuse_undeclared_logins(&registered, &integrated, &logins) {
             return Err(GetIdErrorModeled::NotAuthorizedException(NotAuthorizedException {
                 message: Some(refusal.message(&pool.identity_pool_id).into_owned()),
             })

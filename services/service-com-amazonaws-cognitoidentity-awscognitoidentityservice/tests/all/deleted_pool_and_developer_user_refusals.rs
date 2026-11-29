@@ -149,7 +149,13 @@ async fn an_identity_whose_pool_was_deleted_reports_the_missing_pool() {
     ];
 
     for (row, (case, logins)) in cases.into_iter().enumerate() {
-        let pool_id = emulator.pool(&format!("doomed-{row}"), true).await;
+        let pool_id = emulator
+            .pool_with_providers(
+                &format!("doomed-{row}"),
+                true,
+                &[PUBLIC_PROVIDER, OTHER_PUBLIC_PROVIDER],
+            )
+            .await;
         let identity_id = emulator.identity(&pool_id, logins).await;
 
         // The identity is readable while its pool stands: the rows below change only that

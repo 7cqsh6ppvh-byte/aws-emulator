@@ -522,10 +522,13 @@ async fn credentials_for_an_identity_validate_the_logins_they_are_presented_with
             true,
         ),
         (
-            "a public-provider login, which this pool's configuration does not decide",
+            // A pool configured with no identity provider at all federates nobody, so a
+            // login presented to it is of no provider it ever asked for — whatever form the
+            // value takes, an opaque public-provider credential among them.
+            "a public-provider login against a pool configured with no provider",
             &bare_identity,
             Some("graph.facebook.com".to_string()),
-            true,
+            false,
         ),
     ];
 

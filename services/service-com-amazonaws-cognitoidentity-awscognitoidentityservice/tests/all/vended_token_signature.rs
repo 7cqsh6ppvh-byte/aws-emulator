@@ -122,7 +122,6 @@ type Row<'a> = (&'a str, Mint, Option<(&'a str, &'a str)>, Option<i64>);
 async fn every_vended_token_is_a_jws_the_issuers_published_key_verifies() {
     let emulator = Emulator::new();
     let pool_id = pool(&emulator, "token-signature").await;
-    let published = token_signing::token_key_set();
 
     // (case, the operation that mints, the login presented, the window asked for)
     let rows: Vec<Row<'_>> = vec![
@@ -161,6 +160,10 @@ async fn every_vended_token_is_a_jws_the_issuers_published_key_verifies() {
     for (case, mint, login, token_duration) in rows {
         let (identity_id, token) =
             minted(&emulator, case, &pool_id, mint, login, token_duration).await;
+        // The key set is read when a verifier has a token to check: this issuer holds one
+        // signing key per Region and generates it when that Region's first token is minted,
+        // so the published document is read after the mint rather than before it.
+        let published = token_signing::token_key_set();
 
         let segments: Vec<&str> = token.split('.').collect();
         assert_eq!(

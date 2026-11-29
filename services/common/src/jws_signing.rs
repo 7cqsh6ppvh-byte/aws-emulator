@@ -23,13 +23,18 @@
 /// RSASSA-PKCS1-v1_5 using SHA-256 (RFC 7518 §3.3).
 pub const RS256: &str = "RS256";
 
+/// RSASSA-PKCS1-v1_5 using SHA-512 (RFC 7518 §3.3) — the same key family as [`RS256`] over
+/// the widest SHA-2 digest, which is the `alg` some AWS issuers sign their OpenID Connect
+/// tokens under.
+pub const RS512: &str = "RS512";
+
 /// ECDSA using P-384 and SHA-384 (RFC 7518 §3.4).
 pub const ES384: &str = "ES384";
 
 /// The algorithms a key can be GENERATED for here, lexicographically — the order a key set
 /// and a discovery document list them in, so a published set does not depend on how this
 /// file is written. A service signs under whichever of them its own API documents.
-pub const SIGNABLE_ALGORITHMS: &[&str] = &[ES384, RS256];
+pub const SIGNABLE_ALGORITHMS: &[&str] = &[ES384, RS256, RS512];
 
 /// The `kty` of an RSA key, as the published JWK names it (RFC 7518 §6.3).
 const RSA_KEY_TYPE: &str = "RSA";
@@ -51,11 +56,18 @@ const EC_UNCOMPRESSED_POINT_PREFIX: u8 = 0x04;
 /// The `use` every published entry carries: these keys verify signatures (RFC 7517 §4.2).
 const SIGNATURE_KEY_USE: &str = "sig";
 
-/// The `typ` of the JOSE header of a JWT (RFC 7519 §5.1).
-const TOKEN_HEADER_TYPE: &str = "JWT";
+/// The `typ` of the JOSE header of a JWT (RFC 7519 §5.1), which is what an issuer whose
+/// token is read as a JWT names its media type as.
+pub const TOKEN_HEADER_TYPE: &str = "JWT";
+
+/// The `typ` naming the media type of a JWS (RFC 7515 §4.1.9 reads `typ` as the media type
+/// of the complete object), which some AWS issuers name their signed assertions as instead
+/// of [`TOKEN_HEADER_TYPE`].
+pub const JWS_HEADER_TYPE: &str = "JWS";
 
 /// The modulus size an RSA key pair is generated at: 2048 bits, the width
-/// RSASSA-PKCS1-v1_5 with SHA-256 is used at and the smallest a JOSE verifier accepts.
+/// RSASSA-PKCS1-v1_5 is used at at every SHA-2 digest and the smallest a JOSE verifier
+/// accepts.
 const RSA_KEY_SIZE: ::aws_lc_rs::rsa::KeySize = ::aws_lc_rs::rsa::KeySize::Rsa2048;
 
 /// The private half of one signing key, behind an [`::std::sync::Arc`] because neither key
@@ -109,14 +121,17 @@ impl SigningKey {
     #[must_use]
     pub fn generate(algorithm: &str) -> Option<Self> {
         match algorithm {
-            RS256 => Self::generate_rsa(),
+            RS256 => Self::generate_rsa(RS256),
+            RS512 => Self::generate_rsa(RS512),
             ES384 => Self::generate_ecdsa(),
             _ => None,
         }
     }
 
-    /// The RSA half of [`Self::generate`].
-    fn generate_rsa() -> Option<Self> {
+    /// The RSA half of [`Self::generate`], for the RSASSA-PKCS1-v1_5 algorithm `algorithm`
+    /// names: one key family, whose digest is chosen where the signature is computed
+    /// ([`Self::sign`]), so the published parameters of a key are the same either way.
+    fn generate_rsa(algorithm: &'static str) -> Option<Self> {
         use ::aws_lc_rs::encoding::AsDer as _;
 
         let generated = ::aws_lc_rs::rsa::PrivateDecryptingKey::generate(RSA_KEY_SIZE).ok()?;
@@ -130,7 +145,7 @@ impl SigningKey {
             "n": crate::jwt::encode_base64url(&modulus),
         });
         Some(Self {
-            algorithm: RS256,
+            algorithm,
             kid: crate::jwt::jwk_thumbprint(&public)?,
             public,
             private: PrivateKey::Rsa(::std::sync::Arc::new(private)),
@@ -181,6 +196,19 @@ impl SigningKey {
     #[must_use]
     pub fn kid(&self) -> &str {
         &self.kid
+    }
+
+    /// The same key, named by `prefix` followed by the `kid` it derived from itself.
+    ///
+    /// An issuer whose signing identity is per-REGION names each of its published keys by the
+    /// Region it signs for, which is what a relying party reads out of the header of a token
+    /// that issuer vended. Only the NAME changes: the `kid` still ends in the key's own RFC
+    /// 7638 thumbprint, so two keys cannot come to share a name, and the entry a key set
+    /// publishes and the header of a token signed with it carry the one name either way.
+    #[must_use]
+    pub fn with_kid_prefix(mut self, prefix: &str) -> Self {
+        self.kid = format!("{prefix}{}", self.kid);
+        self
     }
 
     /// This key's PUBLIC half as the entry a key set publishes: the parameters its family
@@ -237,15 +265,16 @@ impl SigningKey {
         let random = ::aws_lc_rs::rand::SystemRandom::new();
         match &self.private {
             PrivateKey::Rsa(key) => {
+                // Which digest the signature is computed over is what the `alg` names: an
+                // RSASSA-PKCS1-v1_5 key is one family over several digest widths.
+                let padding = match self.algorithm {
+                    RS512 => &::aws_lc_rs::signature::RSA_PKCS1_SHA512,
+                    _ => &::aws_lc_rs::signature::RSA_PKCS1_SHA256,
+                };
                 // A PKCS #1 signature is exactly as long as the key's modulus.
                 let mut signature = vec![0_u8; key.public_modulus_len()];
-                key.sign(
-                    &::aws_lc_rs::signature::RSA_PKCS1_SHA256,
-                    &random,
-                    signing_input,
-                    &mut signature,
-                )
-                .ok()?;
+                key.sign(padding, &random, signing_input, &mut signature)
+                    .ok()?;
                 Some(signature)
             }
             PrivateKey::Ecdsa(key) => {
@@ -257,7 +286,19 @@ impl SigningKey {
     /// `claims` as a compact JWS (RFC 7515 §3.1) signed with this key:
     /// `base64url(header) '.' base64url(claims) '.' base64url(signature)`, where the header
     /// names the algorithm and the `kid` a verifier finds the key by in the issuer's
-    /// published set.
+    /// published set, and the media type of a JWT ([`TOKEN_HEADER_TYPE`]).
+    ///
+    /// `None` when the signature could not be computed, so a token is either SIGNED or not
+    /// issued — a third segment that is not a signature is a token no issuer vended.
+    #[must_use]
+    pub fn signed_compact_jws(&self, claims: &::serde_json::Value) -> Option<String> {
+        self.signed_compact_jws_typed(claims, TOKEN_HEADER_TYPE)
+    }
+
+    /// The same token with `header_type` as its header's `typ`: what media type an issuer
+    /// names its signed assertion as is that issuer's own (RFC 7515 §4.1.9), and the
+    /// recorded tokens of the emulated issuers do not agree on it — so the ISSUER states it
+    /// and everything else about the token stays the one assembly below.
     ///
     /// The ONE assembly of such a token in this workspace, so what an emulated issuer signs
     /// is exactly what [`crate::jwt::verify`] re-splits and checks.
@@ -265,11 +306,15 @@ impl SigningKey {
     /// `None` when the signature could not be computed, so a token is either SIGNED or not
     /// issued — a third segment that is not a signature is a token no issuer vended.
     #[must_use]
-    pub fn signed_compact_jws(&self, claims: &::serde_json::Value) -> Option<String> {
+    pub fn signed_compact_jws_typed(
+        &self,
+        claims: &::serde_json::Value,
+        header_type: &str,
+    ) -> Option<String> {
         let header = ::serde_json::json!({
             "alg": self.algorithm,
             "kid": self.kid,
-            "typ": TOKEN_HEADER_TYPE,
+            "typ": header_type,
         });
         // RFC 7515 §5.1: the signature is computed over the ENCODED header and payload,
         // joined by '.', so those exact bytes are what the token carries.
@@ -377,7 +422,7 @@ mod tests {
             crate::jwt::verify(&token, &key_set([&other])).is_err(),
             "case another issuer's key set: the token must not verify against it"
         );
-        for algorithm in ["", "RS512", "none", "rs256"] {
+        for algorithm in ["", "RS384", "none", "rs256"] {
             assert!(
                 SigningKey::generate(algorithm).is_none(),
                 "case {algorithm:?}: no key may be generated for an algorithm outside the set"

@@ -222,7 +222,9 @@ async fn an_unlinked_login_resolves_to_a_new_identity_next_time() {
 
     for (row, (case, linked, removed)) in cases.iter().enumerate() {
         // One pool per row, so the rows cannot interfere through a shared login index.
-        let pool_id = emulator.pool(&format!("unlink-{row}"), true).await;
+        let pool_id = emulator
+            .pool_with_providers(&format!("unlink-{row}"), true, &PROVIDERS)
+            .await;
         let identity_id = emulator.identity(&pool_id, Some(logins_map(linked))).await;
         let all_providers: Vec<&str> = linked.iter().map(|(provider, _)| *provider).collect();
         let before = description(&emulator, &pool_id, &identity_id).await;
@@ -310,7 +312,9 @@ async fn an_unlinked_login_resolves_to_a_new_identity_next_time() {
 #[tokio::test]
 async fn removing_the_last_linked_login_leaves_the_identity_stored_but_unreachable() {
     let emulator = Emulator::new();
-    let pool_id = emulator.pool("last-login", true).await;
+    let pool_id = emulator
+        .pool_with_providers("last-login", true, &PROVIDERS)
+        .await;
 
     // The rows differ in how many providers the identity was linked to: every one of them is
     // removed in a single call.
@@ -380,7 +384,9 @@ async fn removing_the_last_linked_login_leaves_the_identity_stored_but_unreachab
 #[tokio::test]
 async fn a_call_that_removes_no_link_changes_nothing() {
     let emulator = Emulator::new();
-    let pool_id = emulator.pool("no-op", true).await;
+    let pool_id = emulator
+        .pool_with_providers("no-op", true, &PROVIDERS)
+        .await;
     let linked: Vec<Login> = vec![
         ("graph.facebook.com", "fb-token".to_string()),
         ("accounts.google.com", "google-token".to_string()),
@@ -471,7 +477,9 @@ async fn a_call_that_removes_no_link_changes_nothing() {
 #[tokio::test]
 async fn a_call_the_store_cannot_act_on_is_refused() {
     let emulator = Emulator::new();
-    let pool_id = emulator.pool("refusals", true).await;
+    let pool_id = emulator
+        .pool_with_providers("refusals", true, &PROVIDERS)
+        .await;
     let own_login: Vec<Login> = vec![("graph.facebook.com", "fb-token".to_string())];
     let other_login: Vec<Login> = vec![("accounts.google.com", "google-token".to_string())];
     let identity_id = emulator

@@ -497,6 +497,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
             // that identity in no way: the first is refused access to the identity it named,
             // the second the login mismatch it is, and both before any role is resolved.
             //
+            // An identity no login has ever reached is named by its id alone, so what the
+            // vend asks of a login presented with it is that it be a login of this POOL at
+            // least — a credential of a provider the pool's configuration declares — which is
+            // the same question the basic flow's mint asks of the same map
+            // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_login_authorized_call`]).
+            // A value no provider of this pool could have issued proves nothing about the
+            // identity named, so the exchange is refused for the logins presented rather than
+            // served a session.
+            //
             // A vend presenting no login at all IS the unauthenticated exchange, and only a
             // pool whose `AllowUnauthenticatedIdentities` admits one serves it — "identities
             // from this identity pool and the associated IAM roles can only be used with
@@ -505,7 +514,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
             // model) — so for a pool that does not, no identity of it is reached that way,
             // and the refusal says so in the words that case has rather than in the words of
             // an identity the caller may not use.
-            if let Some(refusal) = store.refuse_identity_access(identity, &logins, now) {
+            if let Some(refusal) = store.refuse_login_authorized_call(pool, identity, &logins, now)
+            {
                 return Err(GetCredentialsForIdentityErrorModeled::NotAuthorizedException(
                     NotAuthorizedException {
                         message: Some(refusal.message(&input.identity_id)),

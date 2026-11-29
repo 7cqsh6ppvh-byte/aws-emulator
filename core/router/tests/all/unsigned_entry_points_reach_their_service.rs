@@ -60,8 +60,15 @@ const UNKNOWN_SERVICE: &str = "UnknownService";
 const AMBIGUOUS_SERVICE: &str = "AmbiguousService";
 const ROUTER_REFUSALS: [&str; 2] = [UNKNOWN_SERVICE, AMBIGUOUS_SERVICE];
 
-/// The code a request refused by request authentication carries.
+/// The code a request refused by request authentication carries: the emulator's own generic
+/// verdict, which is what a service that words none of its own keeps.
 const UNAUTHENTICATED: &str = "AccessDenied";
+
+/// The class `cognito-identity` answers a request that presented NO credential at all with —
+/// the class AWS names a missing credential by, which that service's own front door words
+/// (`service-com-amazonaws-cognitoidentity-awscognitoidentityservice`'s `unsigned_request`).
+/// An authentication refusal is one of these two, never both.
+const MISSING_CREDENTIAL: &str = "MissingAuthenticationTokenException";
 
 /// The `RoleSessionName` a session an identity pool vends carries, and the one the
 /// unsigned exchange below names.
@@ -215,8 +222,9 @@ enum Owed {
     /// stale the day it answers something else.
     Reached,
     /// Claimed, and then refused because the operation's model lists SigV4 and the request
-    /// carries no signature.
-    Unauthenticated,
+    /// carries no signature. The class is the one the SERVICE answering it names for that
+    /// failure, which differs by service.
+    Unauthenticated(&'static str),
     /// Claimed by nobody: nothing in the request names a mounted service.
     Unclaimed,
 }
@@ -473,7 +481,7 @@ fn an_unsigned_request_is_answered_by_the_service_it_names() {
                         target: Some(format!("{COGNITO_IDENTITY}.DescribeIdentityPool")),
                         body: json!({"IdentityPoolId": &pool_id}),
                     },
-                    owed: Owed::Unauthenticated,
+                    owed: Owed::Unauthenticated(MISSING_CREDENTIAL),
                 },
                 Row {
                     case: "a target naming no mounted service",
@@ -525,19 +533,19 @@ fn an_unsigned_request_is_answered_by_the_service_it_names() {
                              got {status} with {body:?}",
                             row.case
                         );
-                        assert_ne!(
-                            code.as_deref(),
-                            Some(UNAUTHENTICATED),
+                        assert!(
+                            code.as_deref() != Some(UNAUTHENTICATED)
+                                && code.as_deref() != Some(MISSING_CREDENTIAL),
                             "case {:?}: an operation whose model lists no auth scheme must \
                              not be refused for carrying no signature, got {status} with \
                              {body:?}",
                             row.case
                         );
                     }
-                    Owed::Unauthenticated => {
+                    Owed::Unauthenticated(expected) => {
                         assert_eq!(
                             (status, code.as_deref()),
-                            (403, Some(UNAUTHENTICATED)),
+                            (403, Some(expected)),
                             "case {:?}: expected the authentication refusal, got {status} \
                              with {body:?}",
                             row.case

@@ -300,7 +300,20 @@ async fn an_unlink_that_takes_the_last_login_off_an_identity_disables_it() {
 
     for (row, (case, linked, removed)) in cases.iter().enumerate() {
         // One pool per row, so the rows cannot interfere through a shared login index.
-        let pool_id = emulator.pool(&format!("disabled-{row}"), true).await;
+        let pool_id = emulator
+            .pool_with_providers(
+                &format!("disabled-{row}"),
+                true,
+                &[
+                    "graph.facebook.com",
+                    "accounts.google.com",
+                    "api.twitter.com",
+                    "www.digits.com",
+                    "www.amazon.com",
+                    "oidc.example.com",
+                ],
+            )
+            .await;
         let logins: Vec<(&str, String)> = linked
             .iter()
             .map(|provider| (*provider, format!("{provider}-token-{row}")))
@@ -897,7 +910,9 @@ async fn an_unsupported_developer_provider_is_a_bad_parameter_not_an_access_deci
 #[tokio::test]
 async fn a_disabled_identity_can_no_longer_be_reached_through_a_login() {
     let emulator = Emulator::new();
-    let pool_id = emulator.pool_with_roles("inaccessible", true).await;
+    let pool_id = emulator
+        .pool_with_roles_declaring("inaccessible", true, &[PUBLIC_PROVIDER])
+        .await;
     let token = "an-oauth-access-token".to_string();
     let identity_id = emulator
         .identity(&pool_id, Some(logins_map(&[(PUBLIC_PROVIDER, token.clone())])))

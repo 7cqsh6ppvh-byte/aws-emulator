@@ -29,7 +29,7 @@
 //! the logins presented WITH such an id is that they be logins of the POOL — credentials of
 //! an identity provider its configuration declares, the only logins a pool can link — since
 //! a map of logins the pool federates nobody of has nothing to link and proves nothing
-//! ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_mint_logins`]).
+//! ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_login_authorized_call`]).
 //!
 //! Which authentication methods the token names is decided by the logins THIS call
 //! presented ([`crate::state::authentication_methods`]), exactly as the flow of a vend is:
@@ -354,8 +354,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         // An identity no login has ever reached is named by its id alone, so what the mint
         // asks of the logins presented with it is that they be logins of this POOL — the
         // credentials of a provider its configuration declares, the only logins it can link
-        // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_mint_logins`]).
-        if let Some(refusal) = store.refuse_mint_logins(pool, identity, &logins, now) {
+        // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_login_authorized_call`]).
+        if let Some(refusal) = store.refuse_login_authorized_call(pool, identity, &logins, now) {
             return Err(GetOpenIdTokenErrorModeled::NotAuthorizedException(
                 NotAuthorizedException {
                     message: Some(refusal.message(&input.identity_id)),

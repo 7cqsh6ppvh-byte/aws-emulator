@@ -463,6 +463,21 @@ impl IdentityPool {
             })
     }
 
+    /// Why the `Logins` map of a request presented to a pool configured with NO identity
+    /// provider authorizes nothing, if so — everything [`Self::refuse_logins`] decides, and
+    /// then the pool-configuration decision an operation that has no identity to match the
+    /// logins against makes about every remaining entry
+    /// ([`PoolLoginTrust::refuse_undeclared`]).
+    pub fn refuse_undeclared_logins(
+        &self,
+        registered: &RegisteredOidcProviders,
+        integrated: &IntegratedUserPools,
+        logins: &HashMap<String, String>,
+    ) -> Option<LoginProviderRefusal> {
+        self.refuse_logins(registered, integrated, logins)
+            .or_else(|| self.login_trust(registered).refuse_undeclared(logins))
+    }
+
     /// Why the login presented under `provider_name` is refused by the USER POOL that
     /// provider names, if so.
     ///
@@ -836,6 +851,46 @@ impl PoolLoginTrust {
             .find_map(|(provider_name, token)| self.refuse_login(provider_name, token))
     }
 
+    /// Why the `Logins` map of a request presented to a pool configured with NO identity
+    /// provider at all authorizes nothing, if so — the decision an operation makes where the
+    /// pool's own configuration is the only thing it has to decide a presented login with.
+    ///
+    /// `GetId` is that operation: it resolves or mints an identity FROM the logins presented,
+    /// so there is no identity to match them against and nothing of this account's for an
+    /// entry to be a login OF. A pool federates the users of the identity providers its
+    /// stored configuration names, and one that names NONE
+    /// ([`IdentityPool::configures_no_identity_provider`]) asked for the users of no issuer:
+    /// no provider could have issued any login it is presented, whatever form the value takes
+    /// — an identity token, the opaque credential of a public login provider, a SAML
+    /// assertion or a developer user identifier alike — so the refusal is the one that names
+    /// the pool's configuration ([`no_identity_providers_message`]).
+    ///
+    /// A pool that DOES name providers is not decided here: an entry of an issuer such a pool
+    /// does not trust is refused by the trust itself ([`Self::refuse`]), and an entry carrying
+    /// a credential only the provider that issued it could check is left to the operation,
+    /// which decides it against the logins the pool has indexed.
+    ///
+    /// A login made under THIS service's own provider name is never refused here either: it
+    /// carries a token this service minted, and what it buys is the issuance recorded for that
+    /// token rather than any pool's federated-provider configuration.
+    ///
+    /// The entries are decided in a stable order, so a map that breaks the rule in two places
+    /// is refused the same way every time.
+    pub fn refuse_undeclared(
+        &self,
+        logins: &HashMap<String, String>,
+    ) -> Option<LoginProviderRefusal> {
+        if !self.configures_no_provider {
+            return None;
+        }
+        let mut presented: Vec<&String> = logins.keys().collect();
+        presented.sort();
+        presented
+            .into_iter()
+            .find(|provider_name| provider_name.as_str() != COGNITO_IDENTITY_LOGIN_PROVIDER)
+            .map(|_| LoginProviderRefusal::NoIdentityProviders)
+    }
+
     /// Why one presented login authorizes nothing, if so.
     ///
     /// An issuer the pool states a trust for admits the login only where the token was
@@ -852,8 +907,12 @@ impl PoolLoginTrust {
     /// admitted is the POOL's own configuration to decide and needs nothing from the issuing
     /// provider, so a federation whose issuer the pool's current configuration does not name
     /// authorizes nothing. An entry that is no such federation — the opaque credential of a
-    /// public login provider, a SAML assertion, a developer user identifier — is decided by
-    /// the provider that issued it instead, so the trust refuses none of them.
+    /// public login provider, a SAML assertion, a developer user identifier — carries
+    /// something only the provider that issued it can check, so the TRUST refuses none of
+    /// them: what decides one is whether it is a login of the identity a call names or of a
+    /// provider the pool declares ([`Self::refuse_undeclared`], and
+    /// [`ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_login_authorized_call`]
+    /// for a call that names an identity).
     fn refuse_login(&self, provider_name: &str, token: &str) -> Option<LoginProviderRefusal> {
         let issuer = login_provider_issuer(provider_name);
         let Some(trusted) = self.issuers.get(issuer) else {
@@ -3070,28 +3129,32 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
         .then_some(IdentityAccessRefusal::LoginsDontMatch)
     }
 
-    /// Why the `Logins` a MINT of an OpenID Connect token for `identity` presents authorize
-    /// nothing, if so — the decision [`Self::refuse_identity_access`] takes for every
-    /// login-authorized call, plus the one the mint takes for the logins it would LINK.
+    /// Why the `Logins` a call naming `identity` presents authorize nothing, if so — the
+    /// decision [`Self::refuse_identity_access`] takes for every login-authorized call, plus
+    /// the one a call that names an identity takes about the remaining logins.
     ///
-    /// A mint is authorized by "at least one valid login for this identity or identity pool"
-    /// ([`UNMATCHED_LOGINS_MESSAGE`], the refusal it is answered with), and the two halves of
-    /// that sentence are two states of the identity named. An identity a login has ever been
-    /// linked to is reached THROUGH a login of it, which is what
+    /// Such a call is authorized by "at least one valid login for this identity or identity
+    /// pool" ([`UNMATCHED_LOGINS_MESSAGE`], the refusal it is answered with), and the two
+    /// halves of that sentence are two states of the identity named. An identity a login has
+    /// ever been linked to is reached THROUGH a login of it, which is what
     /// [`Self::refuse_identity_access`] decides. An identity no login has ever reached — an
-    /// unauthenticated (guest) one — is named by its id alone, so the logins presented with it
-    /// are the "additional logins for the identity" the mint links to it ("Supplying multiple
-    /// logins creates an implicit link", `GetOpenIdToken`, this service's model): each has to
-    /// be a login of THIS POOL, a credential of an identity provider its stored configuration
-    /// declares ([`IdentityPool::names_federated_provider`]) — the only logins a pool can
-    /// link, since a pool federates the users of the providers it was configured with and
-    /// nobody else's. A map carrying none of either kind proves nothing about the identity and
-    /// links nothing to it, so it mints no token.
+    /// unauthenticated (guest) one — is named by its id alone, so a login presented with it
+    /// has to be a login of THIS POOL at least: a credential of an identity provider the
+    /// pool's stored configuration declares ([`IdentityPool::names_federated_provider`]),
+    /// since a pool federates the users of the providers it was configured with and nobody
+    /// else's. A map carrying none of either kind proves nothing about the identity, so a
+    /// call for it is refused.
     ///
-    /// A value presented under this service's OWN provider name is no login to link: it is a
-    /// token an issuance of this service recorded, and the identity it is a login of is the
-    /// one that issuance names ([`Self::identities_proven_by`]), already decided above.
-    pub fn refuse_mint_logins(
+    /// The MINT reads that same map as the "additional logins for the identity" it links
+    /// ("Supplying multiple logins creates an implicit link", `GetOpenIdToken`, this
+    /// service's model) and the vend reads it as the login that authorizes the exchange; what
+    /// a valid login IS is the same question for both, so they ask it once here.
+    ///
+    /// A value presented under this service's OWN provider name is no login of a pool
+    /// provider: it is a token an issuance of this service recorded, and the identity it is a
+    /// login of is the one that issuance names ([`Self::identities_proven_by`]), already
+    /// decided above.
+    pub fn refuse_login_authorized_call(
         &self,
         pool: &IdentityPool,
         identity: &Identity,
@@ -3561,7 +3624,11 @@ pub fn open_id_token(
     // emulator's own — its claims come from stored state and every issuance is recorded in
     // [`ComAmazonawsCognitoidentityAwscognitoidentityserviceState::open_id_tokens`], so the
     // service can still say which identity a token it handed out names.
-    token_signing::signed_token(&claims)
+    //
+    // The signing identity is the REGION's: a token is minted for an identity of one pool,
+    // and a pool lives in the Region its own `REGION:GUID` id names, which is the Region
+    // whose key signs the token and which that token's `kid` names.
+    token_signing::signed_token(region_of(identity_pool_id), &claims)
 }
 
 /// `bytes` in base64url without padding, as a JWS segment is encoded (RFC 7515 §2): the

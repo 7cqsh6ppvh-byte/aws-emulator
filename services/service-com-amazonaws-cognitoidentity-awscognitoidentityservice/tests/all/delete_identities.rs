@@ -208,7 +208,9 @@ async fn every_named_identity_is_deleted_with_everything_that_named_it() {
     for (row, case) in cases.iter().enumerate() {
         let name = case.name;
         // One pool per row, so the rows cannot interfere through a shared login index.
-        let pool_id = emulator.pool(&format!("delete-identities-{row}"), true).await;
+        let pool_id = emulator
+            .pool_with_providers(&format!("delete-identities-{row}"), true, &[PROVIDER])
+            .await;
         let minted = populate(&emulator, &pool_id, case.minted).await;
         assert_eq!(
             listed(&emulator, &pool_id, 60).await.len(),
@@ -301,7 +303,9 @@ async fn every_named_identity_is_deleted_with_everything_that_named_it() {
 #[tokio::test]
 async fn deleting_the_same_identities_again_leaves_the_same_final_state() {
     let emulator = Emulator::new();
-    let pool_id = emulator.pool("delete-identities-idempotent", true).await;
+    let pool_id = emulator
+        .pool_with_providers("delete-identities-idempotent", true, &[PROVIDER])
+        .await;
     let minted = populate(&emulator, &pool_id, 6).await;
 
     // (case, the ids the call names) — successive batches that overlap what an earlier one
@@ -367,7 +371,11 @@ async fn a_paginated_listing_after_a_delete_reports_each_survivor_once() {
 
     for (row, (case, page_size, named)) in cases.iter().enumerate() {
         let pool_id = emulator
-            .pool(&format!("delete-identities-pages-{row}"), true)
+            .pool_with_providers(
+                &format!("delete-identities-pages-{row}"),
+                true,
+                &[PROVIDER],
+            )
             .await;
         let minted = populate(&emulator, &pool_id, 6).await;
         let batch: Vec<String> = named.iter().map(|at| minted[*at].clone()).collect();
@@ -406,7 +414,11 @@ async fn one_call_deletes_identities_of_more_than_one_pool() {
     let mut pools = Vec::new();
     for index in 0..3 {
         let pool_id = emulator
-            .pool(&format!("delete-identities-across-{index}"), true)
+            .pool_with_providers(
+                &format!("delete-identities-across-{index}"),
+                true,
+                &[PROVIDER],
+            )
             .await;
         let minted = populate(&emulator, &pool_id, 3).await;
         pools.push((pool_id, minted));
@@ -441,7 +453,7 @@ async fn one_call_deletes_identities_of_more_than_one_pool() {
 async fn a_deleted_identity_can_no_longer_be_issued_credentials_or_a_token() {
     let emulator = Emulator::new();
     let pool_id = emulator
-        .pool_with_roles("delete-identities-credentials", true)
+        .pool_with_roles_declaring("delete-identities-credentials", true, &[PROVIDER])
         .await;
     let minted = populate(&emulator, &pool_id, 2).await;
     let (deleted, kept) = (minted[0].clone(), minted[1].clone());
@@ -504,7 +516,9 @@ async fn a_deleted_identity_can_no_longer_be_issued_credentials_or_a_token() {
 #[tokio::test]
 async fn a_batch_outside_the_modelled_constraints_is_refused_and_deletes_nothing() {
     let emulator = Emulator::new();
-    let pool_id = emulator.pool("delete-identities-refusals", true).await;
+    let pool_id = emulator
+        .pool_with_providers("delete-identities-refusals", true, &[PROVIDER])
+        .await;
     let minted = populate(&emulator, &pool_id, 3).await;
 
     // `IdentityIdList` is modelled `length 1..60` over an `IdentityId` of `length 1..55,
