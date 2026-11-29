@@ -65,11 +65,12 @@ const ASSET_MANAGEMENT_ID: &str = "d4msesd9vvmzmmuvlv06m92uq";
 /// crate has the publication's wording for them — "Asset acquisition", "Asset deployment",
 /// "Secure asset management", "Asset retirement and disposition", "Asset performance
 /// management", "Asset maintenance scheduling", "Change request and approval", "Change
-/// deployment and automation", "Rollback and recovery procedures", "Asset valuation",
-/// "Asset sensitivity", "Asset criticality", "Asset classification and categorization",
-/// "Asset labeling", "Inventory of authorized assets and automated discovery", "Asset
-/// inventory reconciliation and audit", "Unauthorized asset management", "Asset loss
-/// prevention, recovery, and response" and "Asset damage prevention and response" — and
+/// deployment and automation", "Rollback and recovery procedures", "Change management
+/// processes", "Asset valuation", "Asset sensitivity", "Asset criticality", "Asset
+/// classification and categorization", "Asset labeling", "Inventory of authorized assets
+/// and automated discovery", "Asset inventory reconciliation and audit", "Unauthorized
+/// asset management", "Asset tracking", "Asset loss prevention, recovery, and response"
+/// and "Asset damage prevention and response" — and
 /// otherwise the entry's subject written in the library's voice (as
 /// `src/state/published_ontology.rs`'s header records); for the latter the name assertion
 /// pins the catalog against its own table rather than against the publication, which is why
@@ -136,7 +137,7 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
                 "2o50zyyv219ir9r7brjq0y37f",
                 "Rollback and recovery procedures",
             ),
-            ("bgzs5hpn3gsbmtvdzi7vuu7nb", "Emergency change review"),
+            ("bgzs5hpn3gsbmtvdzi7vuu7nb", "Change management processes"),
         ],
     },
     PublishedObjective {
@@ -170,8 +171,8 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
                 "Asset inventory reconciliation and audit",
             ),
             ("c0qrxhefhmxkbq22tiejp3enn", "Unauthorized asset management"),
-            ("1tejgq26c0djpzgskw31uscm4", "Asset ownership assignment"),
-            ("5u2qgwuw3z1y0lrof60yf6264", "Asset inventory attributes"),
+            ("1tejgq26c0djpzgskw31uscm4", "Asset analysis and reporting"),
+            ("5u2qgwuw3z1y0lrof60yf6264", "Asset tracking"),
             (
                 "ec1fxlvgtcxlf2nzremqcca7r",
                 "Asset decommissioning and inventory removal",

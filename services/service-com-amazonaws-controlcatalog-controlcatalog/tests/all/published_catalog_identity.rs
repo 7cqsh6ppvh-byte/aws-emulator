@@ -33,12 +33,14 @@
 //! controls the catalog publishes under their `SH.` designators are served under their
 //! published control ARNs and, having been released together, with one release instant.
 //!
-//! The last two tests carry the WORDING half of the rule across every kind the catalog
+//! The last three tests carry the WORDING half of the rule across every kind the catalog
 //! publishes — domain, objective, common control and control: an entry whose published
 //! description the catalog records is served with that text, character for character,
-//! and with ONE such text wherever the catalog reports the entry (an unfiltered listing,
+//! with ONE such text wherever the catalog reports the entry (an unfiltered listing,
 //! the filter that narrows to its parent, and, for a control, the read that resolves its
-//! ARN). A description composed from the entry's subject is what those two tests refuse.
+//! ARN), and under the one ARN the catalog publishes it under. A description composed from
+//! the entry's subject, and a published paragraph served under a neighbouring entry's ARN,
+//! are what those three tests refuse.
 //!
 //! Each test is a TABLE spanning the class rather than one entry picked by hand: the rows
 //! differ in catalog kind (domain, objective, common control), in whether the entry's
@@ -97,8 +99,8 @@ const BUSINESS_CONTINUITY_AND_RECOVERY: &str = "Business continuity and recovery
 /// different domain. The domain and objective rows span entries whose published paragraph a
 /// recorded listing response quotes as well as entries the catalog identifies and names
 /// without this project holding their paragraph. The common-control rows additionally span
-/// four objectives, published descriptions of one, two and three sentences, and records
-/// whose published paragraph is not recorded at all.
+/// five objectives, published descriptions of one, two, three and five sentences, and
+/// records whose published paragraph is not recorded at all.
 ///
 /// `pub(crate)`: read by the sibling common-control suite, which cross-checks the
 /// common-control rows through an objective filter as well.
@@ -318,7 +320,30 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         identifier: "2o50zyyv219ir9r7brjq0y37f",
         name: "Rollback and recovery procedures",
         domain: Some(SECURE_DEVELOPMENT_LIFECYCLE),
-        description: None,
+        description: Some(
+            "Define, document, and implement procedures for rolling back changes and \
+             patches that cause disruptions, system failures, adverse effects, or \
+             compatibility issues. This includes maintaining backup copies of systems and \
+             data prior to implementing changes, and ensuring the capability to restore \
+             them in a timely manner. Test rollback procedures regularly and implement \
+             recovery procedure to recover from data loss or service interruptions.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "bgzs5hpn3gsbmtvdzi7vuu7nb",
+        name: "Change management processes",
+        domain: Some(SECURE_DEVELOPMENT_LIFECYCLE),
+        description: Some(
+            "Document all changes made to systems or applications, including the nature \
+             of the change, reason, the persons involved in requesting, implementing, \
+             approving, and deploying the change, and the date and time of the change. \
+             Changes should be tested upon deployment to verify no adverse impacts. A \
+             change log should be readily accessible for review and audits. Implement \
+             communication protocols to notify relevant stakeholders of upcoming changes, \
+             their impact, and any required actions on their part. Update documentation \
+             and implement applicable controls upon completion of significant changes.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
@@ -355,7 +380,31 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         identifier: "5m9jk2j28m8m4nr53u4c3br0h",
         name: "Asset classification and categorization",
         domain: Some(ASSET_MANAGEMENT),
-        description: None,
+        description: Some(
+            "Classify or categorize assets, including systems, data, media, etc., into \
+             different groups based on their characteristics, such as sensitivity and \
+             criticality.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "3t7xstyxx02pdwx9qas1h0quh",
+        name: "Asset sensitivity",
+        domain: Some(ASSET_MANAGEMENT),
+        description: Some(
+            "Define the sensitivity of assets, including their required level of \
+             confidentiality, integrity, and availability.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "dlukqke1ha1ean2txc1juehes",
+        name: "Asset criticality",
+        domain: Some(ASSET_MANAGEMENT),
+        description: Some(
+            "Define the criticality of assets, including their importance to business \
+             operations and the potential impact of their loss or compromise.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
@@ -380,7 +429,50 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         identifier: "c0qrxhefhmxkbq22tiejp3enn",
         name: "Unauthorized asset management",
         domain: Some(ASSET_MANAGEMENT),
-        description: None,
+        description: Some(
+            "Take appropriate actions to identify and resolve unauthorized assets within \
+             the network environment on a periodic and consistent basis. Appropriate \
+             actions include, but are not limited to, removing the asset from the network, \
+             quarantining the asset, or denying connectivity to the asset.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "d4s7ik8fgv8082v3x31hifzcc",
+        name: "Asset inventory reconciliation and audit",
+        domain: Some(ASSET_MANAGEMENT),
+        description: Some(
+            "Reconcile the organization's asset inventory with other data sources, and \
+             conduct asset audits to verify the accuracy of the asset inventory.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "5u2qgwuw3z1y0lrof60yf6264",
+        name: "Asset tracking",
+        domain: Some(ASSET_MANAGEMENT),
+        description: Some(
+            "Track all physical and digital assets to ensure proper use and protection. \
+             Monitor status of digital assets like systems, devices, software, \
+             applications, and data throughout their lifecycle. Use real-time location \
+             tracking for physical assets through technologies like GPS and RFID where \
+             possible.",
+        ),
+    },
+    // The library names this record by the identifier below and publishes the paragraph
+    // recorded with it; its NAME is the entry's subject in the library's voice, which is
+    // all an entry whose published name this crate does not have can be served with (as
+    // `src/state/published_ontology.rs`'s header records).
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "1tejgq26c0djpzgskw31uscm4",
+        name: "Asset analysis and reporting",
+        domain: Some(ASSET_MANAGEMENT),
+        description: Some(
+            "Regularly analyze hardware and software assets to assess criticality, usage, \
+             value, and other key metrics. Generate comprehensive reports on the asset \
+             inventory.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
@@ -1031,6 +1123,76 @@ async fn a_published_description_is_one_text_wherever_the_catalog_reports_it() {
              {compared_kinds:?}"
         );
     }
+}
+
+/// A published name or paragraph is served under the ONE ARN the catalog publishes it
+/// under, and that ARN is served with it: the text and the identifier belong together.
+///
+/// The rule the two tests above assert per entry has a second half this one covers: a
+/// catalog entry is identified by its ARN, so the published text of one entry must not
+/// appear under the ARN of another — the failure mode where a published identifier is
+/// served with a neighbouring entry's subject, which a client that resolves an ARN to a
+/// name reads as a different control than the one it asked about. Each recorded row is
+/// checked in both directions: the ARN carries the recorded text, and no other entry of
+/// that kind carries it.
+///
+/// The rows are the same tables as above, so they span every kind the catalog publishes,
+/// paragraphs of one sentence and of several, and entries under four owning objectives and
+/// several domains.
+#[tokio::test]
+async fn published_text_and_the_arn_that_publishes_it_are_served_together() {
+    let emulator = Emulator::new();
+    let descriptions = recorded_descriptions();
+    let mut listings: BTreeMap<&str, BTreeMap<String, Value>> = BTreeMap::new();
+    for kind in descriptions
+        .iter()
+        .map(|(kind, _, _)| *kind)
+        .chain(PUBLISHED_ENTRIES.iter().map(|row| row.kind))
+    {
+        if !listings.contains_key(kind) {
+            let (path, items_key) = listing_for(kind);
+            listings.insert(
+                kind,
+                listed_by_arn(&emulator, path, items_key, None).await,
+            );
+        }
+    }
+
+    // Every recorded paragraph: served under its own ARN, and under no other.
+    for (kind, identifier, published) in &descriptions {
+        let arn = catalog_kind_arn(kind, identifier);
+        let case = format!("{kind} {identifier}");
+        let carriers = arns_carrying(&listings[kind], "Description", published);
+        assert_eq!(
+            carriers,
+            vec![arn.clone()],
+            "case {case}: the published paragraph {published:?} must be served under \
+             {arn} and under no other ARN, got {carriers:?}"
+        );
+    }
+
+    // Every recorded name: the same, over the kind's listing.
+    for row in PUBLISHED_ENTRIES {
+        let arn = catalog_kind_arn(row.kind, row.identifier);
+        let case = format!("{} {}", row.kind, row.identifier);
+        let carriers = arns_carrying(&listings[row.kind], "Name", row.name);
+        assert_eq!(
+            carriers,
+            vec![arn.clone()],
+            "case {case}: the published name {:?} must be served under {arn} and under no \
+             other ARN, got {carriers:?}",
+            row.name
+        );
+    }
+}
+
+/// The ARNs of the entries in `listing` whose `member` is exactly `text`.
+fn arns_carrying(listing: &BTreeMap<String, Value>, member: &str, text: &str) -> Vec<String> {
+    listing
+        .iter()
+        .filter(|(_, entry)| entry[member].as_str() == Some(text))
+        .map(|(arn, _)| arn.clone())
+        .collect()
 }
 
 /// The one entry `arn` names in the listing at `path` narrowed by `body`, or a panic

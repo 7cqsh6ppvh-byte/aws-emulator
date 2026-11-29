@@ -104,26 +104,30 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     (
                         "asset-inventory-reconciliation",
                         "Asset inventory reconciliation and audit",
-                        "Reconcile the asset inventory against the assets discovered in the environment on a defined schedule, and audit the differences.",
+                        "Reconcile the organization's asset inventory with other data sources, and conduct asset audits to verify the accuracy of the asset inventory.",
                     ),
                     // The record the library names by an identifier is the one served under
                     // it: this identifier is the library's for "Unauthorized asset
-                    // management", so that record carries it and the ownership entry beside
-                    // it takes another of this objective's published identifiers.
+                    // management", so that record carries it and its published paragraph.
                     (
                         "unauthorized-asset-management",
                         "Unauthorized asset management",
-                        "Remove an unauthorized asset from the environment, quarantine it, or deny it connectivity to the network.",
+                        "Take appropriate actions to identify and resolve unauthorized assets within the network environment on a periodic and consistent basis. Appropriate actions include, but are not limited to, removing the asset from the network, quarantining the asset, or denying connectivity to the asset.",
+                    ),
+                    // The library's paragraph for this identifier is the periodic analysis
+                    // and reporting of the inventoried assets, so that is the record served
+                    // under it; its name is this entry's subject written in the library's
+                    // voice, which is all an entry whose published name this crate does not
+                    // have can be served with.
+                    (
+                        "asset-analysis-and-reporting",
+                        "Asset analysis and reporting",
+                        "Regularly analyze hardware and software assets to assess criticality, usage, value, and other key metrics. Generate comprehensive reports on the asset inventory.",
                     ),
                     (
-                        "asset-ownership-assignment",
-                        "Asset ownership assignment",
-                        "Assign each inventoried asset an owner who is accountable for protecting it.",
-                    ),
-                    (
-                        "asset-inventory-attributes",
-                        "Asset inventory attributes",
-                        "Record for each inventoried asset the attributes the inventory is relied on for: its owner, its location and the service it supports.",
+                        "asset-tracking",
+                        "Asset tracking",
+                        "Track all physical and digital assets to ensure proper use and protection. Monitor status of digital assets like systems, devices, software, applications, and data throughout their lifecycle. Use real-time location tracking for physical assets through technologies like GPS and RFID where possible.",
                     ),
                     (
                         "asset-decommissioning-and-inventory-removal",
@@ -155,17 +159,17 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     (
                         "asset-sensitivity",
                         "Asset sensitivity",
-                        "Classify each asset by the sensitivity of the data it holds or the service it provides.",
+                        "Define the sensitivity of assets, including their required level of confidentiality, integrity, and availability.",
                     ),
                     (
                         "asset-criticality",
                         "Asset criticality",
-                        "Record how critical each asset is to the services that depend on it.",
+                        "Define the criticality of assets, including their importance to business operations and the potential impact of their loss or compromise.",
                     ),
                     (
                         "asset-classification-and-categorization",
                         "Asset classification and categorization",
-                        "Classify and categorize each asset against the scheme the organization publishes, and apply the handling that classification calls for.",
+                        "Classify or categorize assets, including systems, data, media, etc., into different groups based on their characteristics, such as sensitivity and criticality.",
                     ),
                     // The record the library names by an identifier is the one served under
                     // it: the library publishes asset labelling under this objective, and
@@ -935,17 +939,20 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                     // The record the library names by an identifier is the one served under
                     // it: this identifier is the library's for "Rollback and recovery
-                    // procedures", so that record carries it and the emergency-change record
-                    // takes the other published identifier of this objective's set.
+                    // procedures", so that record carries it and its published paragraph.
                     (
                         "rollback-and-recovery-procedures",
                         "Rollback and recovery procedures",
-                        "Establish procedures for rolling a failed change back, keep backups of what a change alters, and restore the affected systems and data from them.",
+                        "Define, document, and implement procedures for rolling back changes and patches that cause disruptions, system failures, adverse effects, or compatibility issues. This includes maintaining backup copies of systems and data prior to implementing changes, and ensuring the capability to restore them in a timely manner. Test rollback procedures regularly and implement recovery procedure to recover from data loss or service interruptions.",
                     ),
+                    // The library publishes the documentation of every change — its nature,
+                    // its approvals, its change log and the stakeholders it is communicated
+                    // to — under this identifier, so that record carries it and its
+                    // published name and paragraph.
                     (
-                        "emergency-change-review",
-                        "Emergency change review",
-                        "Review an emergency change after the fact, and record its approval.",
+                        "change-management-processes",
+                        "Change management processes",
+                        "Document all changes made to systems or applications, including the nature of the change, reason, the persons involved in requesting, implementing, approving, and deploying the change, and the date and time of the change. Changes should be tested upon deployment to verify no adverse impacts. A change log should be readily accessible for review and audits. Implement communication protocols to notify relevant stakeholders of upcoming changes, their impact, and any required actions on their part. Update documentation and implement applicable controls upon completion of significant changes.",
                     ),
                 ],
             ),
@@ -1414,20 +1421,16 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "unauthorized-asset-management",
         "c0qrxhefhmxkbq22tiejp3enn",
     ),
-    // The entries from here to the end of this objective's set are served under the
-    // identifiers the catalog publishes for it while their NAME and DESCRIPTION are this
-    // table's own voice, as the module header allows for an entry whose published wording
-    // this crate does not have: the identifier is what a client joins on.
     (
         COMMON_CONTROL,
-        "asset-ownership-assignment",
+        "asset-analysis-and-reporting",
         "1tejgq26c0djpzgskw31uscm4",
     ),
-    (
-        COMMON_CONTROL,
-        "asset-inventory-attributes",
-        "5u2qgwuw3z1y0lrof60yf6264",
-    ),
+    (COMMON_CONTROL, "asset-tracking", "5u2qgwuw3z1y0lrof60yf6264"),
+    // The two entries below are served under the identifiers the catalog publishes for
+    // this objective while their NAME and DESCRIPTION are this table's own voice, as the
+    // module header allows for an entry whose published wording this crate does not have:
+    // the identifier is what a client joins on.
     (
         COMMON_CONTROL,
         "asset-decommissioning-and-inventory-removal",
@@ -1511,7 +1514,7 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     ),
     (
         COMMON_CONTROL,
-        "emergency-change-review",
+        "change-management-processes",
         "bgzs5hpn3gsbmtvdzi7vuu7nb",
     ),
     // Published under the `code-review-and-testing` objective, whose whole set this crate
