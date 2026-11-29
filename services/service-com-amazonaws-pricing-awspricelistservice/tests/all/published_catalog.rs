@@ -12,6 +12,10 @@
 //!   `GetProducts` filter built from the enumeration matches something.
 //! * a filtered `GetProducts` query whose matched set outruns the requested page carries
 //!   a `NextToken` too, and paging it yields that set once.
+//! * a page token names the QUERY it was minted for — the service code and the
+//!   conditions it selects by, as a conjunction compared without regard to case — so any
+//!   restatement of that query continues the same walk and a query that names a
+//!   different condition set is refused.
 //! * `ListPriceLists` reports each Region's price list once, at the version in effect at
 //!   the requested `EffectiveDate`, advertising exactly the formats the catalog serves a
 //!   file for; every one of them resolves through `GetPriceListFileUrl`, and the flat
@@ -25,9 +29,10 @@ use service_com_amazonaws_pricing_awspricelistservice::state::{
 };
 
 use super::pricing_support::{
-    all_attribute_values, all_offer_documents, attribute_values, call, column_of, csv_rows,
-    list_member, offer_attribute, offer_dimension_values, offer_documents, ok, product_sku, router,
-    router_with_engine, service_entry, split_https_url, JAN_1_2024, JUL_1_2024, MAX_PAGE,
+    all_attribute_values, all_offer_documents, attribute_values, call, column_of, csv_rows, err,
+    list_member, offer_attribute, offer_dimension_values, offer_documents, ok, product_sku,
+    product_skus, router, router_with_engine, service_entry, split_https_url, JAN_1_2024,
+    JUL_1_2024, MAX_PAGE,
 };
 
 /// Instance types the Price List API publishes `instanceType` values for, across the
@@ -1459,6 +1464,242 @@ async fn a_price_query_s_next_token_continues_that_same_filtered_set() {
         "a token minted for another filter set must be refused as an invalid token, got \
          {parsed}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// What a page token NAMES: the query, not the request that minted it.
+// ---------------------------------------------------------------------------
+
+/// A filter condition as a request states it: `(Type, Field, Value)`.
+type Condition = (String, String, String);
+
+/// The conditions of the price query the token rules below are read against: one
+/// platform of one instance type, bought on demand, which the catalog prices in more
+/// Regions than a one-product page — so the query has a remainder to continue into.
+const PRICE_QUERY_CONDITIONS: &[(&str, &str, &str)] = &[
+    ("TERM_MATCH", "instanceType", "t3.nano"),
+    ("TERM_MATCH", "operatingSystem", "Linux"),
+    ("TERM_MATCH", "tenancy", "Shared"),
+    ("TERM_MATCH", "capacitystatus", "Used"),
+    ("TERM_MATCH", "preInstalledSw", "NA"),
+];
+
+/// One filter condition.
+fn condition(kind: &str, field: &str, value: &str) -> Condition {
+    (kind.to_string(), field.to_string(), value.to_string())
+}
+
+/// The conditions of the price query, as a request states them.
+fn price_query_conditions() -> Vec<Condition> {
+    PRICE_QUERY_CONDITIONS
+        .iter()
+        .map(|(kind, field, value)| condition(kind, field, value))
+        .collect()
+}
+
+/// The `Filters` member a set of conditions is sent as.
+fn filters_of(conditions: &[Condition]) -> Value {
+    Value::Array(
+        conditions
+            .iter()
+            .map(|(kind, field, value)| json!({ "Type": kind, "Field": field, "Value": value }))
+            .collect(),
+    )
+}
+
+/// A `GetProducts` request body for one service code and condition set.
+fn price_query(service_code: &str, conditions: &[Condition], max_results: i64) -> Value {
+    json!({
+        "ServiceCode": service_code,
+        "Filters": filters_of(conditions),
+        "MaxResults": max_results,
+    })
+}
+
+/// The RESTATEMENTS of the one price query: every row sends the same conjunction of
+/// conditions, written the ways a client that holds its filters in an unordered
+/// collection, that repeats one it already holds, or that forwards an attribute name or
+/// value cased as it read it would send them. A conjunction is a set compared without
+/// regard to case, so each row selects the same products in the same order.
+fn restatements_of_the_price_query() -> Vec<(&'static str, Vec<Condition>)> {
+    let plain = price_query_conditions();
+
+    let mut repeated = plain.clone();
+    repeated.push(plain[0].clone());
+    repeated.push(plain[2].clone());
+
+    let mut mangled: Vec<Condition> = plain
+        .iter()
+        .rev()
+        .map(|(kind, field, value)| {
+            condition(kind, &field.to_ascii_uppercase(), &value.to_ascii_uppercase())
+        })
+        .collect();
+    let first = mangled[0].clone();
+    mangled.push(first);
+
+    vec![
+        ("as written", plain.clone()),
+        (
+            "the conditions reversed",
+            plain.iter().rev().cloned().collect(),
+        ),
+        ("a condition stated twice", repeated),
+        (
+            "the field names upper-cased",
+            plain
+                .iter()
+                .map(|(kind, field, value)| condition(kind, &field.to_ascii_uppercase(), value))
+                .collect(),
+        ),
+        (
+            "the values upper-cased",
+            plain
+                .iter()
+                .map(|(kind, field, value)| condition(kind, field, &value.to_ascii_uppercase()))
+                .collect(),
+        ),
+        ("reversed, upper-cased and stated twice", mangled),
+    ]
+}
+
+/// The queries that are NOT the price query: each names a different condition set, so
+/// each selects a different population and none may continue the price query's walk.
+fn queries_that_are_not_the_price_query() -> Vec<(&'static str, &'static str, Vec<Condition>)> {
+    let plain = price_query_conditions();
+
+    let dropped = plain[..plain.len() - 1].to_vec();
+
+    let mut narrowed = plain.clone();
+    narrowed.push(condition("TERM_MATCH", "regionCode", "us-east-1"));
+
+    let mut other_value = plain.clone();
+    other_value[0] = condition("TERM_MATCH", "instanceType", "t3.micro");
+
+    let mut other_comparison = plain.clone();
+    other_comparison[0] = condition("CONTAINS", "instanceType", "t3.");
+
+    vec![
+        ("a condition dropped", "AmazonEC2", dropped),
+        ("a condition added", "AmazonEC2", narrowed),
+        ("a condition's value changed", "AmazonEC2", other_value),
+        (
+            "a condition's comparison changed",
+            "AmazonEC2",
+            other_comparison,
+        ),
+        ("another service's products", "AmazonS3", plain),
+    ]
+}
+
+#[tokio::test]
+async fn a_page_token_continues_the_query_whichever_way_it_is_restated() {
+    let router = router();
+
+    // The whole selected set, in the one order the catalog publishes it in.
+    let matched: Vec<String> = all_offer_documents(
+        &router,
+        &json!({
+            "ServiceCode": "AmazonEC2",
+            "Filters": filters_of(&price_query_conditions()),
+        }),
+    )
+    .await
+    .iter()
+    .map(product_sku)
+    .collect();
+    assert!(
+        matched.len() > 2,
+        "the price query must select more than a page of products for this rule to \
+         span, got {matched:?}"
+    );
+
+    // The boundary every restatement below continues from: the token the query's own
+    // first page mints at one product a page.
+    let first = ok(
+        &router,
+        "GetProducts",
+        &price_query("AmazonEC2", &price_query_conditions(), 1),
+    )
+    .await;
+    let token = first
+        .get("NextToken")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("a bounded first page of a longer set carries a token, got {first}"))
+        .to_string();
+
+    for (case, conditions) in restatements_of_the_price_query() {
+        // One query, so one answer and one token for its first page.
+        let page = ok(&router, "GetProducts", &price_query("AmazonEC2", &conditions, 1)).await;
+        assert_eq!(
+            product_skus(&page),
+            matched[..1].to_vec(),
+            "case {case}: a restatement of the query must select the same set, got {page}"
+        );
+        assert_eq!(
+            page.get("NextToken").and_then(Value::as_str),
+            Some(token.as_str()),
+            "case {case}: a restatement of the query must mint the token of the same \
+             boundary, expected {token}, got {page}"
+        );
+
+        // And it continues the walk the first statement started, product for product.
+        let mut walked: Vec<String> = matched[..1].to_vec();
+        let mut body = price_query("AmazonEC2", &conditions, 2);
+        body["NextToken"] = json!(token);
+        loop {
+            let page = ok(&router, "GetProducts", &body).await;
+            walked.extend(product_skus(&page));
+            assert!(
+                walked.len() <= matched.len(),
+                "case {case}: paging must terminate, {} products walked of {}",
+                walked.len(),
+                matched.len()
+            );
+            match page.get("NextToken").and_then(Value::as_str) {
+                Some(next) => body["NextToken"] = json!(next),
+                None => break,
+            }
+        }
+        assert_eq!(
+            walked, matched,
+            "case {case}: the token must continue that same selected set, once each"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_page_token_is_refused_by_a_query_that_selects_differently() {
+    let router = router();
+
+    let first = ok(
+        &router,
+        "GetProducts",
+        &price_query("AmazonEC2", &price_query_conditions(), 1),
+    )
+    .await;
+    let token = first
+        .get("NextToken")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("a bounded first page of a longer set carries a token, got {first}"))
+        .to_string();
+
+    for (case, service_code, conditions) in queries_that_are_not_the_price_query() {
+        let mut body = price_query(service_code, &conditions, 2);
+        body["NextToken"] = json!(token);
+        let parsed = err(
+            &router,
+            "GetProducts",
+            &body,
+            400,
+            "InvalidNextTokenException",
+        )
+        .await;
+        assert!(
+            parsed.get("PriceList").is_none(),
+            "case {case}: a refused token must return no page, got {parsed}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

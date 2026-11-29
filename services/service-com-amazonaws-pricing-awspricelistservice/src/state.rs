@@ -1042,6 +1042,31 @@ pub fn query_fingerprint(parts: &[&str]) -> String {
     hex::encode(hasher.finalize())[..16].to_string()
 }
 
+/// The fingerprint of a query that selects by a SET of conditions: the parts that name
+/// the query itself (the operation, and what it is scoped to), then its conditions in
+/// one canonical form.
+///
+/// The conditions of such a query are a CONJUNCTION, compared without regard to ASCII
+/// case — so the order they arrive in, a condition stated twice, and the case each part
+/// is spelled in do not change the set the query selects. Folding all three out is what
+/// makes a token name the SELECTION rather than the one request that minted it: any
+/// restatement of the same query continues the same walk at the same boundary, and only
+/// a request naming a different condition set is refused.
+#[must_use]
+pub fn condition_set_fingerprint(query: &[&str], conditions: &[[&str; 3]]) -> String {
+    let mut canonical: Vec<[String; 3]> = conditions
+        .iter()
+        .map(|condition| condition.map(str::to_ascii_lowercase))
+        .collect();
+    canonical.sort();
+    canonical.dedup();
+    let mut parts: Vec<&str> = query.to_vec();
+    for condition in &canonical {
+        parts.extend(condition.iter().map(String::as_str));
+    }
+    query_fingerprint(&parts)
+}
+
 /// The opaque token for "continue this query at `offset`".
 pub fn encode_next_token(fingerprint: &str, offset: usize) -> String {
     hex::encode(format!("{offset}:{fingerprint}"))

@@ -238,17 +238,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .unwrap_or_default();
 
-        // The token is bound to this exact query, filters included, so a token minted
-        // for one filter set cannot page through another.
-        let mut fingerprint_parts = vec![Self::NAME.to_string(), input.service_code.clone()];
-        for filter in filters {
-            fingerprint_parts.push(filter.r#type.clone());
-            fingerprint_parts.push(filter.field.clone());
-            fingerprint_parts.push(filter.value.clone());
-        }
-        let fingerprint_parts: Vec<&str> =
-            fingerprint_parts.iter().map(String::as_str).collect();
-        let fingerprint = crate::state::query_fingerprint(&fingerprint_parts);
+        // The token names the SELECTION this page belongs to — the service code the
+        // query runs over and the conditions it selects by — so a token minted for one
+        // filter set cannot page through another, while any restatement of this same
+        // query continues this same walk. The conditions are canonicalized the way
+        // `filter_matches` compares them: a conjunction, so neither their order nor a
+        // condition sent twice changes the selection, and without regard to case, so
+        // neither does the spelling of a field or a value.
+        let conditions: Vec<[&str; 3]> = filters
+            .iter()
+            .map(|filter| {
+                [
+                    filter.r#type.as_str(),
+                    filter.field.as_str(),
+                    filter.value.as_str(),
+                ]
+            })
+            .collect();
+        let fingerprint = crate::state::condition_set_fingerprint(
+            &[Self::NAME, &input.service_code],
+            &conditions,
+        );
 
         let (page, next_token) = crate::state::paginate(
             &matched,
@@ -274,6 +284,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// The pseudo-field a filter names the SERVICE a product is published under by: the
+/// model documents it alongside the product attribute names, and the catalog answers it
+/// from the service the product is published under rather than from the product's own
+/// metadata.
+const SERVICE_CODE_FIELD: &str = "ServiceCode";
+
 /// Whether `product` satisfies `filter`.
 ///
 /// The field names one of the attributes the service publishes — a product metadata
@@ -286,16 +302,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// the field does, which matters only for the one attribute a product takes more than one
 /// value for.
 ///
-/// A filter's VALUE is compared to the attribute's without regard to case, so a client
-/// that forwards an attribute value cased differently from the way the catalog publishes
-/// it still selects the same products; each selected product keeps — and reports — its
-/// own canonical attribute values.
+/// A filter's FIELD and VALUE are compared without regard to case, so a client that
+/// forwards an attribute name or value cased differently from the way the catalog
+/// publishes it still selects the same products; each selected product keeps — and
+/// reports — its own canonical attribute values.
 fn filter_matches(
     filter: &Filter,
     catalog: &crate::state::ServiceCatalog,
     product: &crate::state::Product,
 ) -> bool {
-    let field_values: Vec<&str> = if filter.field == "ServiceCode" {
+    let field_values: Vec<&str> = if filter.field.eq_ignore_ascii_case(SERVICE_CODE_FIELD) {
         vec![catalog.service_code.as_str()]
     } else {
         product.values_of(&filter.field)

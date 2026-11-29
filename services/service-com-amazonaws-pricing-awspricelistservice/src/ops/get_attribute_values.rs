@@ -178,10 +178,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|catalog| catalog.attribute_values(&input.attribute_name))
             .unwrap_or_default();
 
+        // The token names the SELECTION this page belongs to: the service code and the
+        // attribute whose values are paged. The attribute is resolved without regard to
+        // case (`Product::values_of`), so the spelling a request names it by does not
+        // change the value set it selects, and must not change the token that continues
+        // it either.
         let fingerprint = crate::state::query_fingerprint(&[
             Self::NAME,
             &input.service_code,
-            &input.attribute_name,
+            &input.attribute_name.to_ascii_lowercase(),
         ]);
         let (page, next_token) = crate::state::paginate(
             &values,
