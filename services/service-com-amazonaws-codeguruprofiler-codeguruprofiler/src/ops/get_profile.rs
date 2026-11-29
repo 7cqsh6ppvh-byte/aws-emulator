@@ -139,14 +139,6 @@ use ::ion_rs::{Element, IonType, Sequence, Struct, Value as IonValue};
 /// it exactly as one that names it with `period`.
 const MAX_TIME_RANGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// [`MAX_TIME_RANGE`] in the ISO 8601 duration form `period` is stated in, for the refusal
-/// that states the limit.
-const MAX_TIME_RANGE_TEXT: &str = "P7D";
-
-/// What the operation's doc calls the range [`MAX_TIME_RANGE`] bounds, for that same
-/// refusal.
-const TIME_RANGE_SUBJECT: &str = "the time range for the requested aggregated profile";
-
 /// This operation's modelled 400, for a request it refuses on its input.
 ///
 /// The model lists `ValidationException` among THIS operation's errors, so every
@@ -239,14 +231,7 @@ fn requested_window(input: &GetProfileInput) -> Result<Requested, GetProfileErro
         input.period.as_deref(),
     )
     .map_err(validation)?;
-    crate::state::validate_window_length(
-        &window,
-        input.period.as_deref(),
-        MAX_TIME_RANGE,
-        MAX_TIME_RANGE_TEXT,
-        TIME_RANGE_SUBJECT,
-    )
-    .map_err(validation)?;
+    crate::state::validate_window_length(&window, MAX_TIME_RANGE).map_err(validation)?;
     Ok(match (window.start, window.end, window.span) {
         // A length and NEITHER bound: no range was named, so the profile asked for is the
         // latest one of that length.

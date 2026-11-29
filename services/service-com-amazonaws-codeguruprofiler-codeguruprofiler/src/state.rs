@@ -2417,8 +2417,10 @@ pub fn profiling_group_record_not_found_message(name: &str) -> String {
 /// form of their own state that instead, each documented on its own helper —
 /// [`policy_group_not_found_message`] (`GetPolicy`),
 /// [`notification_group_not_found_message`] (`GetNotificationConfiguration`),
-/// [`update_group_not_found_message`] (`UpdateProfilingGroup`) and
-/// [`agent_group_not_found_message`] (the agent plane). A handler that calls this
+/// [`update_group_not_found_message`] (`UpdateProfilingGroup`),
+/// [`account_qualified_group_not_found_message`] (the operations whose recorded refusal
+/// states the group's account-qualified identity) and
+/// [`posted_profile_group_not_found_message`] (`PostAgentProfile`). A handler that calls this
 /// function therefore states no rule of its own: this doc is the rule, and which sentence
 /// an operation answers with is decided here.
 pub fn group_not_found_message(name: &str) -> String {
@@ -2680,18 +2682,85 @@ pub fn validate_interval(start: DateTime, end: DateTime) -> Result<(), String> {
     ))
 }
 
+/// One span as the ISO 8601 duration that names it, in the form this service states a
+/// span in a message by: hours, then minutes, then seconds, each field omitted when it is
+/// zero, with a sub-second part as a fraction of the seconds field and the zero span named
+/// `PT0S`. So two days is `PT48H`, a day and a second `PT24H1S`, five minutes `PT5M` and
+/// half a second `PT0.5S`.
+///
+/// Days and larger fields are stated as HOURS: the form carries one unbroken count of
+/// hours however long the span is, which is what makes the same span name itself the same
+/// way whether the request spelled it as a duration, as a pair of bounds, or not at all.
+/// This is the writer beside [`iso8601_period`]'s reading of such a value — the reading
+/// takes any ISO 8601 duration a caller sends, and a message states a span this one way.
+///
+/// The fraction carries the MILLISECOND field this service renders an instant's fraction
+/// at ([`iso8601`]), with its trailing zeros dropped the way the duration form writes a
+/// decimal.
+pub fn iso8601_duration(span: Duration) -> String {
+    const NANOS_PER_MILLISECOND: u32 = 1_000_000;
+    const SECONDS_PER_HOUR: u64 = 60 * 60;
+    const SECONDS_PER_MINUTE: u64 = 60;
+    let whole = span.as_secs();
+    let hours = whole / SECONDS_PER_HOUR;
+    let minutes = (whole % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE;
+    let seconds = whole % SECONDS_PER_MINUTE;
+    let millis = span.subsec_nanos() / NANOS_PER_MILLISECOND;
+
+    let hours = if hours == 0 {
+        String::new()
+    } else {
+        format!("{hours}H")
+    };
+    let minutes = if minutes == 0 {
+        String::new()
+    } else {
+        format!("{minutes}M")
+    };
+    // The seconds field is written when it carries something, and when nothing else does:
+    // a span of no length is named by it alone.
+    let seconds = match (seconds, millis) {
+        (0, 0) if !hours.is_empty() || !minutes.is_empty() => String::new(),
+        (seconds, 0) => format!("{seconds}S"),
+        (seconds, millis) => {
+            let fraction = format!("{millis:03}");
+            format!("{seconds}.{}S", fraction.trim_end_matches('0'))
+        }
+    };
+    format!("PT{hours}{minutes}{seconds}")
+}
+
 /// What a read says when the time range a request names is LONGER than the maximum the
-/// operation's own doc allows: what that doc calls the range (`subject`), the limit in the
-/// ISO 8601 duration form the doc names it by (`limit`), and the range the request ended
-/// up naming (`named`) — after any open side was completed — so the caller can fix the
-/// request from the message alone.
-pub fn window_too_long_message(subject: &str, limit: &str, named: &str) -> String {
-    format!("{subject} must be at most {limit} long, got {named}")
+/// operation's own doc allows: the length the request ended up asking for and the maximum
+/// allowed, each stated BOTH as the ISO 8601 duration naming it
+/// ([`iso8601_duration`]) and as a whole number of seconds, so the caller reads the limit
+/// it broke and by how much in either unit.
+///
+/// The length is the one the request asked for however it named it — the distance between
+/// a pair of bounds, or a length it stated on its own — so the sentence is the same
+/// refusal whichever members carried it, and the maximum is the asking operation's own.
+pub fn window_too_long_message(requested: Duration, maximum: Duration) -> String {
+    format!(
+        "Invalid profile interval. Requested interval with duration {} ({} seconds), \
+         maximum allowed is {} ({} seconds).",
+        iso8601_duration(requested),
+        requested.as_secs(),
+        iso8601_duration(maximum),
+        maximum.as_secs()
+    )
+}
+
+/// The span a pair of bounds covers, exactly — the length a refusal names a range by. A
+/// pair that is no interval covers no span, so it is zero rather than negative: the
+/// interval rule ([`validate_interval`]) is what refuses such a pair.
+fn bounds_span(start: DateTime, end: DateTime) -> Duration {
+    let nanos = (epoch_nanos(end) - epoch_nanos(start)).max(0);
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
 /// This service's WINDOW-LENGTH rule for a window whose BOTH bounds are known: the range
-/// `[start, end]` is refused when it is longer than `maximum`, naming both bounds the way
-/// the request would have spelled them ([`iso8601`]).
+/// `[start, end]` is refused when it is longer than `maximum`, naming the length it covers
+/// and that maximum ([`window_too_long_message`]).
 ///
 /// For an operation that completes an open side itself before bounding the result;
 /// [`validate_window_length`] applies the same rule to the trio a request names a window
@@ -2702,16 +2771,10 @@ pub fn validate_bounds_length(
     start: DateTime,
     end: DateTime,
     maximum: Duration,
-    limit: &str,
-    subject: &str,
 ) -> Result<(), String> {
     let longest = shifted(start, span_nanos(maximum));
     if instant_key(end) > instant_key(longest) {
-        return Err(window_too_long_message(
-            subject,
-            limit,
-            &format!("{} to {}", iso8601(start), iso8601(end)),
-        ));
+        return Err(window_too_long_message(bounds_span(start, end), maximum));
     }
     Ok(())
 }
@@ -2731,19 +2794,14 @@ pub fn validate_bounds_length(
 /// handler to lift into its own modelled client-input error (HTTP 400).
 pub fn validate_window_length(
     window: &RequestedWindow,
-    period: Option<&str>,
     maximum: Duration,
-    limit: &str,
-    subject: &str,
 ) -> Result<(), String> {
     match (window.start, window.end) {
-        (Some(start), Some(end)) => validate_bounds_length(start, end, maximum, limit, subject),
-        // No pair of bounds, so the only length the request stated is the `period` itself,
-        // reported back as the request spelled it.
-        _ => match (window.span, period) {
-            (Some(span), Some(period)) if span > maximum => {
-                Err(window_too_long_message(subject, limit, period))
-            }
+        (Some(start), Some(end)) => validate_bounds_length(start, end, maximum),
+        // No pair of bounds, so the only length the request stated is the one `period`
+        // named, which is the length the refusal reports back.
+        _ => match window.span {
+            Some(span) if span > maximum => Err(window_too_long_message(span, maximum)),
             _ => Ok(()),
         },
     }
@@ -2850,21 +2908,29 @@ pub fn profiling_group_arn(region: &str, name: &str) -> String {
     )
 }
 
-/// How the AGENT plane says that the profiling group a request names does not exist: its
-/// message is account-qualified, naming the account the group would belong to as well as
-/// the group — a different sentence from the one every other operation states
-/// ([`group_not_found_message`]).
+/// How the operations whose recorded refusal is ACCOUNT-QUALIFIED say that the profiling
+/// group a request names does not exist: they state the group's identity as this service
+/// scopes it — the account the group would live in and the `profilingGroupName` the
+/// request named, joined by `/` — rather than the sentence an operation with no recorded
+/// form of its own states ([`group_not_found_message`]).
 ///
-/// This is `ConfigureAgent`'s sentence. The agent plane is `ConfigureAgent` and
-/// `PostAgentProfile` — the two operations the model's own `ActionGroup` enum names as the
-/// agent APIs ("Permission group type for Agent APIs - ConfigureAgent, PostAgentProfile",
-/// `smithy_query(query="shape", shape="com.amazonaws.codeguruprofiler#ActionGroup")`) —
-/// but a refusal's wording belongs to the operation that answers it, and
-/// `PostAgentProfile`'s own is recorded, so it states that instead
-/// ([`posted_profile_group_not_found_message`]). The
-/// account is the emulator's canonical one, the same account every ARN this service mints
-/// carries.
-pub fn agent_group_not_found_message(name: &str) -> String {
+/// The operations that state it are `ConfigureAgent`, `BatchGetFrameMetricData` and
+/// `GetRecommendations`: a refusal's wording belongs to the OPERATION that answers it, so
+/// each operation whose own text is recorded states that text, and the ones recorded in
+/// this form share this sentence rather than each keeping a copy of it. The operations
+/// whose recorded text is a different one state theirs —
+/// [`posted_profile_group_not_found_message`] (`PostAgentProfile`, the other agent-plane
+/// operation), [`policy_group_not_found_message`] (`GetPolicy`),
+/// [`notification_group_not_found_message`] (`GetNotificationConfiguration`),
+/// [`update_group_not_found_message`] (`UpdateProfilingGroup`),
+/// [`profiling_group_record_not_found_message`] (`DeleteProfilingGroup`) and
+/// [`group_not_found_message`] (the group read, and every operation with no recorded form
+/// of its own).
+///
+/// The account is the emulator's canonical one, the same account every ARN this service
+/// mints carries, and the name is the request's; nothing else of the request is
+/// interpolated.
+pub fn account_qualified_group_not_found_message(name: &str) -> String {
     format!(
         "Profiling group for {}/{name} does not exist!",
         ::engine::emulator_account_id()
@@ -2878,7 +2944,7 @@ pub fn agent_group_not_found_message(name: &str) -> String {
 /// A refusal's wording belongs to the OPERATION that answers it, so an operation whose
 /// own text is recorded states that text and not another operation's: this is
 /// `PostAgentProfile`'s, while `ConfigureAgent` — the other agent-plane operation — keeps
-/// its own ([`agent_group_not_found_message`]). The account is the emulator's canonical
+/// its own ([`account_qualified_group_not_found_message`]). The account is the emulator's canonical
 /// one, the same account every ARN this service mints carries, and the group name is the
 /// request's; nothing else of the request is interpolated.
 pub fn posted_profile_group_not_found_message(name: &str) -> String {

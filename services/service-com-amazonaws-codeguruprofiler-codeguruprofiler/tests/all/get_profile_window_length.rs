@@ -6,9 +6,10 @@
 //! The rule every case here asserts: an operation whose doc bounds the time range it
 //! answers over refuses a request whose range is LONGER than that maximum, whether the
 //! request named the range with a pair of bounds, with one bound and a length, or with a
-//! length alone — HTTP 400 `ValidationException` stating the limit and the range the
-//! request ended up naming, answered before any lookup — and serves a range at or inside
-//! the maximum. For `GetProfile` the limit is the one its own doc states: "Specify the
+//! length alone — HTTP 400 `ValidationException` stating the length the request ended up
+//! asking for and the maximum allowed, each as an ISO 8601 duration and in seconds,
+//! answered before any lookup — and serves a range at or inside the maximum. For
+//! `GetProfile` the limit is the one its own doc states: "Specify the
 //! time range for the requested aggregated profile using 1 or 2 of the following
 //! parameters: startTime, endTime, period. The maximum time range allowed is 7 days"
 //! (`smithy_query(query="doc", shape="GetProfile")`).
@@ -29,7 +30,7 @@
 //! The emulator and the HTTP plumbing are the shared [`crate::profiling_group_lifecycle`]
 //! harness, not a fork of it.
 
-use crate::interval_validation::{canonical, create_group};
+use crate::interval_validation::create_group;
 use crate::profiling_group_lifecycle::{Harness, profile_data, servable_window};
 
 /// The group the rows run against, created through the API like any other.
@@ -39,12 +40,11 @@ const GROUP: &str = "get-profile-length";
 /// group lookup (which would be a 404).
 const MISSING_GROUP: &str = "get-profile-length-never-created";
 
-/// The maximum range, in the ISO 8601 duration form `period` is spelled in. SOURCE: the
-/// operation's own doc — "The maximum time range allowed is 7 days".
-const MAX_RANGE: &str = "P7D";
-
-/// What the operation's doc calls the range that maximum bounds, as the refusal names it.
-const SUBJECT: &str = "the time range for the requested aggregated profile";
+/// The maximum range, as the refusal states it: the ISO 8601 duration naming that span in
+/// the hours form this service writes a span in, and the same span in whole seconds.
+/// SOURCE: the operation's own doc — "The maximum time range allowed is 7 days".
+const MAX_RANGE: &str = "PT168H";
+const MAX_RANGE_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 /// The profile every case here posts, in the representation it is posted under. It carries
 /// the `start` a submitted profile must state, which is what `PostAgentProfile` parses out
@@ -90,22 +90,12 @@ impl Named {
     }
 }
 
-/// The range a refusal names: the two bounds of the pair the request ended up with, or the
-/// length itself where the request named no pair.
-#[derive(Debug)]
-enum Range {
-    Bounds {
-        start: &'static str,
-        end: &'static str,
-    },
-    Length(&'static str),
-}
-
 /// What the length rule says about the range a row names.
 #[derive(Debug)]
 enum Expected {
-    /// Longer than the maximum: refused, naming this range.
-    TooLong(Range),
+    /// Longer than the maximum: refused, naming the length the request ended up asking
+    /// for — as the ISO 8601 duration the sentence states it by, and in whole seconds.
+    TooLong { duration: &'static str, seconds: u64 },
     /// At or inside the maximum, or naming no length at all: the length rule has nothing
     /// to refuse.
     Allowed,
@@ -119,13 +109,13 @@ struct Row {
 }
 
 /// The sentence a range longer than the maximum is refused with, built from the row's own
-/// range rather than written out per row.
-fn expected_refusal(range: &Range) -> String {
-    let named = match range {
-        Range::Bounds { start, end } => format!("{} to {}", canonical(start), canonical(end)),
-        Range::Length(period) => (*period).to_string(),
-    };
-    format!("{SUBJECT} must be at most {MAX_RANGE} long, got {named}")
+/// requested length rather than written out per row. Restated here so this suite pins the
+/// wire text rather than importing the value it compares against.
+fn expected_refusal(duration: &str, seconds: u64) -> String {
+    format!(
+        "Invalid profile interval. Requested interval with duration {duration} ({seconds} \
+         seconds), maximum allowed is {MAX_RANGE} ({MAX_RANGE_SECONDS} seconds)."
+    )
 }
 
 /// The table.
@@ -138,10 +128,10 @@ fn rows() -> Vec<Row> {
                 start: "2026-01-01T00:00:00Z",
                 end: "2026-03-01T00:00:00Z",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "2026-01-01T00:00:00Z",
-                end: "2026-03-01T00:00:00Z",
-            }),
+            expected: Expected::TooLong {
+                duration: "PT1416H",
+                seconds: 59 * 24 * 60 * 60,
+            },
         },
         Row {
             label: "twice the maximum, in bounds",
@@ -149,10 +139,10 @@ fn rows() -> Vec<Row> {
                 start: "2026-01-01T00:00:00Z",
                 end: "2026-01-15T00:00:00Z",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "2026-01-01T00:00:00Z",
-                end: "2026-01-15T00:00:00Z",
-            }),
+            expected: Expected::TooLong {
+                duration: "PT336H",
+                seconds: 14 * 24 * 60 * 60,
+            },
         },
         Row {
             label: "one second over the maximum, in bounds",
@@ -160,10 +150,10 @@ fn rows() -> Vec<Row> {
                 start: "2026-01-01T00:00:00Z",
                 end: "2026-01-08T00:00:01Z",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "2026-01-01T00:00:00Z",
-                end: "2026-01-08T00:00:01Z",
-            }),
+            expected: Expected::TooLong {
+                duration: "PT168H1S",
+                seconds: MAX_RANGE_SECONDS + 1,
+            },
         },
         Row {
             label: "one millisecond over the maximum, in bounds",
@@ -171,10 +161,12 @@ fn rows() -> Vec<Row> {
                 start: "2026-01-01T00:00:00Z",
                 end: "2026-01-08T00:00:00.001Z",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "2026-01-01T00:00:00Z",
-                end: "2026-01-08T00:00:00.001Z",
-            }),
+            // The seconds count is the WHOLE seconds of the span, so the millisecond shows
+            // in the duration alone.
+            expected: Expected::TooLong {
+                duration: "PT168H0.001S",
+                seconds: MAX_RANGE_SECONDS,
+            },
         },
         Row {
             label: "a pre-epoch pair wider than the maximum",
@@ -182,10 +174,10 @@ fn rows() -> Vec<Row> {
                 start: "1960-01-01T00:00:00Z",
                 end: "1960-02-01T00:00:00Z",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "1960-01-01T00:00:00Z",
-                end: "1960-02-01T00:00:00Z",
-            }),
+            expected: Expected::TooLong {
+                duration: "PT744H",
+                seconds: 31 * 24 * 60 * 60,
+            },
         },
         Row {
             label: "a pair straddling the epoch, wider than the maximum",
@@ -193,10 +185,10 @@ fn rows() -> Vec<Row> {
                 start: "1969-12-25T00:00:00Z",
                 end: "1970-01-08T00:00:00Z",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "1969-12-25T00:00:00Z",
-                end: "1970-01-08T00:00:00Z",
-            }),
+            expected: Expected::TooLong {
+                duration: "PT336H",
+                seconds: 14 * 24 * 60 * 60,
+            },
         },
         Row {
             label: "exactly the maximum, in bounds",
@@ -245,10 +237,10 @@ fn rows() -> Vec<Row> {
                 start: "2026-01-01T00:00:00Z",
                 period: "P30D",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "2026-01-01T00:00:00Z",
-                end: "2026-01-31T00:00:00Z",
-            }),
+            expected: Expected::TooLong {
+                duration: "PT720H",
+                seconds: 30 * 24 * 60 * 60,
+            },
         },
         Row {
             label: "a period one second over the maximum, forwards from a start",
@@ -256,10 +248,12 @@ fn rows() -> Vec<Row> {
                 start: "2026-01-01T00:00:00Z",
                 period: "P7DT1S",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "2026-01-01T00:00:00Z",
-                end: "2026-01-08T00:00:01Z",
-            }),
+            // The same length the row above names in hours: a span is stated one way
+            // however the request spelled it.
+            expected: Expected::TooLong {
+                duration: "PT168H1S",
+                seconds: MAX_RANGE_SECONDS + 1,
+            },
         },
         Row {
             label: "a period one minute over the maximum spelled in minutes, from a start",
@@ -267,10 +261,10 @@ fn rows() -> Vec<Row> {
                 start: "2026-01-01T00:00:00Z",
                 period: "PT10081M",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "2026-01-01T00:00:00Z",
-                end: "2026-01-08T00:01:00Z",
-            }),
+            expected: Expected::TooLong {
+                duration: "PT168H1M",
+                seconds: MAX_RANGE_SECONDS + 60,
+            },
         },
         Row {
             label: "a period a millisecond over the maximum, forwards from a start",
@@ -278,10 +272,10 @@ fn rows() -> Vec<Row> {
                 start: "2026-01-01T00:00:00Z",
                 period: "P7DT0.001S",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "2026-01-01T00:00:00Z",
-                end: "2026-01-08T00:00:00.001Z",
-            }),
+            expected: Expected::TooLong {
+                duration: "PT168H0.001S",
+                seconds: MAX_RANGE_SECONDS,
+            },
         },
         Row {
             label: "a month-long period backwards from an end",
@@ -289,10 +283,10 @@ fn rows() -> Vec<Row> {
                 end: "2026-03-01T00:00:00Z",
                 period: "P30D",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "2026-01-30T00:00:00Z",
-                end: "2026-03-01T00:00:00Z",
-            }),
+            expected: Expected::TooLong {
+                duration: "PT720H",
+                seconds: 30 * 24 * 60 * 60,
+            },
         },
         Row {
             label: "a two-week period backwards from a pre-epoch end",
@@ -300,10 +294,10 @@ fn rows() -> Vec<Row> {
                 end: "1970-01-01T00:00:00Z",
                 period: "P14D",
             },
-            expected: Expected::TooLong(Range::Bounds {
-                start: "1969-12-18T00:00:00Z",
-                end: "1970-01-01T00:00:00Z",
-            }),
+            expected: Expected::TooLong {
+                duration: "PT336H",
+                seconds: 14 * 24 * 60 * 60,
+            },
         },
         Row {
             label: "exactly the maximum as a period, forwards from a start",
@@ -343,14 +337,20 @@ fn rows() -> Vec<Row> {
             named: Named::Open {
                 query: "?period=P30D",
             },
-            expected: Expected::TooLong(Range::Length("P30D")),
+            expected: Expected::TooLong {
+                duration: "PT720H",
+                seconds: 30 * 24 * 60 * 60,
+            },
         },
         Row {
             label: "a period alone, one second over the maximum, spelled in hours",
             named: Named::Open {
                 query: "?period=PT168H1S",
             },
-            expected: Expected::TooLong(Range::Length("PT168H1S")),
+            expected: Expected::TooLong {
+                duration: "PT168H1S",
+                seconds: MAX_RANGE_SECONDS + 1,
+            },
         },
         Row {
             label: "a period alone, exactly the maximum",
@@ -407,7 +407,7 @@ async fn a_requested_range_longer_than_the_documented_maximum_is_refused_however
         let answer = harness.get_profile(GROUP, &query).await;
 
         match row.expected {
-            Expected::TooLong(range) => {
+            Expected::TooLong { duration, seconds } => {
                 assert_eq!(
                     answer.status,
                     400,
@@ -421,7 +421,7 @@ async fn a_requested_range_longer_than_the_documented_maximum_is_refused_however
                     "case {case}: expected ValidationException, got {}",
                     String::from_utf8_lossy(&answer.body)
                 );
-                let expected = expected_refusal(&range);
+                let expected = expected_refusal(duration, seconds);
                 assert_eq!(
                     answer.error_message(),
                     expected,
@@ -465,7 +465,7 @@ async fn the_requested_range_is_bounded_before_the_group_is_looked_up() {
     let harness = Harness::new();
 
     for row in rows() {
-        let Expected::TooLong(range) = row.expected else {
+        let Expected::TooLong { duration, seconds } = row.expected else {
             continue;
         };
         let query = row.named.query();
@@ -481,7 +481,7 @@ async fn the_requested_range_is_bounded_before_the_group_is_looked_up() {
             answer.status,
             String::from_utf8_lossy(&answer.body)
         );
-        let expected = expected_refusal(&range);
+        let expected = expected_refusal(duration, seconds);
         assert_eq!(
             answer.error_message(),
             expected,

@@ -249,7 +249,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let guard = state.lock();
         let group = guard.groups.get(&input.profiling_group_name).ok_or_else(|| {
             GetRecommendationsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::group_not_found_message(&input.profiling_group_name),
+                // This operation's recorded refusal states the group's account-qualified
+                // identity — see
+                // `crate::state::account_qualified_group_not_found_message`.
+                message: crate::state::account_qualified_group_not_found_message(
+                    &input.profiling_group_name,
+                ),
             })
         })?;
 

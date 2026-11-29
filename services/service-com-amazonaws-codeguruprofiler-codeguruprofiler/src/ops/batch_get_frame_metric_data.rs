@@ -8,11 +8,11 @@
 //!
 //! Three rules shape the answer, each stated once below.
 //!
-//! * The time period is the one the request names with 1 or 2 of `startTime`, `endTime`
-//!   and `period` — this service's one reading of that trio
-//!   ([`crate::state::requested_window`]) — completed with the longest period this
-//!   operation reports over ([`MAX_PERIOD`]) where the request left a side open, and no
-//!   longer than that period, which `period`'s own doc fixes at one day.
+//! * The time period is the one the request names with EXACTLY TWO of `startTime`,
+//!   `endTime` and `period`, the third derived from the two it named — the arity this
+//!   operation requires ([`period_arity_message`]), read through this service's one
+//!   reading of that trio ([`crate::state::requested_window`]) — and no longer than
+//!   [`MAX_PERIOD`], which `period`'s own doc fixes at one day.
 //! * The time steps are the aggregation windows of the reported resolution, aligned to
 //!   UTC the way every aggregated profile of this service is, so each step is exactly one
 //!   aggregated profile's window, and the series holds as many of them as the period
@@ -144,15 +144,6 @@ use ::ion_rs::{Element, Value as IonValue};
 /// `period` is bounded by it too.
 const MAX_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// [`MAX_PERIOD`] in the ISO 8601 duration form the member's doc names it by, for the
-/// refusal that states the limit.
-const MAX_PERIOD_TEXT: &str = "PT24H";
-
-/// What this operation's doc calls the range [`MAX_PERIOD`] bounds, for that same refusal
-/// (`crate::state::window_too_long_message`, the one sentence this service states a range
-/// longer than its operation's documented maximum with).
-const PERIOD_SUBJECT: &str = "the time period for the returned time series values";
-
 /// This operation's modelled 400, for a request it refuses on its input.
 fn validation(message: String) -> BatchGetFrameMetricDataError {
     BatchGetFrameMetricDataErrorModeled::ValidationException(ValidationException { message }).into()
@@ -185,18 +176,80 @@ fn throttling() -> BatchGetFrameMetricDataError {
     .into()
 }
 
+/// How many of `startTime`, `endTime` and `period` one request must name: exactly two.
+/// Two of the trio determine the period — a pair of bounds IS the period, and a bound
+/// with a length determines the other bound — so the third is derived rather than
+/// supplied, and this operation reports no period for a request that named fewer or more
+/// of them.
+///
+/// The model marks all three optional and states no arity, so this is recorded behaviour
+/// of the operation, stated by the sentence its refusal carries
+/// ([`period_arity_message`]). The sibling reads of this service bound the trio
+/// differently — `GetProfile`'s own doc allows 1 or 2 of it — which is why the arity is
+/// the asking operation's rule and not the shared reading's
+/// ([`crate::state::requested_window`]).
+const REQUIRED_PERIOD_MEMBERS: usize = 2;
+
+/// How a refusal names a member the request did not carry at all — it has no value to
+/// state for it.
+const UNNAMED_PERIOD_MEMBER: &str = "null";
+
+/// How many of the three period members this request named.
+fn named_period_members(input: &BatchGetFrameMetricDataInput) -> usize {
+    [
+        input.start_time.is_some(),
+        input.end_time.is_some(),
+        input.period.is_some(),
+    ]
+    .into_iter()
+    .filter(|named| *named)
+    .count()
+}
+
+/// Why a request that does not name exactly [`REQUIRED_PERIOD_MEMBERS`] of `startTime`,
+/// `endTime` and `period` is refused: the arity required, then each of the three members
+/// with the value THIS request carried for it, so a caller reads both the rule and what it
+/// sent.
+///
+/// The members are named in the order the request shape declares them — `startTime`,
+/// `endTime`, `period`
+/// (`smithy_query(query="operation", operation="BatchGetFrameMetricData")`) — each bound in
+/// the ISO 8601 `date-time` form its own doc states the member in
+/// ([`crate::state::iso8601`], this service's one rendering of an instant it names in a
+/// message) and the length as the ISO 8601 duration string the request sent;
+/// [`UNNAMED_PERIOD_MEMBER`] stands where the request named no value at all.
+fn period_arity_message(input: &BatchGetFrameMetricDataInput) -> String {
+    fn bound(at: Option<DateTime>) -> String {
+        at.map_or_else(
+            || UNNAMED_PERIOD_MEMBER.to_string(),
+            crate::state::iso8601,
+        )
+    }
+    format!(
+        "Please specify exactly two of `startTime` (got `{}`), `endTime` (got `{}`) and \
+         `period` (got `{}`).",
+        bound(input.start_time),
+        bound(input.end_time),
+        input.period.as_deref().unwrap_or(UNNAMED_PERIOD_MEMBER)
+    )
+}
+
 /// The time period the time series is reported over, as (start, end) — both bounds
 /// present, because the response reports both.
 ///
-/// A request names its period with 1 or 2 of `startTime`, `endTime` and `period`
-/// ([`crate::state::requested_window`], this service's one reading of that trio), so one
-/// side can be left open: the period is then the length the request named — or
-/// [`MAX_PERIOD`], the longest this operation reports over, when it named no length —
-/// anchored at whichever bound it did name, and ending at the current instant when it
-/// named neither.
+/// A request names its period with EXACTLY TWO of `startTime`, `endTime` and `period`:
+/// two of the trio determine the third, so this operation derives the one the request
+/// left out and refuses any other count ([`period_arity_message`]). The trio itself is
+/// read by this service's one reading of it ([`crate::state::requested_window`]), which
+/// completes the bound a named length implies; WHICH members a request may name is this
+/// operation's own rule, which is why it is stated here.
 fn reported_period(
     input: &BatchGetFrameMetricDataInput,
 ) -> Result<(DateTime, DateTime), BatchGetFrameMetricDataError> {
+    if named_period_members(input) != REQUIRED_PERIOD_MEMBERS {
+        return Err(validation(period_arity_message(input)));
+    }
+
     let window = crate::state::requested_window(
         input.start_time,
         input.end_time,
@@ -204,26 +257,22 @@ fn reported_period(
     )
     .map_err(validation)?;
 
-    let span = crate::state::span_nanos(window.span.unwrap_or(MAX_PERIOD));
     let (start, end) = match (window.start, window.end) {
         (Some(start), Some(end)) => (start, end),
-        (Some(start), None) => (start, crate::state::shifted(start, span)),
-        (None, Some(end)) => (crate::state::shifted(end, -span), end),
-        (None, None) => {
-            let now = crate::state::now();
-            (crate::state::shifted(now, -span), now)
-        }
+        // Any two of the trio name both bounds — a pair of bounds directly, or one bound
+        // and the length the other is completed from — so a side left open means the
+        // request did not name two of them, and the arity rule is what it is refused by.
+        _ => return Err(validation(period_arity_message(input))),
     };
 
-    // The completed period must still be an interval — the service-wide rule stated once
-    // in `crate::state::validate_interval`, which the shared reading already applied to a
+    // The period must still be an interval — the service-wide rule stated once in
+    // `crate::state::validate_interval`, which the shared reading already applied to a
     // period whose two bounds the request itself named.
     crate::state::validate_interval(start, end).map_err(validation)?;
     // And no longer than the maximum this operation's own doc states — the service-wide
     // window-length rule, stated once in `crate::state::validate_window_length`, applied
-    // here to the period after an open side was completed.
-    crate::state::validate_bounds_length(start, end, MAX_PERIOD, MAX_PERIOD_TEXT, PERIOD_SUBJECT)
-        .map_err(validation)?;
+    // here to the period the two named members determined.
+    crate::state::validate_bounds_length(start, end, MAX_PERIOD).map_err(validation)?;
     Ok((start, end))
 }
 
@@ -617,7 +666,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let group = guard.groups.get(&input.profiling_group_name).ok_or_else(|| {
                 BatchGetFrameMetricDataErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::group_not_found_message(
+                        message: crate::state::account_qualified_group_not_found_message(
                             &input.profiling_group_name,
                         ),
                     },

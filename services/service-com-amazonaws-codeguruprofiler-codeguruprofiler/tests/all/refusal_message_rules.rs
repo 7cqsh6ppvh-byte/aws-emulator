@@ -14,9 +14,10 @@
 //!    own enum declares it, and a failure on a list's ELEMENTS stated at the LIST member
 //!    with the element requirement nested as `Member must satisfy constraint: [...]`.
 //! 2. A resource refusal names the resource the way the service names it: the profiling
-//!    group a non-agent operation cannot find, the account-qualified form the AGENT plane
-//!    uses for the same fact, the name AND account a duplicate create collided with, and
-//!    `GetProfile`'s FIXED text for a window no profile covers.
+//!    group a non-agent operation cannot find, the account-qualified form the operations
+//!    recorded with it use for the same fact (`ConfigureAgent`,
+//!    `BatchGetFrameMetricData`, `GetRecommendations`), the name AND account a duplicate
+//!    create collided with, and `GetProfile`'s FIXED text for a window no profile covers.
 //!
 //! The status and the error code are asserted in every case too, so a message can never be
 //! right on its own.
@@ -840,6 +841,158 @@ async fn get_profile_states_its_fixed_text_for_a_window_no_profile_covers() {
             "No profiles found for the requested time range!",
             "case {case:?}: expected the fixed no-data text, got {:?}",
             answer.message()
+        );
+    }
+}
+
+/// One operation whose recorded not-found refusal is the ACCOUNT-QUALIFIED one, as a
+/// request over a group name: how it is addressed, and the body it carries.
+struct AccountQualifiedCall {
+    operation: &'static str,
+    method: &'static str,
+    /// The URI, built from the name the request names.
+    uri: fn(&str) -> String,
+    body: fn() -> Vec<u8>,
+}
+
+/// The operations recorded with that sentence, each addressed so that only the group
+/// lookup can refuse it: `BatchGetFrameMetricData` names exactly two of its three period
+/// members, and `GetRecommendations` both of its required bounds.
+fn account_qualified_calls() -> Vec<AccountQualifiedCall> {
+    vec![
+        AccountQualifiedCall {
+            operation: "ConfigureAgent",
+            method: "POST",
+            uri: |name| format!("/profilingGroups/{name}/configureAgent"),
+            body: || b"{}".to_vec(),
+        },
+        AccountQualifiedCall {
+            operation: "BatchGetFrameMetricData",
+            method: "POST",
+            uri: |name| {
+                format!(
+                    "/profilingGroups/{name}/frames/-/metrics\
+                     ?startTime=2026-01-01T00:00:00Z&endTime=2026-01-01T01:00:00Z"
+                )
+            },
+            body: || {
+                serde_json::to_vec(&serde_json::json!({
+                    "frameMetrics": [{
+                        "frameName": "A",
+                        "type": "AggregatedRelativeTotalTime",
+                        "threadStates": ["RUNNABLE"],
+                    }]
+                }))
+                .expect("a serializable body")
+            },
+        },
+        AccountQualifiedCall {
+            operation: "GetRecommendations",
+            method: "GET",
+            uri: |name| {
+                format!(
+                    "/internal/profilingGroups/{name}/recommendations\
+                     ?startTime=2026-01-01T00:00:00Z&endTime=2026-01-01T01:00:00Z"
+                )
+            },
+            body: Vec::new,
+        },
+    ]
+}
+
+/// RULE 2: every operation whose recorded refusal is account-qualified states the group's
+/// account-qualified identity — the account the group would live in and the name the
+/// request asked for — and they all state the SAME sentence, because it is one sentence
+/// the service words that way rather than a per-operation copy.
+///
+/// The rows differ in the operation, its method, its URI shape and its body, and in the
+/// name asked for: its length, the characters of the name alphabet it uses, and whether it
+/// was never created or created and then deleted.
+#[tokio::test]
+async fn the_account_qualified_operations_state_the_groups_account_qualified_identity() {
+    let harness = Harness::new();
+    // A group that EXISTS, so no row can pass merely because the store is empty, and one
+    // that existed and was deleted, so "absent" covers both ways a name gets there.
+    harness.created("cgp-present").await;
+    harness.created("cgp-doomed").await;
+    assert_eq!(
+        harness
+            .send("DELETE", "/profilingGroups/cgp-doomed", Vec::new())
+            .await
+            .status,
+        204,
+        "the group to delete must delete"
+    );
+
+    // (case, the name asked for)
+    let names: [(&str, String); 5] = [
+        ("one character", "y".to_string()),
+        (
+            "every character of the name alphabet",
+            "Group_9-name".to_string(),
+        ),
+        ("never created", "never-created".to_string()),
+        ("created and then deleted", "cgp-doomed".to_string()),
+        ("the longest name the model allows", "n".repeat(255)),
+    ];
+
+    for (case, name) in names {
+        for call in account_qualified_calls() {
+            let label = format!("{case:?} on {}", call.operation);
+            let answer = harness
+                .send(call.method, &(call.uri)(&name), (call.body)())
+                .await;
+            let expected = format!("Profiling group for {ACCOUNT}/{name} does not exist!");
+            assert_eq!(
+                answer.status, 404,
+                "case {label}: expected 404, got {} ({})",
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            assert_eq!(
+                answer.error_code(),
+                "ResourceNotFoundException",
+                "case {label}: expected ResourceNotFoundException, got {:?}",
+                answer.error_code()
+            );
+            assert_eq!(
+                answer.message(),
+                expected,
+                "case {label}: expected {expected:?}, got {:?}",
+                answer.message()
+            );
+        }
+
+        // The group READ states a sentence of its OWN about the same name, so the account
+        // -qualified form is the sentence of the operations recorded with it and not one
+        // the whole service collapsed onto.
+        let described = harness.get(&format!("/profilingGroups/{name}")).await;
+        assert_eq!(
+            described.status, 404,
+            "case {case:?}: describing an absent group must answer 404, got {} ({})",
+            described.status,
+            String::from_utf8_lossy(&described.body)
+        );
+        assert_ne!(
+            described.message(),
+            format!("Profiling group for {ACCOUNT}/{name} does not exist!"),
+            "case {case:?}: the group read must keep its own sentence, got {:?}",
+            described.message()
+        );
+    }
+
+    // The same calls against the group that DOES exist are served, so every refusal above
+    // is about a lookup that really found nothing.
+    for call in account_qualified_calls() {
+        let answer = harness
+            .send(call.method, &(call.uri)("cgp-present"), (call.body)())
+            .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {}: a stored group must be served, got {} ({})",
+            call.operation,
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
         );
     }
 }

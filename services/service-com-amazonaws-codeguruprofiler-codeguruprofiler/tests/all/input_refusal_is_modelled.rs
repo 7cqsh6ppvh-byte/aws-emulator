@@ -75,12 +75,23 @@ const START_SECS: i64 = 1_767_225_600;
 /// One day in seconds, for building the windows below.
 const DAY_SECS: i64 = 24 * 60 * 60;
 
-/// What the `GetProfile` doc calls the range it bounds, and the maximum it allows: "The
-/// maximum time range allowed is 7 days" (`smithy_query(query="doc",
-/// shape="GetProfileRequest")`). Written out here so this suite pins the wire text rather
-/// than reading the constant the handler states it with.
-const TIME_RANGE_SUBJECT: &str = "the time range for the requested aggregated profile";
-const MAX_TIME_RANGE_TEXT: &str = "P7D";
+/// The maximum range the `GetProfile` doc allows — "The maximum time range allowed is 7
+/// days" (`smithy_query(query="doc", shape="GetProfileRequest")`) — as a refusal states
+/// it: the ISO 8601 duration naming that span in the hours form this service writes a span
+/// in, and the same span in whole seconds. Written out here so this suite pins the wire
+/// text rather than reading the constant the handler states it with.
+const MAX_TIME_RANGE_TEXT: &str = "PT168H";
+const MAX_TIME_RANGE_SECONDS: u64 = 7 * 24 * 60 * 60;
+
+/// The sentence a range longer than that maximum is refused with, over the length the
+/// request ended up asking for.
+fn too_long(duration: &str, seconds: u64) -> String {
+    format!(
+        "Invalid profile interval. Requested interval with duration {duration} ({seconds} \
+         seconds), maximum allowed is {MAX_TIME_RANGE_TEXT} ({MAX_TIME_RANGE_SECONDS} \
+         seconds)."
+    )
+}
 
 /// An emulator that reaches ONE store two ways: through the handler, with a typed input, so
 /// a refusal's own type is observable, and over HTTP through the shared harness.
@@ -456,20 +467,14 @@ fn get_rows() -> Vec<GetRow> {
             start_time: Some(start),
             end_time: Some(eight_days_later),
             period: None,
-            expected: format!(
-                "{TIME_RANGE_SUBJECT} must be at most {MAX_TIME_RANGE_TEXT} long, got {} to {}",
-                state::iso8601(start),
-                state::iso8601(eight_days_later)
-            ),
+            expected: too_long("PT192H", 8 * 24 * 60 * 60),
         },
         GetRow {
             case: "a length alone longer than the documented maximum",
             start_time: None,
             end_time: None,
             period: Some("P8D"),
-            expected: format!(
-                "{TIME_RANGE_SUBJECT} must be at most {MAX_TIME_RANGE_TEXT} long, got P8D"
-            ),
+            expected: too_long("PT192H", 8 * 24 * 60 * 60),
         },
     ]
 }

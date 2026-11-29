@@ -534,7 +534,7 @@ async fn a_bound_without_a_companion_names_no_window_at_all() {
         assert!(
             stretched
                 .error_message()
-                .contains("must be at most P7D long"),
+                .contains("maximum allowed is PT168H (604800 seconds)"),
             "case {member} with {over_long}: expected the length refusal, got {:?}",
             stretched.error_message()
         );

@@ -551,8 +551,10 @@ async fn every_other_group_scoped_operation_states_its_own_not_found_text() {
     // model's own `ActionGroup` enum names as the agent APIs — is NOT here: a recorded
     // `ConfigureAgent` refusal states an account-qualified sentence of its own
     // ("Profiling group for <accountId>/<name> does not exist!"), which
-    // `refusal_message_rules.rs` pins over both of them. `GetPolicy` is not here for the
-    // same reason — a recorded refusal states the LOOKUP it performed, naming the account
+    // `refusal_message_rules.rs` pins over both of them — and over the other two
+    // operations recorded with that sentence, `BatchGetFrameMetricData` and
+    // `GetRecommendations`, which are not here for the same reason. `GetPolicy` is not
+    // here either — a recorded refusal states the LOOKUP it performed, naming the account
     // it was scoped to — and is pinned on its own below. Nor is `UpdateProfilingGroup`,
     // which states the lookup AND the operation, or the ARN-addressed tagging surface,
     // which answers its own error code: `not_found_surfaces.rs` pins both.
@@ -569,13 +571,6 @@ async fn every_other_group_scoped_operation_states_its_own_not_found_text() {
                 "GetProfile",
                 "GET",
                 format!("/profilingGroups/{name}/profile?period=PT5M"),
-                "application/json",
-                Vec::new(),
-            ),
-            (
-                "GetRecommendations",
-                "GET",
-                format!("/internal/profilingGroups/{name}/recommendations?{window}"),
                 "application/json",
                 Vec::new(),
             ),

@@ -228,41 +228,47 @@ async fn a_refusal_names_a_bound_it_computed_with_the_same_field() {
     let harness = Harness::new();
     create_group(&harness, GROUP).await;
 
-    // `BatchGetFrameMetricData` over a two-day period refuses it as longer than the one
-    // day the `period` member documents, and that refusal names the END of the period —
-    // an instant the service COMPUTED from the start and the length, which the request
-    // never spelled. Two days on is the same civil time two days later, UTC having no
-    // offset to shift.
-    let civil_start = "2026-10-25T15:59:59";
-    let civil_end = "2026-10-27T15:59:59";
+    // `BatchGetFrameMetricData` names its period with exactly two of `startTime`,
+    // `endTime` and `period`, so a request naming one bound and a LENGTH leaves the other
+    // bound to the service. A length of zero makes that pair a zero-width one, which the
+    // interval rule refuses — and the refusal names the bound the service COMPUTED, which
+    // the request never spelled: the row drives it from either side, so the computed bound
+    // is once the end and once the start.
+    let civil = "2026-10-25T15:59:59";
     for fraction in FRACTIONS {
-        let start = sent(civil_start, fraction);
-        let case = format!("{}, sent {start:?}", fraction.label);
-        let answer = crate::frame_metric_data::frame_metric_data(
-            &harness,
-            GROUP,
-            &format!("?startTime={start}&period=P2D"),
-            &[crate::frame_metric_data::frame_metric("A", &["RUNNABLE"])],
-        )
-        .await;
-        assert_eq!(
-            answer.status,
-            400,
-            "case {case}: expected HTTP 400, got {} {}",
-            answer.status,
-            String::from_utf8_lossy(&answer.body)
-        );
-        let expected = format!(
-            "the time period for the returned time series values must be at most PT24H long, \
-             got {} to {}",
-            named(civil_start, fraction),
-            named(civil_end, fraction)
-        );
-        assert_eq!(
-            answer.error_message(),
-            expected,
-            "case {case}: expected {expected:?}, got {:?}",
-            answer.error_message()
-        );
+        let bound = sent(civil, fraction);
+        let expected = interval_refusal(&named(civil, fraction), &named(civil, fraction));
+        for (computed, query) in [
+            (
+                "the end computed from a start and a length",
+                format!("?startTime={bound}&period=PT0S"),
+            ),
+            (
+                "the start computed from an end and a length",
+                format!("?endTime={bound}&period=PT0S"),
+            ),
+        ] {
+            let case = format!("{computed}, {}, sent {bound:?}", fraction.label);
+            let answer = crate::frame_metric_data::frame_metric_data(
+                &harness,
+                GROUP,
+                &query,
+                &[crate::frame_metric_data::frame_metric("A", &["RUNNABLE"])],
+            )
+            .await;
+            assert_eq!(
+                answer.status,
+                400,
+                "case {case}: expected HTTP 400, got {} {}",
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            assert_eq!(
+                answer.error_message(),
+                expected,
+                "case {case}: expected {expected:?}, got {:?}",
+                answer.error_message()
+            );
+        }
     }
 }

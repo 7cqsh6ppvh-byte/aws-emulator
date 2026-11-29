@@ -5,10 +5,10 @@
 //!
 //! The rules these cases assert, each over a table of inputs rather than one request:
 //!
-//! * The time period reported is the one the request names with 1 or 2 of `startTime`,
-//!   `endTime` and `period`, completed with the longest period the operation reports over
-//!   (one day, which `period`'s doc fixes) where the request leaves a side open — and a
-//!   period that is no interval, or longer than that maximum, is refused.
+//! * The time period reported is the one the request names with EXACTLY TWO of
+//!   `startTime`, `endTime` and `period`, the third derived from them — and a request
+//!   naming any other number of them, a period that is no interval, or a period longer
+//!   than the one day `period`'s doc fixes as the maximum, is refused.
 //! * The time steps are the aggregation windows of the reported resolution, aligned to
 //!   UTC, and a period holds exactly as many of them as its own length holds whole: one
 //!   day at five-minute resolution is the 288 steps the `endTimes` doc names, and a step
@@ -30,7 +30,7 @@ use aws_smithy_types::DateTime;
 use aws_smithy_types::date_time::Format;
 
 use crate::profile_times::{place_profile, place_receipts};
-use crate::profiling_group_lifecycle::{Answer, Harness};
+use crate::profiling_group_lifecycle::{ACCOUNT, Answer, Harness};
 
 /// 2020-06-01T00:00:00Z, the reference instant these cases place receipts around. It is a
 /// whole number of days past the epoch, so an aggregation window aligned to UTC starts
@@ -953,18 +953,21 @@ async fn a_request_that_names_no_metric_still_reports_the_period_and_its_steps()
     }
 }
 
-/// One row of the period table: how the request names its time period, and the period
-/// the response must report.
+/// One row of the period table: how the request names its time period with two of the
+/// three members, and the period the response must report for it.
 struct PeriodCase {
     label: &'static str,
     query: String,
-    /// The start the response must report, or `None` when the period's start is relative
-    /// to the current instant.
-    start: Option<i64>,
+    /// The start the response must report.
+    start: i64,
     /// How long the reported period must be, in seconds.
     length: i64,
 }
 
+/// The period table: every PAIR of the three members, over lengths of an hour, five
+/// minutes and the longest period the operation reports over, so the rule "two of the
+/// trio determine the period, the third is derived" is asserted for each pair rather than
+/// for one privileged naming.
 fn period_cases() -> Vec<PeriodCase> {
     vec![
         PeriodCase {
@@ -974,49 +977,37 @@ fn period_cases() -> Vec<PeriodCase> {
                 iso(DAY_START),
                 iso(DAY_START + HOUR)
             ),
-            start: Some(DAY_START),
+            start: DAY_START,
             length: HOUR,
         },
         PeriodCase {
             label: "a start and a length",
             query: format!("?startTime={}&period=PT1H", iso(DAY_START)),
-            start: Some(DAY_START),
+            start: DAY_START,
             length: HOUR,
         },
         PeriodCase {
             label: "an end and a length",
             query: format!("?endTime={}&period=PT1H", iso(DAY_START + HOUR)),
-            start: Some(DAY_START),
+            start: DAY_START,
             length: HOUR,
         },
         PeriodCase {
             label: "a start and a length with a sub-hour part",
             query: format!("?startTime={}&period=PT5M", iso(DAY_START)),
-            start: Some(DAY_START),
+            start: DAY_START,
             length: FIVE_MINUTES,
         },
         PeriodCase {
-            label: "a start alone is the longest period",
-            query: format!("?startTime={}", iso(DAY_START)),
-            start: Some(DAY_START),
+            label: "an end and the longest length the operation reports over",
+            query: format!("?endTime={}&period=PT24H", iso(DAY_START + DAY)),
+            start: DAY_START,
             length: DAY,
         },
         PeriodCase {
-            label: "an end alone is the longest period",
-            query: format!("?endTime={}", iso(DAY_START)),
-            start: Some(DAY_START - DAY),
-            length: DAY,
-        },
-        PeriodCase {
-            label: "a length alone ends at the current instant",
-            query: "?period=PT1H".to_string(),
-            start: None,
-            length: HOUR,
-        },
-        PeriodCase {
-            label: "no member at all is the longest period ending now",
-            query: String::new(),
-            start: None,
+            label: "a pair of bounds the longest period apart",
+            query: format!("?startTime={}&endTime={}", iso(DAY_START), iso(DAY_START + DAY)),
+            start: DAY_START,
             length: DAY,
         },
     ]
@@ -1037,7 +1028,6 @@ async fn the_reported_period_is_the_one_the_request_names() {
 
     for case in period_cases() {
         let label = case.label;
-        let before = now();
         let answer = frame_metric_data(
             &harness,
             name,
@@ -1045,7 +1035,6 @@ async fn the_reported_period_is_the_one_the_request_names() {
             &[frame_metric("A", &["RUNNABLE"])],
         )
         .await;
-        let after = now();
         assert_eq!(
             answer.status,
             200,
@@ -1060,17 +1049,11 @@ async fn the_reported_period_is_the_one_the_request_names() {
             "case {label:?}: expected a period {} seconds long, got {start} to {end}",
             case.length
         );
-        match case.start {
-            Some(expected) => assert_eq!(
-                start, expected,
-                "case {label:?}: expected the period to start at {expected}, got {start}"
-            ),
-            None => assert!(
-                end >= before && end <= after,
-                "case {label:?}: expected the period to end at the current instant \
-                 ({before}..={after}), got {end}"
-            ),
-        }
+        assert_eq!(
+            start, case.start,
+            "case {label:?}: expected the period to start at {}, got {start}",
+            case.start
+        );
         // However the period was named, the steps still cover it.
         let times = end_times(&answer);
         let (_, values) = datum(&answer, 0);
@@ -1103,12 +1086,22 @@ async fn a_period_far_from_the_epoch_is_still_a_bounded_series() {
     .await;
 
     // Instants far from the epoch, in both directions, are stepped like any others: the
-    // series is the one-day default at the finest resolution, so it holds the same 288
-    // steps and holds no profile data.
+    // series is a one-day period at the finest resolution, so it holds the same 288 steps
+    // and holds no profile data. Each row names two of the three period members, as every
+    // request must.
     for (label, query) in [
-        ("a start in the year 9999", "?startTime=9999-01-01T00:00:00Z"),
-        ("an end in the year 9999", "?endTime=9999-01-01T00:00:00Z"),
-        ("a start in the year 1800", "?startTime=1800-01-01T00:00:00Z"),
+        (
+            "a start in the year 9999",
+            "?startTime=9999-01-01T00:00:00Z&period=PT24H",
+        ),
+        (
+            "an end in the year 9999",
+            "?endTime=9999-01-01T00:00:00Z&period=PT24H",
+        ),
+        (
+            "a start in the year 1800",
+            "?startTime=1800-01-01T00:00:00Z&period=PT24H",
+        ),
     ] {
         let answer =
             frame_metric_data(&harness, name, query, &[frame_metric("A", &["RUNNABLE"])]).await;
@@ -1123,7 +1116,7 @@ async fn a_period_far_from_the_epoch_is_still_a_bounded_series() {
         assert_eq!(
             end - start,
             DAY,
-            "case {label:?}: expected the longest period, got {start} to {end}"
+            "case {label:?}: expected the named period, got {start} to {end}"
         );
         let times = end_times(&answer);
         assert_eq!(
@@ -1152,6 +1145,38 @@ struct RefusalCase {
     message: String,
 }
 
+/// The sentence a request that does not name exactly two of `startTime`, `endTime` and
+/// `period` is refused with, restated here so these cases pin the wire text rather than
+/// importing the value they compare against: the arity the operation requires, then each
+/// of the three members with the value the request carried for it — a bound in the ISO
+/// 8601 form this service names an instant in a message by, the length as the request sent
+/// it, and [`UNNAMED`] where the request named no value at all.
+fn arity_message(start: &str, end: &str, period: &str) -> String {
+    format!(
+        "Please specify exactly two of `startTime` (got `{start}`), `endTime` (got \
+         `{end}`) and `period` (got `{period}`)."
+    )
+}
+
+/// How a refusal names a period member the request did not carry.
+const UNNAMED: &str = "null";
+
+/// The longest period this operation reports over, as a refusal states it: the ISO 8601
+/// duration naming that span in the hours form this service writes a span in, and the
+/// same span in whole seconds. SOURCE: the `period` member's own doc — "The maximum period
+/// duration is one day (PT24H or P1D)".
+const MAX_PERIOD: &str = "PT24H";
+
+/// The sentence a period longer than that maximum is refused with, over the length the
+/// request ended up asking for — restated here so these cases pin the wire text rather
+/// than importing the value they compare against.
+fn too_long_message(duration: &str, seconds: i64) -> String {
+    format!(
+        "Invalid profile interval. Requested interval with duration {duration} ({seconds} \
+         seconds), maximum allowed is {MAX_PERIOD} ({DAY} seconds)."
+    )
+}
+
 fn refusal_cases(group: &'static str) -> Vec<RefusalCase> {
     let two_days_on = DAY_START + 2 * DAY;
     vec![
@@ -1162,9 +1187,7 @@ fn refusal_cases(group: &'static str) -> Vec<RefusalCase> {
             metrics: vec![frame_metric("A", &["RUNNABLE"])],
             status: 404,
             code: "ResourceNotFoundException",
-            message: "CodeGuru Profiler can\u{2019}t complete the operation because \
-                      no-such-group was not found."
-                .to_string(),
+            message: format!("Profiling group for {ACCOUNT}/no-such-group does not exist!"),
         },
         RefusalCase {
             label: "all three members of the period",
@@ -1177,7 +1200,59 @@ fn refusal_cases(group: &'static str) -> Vec<RefusalCase> {
             metrics: vec![frame_metric("A", &["RUNNABLE"])],
             status: 400,
             code: "ValidationException",
-            message: "specify 1 or 2 of startTime, endTime and period, not all 3".to_string(),
+            message: arity_message(
+                &iso_in_message(DAY_START),
+                &iso_in_message(DAY_START + HOUR),
+                "PT1H",
+            ),
+        },
+        RefusalCase {
+            label: "a start alone",
+            group,
+            query: format!("?startTime={}", iso(DAY_START)),
+            metrics: vec![frame_metric("A", &["RUNNABLE"])],
+            status: 400,
+            code: "ValidationException",
+            message: arity_message(&iso_in_message(DAY_START), UNNAMED, UNNAMED),
+        },
+        RefusalCase {
+            label: "an end alone",
+            group,
+            query: format!("?endTime={}", iso(DAY_START + HOUR)),
+            metrics: vec![frame_metric("A", &["RUNNABLE"])],
+            status: 400,
+            code: "ValidationException",
+            message: arity_message(UNNAMED, &iso_in_message(DAY_START + HOUR), UNNAMED),
+        },
+        RefusalCase {
+            label: "a length alone",
+            group,
+            query: "?period=PT1H".to_string(),
+            metrics: vec![frame_metric("A", &["RUNNABLE"])],
+            status: 400,
+            code: "ValidationException",
+            message: arity_message(UNNAMED, UNNAMED, "PT1H"),
+        },
+        RefusalCase {
+            label: "no member of the period at all",
+            group,
+            query: String::new(),
+            metrics: vec![frame_metric("A", &["RUNNABLE"])],
+            status: 400,
+            code: "ValidationException",
+            message: arity_message(UNNAMED, UNNAMED, UNNAMED),
+        },
+        RefusalCase {
+            // The arity is about which members a request NAMES, so it is answered before
+            // any of their values is read: a length alone is refused for being one member
+            // whatever it says.
+            label: "a length alone that names no span",
+            group,
+            query: "?period=yesterday".to_string(),
+            metrics: vec![frame_metric("A", &["RUNNABLE"])],
+            status: 400,
+            code: "ValidationException",
+            message: arity_message(UNNAMED, UNNAMED, "yesterday"),
         },
         RefusalCase {
             label: "a reversed pair of bounds",
@@ -1233,12 +1308,7 @@ fn refusal_cases(group: &'static str) -> Vec<RefusalCase> {
             metrics: vec![frame_metric("A", &["RUNNABLE"])],
             status: 400,
             code: "ValidationException",
-            message: format!(
-                "the time period for the returned time series values must be at most PT24H \
-                 long, got {} to {}",
-                iso_in_message(DAY_START),
-                iso_in_message(two_days_on)
-            ),
+            message: too_long_message("PT48H", 2 * DAY),
         },
         RefusalCase {
             label: "a length of two days",
@@ -1247,12 +1317,9 @@ fn refusal_cases(group: &'static str) -> Vec<RefusalCase> {
             metrics: vec![frame_metric("A", &["RUNNABLE"])],
             status: 400,
             code: "ValidationException",
-            message: format!(
-                "the time period for the returned time series values must be at most PT24H \
-                 long, got {} to {}",
-                iso_in_message(DAY_START),
-                iso_in_message(two_days_on)
-            ),
+            // The same length the row above names as a pair of bounds: a span is stated
+            // one way however the request spelled it.
+            message: too_long_message("PT48H", 2 * DAY),
         },
         RefusalCase {
             label: "a length one second past the maximum",
@@ -1261,12 +1328,7 @@ fn refusal_cases(group: &'static str) -> Vec<RefusalCase> {
             metrics: vec![frame_metric("A", &["RUNNABLE"])],
             status: 400,
             code: "ValidationException",
-            message: format!(
-                "the time period for the returned time series values must be at most PT24H \
-                 long, got {} to {}",
-                iso_in_message(DAY_START),
-                iso_in_message(DAY_START + DAY + 1)
-            ),
+            message: too_long_message("PT24H1S", DAY + 1),
         },
         RefusalCase {
             label: "a length that names no span",
