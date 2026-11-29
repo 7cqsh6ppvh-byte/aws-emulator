@@ -6,11 +6,14 @@
 //! language, applying the terms of the named custom terminology from the stored
 //! record and reporting exactly the terms that matched.
 //!
-//! The translation itself is a deterministic synthetic transform marked as such
-//! — this emulator hosts no translation model — but everything around it is
-//! real: which terminology applies, which of its terms matched, the text they
-//! were substituted into, and the resolved source language all come from the
-//! request and from persisted state.
+//! No translation model runs in this emulator, so the text this operation
+//! answers with says so and carries only the facts of the request that was
+//! served — never the request's own text answered back as if translated. What
+//! it does translate is real: the terms of the custom terminology the caller
+//! imported and this request named, which it states and reports. Everything
+//! around them — which terminology applies, which of its terms occur in the
+//! text, and the resolved source language — comes from the request and from
+//! persisted state.
 //!
 //! Shared types live in `super::types`; the stored shapes and everything the
 //! five terminology operations report by live in [`crate::state`].
@@ -98,9 +101,9 @@
 use super::types::*;
 
 use crate::state::{
-    applied_term, invalid_request, is_supported_language, language_for_detector_code,
-    resolve_terminologies, service_state, substitute, terminology_not_found,
-    text_size_limit_exceeded, translation_marker, unsupported_language_pair, WireRefusal,
+    applied_term, emulated_translation, invalid_request, is_supported_language,
+    language_for_detector_code, resolve_terminologies, service_state, terminology_not_found,
+    text_size_limit_exceeded, unsupported_language_pair, Transform, WireRefusal,
     AUTO_LANGUAGE_CODE, MAX_TERMINOLOGIES_PER_TRANSLATION, MAX_TEXT_BYTES,
     MAX_TRANSLATED_TEXT_CHARS, TERMINOLOGY_RESOURCE,
 };
@@ -278,57 +281,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?
         };
 
-        // The marker is part of the answer, so the substitution's own ceiling
-        // is what is left of the modelled output length once it is accounted
-        // for.
-        let marker = translation_marker(
+        // The scan below is bounded by the terminology's own comparison
+        // allowance, but it is the only caller-driven work this handler does:
+        // yield first, so a timeout or a cancellation has a point to land on.
+        ::tokio::task::yield_now().await;
+
+        // No translation model runs in this emulator, so the answer says so and
+        // carries the facts of this request and the terms of the terminology it
+        // named that really do translate part of this text — never the
+        // request's own text answered back.
+        let mut applied_terminologies = Vec::new();
+        let terminology = resolved.first();
+        let terms: &[(String, String)] =
+            terminology.map_or(&[], |terminology| terminology.pairs.as_slice());
+        let (applied, exhausted) = Transform::new(terms).applied_terms(&input.text);
+        let translation = emulated_translation(
             &source_language_code,
             &target_language_code,
             input.settings.as_ref(),
+            &input.text,
+            terminology.map(|terminology| terminology.name.as_str()),
+            &applied,
+            MAX_TRANSLATED_TEXT_CHARS,
         );
-        let budget = MAX_TRANSLATED_TEXT_CHARS.saturating_sub(marker.chars().count());
-
-        // The scan below is bounded by that budget, but it is the only
-        // caller-driven work this handler does: yield first, so a timeout or a
-        // cancellation has a point to land on.
-        ::tokio::task::yield_now().await;
-
-        let mut substituted = input.text.clone();
-        let mut applied_terminologies = Vec::new();
-        for terminology in &resolved {
-            let (text, applied, overflowed) =
-                substitute(&substituted, &terminology.pairs, budget);
-            if overflowed {
-                // The substituted text no longer fits what the response can
-                // carry, which is the service's own size refusal rather than a
-                // truncated answer.
-                return Err(TranslateTextErrorModeled::TextSizeLimitExceededException(
-                    TextSizeLimitExceededException {
-                        message: Some(
-                            "The size of the text you submitted exceeds the size limit. \
-                             Reduce the size of the text or use a smaller document and then \
-                             retry your request."
-                                .to_string(),
-                        ),
-                    },
-                )
-                .into());
-            }
-            substituted = text;
-            if !applied.is_empty() {
-                applied_terminologies.push(AppliedTerminology {
-                    name: Some(terminology.name.clone()),
-                    terms: Some(
-                        applied
-                            .into_iter()
-                            .map(|(source, target)| applied_term(source, target))
-                            .collect(),
+        if translation.overflowed || exhausted {
+            // What the answer would have to say no longer fits what the
+            // response can carry, which is the service's own size refusal
+            // rather than an answer that says less than it should.
+            return Err(TranslateTextErrorModeled::TextSizeLimitExceededException(
+                TextSizeLimitExceededException {
+                    message: Some(
+                        "The size of the text you submitted exceeds the size limit. \
+                         Reduce the size of the text or use a smaller document and then \
+                         retry your request."
+                            .to_string(),
                     ),
-                });
-            }
+                },
+            )
+            .into());
+        }
+        if let Some(terminology) = terminology.filter(|_| !applied.is_empty()) {
+            applied_terminologies.push(AppliedTerminology {
+                name: Some(terminology.name.clone()),
+                terms: Some(
+                    applied
+                        .iter()
+                        .map(|(source, target)| applied_term(source, target))
+                        .collect(),
+                ),
+            });
         }
 
-        let translated_text = format!("{marker}{substituted}");
+        let translated_text = translation.text;
 
         Ok(TranslateTextOutput {
             translated_text,

@@ -54,7 +54,7 @@ use super::types::*;
 
 use crate::state::{
     decode_page_token, encode_page_token, invalid_parameter_value, page_size, service_state,
-    terminology_properties,
+    terminology_properties, TERMINOLOGY_PAGE_TOKEN,
 };
 
 /// The member a refusal about the pagination cursor names.
@@ -142,7 +142,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resume a page are the ones a previous page handed back.
         let resume_after = match input.next_token.as_deref().filter(|token| !token.is_empty()) {
             None => None,
-            Some(token) => match decode_page_token(token) {
+            Some(token) => match decode_page_token(TERMINOLOGY_PAGE_TOKEN, token) {
                 Some(name) => Some(name),
                 None => {
                     return Err(
@@ -177,7 +177,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // At least one terminology is left over, so hand back a cursor
                 // that resumes strictly after the name this page ENDED on —
                 // not after the one that did not fit, which would skip it.
-                next_token = last_included.map(encode_page_token);
+                next_token =
+                    last_included.map(|name| encode_page_token(TERMINOLOGY_PAGE_TOKEN, name));
                 break;
             }
             page.push(terminology_properties(record));

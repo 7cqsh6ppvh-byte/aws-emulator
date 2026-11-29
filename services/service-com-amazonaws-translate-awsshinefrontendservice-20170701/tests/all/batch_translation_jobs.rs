@@ -527,7 +527,7 @@ async fn batch_jobs_translate_every_document_into_every_target_language() {
 
         // Every (document, target language) pair is in the output location,
         // holding exactly what the synchronous translation of that text and
-        // pair answers — one transform serves both.
+        // pair answers — one composition serves both.
         for (file, text) in case.documents {
             for target in case.targets {
                 let key = format!(
@@ -969,7 +969,7 @@ const REFUSAL_CASES: &[RefusalCase] = &[
         operation: "StartTextTranslationJob",
         patch: |body| body["TerminologyNames"] = json!(["first", "second"]),
         status: 400,
-        code: "InvalidParameterValueException",
+        code: "InvalidRequestException",
     },
     RefusalCase {
         name: "a custom terminology this account does not hold",
@@ -1037,6 +1037,449 @@ async fn submissions_the_service_cannot_carry_out_are_refused() {
         assert!(
             !message(&parsed).is_empty(),
             "case {name:?}: expected the refusal to say why, got {parsed}"
+        );
+    }
+}
+
+/// The marker the batch submission plane puts in front of the message of every
+/// refusal of the submission's own input values, so a caller can tell an input
+/// rejection of this plane by it.
+const INVALID_REQUEST_PREFIX: &str = "INVALID_REQUEST: ";
+
+/// A submission the batch plane refuses for one of its own input VALUES carries
+/// that marker in front of the message, and the refusal of a second custom
+/// terminology is the modelled `InvalidRequestException` with the sentence that
+/// class states.
+///
+/// The rows vary what the rule generalises over: which side of the pair is
+/// unsupported and which code it is, how many terminologies the submission
+/// names, and the member a value refusal names. Where AWS's own wording for the
+/// class is known the whole message is asserted; for a refusal this emulator
+/// words itself only the marker is, since the sentence behind it is not AWS's.
+#[tokio::test]
+async fn input_refusals_of_a_submission_are_marked_as_invalid_requests() {
+    struct Row {
+        case: &'static str,
+        patch: fn(&mut Value),
+        code: &'static str,
+        /// The message the refusal must carry in full, where AWS's wording for
+        /// the class is known.
+        message: Option<String>,
+    }
+
+    // "This parameter accepts only one custom terminology resource"
+    // (`smithy_query shape=StartTextTranslationJobRequest
+    // member=TerminologyNames`), and the sentence AWS answers for that class is
+    // fixed text: the submission's own names appear nowhere in it.
+    let one_terminology = format!(
+        "{INVALID_REQUEST_PREFIX}The provided input has multiple Custom Terminologies. \
+         Only 1 Custom Terminology can be used in a job."
+    );
+    let rows = [
+        Row {
+            case: "a target language Amazon Translate does not translate into",
+            patch: |body| body["TargetLanguageCodes"] = json!(["zz"]),
+            code: "UnsupportedLanguagePairException",
+            message: Some(format!(
+                "{INVALID_REQUEST_PREFIX}Unsupported language pair: en to zz."
+            )),
+        },
+        Row {
+            case: "one supported and one unsupported target language",
+            patch: |body| body["TargetLanguageCodes"] = json!(["fr", "qq"]),
+            code: "UnsupportedLanguagePairException",
+            message: Some(format!(
+                "{INVALID_REQUEST_PREFIX}Unsupported language pair: en to qq."
+            )),
+        },
+        Row {
+            case: "a source language Amazon Translate does not translate from",
+            patch: |body| {
+                body["SourceLanguageCode"] = json!("zz");
+                body["TargetLanguageCodes"] = json!(["de"]);
+            },
+            code: "UnsupportedLanguagePairException",
+            message: Some(format!(
+                "{INVALID_REQUEST_PREFIX}Unsupported language pair: zz to de."
+            )),
+        },
+        Row {
+            case: "the target language is the source language",
+            patch: |body| {
+                body["SourceLanguageCode"] = json!("de");
+                body["TargetLanguageCodes"] = json!(["de"]);
+            },
+            code: "UnsupportedLanguagePairException",
+            message: Some(format!(
+                "{INVALID_REQUEST_PREFIX}Unsupported language pair: de to de."
+            )),
+        },
+        Row {
+            case: "two custom terminologies",
+            patch: |body| body["TerminologyNames"] = json!(["first", "second"]),
+            code: "InvalidRequestException",
+            message: Some(one_terminology.clone()),
+        },
+        Row {
+            case: "three custom terminologies",
+            patch: |body| body["TerminologyNames"] = json!(["first", "second", "third"]),
+            code: "InvalidRequestException",
+            message: Some(one_terminology.clone()),
+        },
+        Row {
+            case: "a document format this batch plane does not read",
+            patch: |body| body["InputDataConfig"]["ContentType"] = json!("text/html"),
+            code: "InvalidParameterValueException",
+            message: None,
+        },
+        Row {
+            case: "more target languages than a job translates into",
+            patch: |body| {
+                body["TargetLanguageCodes"] =
+                    json!(["fr", "de", "es", "it", "ja", "ko", "pt", "nl", "sv", "pl", "da"]);
+            },
+            code: "InvalidParameterValueException",
+            message: None,
+        },
+    ];
+
+    let harness = Harness::new();
+    harness.create_bucket().await;
+
+    for row in &rows {
+        let mut body = json!({
+            "ClientToken": format!("token-{}", row.case.len()),
+            "DataAccessRoleArn": ROLE_ARN,
+            "SourceLanguageCode": "en",
+            "TargetLanguageCodes": ["fr"],
+            "InputDataConfig": {
+                "S3Uri": format!("s3://{BUCKET}/marked/input/"),
+                "ContentType": CONTENT_TYPE,
+            },
+            "OutputDataConfig": { "S3Uri": format!("s3://{BUCKET}/marked/output/") },
+        });
+        (row.patch)(&mut body);
+        let (status, parsed) = harness.call("StartTextTranslationJob", &body).await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected HTTP 400, got {status} {parsed}",
+            row.case
+        );
+        assert_eq!(
+            error_code(&parsed),
+            row.code,
+            "case {:?}: expected {}, got {parsed}",
+            row.case,
+            row.code
+        );
+        let answered = message(&parsed);
+        assert!(
+            answered.starts_with(INVALID_REQUEST_PREFIX),
+            "case {:?}: expected the marker in front of the message, got {answered:?}",
+            row.case
+        );
+        if let Some(expected) = row.message.as_deref() {
+            assert_eq!(
+                answered, expected,
+                "case {:?}: expected {expected:?}, got {answered:?}",
+                row.case
+            );
+        } else {
+            assert!(
+                answered.len() > INVALID_REQUEST_PREFIX.len(),
+                "case {:?}: expected the refusal to say why behind the marker, got \
+                 {answered:?}",
+                row.case
+            );
+        }
+    }
+
+    // The positive control: with every input value admissible, the submission is
+    // carried out rather than refused, so the marked refusals above are those
+    // input values' own and not something every submission meets.
+    let body = json!({
+        "ClientToken": "token-admissible",
+        "DataAccessRoleArn": ROLE_ARN,
+        "SourceLanguageCode": "en",
+        "TargetLanguageCodes": ["fr"],
+        "InputDataConfig": {
+            "S3Uri": format!("s3://{BUCKET}/marked/input/"),
+            "ContentType": CONTENT_TYPE,
+        },
+        "OutputDataConfig": { "S3Uri": format!("s3://{BUCKET}/marked/output/") },
+    });
+    let (status, parsed) = harness.call("StartTextTranslationJob", &body).await;
+    assert_eq!(
+        status, 200,
+        "a submission whose every input value is admissible is carried out, got {status} \
+         {parsed}"
+    );
+}
+
+/// Every submitted job is listed as a describe of it reports it, one page at a
+/// time; a filter admits only the jobs it names, two filters at once are
+/// refused, and a cursor the listing never issued is refused.
+///
+/// The rows the rule is asserted over are the three submitted jobs, each page
+/// size from one job per page to more than the store holds, and each member a
+/// filter may state.
+#[tokio::test]
+async fn submitted_jobs_are_listed_filtered_and_paged() {
+    let harness = Harness::new();
+    harness.create_bucket().await;
+    harness.upload("listed/input/greeting.txt", b"hello world").await;
+
+    let names = ["alpha-job", "beta-job", "gamma-job"];
+    let mut jobs: Vec<(&str, String, Value)> = Vec::new();
+    for (index, job_name) in names.iter().enumerate() {
+        let submitted = harness
+            .call_ok(
+                "StartTextTranslationJob",
+                &json!({
+                    "JobName": job_name,
+                    "ClientToken": format!("token-listed-{index}"),
+                    "DataAccessRoleArn": ROLE_ARN,
+                    "SourceLanguageCode": "en",
+                    "TargetLanguageCodes": ["fr"],
+                    "InputDataConfig": {
+                        "S3Uri": format!("s3://{BUCKET}/listed/input/"),
+                        "ContentType": CONTENT_TYPE,
+                    },
+                    "OutputDataConfig": {
+                        "S3Uri": format!("s3://{BUCKET}/listed/output/{index}/"),
+                    },
+                }),
+                job_name,
+            )
+            .await;
+        let job_id = submitted["JobId"].as_str().unwrap_or_default().to_string();
+        // Waited out here, so the status every assertion below compares is the
+        // terminal one rather than one the clock moves between two calls.
+        let properties = harness.await_terminal(&job_id, job_name).await;
+        jobs.push((job_name, job_id, properties));
+    }
+
+    // Every job is listed, and listed as a describe of it reports it.
+    let listed = harness
+        .call_ok("ListTextTranslationJobs", &json!({}), "every job")
+        .await;
+    let page = listed["TextTranslationJobPropertiesList"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        page.len(),
+        jobs.len(),
+        "expected every submitted job to be listed, got {listed}"
+    );
+    assert!(
+        listed.get("NextToken").is_none(),
+        "a page holding every job hands back no cursor, got {listed}"
+    );
+    for (job_name, _, properties) in &jobs {
+        assert!(
+            page.contains(properties),
+            "expected {job_name:?} to be listed as {properties}, got {listed}"
+        );
+    }
+
+    // The same jobs, read a page at a time: a cursor resumes strictly after the
+    // job its page ended on, so no job is listed twice and none is skipped.
+    for page_size in [1_i64, 2, 3, 500] {
+        let mut seen: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let mut request = json!({"MaxResults": page_size});
+            if let Some(token) = token.as_ref() {
+                request["NextToken"] = json!(token);
+            }
+            let answered = harness
+                .call_ok("ListTextTranslationJobs", &request, "paged")
+                .await;
+            let page = answered["TextTranslationJobPropertiesList"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                page.len() <= usize::try_from(page_size).unwrap_or(usize::MAX),
+                "page size {page_size}: a page must hold at most what was asked for, got \
+                 {answered}"
+            );
+            for properties in &page {
+                seen.push(properties["JobId"].as_str().unwrap_or_default().to_string());
+            }
+            pages += 1;
+            assert!(
+                pages <= jobs.len() + 1,
+                "page size {page_size}: expected the listing to end, got {pages} pages"
+            );
+            match answered["NextToken"].as_str() {
+                Some(next) => token = Some(next.to_string()),
+                None => break,
+            }
+        }
+        let distinct: BTreeSet<&String> = seen.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            jobs.len(),
+            "page size {page_size}: expected each job exactly once, got {seen:?}"
+        );
+    }
+
+    // One filter at a time, each over the member it names.
+    let (_, completed_id, _) = &jobs[0];
+    let filters: [(&str, Value, Vec<String>); 5] = [
+        (
+            "the name one submission gave its job",
+            json!({"JobName": "beta-job"}),
+            vec![jobs[1].1.clone()],
+        ),
+        (
+            "a job name no submission used",
+            json!({"JobName": "delta-job"}),
+            Vec::new(),
+        ),
+        (
+            "the status every job reached",
+            json!({"JobStatus": "COMPLETED"}),
+            jobs.iter().map(|(_, id, _)| id.clone()).collect(),
+        ),
+        (
+            "a status no job is in",
+            json!({"JobStatus": "STOPPED"}),
+            Vec::new(),
+        ),
+        (
+            "submitted before an instant in the past",
+            json!({"SubmittedBeforeTime": 1_000_000_000_i64}),
+            Vec::new(),
+        ),
+    ];
+    for (case, filter, expected) in &filters {
+        let answered = harness
+            .call_ok(
+                "ListTextTranslationJobs",
+                &json!({"Filter": filter}),
+                case,
+            )
+            .await;
+        let mut listed: Vec<String> = answered["TextTranslationJobPropertiesList"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|properties| properties["JobId"].as_str().unwrap_or_default().to_string())
+            .collect();
+        listed.sort();
+        let mut expected = expected.clone();
+        expected.sort();
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: expected exactly those jobs, got {answered}"
+        );
+    }
+
+    // Every job was submitted after that instant, so the complementary filter
+    // admits all of them — the two bounds are read as the opposite ends of the
+    // same comparison.
+    let answered = harness
+        .call_ok(
+            "ListTextTranslationJobs",
+            &json!({"Filter": {"SubmittedAfterTime": 1_000_000_000_i64}}),
+            "submitted after an instant in the past",
+        )
+        .await;
+    assert_eq!(
+        answered["TextTranslationJobPropertiesList"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or_default(),
+        jobs.len(),
+        "expected every job to be submitted after that instant, got {answered}"
+    );
+    assert!(
+        !completed_id.is_empty(),
+        "the submissions report a job id, got {answered}"
+    );
+
+    // "You can only set one filter at a time."
+    let (status, parsed) = harness
+        .call(
+            "ListTextTranslationJobs",
+            &json!({"Filter": {"JobName": "beta-job", "JobStatus": "COMPLETED"}}),
+        )
+        .await;
+    assert_eq!(status, 400, "two filters at once answered {status} {parsed}");
+    assert_eq!(
+        error_code(&parsed),
+        "InvalidFilterException",
+        "got {parsed}"
+    );
+    assert_eq!(
+        message(&parsed),
+        "The filter specified for the operation is not valid. Specify a different filter.",
+        "got {parsed}"
+    );
+
+    // A cursor this listing never issued names no page to resume — neither one
+    // a caller made up, nor one ANOTHER listing of this service handed back:
+    // each listing marks its own cursors.
+    harness
+        .call_ok(
+            "ImportTerminology",
+            &json!({
+                "Name": "listed-terms",
+                "MergeStrategy": "OVERWRITE",
+                "TerminologyData": {
+                    "File": aws_smithy_types::base64::encode("en,fr\nhello,bonjour\n".as_bytes()),
+                    "Format": "CSV",
+                },
+            }),
+            "terminology fixture",
+        )
+        .await;
+    harness
+        .call_ok(
+            "ImportTerminology",
+            &json!({
+                "Name": "listed-terms-two",
+                "MergeStrategy": "OVERWRITE",
+                "TerminologyData": {
+                    "File": aws_smithy_types::base64::encode("en,fr\nhello,bonjour\n".as_bytes()),
+                    "Format": "CSV",
+                },
+            }),
+            "terminology fixture",
+        )
+        .await;
+    let paged = harness
+        .call_ok(
+            "ListTerminologies",
+            &json!({"MaxResults": 1}),
+            "a cursor of another listing",
+        )
+        .await;
+    let terminology_cursor = paged["NextToken"]
+        .as_str()
+        .expect("a terminology listing of two resources hands back a cursor")
+        .to_string();
+
+    for (case, token) in [
+        ("a cursor no listing issued", "not-a-cursor-this-listing-issued"),
+        ("a cursor another listing issued", terminology_cursor.as_str()),
+    ] {
+        let (status, parsed) = harness
+            .call("ListTextTranslationJobs", &json!({"NextToken": token}))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {parsed}"
+        );
+        assert_eq!(
+            error_code(&parsed),
+            "InvalidRequestException",
+            "case {case:?}: got {parsed}"
         );
     }
 }

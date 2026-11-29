@@ -11,10 +11,11 @@
 //!
 //! The shapes shared by those five operations live here rather than in one
 //! `ops/` file so two of them cannot report one stored terminology by different
-//! rules. For the same reason the translation transform the two synchronous
-//! translate operations share — resolving a requested terminology, substituting
-//! its terms and marking the output as synthetic — lives here too, so `Text`
-//! and a document of the same text are translated by one rule.
+//! rules. For the same reason the text every translate surface answers with
+//! lives in one place too ([`translation`]): no translation model runs in this
+//! emulator, so that text says so and carries the facts of the request and the
+//! terms of the requested terminology that really do translate part of it — and
+//! `Text` and a document of the same text are answered by one rule.
 //!
 //! The service's other resource is the asynchronous batch translation job
 //! `StartTextTranslationJob` submits and `DescribeTextTranslationJob` and
@@ -37,7 +38,7 @@ use ::sha2::{Digest, Sha256};
 use crate::ops::types::{
     EncryptionKey, InvalidParameterValueException, InvalidRequestException,
     LimitExceededException, ResourceNotFoundException, Tag, Term, TerminologyProperties,
-    TextSizeLimitExceededException, TooManyTagsException, TranslationSettings,
+    TextSizeLimitExceededException, TooManyTagsException,
     UnsupportedLanguagePairException,
 };
 
@@ -53,6 +54,23 @@ pub mod wire_refusals;
 /// WHERE a custom terminology's files are, and the presigned locations the
 /// terminology operations announce for them.
 pub mod terminology_files;
+
+/// The text every translate surface of this service answers with, and the terms
+/// of the custom terminology a request named that really do translate part of
+/// it.
+pub mod translation;
+
+/// The languages this service translates between, and the codes they are named
+/// by.
+pub mod lexicon;
+
+pub use lexicon::{
+    canonical_language, is_supported_language, language_for_detector_code, SUPPORTED_LANGUAGES,
+};
+pub use translation::{
+    emulated_translation, EmulatedTranslation, Transform, EMULATED_TRANSLATION_FLOOR,
+    MAX_MATCH_COMPARISON_BYTES,
+};
 
 use batch_translation::TranslationJob;
 
@@ -156,133 +174,16 @@ pub const MAX_TEXT_BYTES: usize = 10_000;
 /// when the request names none (`range 1..500`).
 pub const MAX_LIST_PAGE_SIZE: i32 = 500;
 
-/// The marker an opaque `NextToken` this service issues carries, so a token
-/// another service (or a caller) made up is refused rather than silently read
-/// as a terminology name.
-const PAGE_TOKEN_PREFIX: &str = "terminology:";
-
-/// Every language Amazon Translate translates between, as
-/// `(language code, detector code)`.
+/// The marker a listing's opaque `NextToken` carries, so a token another
+/// service (or a caller) made up is refused rather than silently read as a
+/// resource name.
 ///
-/// The first column is the `LanguageCodeString` a request names; its source is
-/// the Supported languages table the model links to from
-/// `smithy_query shape=TranslateTextRequest member=SourceLanguageCode`
-/// (<https://docs.aws.amazon.com/translate/latest/dg/what-is-languages.html>).
-/// The second column is the ISO 639-3 code the language detector reports for
-/// that same language, and is empty for a regional variant the detector cannot
-/// distinguish from its base language (it is never auto-detected, only named).
-pub const SUPPORTED_LANGUAGES: &[(&str, &str)] = &[
-    ("af", "afr"),
-    ("sq", "sqi"),
-    ("am", "amh"),
-    ("ar", "ara"),
-    ("hy", "hye"),
-    ("az", "aze"),
-    ("bn", "ben"),
-    ("bs", "bos"),
-    ("bg", "bul"),
-    ("ca", "cat"),
-    ("zh", "cmn"),
-    ("zh-TW", ""),
-    ("hr", "hrv"),
-    ("cs", "ces"),
-    ("da", "dan"),
-    ("fa-AF", "prs"),
-    ("nl", "nld"),
-    ("en", "eng"),
-    ("et", "est"),
-    ("fa", "pes"),
-    ("tl", "tgl"),
-    ("fi", "fin"),
-    ("fr", "fra"),
-    ("fr-CA", ""),
-    ("ka", "kat"),
-    ("de", "deu"),
-    ("el", "ell"),
-    ("gu", "guj"),
-    ("ht", "hat"),
-    ("ha", "hau"),
-    ("he", "heb"),
-    ("hi", "hin"),
-    ("hu", "hun"),
-    ("is", "isl"),
-    ("id", "ind"),
-    ("ga", "gle"),
-    ("it", "ita"),
-    ("ja", "jpn"),
-    ("kn", "kan"),
-    ("kk", "kaz"),
-    ("ko", "kor"),
-    ("lv", "lav"),
-    ("lt", "lit"),
-    ("mk", "mkd"),
-    ("ms", "msa"),
-    ("ml", "mal"),
-    ("mt", "mlt"),
-    ("mr", "mar"),
-    ("mn", "mon"),
-    ("no", "nob"),
-    ("ps", "pus"),
-    ("pl", "pol"),
-    ("pt", "por"),
-    ("pt-PT", ""),
-    ("pa", "pan"),
-    ("ro", "ron"),
-    ("ru", "rus"),
-    ("sr", "srp"),
-    ("si", "sin"),
-    ("sk", "slk"),
-    ("sl", "slv"),
-    ("so", "som"),
-    ("es", "spa"),
-    ("es-MX", ""),
-    ("sw", "swa"),
-    ("sv", "swe"),
-    ("ta", "tam"),
-    ("te", "tel"),
-    ("th", "tha"),
-    ("tr", "tur"),
-    ("uk", "ukr"),
-    ("ur", "urd"),
-    ("uz", "uzb"),
-    ("vi", "vie"),
-    ("cy", "cym"),
-];
+/// Each listing marks its own cursors, so a cursor one listing issued does not
+/// resume another: a terminology cursor names no batch translation job.
+pub const TERMINOLOGY_PAGE_TOKEN: &str = "terminology:";
 
-/// Whether Amazon Translate translates this language at all.
-pub fn is_supported_language(code: &str) -> bool {
-    SUPPORTED_LANGUAGES.iter().any(|(known, _)| *known == code)
-}
-
-/// The language code a terminology file's column or a TMX `xml:lang` names,
-/// resolved against [`SUPPORTED_LANGUAGES`].
-///
-/// A file may carry a regional subtag the service has no separate code for
-/// (`en-US`), so the primary subtag is tried second: the column still names a
-/// language this service translates.
-pub fn canonical_language(declared: &str) -> Option<&'static str> {
-    let declared = declared.trim();
-    if let Some((code, _)) = SUPPORTED_LANGUAGES
-        .iter()
-        .find(|(code, _)| code.eq_ignore_ascii_case(declared))
-    {
-        return Some(code);
-    }
-    let primary = declared.split('-').next()?;
-    SUPPORTED_LANGUAGES
-        .iter()
-        .find(|(code, _)| code.eq_ignore_ascii_case(primary))
-        .map(|(code, _)| *code)
-}
-
-/// The `LanguageCodeString` for a language the detector reported, or `None` when
-/// Amazon Translate does not translate it.
-pub fn language_for_detector_code(detected: &str) -> Option<&'static str> {
-    SUPPORTED_LANGUAGES
-        .iter()
-        .find(|(_, detector)| !detector.is_empty() && *detector == detected)
-        .map(|(code, _)| *code)
-}
+/// The same, for the batch translation jobs a listing pages over.
+pub const JOB_PAGE_TOKEN: &str = "job:";
 
 /// One row of a terminology file: the text of a term in each language the file
 /// declares, keyed by that language's code.
@@ -501,21 +402,19 @@ pub fn terminology_properties(record: &Terminology) -> TerminologyProperties {
 
 /// The opaque `NextToken` a listing hands back for the name its page ended on.
 ///
-/// Base64 of a marked cursor: `NextToken` is `^\p{ASCII}{0,8192}$`, which base64
-/// satisfies for every name the store can hold, and the codec is the one the
-/// wire serializer already uses (`aws_smithy_types::base64`), so this crate
-/// grows no second one.
-pub fn encode_page_token(name: &str) -> String {
-    ::aws_smithy_types::base64::encode(format!("{PAGE_TOKEN_PREFIX}{name}"))
+/// Base64 of a cursor marked for the listing that issued it (`kind`):
+/// `NextToken` is `^\p{ASCII}{0,8192}$`, which base64 satisfies for every name
+/// the store can hold, and the codec is the one the wire serializer already
+/// uses (`aws_smithy_types::base64`), so this crate grows no second one.
+pub fn encode_page_token(kind: &str, name: &str) -> String {
+    ::aws_smithy_types::base64::encode(format!("{kind}{name}"))
 }
 
 /// The name a `NextToken` resumes after, or `None` when the token was not one
-/// this listing issued.
-pub fn decode_page_token(token: &str) -> Option<String> {
+/// the listing marked `kind` issued.
+pub fn decode_page_token(kind: &str, token: &str) -> Option<String> {
     let decoded = String::from_utf8(::aws_smithy_types::base64::decode(token).ok()?).ok()?;
-    decoded
-        .strip_prefix(PAGE_TOKEN_PREFIX)
-        .map(ToString::to_string)
+    decoded.strip_prefix(kind).map(ToString::to_string)
 }
 
 /// How many entries one page holds: the request's `MaxResults`, or the member's
@@ -675,43 +574,6 @@ pub fn limit_exceeded() -> LimitExceededException {
     }
 }
 
-/// The marker a synthetic translation carries, so a caller can never mistake
-/// this emulator's output for a real translation. The target language is part of
-/// it, which is what makes the output differ per requested pair.
-const SYNTHETIC_MARKER: &str = "mt";
-
-/// The marker the synthetic translation carries in front of the
-/// terminology-substituted text: the resolved language pair and the settings
-/// this translation honoured.
-///
-/// The settings are part of the output rather than merely echoed back, so
-/// `AppliedSettings` reports settings the translation really applied: a
-/// different `Settings` produces a different translation, and `Brevity`
-/// — which "reduces the length of the translation output" — produces a shorter
-/// one by dropping the pair and setting detail from the marker.
-pub fn translation_marker(
-    source_language_code: &str,
-    target_language_code: &str,
-    settings: Option<&TranslationSettings>,
-) -> String {
-    let brevity = settings.and_then(|settings| settings.brevity.clone());
-    if brevity.is_some() {
-        return format!("[{SYNTHETIC_MARKER}:{target_language_code}] ");
-    }
-    let mut detail = format!("{source_language_code}->{target_language_code}");
-    for applied in [
-        settings.and_then(|settings| settings.formality.clone()),
-        settings.and_then(|settings| settings.profanity.clone()),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        detail.push(':');
-        detail.push_str(&applied);
-    }
-    format!("[{SYNTHETIC_MARKER}:{detail}] ")
-}
-
 /// One requested terminology, resolved against the store: the stored record's
 /// name and the `(source text, target text)` pairs it provides for this
 /// translation's language pair, longest source first so a longer phrase wins
@@ -763,129 +625,4 @@ pub fn resolved_pairs(
         .collect();
     pairs.sort_by(|left, right| right.0.len().cmp(&left.0.len()).then(left.0.cmp(&right.0)));
     pairs
-}
-
-/// How many bytes one substitution pass may COMPARE against the stored terms.
-///
-/// At each word start the scan attempts the stored terms that can begin there,
-/// and one attempt costs at most that term's own length — so the work is the
-/// product of the text's length, how many terms begin with the byte at a
-/// position, and how long those terms are. Bounding each factor on its own
-/// leaves that product free: a terminology whose terms all share a long prefix
-/// with the request's text would make one request compare for far longer than
-/// the answer it produces. This bounds the product. A pass that reaches the
-/// bound stops exactly where it stops when the output ceiling is reached, which
-/// the calling operation refuses, rather than running on. The bound is this
-/// emulator's own, and it is far above what a terminology of the documented
-/// size costs over text of the documented size.
-pub const MAX_MATCH_COMPARISON_BYTES: usize = 64 * 1024 * 1024;
-
-/// Substitute every terminology term that occurs in `text` as a whole word, and
-/// report the pairs that matched in the order they first occur in the source
-/// text.
-///
-/// A term matches only at a word boundary, so a terminology for `hello` does not
-/// rewrite the middle of `othello`, and a multi-word phrase matches as a phrase.
-/// The scan is a single left-to-right pass over the text against at most one
-/// terminology's terms: a term can only match where its first byte does, so a
-/// position attempts the terms indexed under the byte it is at rather than the
-/// whole table, and the bytes those attempts compare are bounded by
-/// [`MAX_MATCH_COMPARISON_BYTES`].
-///
-/// `budget` is how many characters the substituted text may still grow to.
-/// Substituting a term EMITS text rather than copying it, so without a ceiling
-/// a short request against long stored terms would build an arbitrarily long
-/// answer; the scan stops the moment the budget would be passed and reports
-/// that (the third value), which the calling operation refuses.
-pub fn substitute<'t>(
-    text: &str,
-    pairs: &'t [(String, String)],
-    budget: usize,
-) -> (String, Vec<(&'t str, &'t str)>, bool) {
-    // Which terms can begin at a given byte, each list in the order the caller
-    // sorted the terms in (longest source first), so the first candidate that
-    // matches here is the same one the whole table would have yielded. A term
-    // with no source text indexes under no byte, which is the term that could
-    // never match.
-    let mut by_first_byte: BTreeMap<u8, Vec<(&'t str, &'t str)>> = BTreeMap::new();
-    for (source, target) in pairs {
-        if let Some(first) = source.as_bytes().first() {
-            by_first_byte
-                .entry(*first)
-                .or_default()
-                .push((source.as_str(), target.as_str()));
-        }
-    }
-
-    let mut translated = String::new();
-    let mut emitted = 0usize;
-    let mut comparable = MAX_MATCH_COMPARISON_BYTES;
-    let mut applied: Vec<(&'t str, &'t str)> = Vec::new();
-    let mut remaining = text;
-    let mut previous: Option<char> = None;
-
-    while !remaining.is_empty() {
-        let at_word_start = previous.is_none_or(|character| !character.is_alphanumeric());
-        let candidates = remaining
-            .as_bytes()
-            .first()
-            .filter(|_| at_word_start)
-            .and_then(|first| by_first_byte.get(first));
-        let mut matched = None;
-        for (source, target) in candidates.into_iter().flatten().copied() {
-            // One attempt costs at most the term's own length, and it is
-            // charged BEFORE the attempt is made, so the comparison work of
-            // one pass is bounded whatever the stored terms look like.
-            let cost = source.len().min(remaining.len());
-            if comparable < cost {
-                return (translated, applied, true);
-            }
-            comparable -= cost;
-            let Some(tail) = remaining.strip_prefix(source) else {
-                continue;
-            };
-            let ends_word = tail
-                .chars()
-                .next()
-                .is_none_or(|character| !character.is_alphanumeric());
-            if ends_word {
-                matched = Some((source, target));
-                break;
-            }
-        }
-
-        match matched {
-            Some((source, target)) => {
-                let grows_by = target.chars().count();
-                if emitted.saturating_add(grows_by) > budget {
-                    return (translated, applied, true);
-                }
-                translated.push_str(target);
-                emitted = emitted.saturating_add(grows_by);
-                if !applied.iter().any(|(seen, _)| *seen == source)
-                    && applied.len() < MAX_APPLIED_TERMS
-                {
-                    applied.push((source, target));
-                }
-                // The boundary the NEXT match is judged against is the text
-                // that was emitted, which is the target term.
-                previous = target.chars().next_back();
-                remaining = remaining.get(source.len()..).unwrap_or_default();
-            }
-            None => {
-                let Some(character) = remaining.chars().next() else {
-                    break;
-                };
-                if emitted.saturating_add(1) > budget {
-                    return (translated, applied, true);
-                }
-                translated.push(character);
-                emitted = emitted.saturating_add(1);
-                previous = Some(character);
-                remaining = remaining.get(character.len_utf8()..).unwrap_or_default();
-            }
-        }
-    }
-
-    (translated, applied, false)
 }

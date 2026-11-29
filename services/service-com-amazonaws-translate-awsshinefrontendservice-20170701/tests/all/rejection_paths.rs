@@ -20,6 +20,7 @@ use service_com_amazonaws_translate_awsshinefrontendservice_20170701::ops::types
 
 use crate::terminology_lifecycle::{
     call, error_code, expected_arn, import, message, router, string_at, ACCOUNT, EN_FR_CSV,
+    UNTRANSLATED_FLOOR,
 };
 
 /// The envelope a request refused for one broken constraint is stated in.
@@ -171,11 +172,23 @@ async fn text_past_the_byte_limit_is_refused_as_a_text_size_limit() {
                 "case {:?}: a {bytes}-byte text is inside the limit, got {status} {body}",
                 row.case
             );
+            // No translation model runs here, so a text inside the limit is
+            // answered with the notice that says so rather than with the text
+            // that was sent.
+            let translated = string_at(&body, "/TranslatedText");
             assert!(
-                string_at(&body, "/TranslatedText").ends_with(&row.text),
-                "case {:?}: the translation must carry the text that was sent, got {} characters",
+                translated.starts_with(UNTRANSLATED_FLOOR),
+                "case {:?}: the answer must say that no model translated the text, got {} \
+                 characters",
                 row.case,
-                string_at(&body, "/TranslatedText").chars().count()
+                translated.chars().count()
+            );
+            assert!(
+                !translated.contains(&row.text),
+                "case {:?}: the text that was sent must not be answered back, got {} \
+                 characters",
+                row.case,
+                translated.chars().count()
             );
             continue;
         }

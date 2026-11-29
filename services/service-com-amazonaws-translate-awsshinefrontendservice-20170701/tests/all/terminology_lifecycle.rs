@@ -104,7 +104,7 @@ pub(crate) fn string_at(body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-fn number_at(body: &Value, pointer: &str) -> i64 {
+pub(crate) fn number_at(body: &Value, pointer: &str) -> i64 {
     body.pointer(pointer).and_then(Value::as_i64).unwrap_or(-1)
 }
 
@@ -164,6 +164,13 @@ pub(crate) async fn import(
 /// The CSV terminology the issue's workflow imports: a header row of language
 /// codes and one term per later row.
 pub(crate) const EN_FR_CSV: &[u8] = b"en,fr\nhello,bonjour\ngoodbye,au revoir\n";
+
+/// The sentence every text this service answers with opens with.
+///
+/// No translation model runs in this emulator, so the text it answers says so
+/// and then states the facts of the request and the terms of the named
+/// terminology that occur in it — never the request's own text answered back.
+pub(crate) const UNTRANSLATED_FLOOR: &str = "No translation model runs in this emulator.";
 
 /// The key-value pairs one tag table row states, as owned strings.
 ///
@@ -564,7 +571,9 @@ async fn terminology_application_follows_the_resources_directionality() {
         text: &'static str,
         source: &'static str,
         target: &'static str,
-        expect_in_translation: Option<&'static str>,
+        /// The texts the translation must carry, which is how a stored term
+        /// that applied (or a word the lexicon left alone) shows in the answer.
+        expect_in_translation: &'static [&'static str],
         expect_applied: Option<Value>,
     }
 
@@ -575,19 +584,22 @@ async fn terminology_application_follows_the_resources_directionality() {
             text: "book shelf",
             source: "en",
             target: "fr",
-            expect_in_translation: Some("livre"),
+            expect_in_translation: &["livre"],
             expect_applied: Some(json!([{
                 "Name": "uni-terms",
                 "Terms": [{"SourceText": "book", "TargetText": "livre"}],
             }])),
         },
         Row {
+            // The resource does not cover this pair, so the answer reports no
+            // applied terminology — what the text itself translates to is the
+            // translation's own business.
             case: "a uni-directional resource on the reverse pair",
             terminology: "uni-terms",
             text: "livre shelf",
             source: "fr",
             target: "en",
-            expect_in_translation: Some("livre"),
+            expect_in_translation: &[],
             expect_applied: None,
         },
         Row {
@@ -596,7 +608,7 @@ async fn terminology_application_follows_the_resources_directionality() {
             text: "livre shelf",
             source: "fr",
             target: "de",
-            expect_in_translation: Some("livre"),
+            expect_in_translation: &[],
             expect_applied: None,
         },
         Row {
@@ -605,7 +617,7 @@ async fn terminology_application_follows_the_resources_directionality() {
             text: "livre shelf",
             source: "fr",
             target: "en",
-            expect_in_translation: Some("book"),
+            expect_in_translation: &["book"],
             expect_applied: Some(json!([{
                 "Name": "multi-terms",
                 "Terms": [{"SourceText": "livre", "TargetText": "book"}],
@@ -617,7 +629,7 @@ async fn terminology_application_follows_the_resources_directionality() {
             text: "livre shelf",
             source: "fr",
             target: "de",
-            expect_in_translation: Some("Buch"),
+            expect_in_translation: &["Buch"],
             expect_applied: Some(json!([{
                 "Name": "multi-terms",
                 "Terms": [{"SourceText": "livre", "TargetText": "Buch"}],
@@ -629,7 +641,7 @@ async fn terminology_application_follows_the_resources_directionality() {
             text: "bookshelf and bookish",
             source: "en",
             target: "fr",
-            expect_in_translation: Some("bookshelf and bookish"),
+            expect_in_translation: &[],
             expect_applied: None,
         },
         Row {
@@ -638,7 +650,7 @@ async fn terminology_application_follows_the_resources_directionality() {
             text: "the new book is here",
             source: "en",
             target: "fr",
-            expect_in_translation: Some("le nouveau livre"),
+            expect_in_translation: &["le nouveau livre"],
             expect_applied: Some(json!([{
                 "Name": "phrase-terms",
                 "Terms": [{"SourceText": "new book", "TargetText": "le nouveau livre"}],
@@ -678,13 +690,26 @@ async fn terminology_application_follows_the_resources_directionality() {
             "case {:?}: TranslateText answered {translated}",
             row.case
         );
-        if let Some(expected) = row.expect_in_translation {
+        let answer = string_at(&translated, "/TranslatedText");
+        for expected in row.expect_in_translation {
             assert!(
-                string_at(&translated, "/TranslatedText").contains(expected),
+                answer.contains(expected),
                 "case {:?}: expected {expected:?} in the translation, got {translated}",
                 row.case
             );
         }
+        // Whatever applied, the answer says that no model translated the text
+        // and never carries the text that was sent.
+        assert!(
+            answer.starts_with(UNTRANSLATED_FLOOR),
+            "case {:?}: got {translated}",
+            row.case
+        );
+        assert!(
+            !answer.contains(row.text),
+            "case {:?}: the text that was sent must not be answered back, got {translated}",
+            row.case
+        );
         assert_eq!(
             translated.pointer("/AppliedTerminologies"),
             row.expect_applied.as_ref(),
@@ -796,9 +821,18 @@ async fn unsupported_language_pairs_are_refused() {
                 "case {:?}: got {body}",
                 row.case
             );
+            // No translation model runs here, so the answer says so and does
+            // not answer the request's own text back as if it had been
+            // translated.
+            let translated = string_at(&body, "/TranslatedText");
             assert!(
-                string_at(&body, "/TranslatedText").contains("a sentence to translate"),
+                translated.starts_with(UNTRANSLATED_FLOOR),
                 "case {:?}: got {body}",
+                row.case
+            );
+            assert!(
+                !translated.contains("a sentence to translate"),
+                "case {:?}: the request's own text must not be answered back, got {body}",
                 row.case
             );
         }
@@ -1296,22 +1330,24 @@ async fn the_translation_is_bounded_by_the_modelled_output_length() {
         "the over-long row is counted as skipped, got {imported}"
     );
 
-    // A long-but-storable term, repeated across the text: under the output
-    // ceiling it translates, past it the request is refused.
+    // Long-but-storable terms, each stated once in the answer: a few of them
+    // fit the output ceiling, enough of them do not, and the request is refused
+    // rather than answered with less than it should say.
     let long_target = "y".repeat(5_000);
-    let (status, body) = import(
-        &router,
-        "long-terms",
-        format!("en,fr\na,{long_target}\n").as_bytes(),
-        "CSV",
-        Some("UNI"),
-    )
-    .await;
+    let mut glossary = String::from("en,fr\n");
+    for index in 0..6 {
+        glossary.push_str(&format!("w{index},{long_target}\n"));
+    }
+    let (status, body) = import(&router, "long-terms", glossary.as_bytes(), "CSV", Some("UNI")).await;
     assert_eq!(status, 200, "ImportTerminology answered {body}");
 
     for (case, text, expected) in [
-        ("three matches, within the output ceiling", "a a a", 200_u16),
-        ("five matches, past the output ceiling", "a a a a a", 400),
+        (
+            "three long terms, within the output ceiling",
+            "w0 w1 w2",
+            200_u16,
+        ),
+        ("six long terms, past the output ceiling", "w0 w1 w2 w3 w4 w5", 400),
     ] {
         let (status, body) = call(
             &router,

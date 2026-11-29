@@ -21,7 +21,7 @@ use std::io::{Cursor, Read, Write};
 use serde_json::{json, Value};
 
 use crate::terminology_lifecycle::{
-    call, error_code, import, message, router, string_at, ACCOUNT, EN_FR_CSV,
+    call, error_code, import, message, number_at, router, string_at, ACCOUNT, EN_FR_CSV,
 };
 
 /// Unformatted text (`smithy_query shape=Document member=ContentType`).
@@ -87,6 +87,48 @@ fn translated_text(body: &Value) -> String {
         .expect("a text document's translation is UTF-8 text")
 }
 
+/// The text this service answers a translation of `source_text` with.
+///
+/// No translation model runs in this emulator, so the answer says so and then
+/// states the facts of the request that was served — the size of the text and
+/// the resolved pair — and the terms of the custom terminology the request named
+/// that occur in that text, which are the one real translation the emulator
+/// holds. The request's own words are never answered back, which is what each
+/// row below checks the wire answer against.
+pub(crate) fn untranslated(
+    source_text: &str,
+    source: &str,
+    target: &str,
+    terminology: Option<&str>,
+    applied: &[(&str, &str)],
+) -> String {
+    let mut text = format!(
+        "No translation model runs in this emulator. The {} character(s) of {source} text \
+         this request carried were not translated into {target}.",
+        source_text.chars().count()
+    );
+    if let Some(name) = terminology.filter(|_| !applied.is_empty()) {
+        text.push_str(&format!(
+            " The custom terminology {name} translates {} term(s) of this text:",
+            applied.len()
+        ));
+        for (from, into) in applied {
+            text.push_str(&format!(" {from} -> {into};"));
+        }
+    }
+    text
+}
+
+/// The tags of a markup document, in the order they occur, which is the markup
+/// a translation has to leave exactly as it found it.
+pub(crate) fn tags(document: &str) -> Vec<String> {
+    document
+        .split('<')
+        .skip(1)
+        .filter_map(|rest| rest.split_once('>').map(|(tag, _)| format!("<{tag}>")))
+        .collect()
+}
+
 /// The `[Content_Types].xml` part of a minimal Office Open XML package, which
 /// carries no run text and so is copied through unchanged.
 const CONTENT_TYPES_PART: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
@@ -143,14 +185,15 @@ fn package_part(package: &[u8], name: &str) -> String {
 }
 
 /// The document a translation answers with is in the format the request's
-/// document was in: unformatted text is translated whole, an HTML document
-/// keeps its markup and only the text in its elements is translated, and a Word
-/// document comes back as a package of the same parts with its run text
-/// translated.
+/// document was in: the text of unformatted text is answered whole, an HTML
+/// document keeps its markup and only the text in its elements is answered, and
+/// a Word document comes back as a package of the same parts with its run text
+/// answered.
 ///
 /// The rows span every content type the model documents, and inside HTML the
 /// forms that decide WHICH text is the document's own: indentation between
-/// elements, a script element, and entity references both XML and HTML declare.
+/// elements (which carries no text and comes back as it came), a script
+/// element, and entity references both XML and HTML declare.
 #[tokio::test]
 async fn a_document_is_translated_in_the_format_it_arrived_in() {
     struct Row {
@@ -163,12 +206,35 @@ async fn a_document_is_translated_in_the_format_it_arrived_in() {
         applied: Value,
     }
 
+    let hello_world = untranslated("hello world", "en", "fr", Some(TERMS), &[("hello", "bonjour")]);
+    let goodbye = untranslated("goodbye", "en", "fr", Some(TERMS), &[("goodbye", "au revoir")]);
+    let hello = untranslated("hello", "en", "fr", Some(TERMS), &[("hello", "bonjour")]);
+    // An entity reference splits a text node in two, so each of the two halves
+    // is answered on its own and the reference between them is written back as
+    // it came.
+    let before_entity = untranslated("hello ", "en", "fr", Some(TERMS), &[("hello", "bonjour")]);
+    let after_entity = untranslated(
+        " goodbye",
+        "en",
+        "fr",
+        Some(TERMS),
+        &[("goodbye", "au revoir")],
+    );
+    let before_html_entity = untranslated("hello", "en", "fr", Some(TERMS), &[("hello", "bonjour")]);
+    let after_html_entity = untranslated(
+        "goodbye",
+        "en",
+        "fr",
+        Some(TERMS),
+        &[("goodbye", "au revoir")],
+    );
+
     let rows = vec![
         Row {
             case: "unformatted text",
             content_type: CONTENT_TYPE_PLAIN,
             content: b"hello world".to_vec(),
-            expected: "[mt:en->fr] bonjour world".to_string(),
+            expected: hello_world.clone(),
             applied: json!([{
                 "Name": TERMS,
                 "Terms": [{"SourceText": "hello", "TargetText": "bonjour"}],
@@ -178,14 +244,14 @@ async fn a_document_is_translated_in_the_format_it_arrived_in() {
             case: "unformatted text carrying no stored term",
             content_type: CONTENT_TYPE_PLAIN,
             content: b"a sentence of plain text".to_vec(),
-            expected: "[mt:en->fr] a sentence of plain text".to_string(),
+            expected: untranslated("a sentence of plain text", "en", "fr", Some(TERMS), &[]),
             applied: Value::Null,
         },
         Row {
             case: "an HTML document",
             content_type: CONTENT_TYPE_HTML,
             content: b"<html><body><p>hello world</p></body></html>".to_vec(),
-            expected: "<html><body><p>[mt:en->fr] bonjour world</p></body></html>".to_string(),
+            expected: format!("<html><body><p>{hello_world}</p></body></html>"),
             applied: json!([{
                 "Name": TERMS,
                 "Terms": [{"SourceText": "hello", "TargetText": "bonjour"}],
@@ -196,9 +262,9 @@ async fn a_document_is_translated_in_the_format_it_arrived_in() {
             content_type: CONTENT_TYPE_HTML,
             content: b"<html>\n  <body>\n    <p>hello world</p>\n    <p>goodbye</p>\n  </body>\n</html>"
                 .to_vec(),
-            expected: "<html>\n  <body>\n    <p>[mt:en->fr] bonjour world</p>\n    \
-                       <p>au revoir</p>\n  </body>\n</html>"
-                .to_string(),
+            expected: format!(
+                "<html>\n  <body>\n    <p>{hello_world}</p>\n    <p>{goodbye}</p>\n  </body>\n</html>"
+            ),
             applied: json!([{
                 "Name": TERMS,
                 "Terms": [
@@ -212,9 +278,9 @@ async fn a_document_is_translated_in_the_format_it_arrived_in() {
             content_type: CONTENT_TYPE_HTML,
             content: b"<html><body><p>hello</p><script>var hello = 1;</script></body></html>"
                 .to_vec(),
-            expected: "<html><body><p>[mt:en->fr] bonjour</p><script>var hello = 1;</script>\
-                       </body></html>"
-                .to_string(),
+            expected: format!(
+                "<html><body><p>{hello}</p><script>var hello = 1;</script></body></html>"
+            ),
             applied: json!([{
                 "Name": TERMS,
                 "Terms": [{"SourceText": "hello", "TargetText": "bonjour"}],
@@ -224,7 +290,7 @@ async fn a_document_is_translated_in_the_format_it_arrived_in() {
             case: "an HTML document carrying an XML entity reference",
             content_type: CONTENT_TYPE_HTML,
             content: b"<p>hello &amp; goodbye</p>".to_vec(),
-            expected: "<p>[mt:en->fr] bonjour &amp; au revoir</p>".to_string(),
+            expected: format!("<p>{before_entity}&amp;{after_entity}</p>"),
             applied: json!([{
                 "Name": TERMS,
                 "Terms": [
@@ -237,7 +303,7 @@ async fn a_document_is_translated_in_the_format_it_arrived_in() {
             case: "an HTML document carrying an entity only HTML declares",
             content_type: CONTENT_TYPE_HTML,
             content: b"<p>hello&nbsp;goodbye</p>".to_vec(),
-            expected: "<p>[mt:en->fr] bonjour&nbsp;au revoir</p>".to_string(),
+            expected: format!("<p>{before_html_entity}&nbsp;{after_html_entity}</p>"),
             applied: json!([{
                 "Name": TERMS,
                 "Terms": [
@@ -304,7 +370,7 @@ async fn a_document_is_translated_in_the_format_it_arrived_in() {
     let package = translated_document(&answered);
     assert_eq!(
         package_part(&package, "word/document.xml"),
-        word_document_part(&["[mt:en->fr] bonjour world", "au revoir"]),
+        word_document_part(&[&hello_world, &goodbye]),
         "the run text must be translated in place, got {answered}"
     );
     assert_eq!(
@@ -679,10 +745,11 @@ async fn the_source_language_of_a_document_is_detected_from_its_text() {
     );
 }
 
-/// `AppliedSettings` reports the settings the translation really applied:
-/// formality and profanity are applied to a document, and brevity — which this
+/// `AppliedSettings` reports the settings the translation really applied: a
+/// setting the answer differs by is reported, and brevity — which this
 /// operation does not support — is dropped, so the translation proceeds with it
-/// turned off rather than being refused.
+/// turned off rather than being refused and the document is the one an unset
+/// request gets.
 #[tokio::test]
 async fn brevity_is_not_applied_to_a_document_translation() {
     let rows: [(&str, Value, Value); 5] = [
@@ -868,29 +935,39 @@ async fn a_document_past_the_size_limit_is_refused() {
     }
 }
 
-/// A translation whose stored terms would grow the document past the length one
-/// answer carries is refused rather than answered with a truncated document.
+/// A translation whose stored terms would carry the document past the length
+/// one answer holds is refused rather than answered with a document that states
+/// less than it should.
 #[tokio::test]
 async fn a_translation_that_grows_past_the_output_ceiling_is_refused() {
+    /// How long a document this emulator answers with, in characters: ten times
+    /// the document limit the model states, which is the ceiling the handler
+    /// composes an answer under.
+    const MAX_TRANSLATED_DOCUMENT_CHARS: usize = 10 * MAX_DOCUMENT_BYTES;
+    /// `Term$TargetText` is `length 0..10000`, so this is the longest target
+    /// text one stored term may carry.
+    const MAX_TERM_TEXT_CHARS: usize = 10_000;
+
     let router = router();
-    // One term whose target text is the longest a term may carry, so a handful
-    // of matches is enough to pass the document limit.
-    let long_target = "z".repeat(10_000);
-    let (status, body) = import(
-        &router,
-        "long-terms",
-        format!("en,fr\na,{long_target}\n").as_bytes(),
-        "CSV",
-        Some("UNI"),
-    )
-    .await;
+    // Terms whose target text is the longest a term may carry, each stated once
+    // in the answer: a handful of them fits, enough of them does not.
+    let long_target = "z".repeat(MAX_TERM_TEXT_CHARS);
+    let terms = usize::div_ceil(MAX_TRANSLATED_DOCUMENT_CHARS, MAX_TERM_TEXT_CHARS) + 4;
+    let mut glossary = String::from("en,fr\n");
+    for index in 0..terms {
+        glossary.push_str(&format!("w{index},{long_target}\n"));
+    }
+    let (status, body) = import(&router, "long-terms", glossary.as_bytes(), "CSV", Some("UNI")).await;
     assert_eq!(status, 200, "ImportTerminology answered {body}");
 
-    for (case, matches, expected) in [
-        ("fifty matches, within the ceiling", 50_usize, 200_u16),
-        ("two hundred matches, past the ceiling", 200, 400),
+    for (case, matched, expected) in [
+        ("a handful of long terms, within the ceiling", 4_usize, 200_u16),
+        ("every long term, past the ceiling", terms, 400),
     ] {
-        let text = vec!["a"; matches].join(" ");
+        let text = (0..matched)
+            .map(|index| format!("w{index}"))
+            .collect::<Vec<String>>()
+            .join(" ");
         let (status, body) = call(
             &router,
             "TranslateDocument",
@@ -922,5 +999,244 @@ async fn a_translation_that_grows_past_the_output_ceiling_is_refused() {
                 translated.chars().count()
             );
         }
+    }
+}
+
+/// An HTML document comes back as the markup it arrived in, with the text of
+/// its elements answered — except where the markup itself says not to: the text
+/// of an element carrying `translate="no"` is returned verbatim, and
+/// `translate="yes"` inside such an element asks for that subtree to be
+/// answered again.
+///
+/// The rows vary what the rule generalises over: whether the attribute is
+/// stated at all, which value it states, the case it is written in, how deeply
+/// the protected text is nested, and whether a nested element re-enables the
+/// translation.
+#[tokio::test]
+async fn html_text_is_translated_except_where_the_markup_protects_it() {
+    /// The sentence every answered text node of this service opens with, since
+    /// no translation model runs in the emulator.
+    const FLOOR: &str = "No translation model runs in this emulator.";
+
+    struct Row {
+        case: &'static str,
+        document: &'static str,
+        /// Text the answer must carry unchanged, because the markup protected
+        /// it.
+        verbatim: &'static [&'static str],
+        /// Source text the answer must NOT carry, because that text node was
+        /// answered rather than protected.
+        answered: &'static [&'static str],
+        /// How many text nodes of the document are answered, each of which says
+        /// that no model translated it.
+        answered_nodes: usize,
+    }
+
+    let rows = [
+        Row {
+            case: "a protected span inside an answered paragraph",
+            document: "<html><body><p>The garden is beautiful \
+                       <span translate=\"no\">the old bridge</span> near the river.\
+                       </p></body></html>",
+            verbatim: &["the old bridge"],
+            answered: &["The garden", "the river"],
+            answered_nodes: 2,
+        },
+        Row {
+            case: "the same span without the attribute",
+            document: "<html><body><p>The garden is beautiful \
+                       <span>the old bridge</span> near the river.</p></body></html>",
+            verbatim: &[],
+            answered: &["The garden", "the river", "the old bridge"],
+            answered_nodes: 3,
+        },
+        Row {
+            case: "the attribute asking for the translation in so many words",
+            document: "<html><body><p translate=\"yes\">the old bridge</p></body></html>",
+            verbatim: &[],
+            answered: &["the old bridge"],
+            answered_nodes: 1,
+        },
+        Row {
+            case: "the attribute value in upper case",
+            document: "<p><span translate=\"NO\">the old bridge</span> and the river</p>",
+            verbatim: &["the old bridge"],
+            answered: &["the river"],
+            answered_nodes: 1,
+        },
+        Row {
+            case: "a protected element with the text nested below it",
+            document: "<div translate=\"no\"><p>the old bridge</p><p>the river</p></div>",
+            verbatim: &["the old bridge", "the river"],
+            answered: &[],
+            answered_nodes: 0,
+        },
+        Row {
+            case: "a nested element re-enabling the translation",
+            document: "<div translate=\"no\">the old bridge \
+                       <span translate=\"yes\">the river</span></div>",
+            verbatim: &["the old bridge"],
+            answered: &["the river"],
+            answered_nodes: 1,
+        },
+        Row {
+            case: "text after a protected element closes",
+            document: "<p><span translate=\"no\">the old bridge</span> near the river</p>",
+            verbatim: &["the old bridge"],
+            answered: &["the river"],
+            answered_nodes: 1,
+        },
+        Row {
+            // The common shape of real HTML: the child that closes inside the
+            // protected element carries the SAME name as it does, so protection
+            // that tracked the name rather than the nesting would end here and
+            // answer the text that follows.
+            case: "a child of the same name inside a protected element",
+            document: "<div translate=\"no\">the old bridge <div>the river</div> \
+                       and the market</div>",
+            verbatim: &["the old bridge", "the river", "and the market"],
+            answered: &[],
+            answered_nodes: 0,
+        },
+        Row {
+            case: "a child of the same name re-enabling the translation",
+            document: "<div translate=\"no\">the old bridge \
+                       <div translate=\"yes\">the river</div> and the market</div>",
+            verbatim: &["the old bridge", "and the market"],
+            answered: &["the river"],
+            answered_nodes: 1,
+        },
+        Row {
+            // A void element never closes, so the element it is written inside
+            // is what its end tag closes: the protection holds across it.
+            case: "an unclosed void element inside a protected element",
+            document: "<div translate=\"no\">the old bridge<br>the river</div>",
+            verbatim: &["the old bridge", "the river"],
+            answered: &[],
+            answered_nodes: 0,
+        },
+    ];
+
+    let router = router();
+    for row in &rows {
+        let (status, answered) = call(
+            &router,
+            "TranslateDocument",
+            &document_body(row.document.as_bytes(), CONTENT_TYPE_HTML, "en", "de", &[]),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: TranslateDocument answered {answered}",
+            row.case
+        );
+        let translated = translated_text(&answered);
+        assert_eq!(
+            tags(&translated),
+            tags(row.document),
+            "case {:?}: the markup must come back as it went in, got {translated:?}",
+            row.case
+        );
+        for protected in row.verbatim {
+            assert!(
+                translated.contains(protected),
+                "case {:?}: expected {protected:?} verbatim, got {translated:?}",
+                row.case
+            );
+        }
+        for source in row.answered {
+            assert!(
+                !translated.contains(source),
+                "case {:?}: expected the text node carrying {source:?} to be answered, got \
+                 {translated:?}",
+                row.case
+            );
+        }
+        assert_eq!(
+            translated.matches(FLOOR).count(),
+            row.answered_nodes,
+            "case {:?}: expected {} answered text node(s), each saying no model \
+             translated it, got {translated:?}",
+            row.case,
+            row.answered_nodes
+        );
+        assert_eq!(
+            string_at(&answered, "/TargetLanguageCode"),
+            "de",
+            "case {:?}: got {answered}",
+            row.case
+        );
+    }
+}
+
+/// How much comparison work one request may do against the stored terms is the
+/// REQUEST's allowance, not each text node's: a document that exhausts it is
+/// refused with the modelled size error whether its text sits in one node or is
+/// split across many, so splitting a document cannot multiply the work one
+/// request asks for.
+///
+/// The fixture is the shape that makes a comparison expensive — a terminology
+/// whose terms all begin with the same byte and are the longest a term may
+/// carry — and the two rows are the same text in one node and in ten.
+#[tokio::test]
+async fn the_comparison_allowance_belongs_to_the_request_not_the_text_node() {
+    /// `Term$SourceText` is `length 0..10000`, so a term of this length is one
+    /// the store holds.
+    const TERM_TEXT_CHARS: usize = 9_000;
+    /// "A terminology list can contain a maximum of 256 terms."
+    const MAX_TERMS: usize = 256;
+    /// How much text one paragraph of the split document carries, so ten of
+    /// them stay inside the 100 KB a document may be.
+    const PARAGRAPH_CHARS: usize = 10_000;
+
+    let router = router();
+    // Every term begins with the same byte and is as long as a term may be, so
+    // one word start costs an attempt against each of them.
+    let mut glossary = String::from("en,fr\n");
+    for index in 0..MAX_TERMS {
+        let filler = "q".repeat(TERM_TEXT_CHARS - 6);
+        glossary.push_str(&format!("a{filler}{index:05},x\n"));
+    }
+    let (status, imported) =
+        import(&router, "costly-terms", glossary.as_bytes(), "CSV", Some("UNI")).await;
+    assert_eq!(status, 200, "ImportTerminology answered {imported}");
+    assert_eq!(
+        number_at(&imported, "/TerminologyProperties/TermCount"),
+        i64::try_from(MAX_TERMS).expect("the term count fits"),
+        "every term is stored, so every one of them is attempted, got {imported}"
+    );
+
+    // One paragraph's text: a few word starts at that byte, then enough text
+    // after them for every attempt to compare a term's whole length.
+    let paragraph = format!("a a a a a a {}", "z".repeat(PARAGRAPH_CHARS - 12));
+    let split: String = (0..10)
+        .map(|_| format!("<p>{paragraph}</p>"))
+        .collect::<Vec<String>>()
+        .concat();
+    let single = format!("<p>{}</p>", paragraph.repeat(10));
+
+    for (case, document) in [("one text node", &single), ("ten text nodes", &split)] {
+        let (status, body) = call(
+            &router,
+            "TranslateDocument",
+            &document_body(
+                document.as_bytes(),
+                CONTENT_TYPE_HTML,
+                "en",
+                "fr",
+                &["costly-terms"],
+            ),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a request past its comparison allowance is refused, got \
+             {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "LimitExceededException",
+            "case {case:?}: got {body}"
+        );
     }
 }

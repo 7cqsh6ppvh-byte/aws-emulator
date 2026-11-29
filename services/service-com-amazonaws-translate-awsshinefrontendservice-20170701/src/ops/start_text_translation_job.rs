@@ -144,8 +144,6 @@ const CONTENT_TYPE_MEMBER: &str = "InputDataConfig.ContentType";
 const INPUT_S3_URI_MEMBER: &str = "InputDataConfig.S3Uri";
 /// The member that names where the translations are written.
 const OUTPUT_S3_URI_MEMBER: &str = "OutputDataConfig.S3Uri";
-/// The member that names the custom terminologies to apply.
-const TERMINOLOGY_NAMES_MEMBER: &str = "TerminologyNames";
 /// The member that names the parallel data resources to apply.
 const PARALLEL_DATA_NAMES_MEMBER: &str = "ParallelDataNames";
 
@@ -287,16 +285,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let terminology_names = input.terminology_names.clone().unwrap_or_default();
-        // "Only one terminology can be applied per StartTextTranslationJob
-        // request at this time."
+        // "This parameter accepts only one custom terminology resource."
         if terminology_names.len() > MAX_TERMINOLOGIES_PER_TRANSLATION {
-            return Err(invalid_parameter(
-                TERMINOLOGY_NAMES_MEMBER,
-                &format!(
-                    "a batch translation job applies at most \
-                     {MAX_TERMINOLOGIES_PER_TRANSLATION} custom terminology resource"
-                ),
-            ));
+            return Err(multiple_terminologies());
         }
         let parallel_data_names = input.parallel_data_names.clone().unwrap_or_default();
         // "This parameter accepts only one parallel data resource."
@@ -469,6 +460,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// The marker in front of the message of every refusal of the submission's own
+/// INPUT VALUES.
+///
+/// The batch (asynchronous job) plane states what was wrong with a submission
+/// behind it, which is the marker a caller tells an input rejection of this
+/// plane by. It belongs to the submission's own values: the refusal of the
+/// role the job would RUN AS states its own sentence
+/// (`crate::state::batch_translation::unassumable_data_access_role`), and the
+/// synchronous translate operations word their refusals without it.
+const INVALID_REQUEST_PREFIX: &str = "INVALID_REQUEST: ";
+
+/// One refusal message, with the batch plane's marker in front of it.
+fn marked(message: &str) -> Option<String> {
+    Some(format!("{INVALID_REQUEST_PREFIX}{message}"))
+}
+
 /// The modelled `InternalServerException` a request that cannot reach this
 /// service's store is answered with.
 fn internal_server_error(reason: &str) -> StartTextTranslationJobError {
@@ -479,20 +486,46 @@ fn internal_server_error(reason: &str) -> StartTextTranslationJobError {
 }
 
 /// The modelled `InvalidParameterValueException` for a member of this request
-/// the service cannot act on, worded the way this service words that class.
+/// the service cannot act on, worded the way this service words that class and
+/// marked as this plane's input rejection.
 fn invalid_parameter(parameter: &str, reason: &str) -> StartTextTranslationJobError {
+    let refusal = invalid_parameter_value(parameter, reason);
     StartTextTranslationJobErrorModeled::InvalidParameterValueException(
-        invalid_parameter_value(parameter, reason),
+        InvalidParameterValueException {
+            message: refusal.message.as_deref().and_then(marked),
+        },
     )
     .into()
 }
 
 /// The modelled `UnsupportedLanguagePairException` for a pair this service does
-/// not translate, worded the way every translate operation words that class.
+/// not translate: the wording every translate operation words that class by,
+/// marked as this plane's input rejection.
 fn unsupported_pair(source: &str, target: &str) -> StartTextTranslationJobError {
+    let refusal = unsupported_language_pair(source, target);
     StartTextTranslationJobErrorModeled::UnsupportedLanguagePairException(
-        unsupported_language_pair(source, target),
+        UnsupportedLanguagePairException {
+            message: refusal.message.as_deref().and_then(marked),
+            ..refusal
+        },
     )
+    .into()
+}
+
+/// The modelled `InvalidRequestException` a submission naming more than the one
+/// custom terminology a job applies is refused with: "This parameter accepts
+/// only one custom terminology resource"
+/// (`smithy_query shape=StartTextTranslationJobRequest member=TerminologyNames`),
+/// stated as the sentence AWS answers for that class — fixed text, since what
+/// is wrong with the submission is the number of resources it named and not any
+/// one of their names.
+fn multiple_terminologies() -> StartTextTranslationJobError {
+    StartTextTranslationJobErrorModeled::InvalidRequestException(InvalidRequestException {
+        message: marked(&format!(
+            "The provided input has multiple Custom Terminologies. Only \
+             {MAX_TERMINOLOGIES_PER_TRANSLATION} Custom Terminology can be used in a job."
+        )),
+    })
     .into()
 }
 

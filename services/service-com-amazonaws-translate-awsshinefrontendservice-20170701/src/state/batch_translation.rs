@@ -24,8 +24,8 @@ use std::time::{Duration, Instant, SystemTime};
 use ::sha2::{Digest, Sha256};
 
 use super::{
-    counted, language_for_detector_code, resolved_pairs, substitute, timestamp,
-    translation_marker, Terminology, AUTO_LANGUAGE_CODE, MAX_DOCUMENT_BYTES,
+    counted, emulated_translation, language_for_detector_code, resolved_pairs, timestamp,
+    Terminology, Transform, AUTO_LANGUAGE_CODE, MAX_DOCUMENT_BYTES,
 };
 use crate::ops::types::{
     InputDataConfig, InvalidRequestException, JobDetails, OutputDataConfig,
@@ -368,6 +368,8 @@ pub struct BatchPlan {
     /// The terminology records the submission named, copied out of the store so
     /// the documents are translated with no lock held.
     pub terminologies: Vec<Terminology>,
+    /// The submission's `Settings`, which every document of the job is
+    /// translated with.
     pub settings: Option<TranslationSettings>,
 }
 
@@ -409,34 +411,43 @@ fn source_language_of(document: &str, declared: &str) -> Result<String, String> 
         })
 }
 
-/// Translate one document's text into `target`, with the terms of the named
-/// terminologies that apply to the pair.
+/// The text one translated document is written with, for one document of the
+/// job and one of its target languages.
 ///
-/// The transform is the crate's shared one, so a document translated in batch
-/// and the same text translated synchronously are translated by one rule.
+/// The composition is the crate's shared one, so a document of a batch job and
+/// the same text translated synchronously are answered by one rule: no
+/// translation model runs in this emulator, so the document says so and carries
+/// the facts of the job and the terms of the terminology it named that really do
+/// translate part of that text.
 fn translate(
     text: &str,
     source: &str,
     target: &str,
     plan: &BatchPlan,
 ) -> Result<String, String> {
-    let marker = translation_marker(source, target, plan.settings.as_ref());
-    let mut budget = MAX_TRANSLATED_DOCUMENT_CHARS.saturating_sub(marker.chars().count());
-    let mut translated = text.to_string();
-    for record in &plan.terminologies {
-        let pairs = resolved_pairs(record, source, target);
-        let (substituted, _, overflowed) = substitute(&translated, &pairs, budget);
-        if overflowed {
-            return Err(format!(
-                "its translation into {target} is larger than the \
-                 {MAX_TRANSLATED_DOCUMENT_CHARS} characters this emulator writes for one \
-                 document"
-            ));
-        }
-        budget = budget.saturating_sub(substituted.chars().count());
-        translated = substituted;
+    let record = plan.terminologies.first();
+    let terms: Vec<(String, String)> = record
+        .map(|record| resolved_pairs(record, source, target))
+        .unwrap_or_default();
+    let transform = Transform::new(&terms);
+    let (applied, exhausted) = transform.applied_terms(text);
+    let translation = emulated_translation(
+        source,
+        target,
+        plan.settings.as_ref(),
+        text,
+        record.map(|record| record.name.as_str()),
+        &applied,
+        MAX_TRANSLATED_DOCUMENT_CHARS,
+    );
+    if translation.overflowed || exhausted {
+        return Err(format!(
+            "its translation into {target} is larger than the \
+             {MAX_TRANSLATED_DOCUMENT_CHARS} characters this emulator writes for one \
+             document"
+        ));
     }
-    Ok(format!("{marker}{translated}"))
+    Ok(translation.text)
 }
 
 /// The key one translated document is written under.

@@ -8,11 +8,14 @@
 //! its elements is translated, and a Word document is rewritten part by part
 //! inside its own package.
 //!
-//! As in `TranslateText`, the translation itself is a deterministic synthetic
-//! transform marked as such — this emulator hosts no translation model — but
-//! everything around it is real: which terminology applies, which of its terms
-//! matched, the markup the translated text is carried in, and the resolved
-//! source language all come from the request and from persisted state.
+//! As in `TranslateText`, no translation model runs in this emulator: the text
+//! of the document the answer carries says so and carries the facts of the
+//! request — never the document's own words answered back as if translated —
+//! and the terms of the custom terminology the request named, which are the one
+//! real translation this emulator holds. Everything around that is real: the
+//! markup comes back exactly as it arrived, which of its text the document
+//! asked to keep verbatim (`translate="no"`) is honoured, and the resolved
+//! source language comes from the document itself.
 //!
 //! The transform, the stored terminologies it applies and the language table it
 //! resolves against live in [`crate::state`], shared with `TranslateText`, so
@@ -105,11 +108,11 @@ use super::types::*;
 use std::io::{Cursor, Read, Write};
 
 use crate::state::{
-    applied_term, invalid_request, is_supported_language, language_for_detector_code,
-    limit_exceeded, resolve_terminologies, service_state, substitute, terminology_not_found,
-    translation_marker, unsupported_language_pair, WireRefusal, AUTO_LANGUAGE_CODE,
-    MAX_APPLIED_TERMS, MAX_DOCUMENT_BYTES, MAX_TERMINOLOGIES_PER_TRANSLATION,
-    TERMINOLOGY_RESOURCE,
+    applied_term, emulated_translation, invalid_request, is_supported_language,
+    language_for_detector_code, limit_exceeded, resolve_terminologies, service_state,
+    terminology_not_found, unsupported_language_pair, Transform, WireRefusal,
+    AUTO_LANGUAGE_CODE, MAX_APPLIED_TERMS, MAX_DOCUMENT_BYTES,
+    MAX_TERMINOLOGIES_PER_TRANSLATION, TERMINOLOGY_RESOURCE,
 };
 
 /// The language code a document translation carries on one side of its pair:
@@ -134,6 +137,19 @@ const CONTENT_TYPE_WORD: &str =
 /// The HTML elements whose character data is not the document's text: a script
 /// and a stylesheet are code the document carries, not text it reads.
 const NON_TEXT_HTML_ELEMENTS: [&[u8]; 2] = [b"script", b"style"];
+
+/// The HTML attribute that says whether an element's text is translated.
+///
+/// Amazon Translate honours the markup's own instruction: the text of an
+/// element carrying `translate="no"` comes back verbatim, and `translate="yes"`
+/// inside it asks for that subtree to be translated again. The attribute
+/// applies to the element and everything under it, so it is tracked as a stack
+/// of the elements that stated it.
+const TRANSLATE_ATTRIBUTE: &[u8] = b"translate";
+
+/// The `translate` attribute's value that protects an element's text from the
+/// translation.
+const TRANSLATE_NO: &str = "no";
 
 /// The WordprocessingML element one run's text lives in (`w:t`): inside a Word
 /// document's package, that element's character data is the document's text and
@@ -215,39 +231,70 @@ enum TextScope {
     RunText,
 }
 
-/// A document translation in progress: the terms it substitutes, how much
-/// translated text the answer may still carry, the marker the document is
-/// marked synthetic with, and the terms that have matched so far.
+/// A document translation in progress: the terms of the terminology the request
+/// named, how much text the answer may still carry, and the terms that have
+/// matched so far.
 struct Translation<'t> {
-    pairs: &'t [(String, String)],
-    /// The marker, until the document's first text has carried it.
-    marker: Option<String>,
+    transform: Transform<'t>,
+    source_language_code: &'t str,
+    target_language_code: &'t str,
+    settings: Option<&'t TranslationSettings>,
+    terminology: Option<&'t str>,
     budget: usize,
     applied: Vec<(&'t str, &'t str)>,
     overflowed: bool,
 }
 
 impl<'t> Translation<'t> {
-    fn new(pairs: &'t [(String, String)], marker: String) -> Self {
+    /// The translation of one document: the terms of the custom terminology the
+    /// request named, and the pair and settings every text segment of it is
+    /// answered for.
+    fn new(
+        terminology_terms: &'t [(String, String)],
+        terminology: Option<&'t str>,
+        source_language_code: &'t str,
+        target_language_code: &'t str,
+        settings: Option<&'t TranslationSettings>,
+    ) -> Self {
         Self {
-            pairs,
-            budget: MAX_TRANSLATED_DOCUMENT_CHARS.saturating_sub(marker.chars().count()),
-            marker: Some(marker),
+            transform: Transform::new(terminology_terms),
+            source_language_code,
+            target_language_code,
+            settings,
+            terminology,
+            budget: MAX_TRANSLATED_DOCUMENT_CHARS,
             applied: Vec::new(),
             overflowed: false,
         }
     }
 
-    /// Translate one text segment of the document, accumulating the terms that
+    /// Answer one text segment of the document, accumulating the terms that
     /// matched and what is left of the answer's size.
     ///
-    /// Every segment of one document is translated against the same remaining
+    /// Every segment of one document is answered against the same remaining
     /// budget, so a document made of many small segments is bounded exactly as
-    /// one made of a single large one.
+    /// one made of a single large one. A segment that carries no text — the
+    /// whitespace a document is laid out with — is written back as it came:
+    /// there is nothing in it to translate, and the document's layout is the
+    /// document's.
     fn segment(&mut self, text: &str) -> String {
-        let (translated, applied, overflowed) = substitute(text, self.pairs, self.budget);
-        self.overflowed = self.overflowed || overflowed;
-        self.budget = self.budget.saturating_sub(translated.chars().count());
+        if text.trim().is_empty() {
+            return text.to_string();
+        }
+        let (applied, exhausted) = self.transform.applied_terms(text);
+        let translation = emulated_translation(
+            self.source_language_code,
+            self.target_language_code,
+            self.settings,
+            text,
+            self.terminology,
+            &applied,
+            self.budget,
+        );
+        self.overflowed = self.overflowed || translation.overflowed || exhausted;
+        self.budget = self
+            .budget
+            .saturating_sub(translation.text.chars().count());
         for (source, target) in applied {
             if !self.applied.iter().any(|(seen, _)| *seen == source)
                 && self.applied.len() < MAX_APPLIED_TERMS
@@ -255,16 +302,7 @@ impl<'t> Translation<'t> {
                 self.applied.push((source, target));
             }
         }
-        // One marker per document: it goes in front of the first segment that
-        // carries text, so the answer is marked exactly once however much
-        // markup its text is spread across.
-        if text.trim().is_empty() {
-            return translated;
-        }
-        match self.marker.take() {
-            Some(marker) => format!("{marker}{translated}"),
-            None => translated,
-        }
+        translation.text
     }
 }
 
@@ -278,11 +316,24 @@ fn write_back(
     })
 }
 
+/// Whether an element's start tag asks for its text to be translated, or `None`
+/// when it states nothing about it and the enclosing element decides.
+///
+/// The value is read case-insensitively, as an HTML attribute value is.
+fn translate_attribute(tag: &::quick_xml::events::BytesStart<'_>) -> Option<bool> {
+    let attribute = tag.try_get_attribute(TRANSLATE_ATTRIBUTE).ok().flatten()?;
+    let value = attribute
+        .normalized_value(::quick_xml::XmlVersion::Implicit1_0)
+        .ok()?;
+    Some(!value.trim().eq_ignore_ascii_case(TRANSLATE_NO))
+}
+
 /// Translate the text of a markup document, writing every other event back as
 /// it was read, so the answer's markup is the request's markup.
 ///
 /// The parsing and the re-serialisation are the `quick-xml` crate's; this only
-/// decides which text nodes are the document's own text, by `scope`.
+/// decides which text nodes are the document's own text, by `scope` — and, for
+/// HTML, by the `translate` attribute the markup itself states.
 fn rewrite_markup(
     content: &[u8],
     scope: TextScope,
@@ -297,6 +348,13 @@ fn rewrite_markup(
     let mut buffer = Vec::new();
     let mut inside_code = 0usize;
     let mut inside_run_text = 0usize;
+    // Whether the text of each element that is still open is translated,
+    // innermost last: an element that states the `translate` attribute decides
+    // for itself and for everything under it, and one that states nothing
+    // inherits what encloses it. One entry per OPEN element rather than per
+    // element that stated the attribute, so an element nested inside another of
+    // the same name decides only its own subtree.
+    let mut translates: Vec<(Vec<u8>, bool)> = Vec::new();
 
     loop {
         let event = reader.read_event_into(&mut buffer).map_err(|error| {
@@ -313,6 +371,13 @@ fn rewrite_markup(
                 if name == WORD_TEXT_ELEMENT {
                     inside_run_text = inside_run_text.saturating_add(1);
                 }
+                if scope == TextScope::ElementText {
+                    let inherited = translates
+                        .last()
+                        .is_none_or(|(_, translatable)| *translatable);
+                    let translatable = translate_attribute(&tag).unwrap_or(inherited);
+                    translates.push((name.to_vec(), translatable));
+                }
                 write_back(&mut writer, ::quick_xml::events::Event::Start(tag))?;
             }
             ::quick_xml::events::Event::End(tag) => {
@@ -324,11 +389,26 @@ fn rewrite_markup(
                 if name == WORD_TEXT_ELEMENT {
                     inside_run_text = inside_run_text.saturating_sub(1);
                 }
+                // The element this end tag closes is the INNERMOST open one of
+                // that name; everything still open inside it was never closed
+                // — a void element of HTML, which closes with its parent — so
+                // it leaves the stack with it.
+                if let Some(opened) = translates
+                    .iter()
+                    .rposition(|(open, _)| open.as_slice() == name)
+                {
+                    translates.truncate(opened);
+                }
                 write_back(&mut writer, ::quick_xml::events::Event::End(tag))?;
             }
             ::quick_xml::events::Event::Text(text) => {
                 let translatable = match scope {
-                    TextScope::ElementText => inside_code == 0,
+                    TextScope::ElementText => {
+                        inside_code == 0
+                            && translates
+                                .last()
+                                .is_none_or(|(_, translatable)| *translatable)
+                    }
                     TextScope::RunText => inside_run_text > 0,
                 };
                 if !translatable {
@@ -702,21 +782,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .filter(|settings| settings.formality.is_some() || settings.profanity.is_some());
 
-        let marker = translation_marker(
-            &source_language_code,
-            &target_language_code,
-            applied_settings.as_ref(),
-        );
-
         // The rewrite below is bounded by the document limit, but it is the only
         // caller-driven work this handler does: yield first, so a timeout or a
         // cancellation has a point to land on.
         ::tokio::task::yield_now().await;
 
-        let pairs: &[(String, String)] = resolved
+        // The settings this answer really differs by are the ones it is
+        // composed with: brevity is not among them for a document.
+        let terms: &[(String, String)] = resolved
             .first()
             .map_or(&[], |terminology| terminology.pairs.as_slice());
-        let mut translation = Translation::new(pairs, marker);
+        let mut translation = Translation::new(
+            terms,
+            resolved.first().map(|terminology| terminology.name.as_str()),
+            &source_language_code,
+            &target_language_code,
+            applied_settings.as_ref(),
+        );
         let content = {
             let mut translate = |text: &str| translation.segment(text);
             rewrite_document(&input.document.content, &content_type, &mut translate)
