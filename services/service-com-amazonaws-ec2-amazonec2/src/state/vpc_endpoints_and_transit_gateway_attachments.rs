@@ -804,6 +804,35 @@ pub fn resource_id_shaped(value: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Whether `value` is printed at one of the WIDTHS this service prints a resource id at: a
+/// non-empty prefix, a `-`, and an identifier of [`SHORT_RESOURCE_ID_DIGITS`] or
+/// [`LONG_RESOURCE_ID_DIGITS`] characters.
+///
+/// The PRINTING half of [`prefixed_id_is_well_formed`], asked of the printed value alone: it
+/// says whether the value could be an id this service printed, not whether this service could
+/// have ISSUED it — the hexadecimal alphabet, the long form's leading digit and the identifier
+/// the suffix carries are that second question
+/// ([`ComAmazonawsEc2Amazonec2State::id_was_issued`]) — and not of which kind.
+///
+/// Published for the CONSUMER of a resource of this service that resolves a reference to one
+/// rather than refusing the member at this service's own request boundary: Amazon EC2 Auto
+/// Scaling resolving the launch template a group is configured with reads this question first,
+/// because the mint screen beside it has an identifier to ask about only where the value is
+/// printed as this service prints one, while a value printed at any other width is simply
+/// looked up. This service's OWN boundary refuses every value its mint did not issue, so no
+/// reader here asks this on its own.
+#[must_use]
+pub fn id_is_printed_at_a_published_width(value: &str) -> bool {
+    let Some((prefix, suffix)) = value.rsplit_once('-') else {
+        return false;
+    };
+    !prefix.is_empty()
+        && matches!(
+            suffix.chars().count(),
+            SHORT_RESOURCE_ID_DIGITS | LONG_RESOURCE_ID_DIGITS
+        )
+}
+
 /// Whether `value` belongs to the id SPACE the kind `prefix` names: `<prefix>-` followed by a
 /// non-empty run of lowercase letters and digits, and nothing else.
 ///

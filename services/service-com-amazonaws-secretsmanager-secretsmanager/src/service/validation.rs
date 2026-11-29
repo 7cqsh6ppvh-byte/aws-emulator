@@ -90,13 +90,6 @@ const PARAMETER_CODE: &str = "InvalidParameterException";
 /// page-size rule is answered in.
 const REQUEST_CODE: &str = "InvalidRequestException";
 
-/// The code a refusal of a pagination token this service cannot resume from travels under:
-/// "The `NextToken` value is invalid." (`InvalidNextTokenException`, this service's Smithy
-/// model), which every paginated operation of this service models — so an SDK paginator
-/// reads "start the scan again" rather than the permanent client fault a constraint clause
-/// reports.
-const NEXT_TOKEN_CODE: &str = "InvalidNextTokenException";
-
 /// The `@pattern` expressions this service publishes EXACTLY as the model writes them,
 /// anchors included, keyed by the expression because what a service publishes belongs to the
 /// SHAPE and so holds for every member targeting it.
@@ -220,47 +213,18 @@ const STATED_MAXIMUMS: &[StatedMaximum] = &[
         code: PARAMETER_CODE,
         message: crate::state::too_many_filter_values_message,
     },
-    // A pagination token longer than one this service could have minted cannot be resumed
-    // from, which is this service's invalid-token refusal rather than a schema clause — at
-    // every operation that pages, each of which models that error.
-    StatedMaximum {
-        operation: "BatchGetSecretValue",
-        path: "nextToken",
-        code: NEXT_TOKEN_CODE,
-        message: invalid_next_token_message,
-    },
-    StatedMaximum {
-        operation: "ListSecrets",
-        path: "nextToken",
-        code: NEXT_TOKEN_CODE,
-        message: invalid_next_token_message,
-    },
-    StatedMaximum {
-        operation: "ListSecretVersionIds",
-        path: "nextToken",
-        code: NEXT_TOKEN_CODE,
-        message: invalid_next_token_message,
-    },
-    StatedMaximum {
-        operation: "ListResourcePolicies",
-        path: "nextToken",
-        code: NEXT_TOKEN_CODE,
-        message: invalid_next_token_message,
-    },
+    // A pagination token is deliberately absent from this table: the length `NextTokenType`
+    // declares is a rule the MODEL states about the member, so a token past it keeps the
+    // shared constraint clause, which states the member and the bound it broke. This
+    // service's own invalid-token refusal answers a token INSIDE that bound that resumes
+    // nothing, which every paginated handler reads for itself
+    // ([`crate::state::decode_next_token`]).
 ];
 
 /// The sentence a document past [`crate::state::RESOURCE_POLICY_CHARS`] is refused with,
 /// as a function so [`STATED_MAXIMUMS`] can name it beside the ones that state a bound.
 fn resource_policy_too_long_message() -> String {
     crate::state::RESOURCE_POLICY_TOO_LONG_MESSAGE.to_string()
-}
-
-/// The sentence a pagination token this service cannot resume from is refused with, the
-/// same one every operation's own handler answers an unusable cursor with
-/// ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]), as a function so [`STATED_MAXIMUMS`] can
-/// name it.
-fn invalid_next_token_message() -> String {
-    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()
 }
 
 /// One GRAMMAR this service refuses in its OWN words rather than with the shared constraint
@@ -794,12 +758,13 @@ mod tests {
         }
     }
 
-    /// RULE: a filter carrying more values than one filter admits, and a pagination token
-    /// past the ceiling a token has, are each answered with that operation's OWN modelled
-    /// refusal and the sentence stating the rule — at every operation that binds the member,
-    /// and whatever position the request carried it in.
+    /// RULE: a filter carrying more values than one filter admits is answered with that
+    /// operation's OWN modelled refusal and the sentence stating the rule — at every operation
+    /// that binds the member, and whatever position the request carried it in — while a
+    /// pagination token past the length the MODEL declares for one keeps the shared constraint
+    /// clause, that bound being a rule the model states about the member.
     #[test]
-    fn a_filter_and_a_token_past_their_ceilings_state_the_operations_own_refusal() {
+    fn a_filter_past_its_ceiling_states_the_operations_own_refusal() {
         let rows: Vec<(&str, &str, Violation, &str, String)> = vec![
             (
                 "a filter of the batched read carrying too many values",
@@ -823,34 +788,6 @@ mod tests {
                 PARAMETER_CODE,
                 crate::state::too_many_filter_values_message(),
             ),
-            (
-                "the batched read's pagination token",
-                "BatchGetSecretValue",
-                violation("nextToken", ViolationKind::MaxLength(4096), Some("QQQQ")),
-                NEXT_TOKEN_CODE,
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ),
-            (
-                "the listing's pagination token",
-                "ListSecrets",
-                violation("nextToken", ViolationKind::MaxLength(4096), Some("QQQQ")),
-                NEXT_TOKEN_CODE,
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ),
-            (
-                "the version listing's pagination token",
-                "ListSecretVersionIds",
-                violation("nextToken", ViolationKind::MaxLength(4096), Some("QQQQ")),
-                NEXT_TOKEN_CODE,
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ),
-            (
-                "the policy listing's pagination token",
-                "ListResourcePolicies",
-                violation("nextToken", ViolationKind::MaxLength(4096), Some("QQQQ")),
-                NEXT_TOKEN_CODE,
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ),
         ];
         for (case, operation, broken, code, message) in rows {
             let stated = answered(operation, broken);
@@ -860,16 +797,31 @@ mod tests {
                 "case {case:?}: expected the operation's own refusal, got {stated:?}"
             );
         }
-        // The contrast: a token BELOW its minimum is not a token past a ceiling, so it
-        // keeps the shared clause.
-        let below = answered(
+        // The contrast: a pagination token past the declared length, at every operation that
+        // pages, keeps the shared clause — as a token BELOW the declared minimum does.
+        for operation in [
+            "BatchGetSecretValue",
             "ListSecrets",
-            violation("nextToken", ViolationKind::MinLength(1), Some("")),
-        );
-        assert_eq!(
-            below.code, CONSTRAINT_CODE,
-            "case \"an empty pagination token\": expected the shared clause, got {below:?}"
-        );
+            "ListSecretVersionIds",
+            "ListResourcePolicies",
+        ] {
+            for (case, broken) in [
+                (
+                    "a token past the declared maximum",
+                    violation("nextToken", ViolationKind::MaxLength(4096), Some("QQQQ")),
+                ),
+                (
+                    "a token below the declared minimum",
+                    violation("nextToken", ViolationKind::MinLength(1), Some("")),
+                ),
+            ] {
+                let stated = answered(operation, broken);
+                assert_eq!(
+                    stated.code, CONSTRAINT_CODE,
+                    "case {case:?} at {operation}: expected the shared clause, got {stated:?}"
+                );
+            }
+        }
     }
 
     /// RULE: a filter value outside the character set a search value may be built from is

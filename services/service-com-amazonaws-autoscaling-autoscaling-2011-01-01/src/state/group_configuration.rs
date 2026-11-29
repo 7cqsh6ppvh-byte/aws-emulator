@@ -802,9 +802,9 @@ impl TemplateReference {
     ) -> Option<UnresolvedReference> {
         // Amazon EC2 SCREENS a launch template id before it looks it up, so a reference this
         // service resolves there is screened the same way ([`TemplateIdentity::unreadable`]):
-        // an id that service's mint never issued is not an id of a launch template at all,
-        // and is reported as the value it could not read rather than as a template that once
-        // existed and has gone.
+        // a value printed as that service prints an id, whose identifier its mint never
+        // issued, is not an id of a launch template at all, and is reported as the value it
+        // could not read rather than as a template that once existed and has gone.
         if let Some(message) = self.template.unreadable(store) {
             return Some(UnresolvedReference::Unreadable(message));
         }
@@ -874,29 +874,42 @@ impl TemplateIdentity {
     }
 
     /// Amazon EC2's own sentence for the id half of this identity where that service cannot
-    /// READ it, or `None` for an identity it can read — every name, and every id that service
-    /// could have issued and therefore resolves by looking it up.
+    /// READ it, or `None` for an identity this service resolves by looking it up — every name,
+    /// every value printed at no width that service prints an id at, and every id it issued.
     ///
-    /// A launch template id is a value the service that OWNS launch templates minted, in the
-    /// one printed form its mint writes, and that service screens an id against its own mint
-    /// before it resolves anything ([`ec2::resolve_launch_template_id`], whose screen is
-    /// [`ec2::ComAmazonawsEc2Amazonec2State::id_was_issued`]): a value outside that form, or
-    /// one carrying an identifier the mint never counted to, is no launch template id at all
-    /// and is refused as unreadable BEFORE any lookup — ahead of the template an issued id
-    /// names and may since have been deleted.
+    /// A launch template id is a value the service that OWNS launch templates minted, and it
+    /// reaches a consumer PRINTED. Resolving the reference reads TWO questions of that
+    /// service's own, in this order:
     ///
-    /// Amazon EC2 Auto Scaling resolves a group's reference THROUGH that service, so the
-    /// screen it applies is that service's own, read here rather than restated: a caller
-    /// naming such an id is told what a caller naming it there is told
-    /// ([`ec2::malformed_launch_template_id_message`]) rather than that a template of that id
-    /// does not exist, and the two services cannot disagree about which ids are readable.
+    /// * is the value printed as that service prints an id — its prefix, a `-` and an
+    ///   identifier of one of the widths it prints
+    ///   ([`ec2::id_is_printed_at_a_published_width`])? Only such a value carries an
+    ///   identifier of that mint, so only for such a value is there anything to screen. A
+    ///   value printed at any other width is matched against the launch templates the account
+    ///   holds as the request wrote it, and the reference is reported as a launch template
+    ///   that does not exist;
+    /// * did that mint ISSUE the identifier it carries
+    ///   ([`ec2::ComAmazonawsEc2Amazonec2State::id_was_issued`])? A value of that printing
+    ///   whose identifier the mint never issued — one outside the printed form it writes, or
+    ///   one above the identifier it has counted to — is no launch template id at all, and is
+    ///   reported in that service's own words
+    ///   ([`ec2::malformed_launch_template_id_message`]) rather than as a template that once
+    ///   existed and has gone.
     ///
-    /// Only an id that screen admits is looked up, which is what keeps the absent half of the
-    /// pair reachable. A NAME has no shape to be wrong, so nothing is screened for the name
-    /// half.
+    /// Both readings are that service's own, read here rather than restated, so the two
+    /// services cannot disagree about which identifiers its mint can have issued. The screen
+    /// is narrower than that service's OWN request boundary, which refuses every value it
+    /// cannot read as one of its ids: a consumer resolving a REFERENCE answers for the
+    /// reference, and a value that is not an id of that printing names no template rather than
+    /// carrying an identifier the mint could be asked about.
+    ///
+    /// A NAME has no shape to be wrong, so nothing is screened for the name half.
     fn unreadable(&self, store: &ec2::ComAmazonawsEc2Amazonec2State) -> Option<String> {
         match self {
-            Self::Id(id) if !store.id_was_issued(ec2::LAUNCH_TEMPLATE_ID_PREFIX, id) => {
+            Self::Id(id)
+                if ec2::id_is_printed_at_a_published_width(id)
+                    && !store.id_was_issued(ec2::LAUNCH_TEMPLATE_ID_PREFIX, id) =>
+            {
                 Some(ec2::malformed_launch_template_id_message(id))
             }
             Self::Id(_) | Self::Name(_) => None,

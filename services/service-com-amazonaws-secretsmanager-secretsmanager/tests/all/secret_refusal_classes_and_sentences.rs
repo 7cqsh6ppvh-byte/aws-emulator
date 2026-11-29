@@ -1795,10 +1795,10 @@ async fn a_filters_values_are_refused_as_the_service_states_them() {
     }
 }
 
-/// THE RULE: a pagination token this service cannot resume from is refused as an invalid
-/// pagination token — the class every paginated operation of this service models — and never
-/// as a schema violation, whether the token is past the ceiling a token has or simply names
-/// no cursor.
+/// THE RULE: a pagination token the service cannot resume from is refused as an invalid
+/// pagination token — the class every paginated operation of this service models — while a
+/// token past the length the MODEL declares for one broke a rule the model states about the
+/// member, so it is the constraint refusal stating that member and bound.
 ///
 /// The rows run over every operation that pages, over both sides of the published ceiling,
 /// and over a token that is well sized but names nothing.
@@ -1809,56 +1809,75 @@ async fn a_pagination_token_the_service_cannot_resume_from_is_an_invalid_token()
     let name_filter = json!([{"Key": "name", "Values": ["tokens"]}]);
     let past_the_ceiling = run("Q", NEXT_TOKEN_MAX + 1);
     let at_the_ceiling = run("Q", NEXT_TOKEN_MAX);
-    let rows: Vec<(String, &str, Value)> = vec![
+    // The clause a token past the declared maximum earns: the member path the boundary walk
+    // reports it at, the bound it broke, and the value cut to the bytes this service echoes.
+    let token_clause = one_violation(&format!(
+        "Value '{}{ELISION}' at 'nextToken' failed to satisfy constraint: Member must have \
+         length less than or equal to {NEXT_TOKEN_MAX}",
+        run("Q", ECHO_BOUND)
+    ));
+    // (case, operation, body, the code it is refused under, the sentence it carries)
+    let rows: Vec<(String, &str, Value, &str, String)> = vec![
         (
             format!("the batched read with a {}-character token", NEXT_TOKEN_MAX + 1),
             "BatchGetSecretValue",
             json!({"Filters": name_filter.clone(), "NextToken": past_the_ceiling.clone()}),
+            CONSTRAINT,
+            token_clause.clone(),
         ),
         (
             format!("the batched read with a {NEXT_TOKEN_MAX}-character token"),
             "BatchGetSecretValue",
             json!({"Filters": name_filter.clone(), "NextToken": at_the_ceiling.clone()}),
+            INVALID_TOKEN,
+            INVALID_NEXT_TOKEN_MESSAGE.to_string(),
         ),
         (
             format!("the listing with a {}-character token", NEXT_TOKEN_MAX + 1),
             "ListSecrets",
             json!({"NextToken": past_the_ceiling.clone()}),
+            CONSTRAINT,
+            token_clause.clone(),
         ),
         (
             format!("the listing with a {NEXT_TOKEN_MAX}-character token"),
             "ListSecrets",
             json!({"NextToken": at_the_ceiling.clone()}),
+            INVALID_TOKEN,
+            INVALID_NEXT_TOKEN_MESSAGE.to_string(),
         ),
         (
             format!("the version listing with a {}-character token", NEXT_TOKEN_MAX + 1),
             "ListSecretVersionIds",
             json!({"SecretId": "tokens", "NextToken": past_the_ceiling}),
+            CONSTRAINT,
+            token_clause.clone(),
         ),
         (
             format!("the version listing with a {NEXT_TOKEN_MAX}-character token"),
             "ListSecretVersionIds",
             json!({"SecretId": "tokens", "NextToken": at_the_ceiling.clone()}),
+            INVALID_TOKEN,
+            INVALID_NEXT_TOKEN_MESSAGE.to_string(),
         ),
         (
             format!("the policy listing with a {}-character token", NEXT_TOKEN_MAX + 1),
             "ListResourcePolicies",
             json!({"SecretId": "tokens", "NextToken": run("Q", NEXT_TOKEN_MAX + 1)}),
+            CONSTRAINT,
+            token_clause,
         ),
         (
             format!("the policy listing with a {NEXT_TOKEN_MAX}-character token"),
             "ListResourcePolicies",
             json!({"SecretId": "tokens", "NextToken": at_the_ceiling}),
+            INVALID_TOKEN,
+            INVALID_NEXT_TOKEN_MESSAGE.to_string(),
         ),
     ];
-    for (case, operation, body) in rows {
+    for (case, operation, body, code, message) in rows {
         let answered = err(&router, operation, body, &case).await;
-        assert!(
-            !answered.1.contains("validation error"),
-            "case {case:?}: expected the invalid-token sentence, got {:?}",
-            answered.1
-        );
-        refused(&case, answered, INVALID_TOKEN, INVALID_NEXT_TOKEN_MESSAGE);
+        refused(&case, answered, code, &message);
     }
 }
 

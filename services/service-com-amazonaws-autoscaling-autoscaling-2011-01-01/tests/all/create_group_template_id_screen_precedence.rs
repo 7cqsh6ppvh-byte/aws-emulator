@@ -6,13 +6,15 @@
 //! MESSAGE is all a client has to tell them apart by.
 //!
 //! RULE: a create resolves the launch template the request names before it weighs the group's
-//! name against the names already taken, and an id the service that OWNS launch templates
+//! name against the names already taken, and a value the service that OWNS launch templates
 //! cannot READ — that service screens the member against its own mint before it resolves
 //! anything, an id being an obfuscated identifier rather than free text — is reported as a
 //! MALFORMED launch template id (`ValidationError`, `Malformed launch template Id: <id>`)
-//! rather than as a template that does not exist. Only an id that screen admits is looked up,
-//! and reported as a template that does not exist when the account holds none under it; and
-//! only a reference that RESOLVES lets the taken name answer `AlreadyExists`.
+//! rather than as a template that does not exist. That screen asks about the identifier a
+//! value carries only where the value is printed as that service prints an id, at one of the
+//! two widths it prints; every other value is looked up, and reported as a template that does
+//! not exist when the account holds none under it; and only a reference that RESOLVES lets the
+//! taken name answer `AlreadyExists`.
 //!
 //! That ordering is what a client that provisions by "create and interpret the refusal"
 //! branches on: `AlreadyExists` means "the group is already there, adopt it", while the
@@ -24,10 +26,11 @@
 //!
 //! The rows span what the rule generalises over: the FORM of the id that names no template (a
 //! long-form value above the mint's counter, a leading digit it never writes, the all-zero
-//! placeholder, the short form, uppercase digits, a digit count outside both published forms, a
-//! non-hexadecimal suffix, another resource kind's prefix), whether the name the request states
-//! is taken at all, and — in the second test — what the mint really did with the id it is
-//! handed (issued and then deleted, issued and still held).
+//! placeholder, the short form, uppercase digits, a non-hexadecimal suffix, another resource
+//! kind's prefix, and — for the looked-up verdict — identifiers printed at neither published
+//! width), whether the name the request states is taken at all, and — in the second test —
+//! what the mint really did with the id it is handed (issued and then deleted, issued and
+//! still held).
 //!
 //! Auto Scaling and Amazon EC2 are mounted on ONE engine and driven over their own wire
 //! protocols, the way the emulator serves them, so every template these requests resolve
@@ -69,8 +72,9 @@ const ALREADY_EXISTS: &str = "AlreadyExists";
 /// `<prefix>-` and 17 lowercase hexadecimal digits under a leading `0`
 /// (`smithy_query(query="shape",shape="LaunchTemplateId")` is a bare string, while the kinds
 /// whose pattern the model does publish read `^vpc-([0-9a-f]{8}|[0-9a-f]{17})$`), carrying an
-/// identifier its single counter, counting from one, has reached. A value outside that printed
-/// form, and one above the counter, is an identifier it never issued.
+/// identifier its single counter, counting from one, has reached. A value printed at one of
+/// those two widths whose suffix is outside that form, or whose identifier is above the
+/// counter, is an identifier it never issued.
 const UNRESOLVABLE_IDS: &[(&str, &str)] = &[
     (
         "a long-form id far above every value the mint can reach",
@@ -92,7 +96,6 @@ const UNRESOLVABLE_IDS: &[(&str, &str)] = &[
         "a long-form id spelt in uppercase hexadecimal",
         "lt-0123456789ABCDEF0",
     ),
-    ("an id one digit short of the long form", "lt-0123456789abcdef"),
     (
         "an id whose suffix is not hexadecimal at all",
         "lt-zzzzzzzzzzzzzzzzz",
@@ -101,6 +104,15 @@ const UNRESOLVABLE_IDS: &[(&str, &str)] = &[
         "an id carrying another resource kind's prefix",
         "sg-00000000000000001",
     ),
+];
+
+/// The id FORMS printed at NEITHER of those widths: the screen has no identifier of that
+/// service's mint to ask about, so the value is looked up and the account holds no template
+/// under it.
+const LOOKED_UP_IDS: &[(&str, &str)] = &[
+    ("an id of three digits, far short of either width", "lt-123"),
+    ("an id one digit short of the long form", "lt-0123456789abcdef"),
+    ("an id one digit past the long form", "lt-0123456789abcdef00"),
 ];
 
 /// One emulator holding a subnet to place instances in, the launch template the account holds,
@@ -241,25 +253,37 @@ fn already_exists_message(name: &str) -> String {
 #[tokio::test]
 async fn an_id_that_resolves_to_nothing_is_reported_before_the_name_is_weighed() {
     let seeded = seeded().await;
-    for (at, (case, id)) in UNRESOLVABLE_IDS.iter().enumerate() {
-        // The sentence is written out here rather than taken from the implementation — the
-        // fixed text AWS words for that verdict, and the one variable part is the id the
-        // request stated, copied back verbatim.
-        let expected = format!("Malformed launch template Id: {id}");
+    // (case, the id the request states, the sentence AWS answers it with). The sentences are
+    // written out here rather than taken from the implementation — the fixed text AWS words
+    // for that verdict, and the one variable part is the id the request stated, copied back
+    // verbatim.
+    let rows: Vec<(&str, &str, String)> = UNRESOLVABLE_IDS
+        .iter()
+        .map(|(case, id)| (*case, *id, format!("Malformed launch template Id: {id}")))
+        .chain(LOOKED_UP_IDS.iter().map(|(case, id)| {
+            (
+                *case,
+                *id,
+                format!("The specified launch template, with template ID {id}, does not exist."),
+            )
+        }))
+        .collect();
+    for (at, (case, id, expected)) in rows.iter().enumerate() {
+        let expected = expected.as_str();
 
         // Under the name the account has ALREADY taken: the reference is resolved first, so
         // this is the sentence the duplicate name never gets to answer.
         let taken = second_create(TAKEN_GROUP, &seeded.subnet, id);
         let (status, body) =
             query(&seeded.router, "CreateAutoScalingGroup", &borrowed(&taken)).await;
-        assert_refused(case, status, &body, VALIDATION_ERROR, &expected);
+        assert_refused(case, status, &body, VALIDATION_ERROR, expected);
 
         // And under a name nothing holds: the same id earns the same refusal, so what the
         // sentence above reports is the id and not the name.
         let free_name = format!("{TAKEN_GROUP}-free-{at}");
         let free = second_create(&free_name, &seeded.subnet, id);
         let (status, body) = query(&seeded.router, "CreateAutoScalingGroup", &borrowed(&free)).await;
-        assert_refused(case, status, &body, VALIDATION_ERROR, &expected);
+        assert_refused(case, status, &body, VALIDATION_ERROR, expected);
 
         // Neither refused create stored anything: no group holds the free name, and the group
         // holding the taken one keeps the sizes it was created with.

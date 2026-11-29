@@ -448,8 +448,9 @@ async fn a_reference_that_resolves_to_no_template_is_refused_by_the_half_it_stat
 /// ([`ec2::ComAmazonawsEc2Amazonec2State::id_was_issued`], where the clause lives) — an id is
 /// an obfuscated identifier it decodes before it resolves anything, printed as `lt-` and 17
 /// lowercase hexadecimal digits under a leading `0`, and the identifier it carries is one the
-/// service's single counter has reached. A value outside that printed form, and one carrying an
-/// identifier above the counter, is no launch template id at all.
+/// service's single counter has reached. A value printed at one of that service's own id
+/// widths whose suffix is outside that form, or whose identifier is above the counter, is no
+/// launch template id at all.
 const UNRESOLVABLE_IDS: &[(&str, &str)] = &[
     (
         "a long-form id far above every value the mint can reach",
