@@ -12,7 +12,9 @@
 //!
 //! * [`TestTemplateParameterSpec`] is one row of a template's declared parameter schema —
 //!   its name, its `ParameterType`, whether it is required and how many values it accepts —
-//!   and [`parameter_rejection`] answers the refusal for a parameter map that breaks it.
+//!   and [`parameter_rejection`] answers the refusal for a parameter map that breaks it —
+//!   [`created_parameter_rejection`] for the map a CREATE states, which is the whole of the
+//!   test's configuration rather than a patch of one.
 //! * [`TemplatePrecondition`] is the state a template requires OF THE SERVICE, and
 //!   [`precondition_rejection`] answers the refusal for a service that is not in it. A
 //!   template that exercises recovery within a Region needs the recovery-time objective it
@@ -26,8 +28,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::ops::types::{
-    EffectivePolicyValues, ResourceNotFoundException, TestTemplate, TestTemplateParameter,
-    ValidationException,
+    EffectivePolicyValues, ResourceNotFoundException, TestAction, TestTemplate,
+    TestTemplateParameter, ValidationException,
 };
 
 use super::{
@@ -80,6 +82,47 @@ const MULTIPLE_REGIONS: usize = 2;
 /// `ValidationExceptionReason`'s value for a member whose value is not one the named
 /// template accepts — one of the modelled `VALIDATION_EXCEPTION_REASON_VALUES`.
 const INVALID_FIELD_VALUE: &str = "INVALID_FIELD_VALUE";
+
+/// One fault action a test template runs, as the modelled `TestAction` describes it
+/// ("Represents a fault action that a test runs, along with the resource type it targets").
+///
+/// SOURCE of the ids: the AWS Fault Injection Service actions each capability is exercised
+/// with, under the ids FIS publishes them as. `resourceType` is the CloudFormation type of
+/// the resource the action targets — the vocabulary this service names resource types in
+/// everywhere else (`ListResources`' own `resourceTypes` filter is "the CloudFormation
+/// resource types"). The actions are the TEMPLATE's — a test runs the actions of the template
+/// it was configured from — so they are declared on the catalog row rather than per test.
+#[derive(Debug, Clone, Copy)]
+pub struct TestActionSpec {
+    /// `TestAction$actionId` — "The identifier of the fault action."
+    pub action_id: &'static str,
+    /// `TestAction$description` — "A description of the fault action": what the action does
+    /// to the resources it targets.
+    pub description: &'static str,
+    /// `TestAction$resourceType` — "The resource type that the action targets."
+    pub resource_type: &'static str,
+}
+
+impl TestActionSpec {
+    /// This row as the modelled `TestAction` a test and its template both report.
+    fn to_action(self) -> TestAction {
+        TestAction {
+            action_id: self.action_id.to_string(),
+            description: Some(self.description.to_string()),
+            resource_type: self.resource_type.to_string(),
+        }
+    }
+}
+
+/// The fault actions `entry` runs, as the modelled `TestActionList` both `TestTemplate` and
+/// `Test` carry them: one list, so a test cannot report actions its template does not run.
+pub fn template_actions(entry: &TestTemplateCatalogEntry) -> Vec<TestAction> {
+    entry
+        .actions
+        .iter()
+        .map(|action| action.to_action())
+        .collect()
+}
 
 /// One parameter a test template declares, as the modelled `TestTemplateParameter` describes
 /// it ("Describes a parameter accepted by a test template").
@@ -185,6 +228,24 @@ fn state_not_ready(message: &str) -> ValidationException {
     }
 }
 
+/// The refusal the parameter map a test is CREATED with is answered with, or `None` when the
+/// request configures `entry` with values it accepts.
+///
+/// A create states the test's WHOLE configuration — there is no stored map for it to leave
+/// alone — so a request that states no `parameters` member at all states the EMPTY map: a
+/// parameter the template requires is missing from it exactly as it is from a map that leaves
+/// the key out, and the create is refused rather than storing a test the template's own
+/// schema says is not configured. An UPDATE states a patch of a configuration that already
+/// exists, which is why [`parameter_rejection`] reads an absent map there as "keep the stored
+/// one".
+pub fn created_parameter_rejection(
+    entry: &TestTemplateCatalogEntry,
+    parameters: Option<&HashMap<String, Vec<String>>>,
+) -> Option<ValidationException> {
+    let empty = HashMap::new();
+    parameter_rejection(entry, Some(parameters.unwrap_or(&empty)))
+}
+
 /// The refusal a parameter map that breaks `entry`'s declared parameter schema is answered
 /// with, or `None` when every value the map carries is one the template accepts.
 ///
@@ -196,7 +257,8 @@ fn state_not_ready(message: &str) -> ValidationException {
 ///
 /// `parameters` is the map as the request stated it — `None` for a request that states no
 /// parameter map at all, which for an update is "leave the stored map alone" and so cannot
-/// break the contract.
+/// break the contract. A CREATE states no stored map to leave alone, so it reads an absent
+/// map through [`created_parameter_rejection`] instead.
 pub fn parameter_rejection(
     entry: &TestTemplateCatalogEntry,
     parameters: Option<&HashMap<String, Vec<String>>>,
@@ -288,9 +350,8 @@ fn invalid_parameter(message: String) -> ValidationException {
 /// The catalog row `entry` as the modelled `TestTemplate` `GetTestTemplate` reports, for a
 /// request signed for `region`.
 ///
-/// `actions` ("the fault actions the test template runs") is left ABSENT: this catalog
-/// publishes no fault actions for its rows, so reporting any would report actions nothing
-/// would run.
+/// `actions` is the fault actions the row declares ([`template_actions`]) — the same list a
+/// test configured from the template reports, because those are the actions that test runs.
 pub fn to_test_template(entry: &TestTemplateCatalogEntry, region: &str) -> TestTemplate {
     TestTemplate {
         test_template_arn: test_template_arn(region, entry.resource_id),
@@ -303,7 +364,7 @@ pub fn to_test_template(entry: &TestTemplateCatalogEntry, region: &str) -> TestT
                 .map(|parameter| parameter.to_parameter())
                 .collect(),
         ),
-        actions: None,
+        actions: Some(template_actions(entry)),
     }
 }
 

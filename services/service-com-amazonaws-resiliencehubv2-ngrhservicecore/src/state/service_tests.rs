@@ -94,17 +94,17 @@ impl TestRecord {
     /// nested in that service's record, so it is passed in rather than duplicated in every
     /// record.
     ///
-    /// `actions` ("the fault actions the test runs") is left ABSENT: the fault actions of a
-    /// test are the actions of the template it was created from, and this service's
-    /// template catalog publishes none to derive them from, so reporting any would be
-    /// reporting actions nothing backs.
+    /// `actions` ("the fault actions the test runs") are the actions of the TEMPLATE the test
+    /// was created from, so they are resolved from that template's catalog row rather than
+    /// copied into every record: one declaration, which the template's own read reports too.
     pub fn to_test(&self, service_arn: &str) -> Test {
         Test {
             test_id: self.test_id.clone(),
             test_template_arn: self.test_template_arn.clone(),
             service_arn: service_arn.to_string(),
             name: self.name.clone(),
-            actions: None,
+            actions: catalog_template(&self.test_template_arn)
+                .map(super::template_actions),
             logging_configuration: self.logging_configuration.clone(),
             stop_conditions: self.stop_conditions.clone(),
             role_name: self.role_name.clone(),

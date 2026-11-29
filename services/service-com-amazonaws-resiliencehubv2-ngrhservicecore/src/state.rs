@@ -136,8 +136,9 @@ pub use service_tests::{
     TEST_TEMPLATE_RESOURCE_TYPE,
 };
 pub use test_templates::{
-    parameter_rejection, precondition_rejection, test_template_read_not_found, to_test_template,
-    TemplatePrecondition, TestTemplateParameterSpec, MULTI_AZ_RTO_REQUIRED_MESSAGE,
+    created_parameter_rejection, parameter_rejection, precondition_rejection, template_actions,
+    test_template_read_not_found, to_test_template,
+    TemplatePrecondition, TestActionSpec, TestTemplateParameterSpec, MULTI_AZ_RTO_REQUIRED_MESSAGE,
     MULTI_REGION_RESOURCES_REQUIRED_MESSAGE, PARAMETER_TYPE_INTEGER, PARAMETER_TYPE_STRING,
     PARAMETER_TYPE_STRING_LIST, TEST_TEMPLATE_DOES_NOT_EXIST_MESSAGE,
 };
@@ -867,6 +868,9 @@ pub struct TestTemplateCatalogEntry {
     /// contract every `parameters` map configured from this template is validated against
     /// (see [`parameter_rejection`]).
     pub parameters: &'static [TestTemplateParameterSpec],
+    /// `TestTemplate$actions` — "The fault actions the test template runs", which is also
+    /// what a test configured from this template runs (see [`TestActionSpec`]).
+    pub actions: &'static [TestActionSpec],
     /// What this template requires OF THE SERVICE before the capability it validates can be
     /// exercised on it — see [`TemplatePrecondition`].
     pub precondition: TemplatePrecondition,
@@ -971,6 +975,50 @@ const DEPENDENCY_VALIDATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
     },
 ];
 
+/// The fault actions the Availability Zone recovery template runs.
+///
+/// SOURCE: the AWS Fault Injection Service action that interrupts an Availability Zone, under
+/// the id FIS publishes it as, targeting the CloudFormation type of the resource the action
+/// acts on and described by what it does to that resource.
+const AZ_RECOVERY_ACTIONS: &[TestActionSpec] = &[TestActionSpec {
+    action_id: "aws:az:power-interruption",
+    description: "Interrupts power to the subnets in the targeted Availability Zone.",
+    resource_type: "AWS::EC2::Subnet",
+}];
+
+/// The fault actions a template that exercises Multi-Region operation runs: the FIS action
+/// that disrupts connectivity between Regions, for the reason [`AZ_RECOVERY_ACTIONS`] names
+/// its own.
+const CROSS_REGION_CONNECTIVITY_ACTIONS: &[TestActionSpec] = &[TestActionSpec {
+    action_id: "aws:network:route-table-disrupt-cross-region-connectivity",
+    description: "Disrupts connectivity from the targeted subnets to another Region.",
+    resource_type: "AWS::EC2::Subnet",
+}];
+
+/// The fault actions the dependency-validation template runs.
+///
+/// SOURCE: the fault actions AWS reports for this template, each under the FIS action id it
+/// is published as — a command run on the instances of the service, and packet loss injected
+/// into its container and pod networking — beside the CloudFormation type of the resource the
+/// action targets and what the action does to it.
+const DEPENDENCY_VALIDATION_ACTIONS: &[TestActionSpec] = &[
+    TestActionSpec {
+        action_id: "aws:ssm:send-command",
+        description: "Runs a command on the targeted instances.",
+        resource_type: "AWS::EC2::Instance",
+    },
+    TestActionSpec {
+        action_id: "aws:ecs:task-network-packet-loss",
+        description: "Injects network packet loss into the targeted tasks.",
+        resource_type: "AWS::ECS::Task",
+    },
+    TestActionSpec {
+        action_id: "aws:eks:pod-network-packet-loss",
+        description: "Injects network packet loss into the targeted pods.",
+        resource_type: "AWS::EKS::Pod",
+    },
+];
+
 /// The test templates this service publishes.
 ///
 /// SOURCE of the catalog's SHAPE and membership: the AWS `ListTestTemplates` response this
@@ -1004,6 +1052,7 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
         description:
             "Validate your service can detect and recover from an Availability Zone impairment.",
         parameters: AZ_RECOVERY_PARAMETERS,
+        actions: AZ_RECOVERY_ACTIONS,
         precondition: TemplatePrecondition::MultiAzRto,
     },
     TestTemplateCatalogEntry {
@@ -1014,6 +1063,7 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
             "Validate how your service responds when its dependencies within the Region are \
              impaired.",
         parameters: DEPENDENCY_VALIDATION_PARAMETERS,
+        actions: DEPENDENCY_VALIDATION_ACTIONS,
         precondition: TemplatePrecondition::None,
     },
     TestTemplateCatalogEntry {
@@ -1023,6 +1073,7 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
         description: "Validate your service can operate independently from a Region when \
                       connectivity to another Region is unavailable.",
         parameters: REGION_AND_DURATION_PARAMETERS,
+        actions: CROSS_REGION_CONNECTIVITY_ACTIONS,
         precondition: TemplatePrecondition::MultiRegionResources,
     },
     TestTemplateCatalogEntry {
@@ -1032,6 +1083,7 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
         description: "Validate your service can recover and serve clients from another Region \
                       within your recovery objectives when a Region is impaired.",
         parameters: REGION_AND_DURATION_PARAMETERS,
+        actions: CROSS_REGION_CONNECTIVITY_ACTIONS,
         precondition: TemplatePrecondition::MultiRegionResources,
     },
 ];

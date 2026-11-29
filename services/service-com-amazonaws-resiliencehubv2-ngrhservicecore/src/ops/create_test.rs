@@ -8,8 +8,9 @@
 //! resolves BOTH references before it writes: the `serviceArn` against the stored services,
 //! and the `testTemplateArn` against the service-owned catalog
 //! (`crate::state::TEST_TEMPLATE_CATALOG`). The resolved TEMPLATE is then what the request
-//! is graded against — the parameter values it accepts
-//! (`crate::state::parameter_rejection`) and the state it requires of the service
+//! is graded against — the parameter values it accepts and the ones it requires a test to be
+//! configured with (`crate::state::created_parameter_rejection`) and the state it requires of
+//! the service
 //! (`crate::state::precondition_rejection`), which is a multi-AZ recovery-time objective in
 //! force for a template that measures recovery against one and resources in more than one
 //! Region for a template that exercises Multi-Region operation; a template that requires
@@ -194,10 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The template declares which parameters a test configured from it accepts, and both
-        // members of a stop condition are required of each other, so the configuration is
-        // checked against those contracts before anything is minted.
-        if let Some(refusal) = crate::state::parameter_rejection(template, input.parameters.as_ref())
+        // The template declares which parameters a test configured from it accepts and which
+        // of them a test must be configured with, and both members of a stop condition are
+        // required of each other, so the configuration is checked against those contracts
+        // before anything is minted. A create states the test's WHOLE configuration, so a
+        // request that states no parameter map at all states the empty one: a parameter the
+        // template requires is missing from it just as it is from a map that leaves the key
+        // out.
+        if let Some(refusal) =
+            crate::state::created_parameter_rejection(template, input.parameters.as_ref())
         {
             return Err(CreateTestErrorModeled::ValidationException(refusal).into());
         }
