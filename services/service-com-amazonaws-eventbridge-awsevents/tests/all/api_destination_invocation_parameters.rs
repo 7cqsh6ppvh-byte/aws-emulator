@@ -47,20 +47,44 @@ use smithy_server_runtime::MultiServiceRouter;
 const REGION: &str = "eu-central-1";
 
 /// The content type and user agent EventBridge makes an api-destination request
-/// with, which the merge writes as the defaults a parameter of either side may
-/// replace.
+/// with, which the merge writes as defaults a parameter of either side may
+/// replace (the user agent among the two it may not).
 const CONTENT_TYPE: &str = "application/json; charset=utf-8";
 const USER_AGENT: &str = "Amazon/EventBridge/ApiDestinations";
 
-/// The invocation of `endpoint`, made with the content type and user agent
-/// above — the two every api-destination request of this service carries.
+/// The invocation of `endpoint`, carrying the headers every api-destination
+/// request of this service carries.
 fn invocation_of(
     endpoint: &str,
     secret: &ConnectionSecret,
     target: Option<&HttpParameters>,
     body: &str,
 ) -> Invocation {
-    api_destination_invocation(endpoint, secret, target, body, CONTENT_TYPE, USER_AGENT)
+    api_destination_invocation(endpoint, secret, target, body)
+}
+
+/// The headers EventBridge adds to an api-destination request itself, in the
+/// name order an invocation holds its headers in — this suite's own statement of
+/// the set, and what a connection and target contributing nothing leaves the
+/// request carrying. The declared length is `body`'s own and the authority is
+/// the one `endpoint` names. Which headers those are is spanned by
+/// `tests/all/api_destination_header_contract.rs`.
+fn api_destination_default_headers(endpoint: &str, body: &str) -> Vec<(String, String)> {
+    let authority = endpoint
+        .split_once("://")
+        .map(|(_, rest)| rest.split('/').next().unwrap_or(rest))
+        .unwrap_or_default();
+    [
+        ("accept-encoding", "gzip,deflate".to_string()),
+        ("content-length", body.len().to_string()),
+        ("content-type", CONTENT_TYPE.to_string()),
+        ("host", authority.to_string()),
+        ("range", "bytes=0-1048575".to_string()),
+        ("user-agent", USER_AGENT.to_string()),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value))
+    .collect()
 }
 
 /// The event envelope every invocation below carries as its body — the shape
@@ -474,10 +498,7 @@ async fn the_invocation_goes_to_the_endpoint_with_its_wildcards_filled() {
         );
         assert_eq!(
             invocation.headers,
-            vec![
-                ("content-type".to_string(), CONTENT_TYPE.to_string()),
-                ("user-agent".to_string(), USER_AGENT.to_string()),
-            ],
+            api_destination_default_headers(endpoint, &envelope()),
             "case {case:?}: a connection with no credential and no parameter adds no header of \
              its own, got {invocation:?}"
         );

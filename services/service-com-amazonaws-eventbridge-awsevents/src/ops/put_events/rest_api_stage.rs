@@ -524,12 +524,26 @@ async fn attempt_stage(
         .method(stage.method.as_str())
         .uri(uri)
         .header(::http::header::CONTENT_TYPE, STAGE_CONTENT_TYPE);
-    for (name, value) in parameters
-        .and_then(|parameters| parameters.header_parameters.as_ref())
-        .into_iter()
-        .flatten()
-    {
+    let configured = parameters.and_then(|parameters| parameters.header_parameters.as_ref());
+    for (name, value) in configured.into_iter().flatten() {
+        // The field a request states its own fetch metadata in is this emulator's own and not
+        // a target's ([`crate::state::invocation::is_fetch_metadata_header`]).
+        if crate::state::invocation::is_fetch_metadata_header(name) {
+            continue;
+        }
         builder = builder.header(name, value);
+    }
+    // A request carrying a browser-set field states that no site initiated it, which is what
+    // a request this service makes is: the one statement every request this emulator makes on
+    // an account's behalf makes about itself
+    // ([`crate::state::invocation::fetch_metadata_header`]).
+    if let Some((field, stated)) = crate::state::invocation::fetch_metadata_header(
+        configured
+            .into_iter()
+            .flatten()
+            .map(|(name, _)| name.as_str()),
+    ) {
+        builder = builder.header(field, stated);
     }
     // Every value here comes from the stored target, so a parameter that is not a header or a
     // path that is not a URI fails HERE rather than panicking.

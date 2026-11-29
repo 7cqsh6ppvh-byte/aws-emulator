@@ -236,10 +236,9 @@ def lambda_handler(event, context):
     }
 "#;
 
-/// A .zip deployment package holding the handler above as `lambda_function.py`, written in
-/// memory the way a caller uploads one and base64-encoded as `FunctionCode$ZipFile` carries
-/// it.
-fn package() -> String {
+/// A .zip deployment package holding `source` as `lambda_function.py`, written in memory the
+/// way a caller uploads one and base64-encoded as `FunctionCode$ZipFile` carries it.
+fn package_of(source: &str) -> String {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
@@ -248,19 +247,27 @@ fn package() -> String {
             .start_file("lambda_function.py", options)
             .expect("the entry starts");
         writer
-            .write_all(ECHO_SOURCE.as_bytes())
+            .write_all(source.as_bytes())
             .expect("the entry's bytes");
         writer.finish().expect("a finished archive");
     }
     base64::engine::general_purpose::STANDARD.encode(buffer.into_inner())
 }
 
-/// Create the echo function, wait out the span it is `Pending` for, publish a function URL
-/// over it and grant the anonymous caller the invocation; answers the URL with no trailing
-/// separator, so a row appends its own path.
+/// Create the echo function above, as [`given_endpoint`] does.
 pub async fn given_echo_endpoint(emulator: &Emulator) -> String {
+    given_endpoint(emulator, "api-destination-echo", ECHO_SOURCE).await
+}
+
+/// Create the function `name` over `source`, wait out the span it is `Pending` for, publish a
+/// function URL over it and grant the anonymous caller the invocation; answers the URL with no
+/// trailing separator, so a row appends its own path.
+///
+/// A suite that asserts something else about the request EventBridge made supplies its own
+/// handler here — the endpoint plumbing (the package, the wait for `Active`, the URL and the
+/// grant that admits an api-destination invocation) is the same whatever the handler echoes.
+pub async fn given_endpoint(emulator: &Emulator, name: &str, source: &str) -> String {
     let case = "the echo endpoint";
-    let name = "api-destination-echo";
     let (status, created) = lambda(
         emulator,
         "POST",
@@ -274,7 +281,7 @@ pub async fn given_echo_endpoint(emulator: &Emulator) -> String {
             "Runtime": "python3.12",
             "Handler": HANDLER,
             "Timeout": 20,
-            "Code": { "ZipFile": package() },
+            "Code": { "ZipFile": package_of(source) },
         }),
     )
     .await;

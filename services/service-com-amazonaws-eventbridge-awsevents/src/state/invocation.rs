@@ -8,10 +8,21 @@
 //! authorization with an API destination HTTP endpoint" (`CreateConnection`),
 //! and both the connection and the target may carry header, query-string and
 //! body parameters of their own (`ConnectionHttpParameters`,
-//! `Target$HttpParameters`). The rule: the invocation carries the connection's
-//! authorization, then both sets of parameters merged, and the CONNECTION's
-//! value wins where the two name the same key — the connection is what
-//! authorizes the call, so a target cannot override what it sends.
+//! `Target$HttpParameters`). The rule: the invocation carries the headers
+//! EventBridge adds itself ([`API_DESTINATION_DEFAULT_HEADERS`], of which
+//! [`API_DESTINATION_FIXED_HEADERS`] are not a caller's to replace), the
+//! connection's authorization, then both sets of parameters merged, and the
+//! CONNECTION's value wins where the two name the same key — the connection is
+//! what authorizes the call, so a target cannot override what it sends.
+//!
+//! One field is this EMULATOR's own rather than EventBridge's: a request made
+//! here travels the emulator's shared transport, which classifies every request
+//! it carries by the fields a browser sets to say which site sent it, so a
+//! request that carries one of those fields states, beside it, that no site
+//! initiated it ([`fetch_metadata_header`]) — which is what a request one
+//! service of this emulator makes to another is. Without it the invocation
+//! would be turned away before the endpoint was reached, and the event lost
+//! rather than delivered.
 
 use ::std::collections::BTreeMap;
 
@@ -170,6 +181,116 @@ pub struct Invocation {
     pub body: String,
 }
 
+/// The headers EventBridge adds to an API destination invocation ITSELF, beside
+/// the connection's authorization and both sides' parameters.
+///
+/// They are the set AWS publishes for an api-destination request: the content
+/// type and the user agent it identifies itself by, the single-megabyte `Range`
+/// it reads an endpoint's answer within (`bytes=0-1048575`, one byte short of
+/// 1 MiB), and the content codings it accepts. Written with every request,
+/// whatever a destination, a connection or a target holds, so the contract an
+/// endpoint reads them as is the same for every invocation this service makes.
+///
+/// Two more headers of that set are not constants and so are not here: the
+/// length of the entity a request carries ([`CONTENT_LENGTH`]) and the authority
+/// it is addressed to ([`HOST`]), each read off the request once it is built.
+///
+/// Held in lower case, because a header name is case-insensitive (RFC 9110) and
+/// that is the one key every header of an invocation is merged under
+/// ([`header_name`]).
+pub const API_DESTINATION_DEFAULT_HEADERS: [(&str, &str); 4] = [
+    ("content-type", "application/json; charset=utf-8"),
+    ("user-agent", "Amazon/EventBridge/ApiDestinations"),
+    ("range", "bytes=0-1048575"),
+    ("accept-encoding", "gzip,deflate"),
+];
+
+/// The headers of [`API_DESTINATION_DEFAULT_HEADERS`] that are EventBridge's OWN
+/// and are not a target's or a connection's to replace: the user agent the
+/// invocation is identified by and the range its answer is read within. A
+/// parameter naming one of them does not change what the request carries — every
+/// other header of the set is a default a parameter replaces.
+pub const API_DESTINATION_FIXED_HEADERS: [&str; 2] = ["user-agent", "range"];
+
+/// The header stating the length of the entity an invocation carries, which is
+/// the body's own length and nothing a parameter may name: a declared length
+/// that is not the body's is a request no endpoint can read.
+const CONTENT_LENGTH: &str = "content-length";
+
+/// The header naming the authority an invocation is ADDRESSED to, which is the
+/// endpoint's own and nothing a parameter may name either: a request states the
+/// authority it asked for, so an endpoint serving several names knows which of
+/// them it was reached by.
+const HOST: &str = "host";
+
+/// Whether `name` is a header a BROWSER sets to say which site a request came
+/// from.
+///
+/// They are the two fields every request this emulator serves is classified by
+/// before any endpoint sees it, so that a web page a developer visits cannot
+/// drive the emulator. A request this service makes on an account's behalf
+/// travels that same transport and is NOT such a request, so when a parameter
+/// has it carry one of these fields it states the other one as well
+/// ([`fetch_metadata_of_this_service`]) — otherwise the invocation would be
+/// turned away before the endpoint it is addressed to was reached, which loses
+/// the event instead of delivering it.
+pub fn is_browser_set_header(name: &str) -> bool {
+    [FETCH_SITE, "origin"]
+        .iter()
+        .any(|browser_set| name.eq_ignore_ascii_case(browser_set))
+}
+
+/// The field a request states its own fetch metadata in, and what this service's
+/// own requests state in it: that no site initiated the request, which is what a
+/// request one service of this emulator makes to another is.
+const FETCH_SITE: &str = "sec-fetch-site";
+/// See [`FETCH_SITE`].
+const INITIATED_BY_NO_SITE: &str = "none";
+
+/// Whether `name` is the field a request states its own fetch metadata in. It is
+/// this emulator's own and not a caller's: a parameter naming it does not change
+/// what a request states about who made it
+/// ([`fetch_metadata_header`]).
+pub fn is_fetch_metadata_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case(FETCH_SITE)
+}
+
+/// What a request this service makes states about who made it, for a caller
+/// building its own header list: the field and the value to write when the
+/// request carries a browser-set field at all, and `None` otherwise — so a
+/// request of any other shape carries exactly the headers it was configured
+/// with and nothing besides.
+pub fn fetch_metadata_header<'a>(
+    carried: impl IntoIterator<Item = &'a str>,
+) -> Option<(&'static str, &'static str)> {
+    carried
+        .into_iter()
+        .any(is_browser_set_header)
+        .then_some((FETCH_SITE, INITIATED_BY_NO_SITE))
+}
+
+/// State, among `headers`, that this service made the request, as
+/// [`fetch_metadata_header`] decides.
+fn fetch_metadata_of_this_service(headers: &mut BTreeMap<String, String>) {
+    let carried: Vec<String> = headers.keys().cloned().collect();
+    if let Some((field, value)) =
+        fetch_metadata_header(carried.iter().map(String::as_str))
+    {
+        headers.insert(header_name(field), value.to_string());
+    }
+}
+
+/// Record `name: value` as one header of an invocation, under the one key a
+/// header name is merged by — unless it is the field a request states its own
+/// fetch metadata in, which is this emulator's own and not a caller's
+/// ([`is_fetch_metadata_header`]).
+fn record_header(headers: &mut BTreeMap<String, String>, name: &str, value: &str) {
+    if is_fetch_metadata_header(name) {
+        return;
+    }
+    headers.insert(header_name(name), value.to_string());
+}
+
 /// Build the invocation of the destination at `endpoint`, carrying `body`.
 ///
 /// The rule: the destination's `InvocationEndpoint` may hold `*` wildcards in
@@ -183,9 +304,14 @@ pub struct Invocation {
 /// A header name is matched case-INSENSITIVELY, because an HTTP header name is
 /// (RFC 9110): one side spelling a header `X-Shared` and the other `x-shared`
 /// have named ONE header, so the connection's value wins there too and the
-/// request carries that header once. `content_type` and `user_agent` are the
-/// values EventBridge sends unless a parameter names those headers, so they are
-/// written as the defaults the merge may replace rather than beside it.
+/// request carries that header once. The headers EventBridge adds itself
+/// ([`API_DESTINATION_DEFAULT_HEADERS`]) are written first, as the defaults the
+/// merge replaces, and the two of them that are EventBridge's own
+/// ([`API_DESTINATION_FIXED_HEADERS`]) are written again last, so no parameter
+/// and no credential header name changes what the invocation is identified by —
+/// as are the length of the entity it carries, the authority it is addressed to
+/// and, for a request carrying a browser-set field, what it states about who
+/// made it ([`fetch_metadata_of_this_service`]).
 ///
 /// Nothing here is specific to one destination or one target: a target carrying
 /// no `HttpParameters` contributes none, and a connection holding no
@@ -195,27 +321,20 @@ pub fn api_destination_invocation(
     secret: &ConnectionSecret,
     target: Option<&HttpParameters>,
     body: &str,
-    content_type: &str,
-    user_agent: &str,
 ) -> Invocation {
     let connection = secret.invocation_http_parameters.as_ref();
     let mut headers: BTreeMap<String, String> = BTreeMap::new();
     let mut query: BTreeMap<String, String> = BTreeMap::new();
     // The headers of the request itself, which a parameter of either side may
-    // name and thereby replace.
-    headers.insert(
-        ::http::header::CONTENT_TYPE.to_string(),
-        content_type.to_string(),
-    );
-    headers.insert(
-        ::http::header::USER_AGENT.to_string(),
-        user_agent.to_string(),
-    );
+    // name and thereby replace — except the ones written again below.
+    for (name, value) in API_DESTINATION_DEFAULT_HEADERS {
+        headers.insert(header_name(name), value.to_string());
+    }
     // The target's parameters next, so the connection's overwrite them: the
     // connection authorizes the call, so what it sends is not overridden.
     if let Some(target) = target {
         for (key, value) in target.header_parameters.iter().flatten() {
-            headers.insert(header_name(key), value.clone());
+            record_header(&mut headers, key, value);
         }
         for (key, value) in target.query_string_parameters.iter().flatten() {
             query.insert(key.clone(), value.clone());
@@ -227,7 +346,7 @@ pub fn api_destination_invocation(
         .flatten()
     {
         if let (Some(key), Some(value)) = (parameter.key.as_ref(), parameter.value.as_ref()) {
-            headers.insert(header_name(key), value.clone());
+            record_header(&mut headers, key, value);
         }
     }
     for parameter in connection
@@ -240,22 +359,50 @@ pub fn api_destination_invocation(
         }
     }
     // The authorization is the connection's own and is not a parameter either
-    // side may name: it is written last.
+    // side may name: it is written after both sets of parameters.
     if let Some((name, value)) = secret.authorization_header() {
-        headers.insert(header_name(&name), value);
+        record_header(&mut headers, &name, &value);
     }
+    // EventBridge's own headers, written last: whatever a parameter of either
+    // side or a credential header named, the request is identified as this
+    // service's and its answer is read within the same bounded range.
+    for (name, value) in API_DESTINATION_DEFAULT_HEADERS
+        .iter()
+        .filter(|(name, _)| API_DESTINATION_FIXED_HEADERS.contains(name))
+    {
+        headers.insert(header_name(name), (*value).to_string());
+    }
+    fetch_metadata_of_this_service(&mut headers);
 
     let path_values: Vec<String> = target
         .and_then(|parameters| parameters.path_parameter_values.clone())
         .unwrap_or_default();
-    Invocation {
-        uri: with_query_parameters(&filled_path(endpoint, &path_values), &query),
-        headers: headers.into_iter().collect(),
-        body: with_body_parameters(
-            body,
-            connection.and_then(|parameters| parameters.body_parameters.as_ref()),
-        ),
+    let uri = with_query_parameters(&filled_path(endpoint, &path_values), &query);
+    let carried = with_body_parameters(
+        body,
+        connection.and_then(|parameters| parameters.body_parameters.as_ref()),
+    );
+    // The length of the entity the request ends up carrying and the authority it
+    // ends up addressed to, both read off the request itself once it is built.
+    headers.insert(CONTENT_LENGTH.to_string(), carried.len().to_string());
+    if let Some(authority) = authority_of(&uri) {
+        headers.insert(HOST.to_string(), authority);
     }
+    Invocation {
+        uri,
+        headers: headers.into_iter().collect(),
+        body: carried,
+    }
+}
+
+/// The authority `uri` addresses — the host it names and the port when it names
+/// one — read by the `http` crate's own parse of a URI rather than by splitting
+/// the text, and `None` for a stored endpoint that is not a URI with an
+/// authority at all.
+fn authority_of(uri: &str) -> Option<String> {
+    uri.parse::<::http::Uri>()
+        .ok()
+        .map(|uri| uri.authority().map(::http::uri::Authority::to_string))?
 }
 
 /// `name` as one header name among the others: lower case, because an HTTP

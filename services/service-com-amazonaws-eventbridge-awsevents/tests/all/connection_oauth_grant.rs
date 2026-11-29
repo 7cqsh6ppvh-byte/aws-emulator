@@ -691,8 +691,6 @@ async fn an_authorized_connection_sends_its_token_as_the_bearer_credential() {
             &secret,
             None,
             &json!({ "detail": { "order": "A-1" } }).to_string(),
-            "application/json; charset=utf-8",
-            "Amazon/EventBridge/ApiDestinations",
         );
         let sent = invocation
             .headers

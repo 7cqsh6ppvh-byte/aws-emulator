@@ -21,10 +21,6 @@ use super::*;
 /// that answers sooner costs what it costs.
 pub(super) const API_DESTINATION_TIMEOUT: ::std::time::Duration = ::std::time::Duration::from_secs(5);
 
-/// The content type AWS sends an API destination's invocation with.
-pub(super) const API_DESTINATION_CONTENT_TYPE: &str = "application/json; charset=utf-8";
-/// The user agent AWS sends an API destination's invocation with.
-pub(super) const API_DESTINATION_USER_AGENT: &str = "Amazon/EventBridge/ApiDestinations";
 
 /// Invoke an API destination target: an HTTP request to the endpoint the stored
 /// destination holds, carrying the event, retried within the target's
@@ -270,7 +266,8 @@ pub(super) fn reported_payload(payload: &[u8]) -> String {
 /// Make one attempt, bounded by [`API_DESTINATION_TIMEOUT`], and classify it.
 ///
 /// What the request CARRIES is what EventBridge sends an API destination: the
-/// event as the body, the content type and user agent AWS sends it with, the
+/// event as the body, the headers it adds to every one of them
+/// ([`crate::state::invocation::API_DESTINATION_DEFAULT_HEADERS`]), the
 /// connection's authorization, and the connection's and the target's header,
 /// query-string, path and body parameters merged with the connection's value
 /// winning ([`crate::state::invocation::api_destination_invocation`]).
@@ -306,14 +303,12 @@ pub(super) async fn attempt_api_destination(
         &destination.secret,
         parameters,
         body,
-        API_DESTINATION_CONTENT_TYPE,
-        API_DESTINATION_USER_AGENT,
     );
     // Every value here comes from the stored destination, its connection and
     // the stored target, so an endpoint or a parameter that is not a URI or a
     // header fails HERE rather than panicking. Each header is written ONCE:
-    // the content type and user agent AWS sends are part of the merge above, so
-    // a parameter naming one of them replaces it rather than adding a second.
+    // the headers EventBridge adds itself are part of the merge above, so a
+    // parameter naming one of them replaces it rather than adding a second.
     let mut builder = ::http::Request::builder()
         .method(method)
         .uri(&invocation.uri);
