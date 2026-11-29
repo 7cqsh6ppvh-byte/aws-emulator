@@ -52,6 +52,11 @@ pub const RESOURCE_TYPE_EC2_SPOT_INSTANCE: &str = "aws:ec2:spot-instance";
 /// "whether this is a Spot Instance or a Scheduled Instance".
 const INSTANCE_LIFECYCLE_PATH: &str = "InstanceLifecycle";
 
+/// The target resource type whose resources are the account's Kinesis data streams, as the
+/// published action catalog points its Kinesis actions at ("AWS Kinesis Data Stream target
+/// for the FIS actions.").
+pub const RESOURCE_TYPE_KINESIS_STREAM: &str = "aws:kinesis:stream";
+
 /// The ARN vendor the EC2 resources of this module carry, and the resource type a subnet's
 /// ARN names (`arn:aws:ec2:<region>:<account>:subnet/<id>`).
 const EC2_ARN_VENDOR: &str = "ec2";

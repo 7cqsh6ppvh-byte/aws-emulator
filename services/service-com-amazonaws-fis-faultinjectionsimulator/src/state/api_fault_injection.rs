@@ -5,16 +5,21 @@
 //!
 //! # The rule this module implements
 //!
-//! An `aws:fis:inject-api-*` action does not describe a fault, it IS one: "Cause API
+//! An action that injects an API error does not describe a fault, it IS one: "Cause API
 //! requests made with the specified IAM roles to fail with an internal error", as this
-//! service's own action catalog states it ([`super::ACTION_CATALOG`]). So while such an
-//! action is running, the calls it names fail — and that failure is answered by the service
-//! whose API the action's `service` parameter names, not by FIS.
+//! service's own action catalog states it for the `aws:fis:inject-api-*` family
+//! ([`super::ACTION_CATALOG`]), and "Injects ExpiredIteratorException into the read requests
+//! of a Kinesis data stream" as it states it for the targeted-resource family. So while such
+//! an action is running, the calls it names fail — and that failure is answered by the
+//! service whose API the action is about, not by FIS.
 //!
-//! What an action names is read off the action itself, never guessed: the `service` whose API
-//! is affected, the `operations` of it, the `percentage` of calls, the `duration` it lasts,
-//! and the IAM roles its `Roles` target RESOLVED to ([`super::action_target_arns`], the same
-//! reading every other action's resources go through).
+//! What an action names is read off the action itself, never guessed. For the
+//! `aws:fis:inject-api-*` family that is the `service` whose API is affected, the
+//! `operations` of it, the `percentage` of calls, the `duration` it lasts, and the IAM roles
+//! its `Roles` target RESOLVED to. For an action whose fault is about a RESOURCE, the service
+//! and the operations are the action's own — it exists to fail those calls of that service —
+//! and the scope is the resources its target resolved to. Either way the resolution is
+//! [`super::action_target_arns`], the same reading every other action's resources go through.
 //!
 //! # How long a fault lasts
 //!
@@ -60,18 +65,21 @@
 //! `aws:ec2:asg-insufficient-instance-capacity-error`) fails a call of ANOTHER service's own
 //! API path with the error that service words for it, which is not a failure this module can
 //! state — so such an action affects no call here, exactly as it did before, rather than
-//! failing one with a code and status nothing documents.
+//! failing one with a code and status nothing documents. The same holds for
+//! `aws:kinesis:stream-provisioned-throughput-exception`, whose error class words its message
+//! from the shard and stream the throttled call named: that sentence is not one this table can
+//! carry, so the action publishes no lease rather than one worded for it here.
 
 use std::time::{Duration, SystemTime};
 
 use ::service_common::injected_api_faults::{
     ApiFaultLease, InjectedApiFaults, InjectedFault, MAX_LEASE_OPERATIONS, MAX_LEASE_PRINCIPALS,
-    EVERY_CALL,
+    MAX_LEASE_RESOURCES, EVERY_CALL,
 };
 
 use super::{
     action_target_arns, ActionRunStatus, ExperimentRecord, ExperimentStatus,
-    RESOURCE_TYPE_IAM_ROLE,
+    RESOURCE_TYPE_IAM_ROLE, RESOURCE_TYPE_KINESIS_STREAM,
 };
 
 /// The published action id whose fault is an internal error: "Cause API requests made with
@@ -86,6 +94,19 @@ pub const ACTION_ID_FIS_INJECT_API_THROTTLE_ERROR: &str = "aws:fis:inject-api-th
 /// the specified IAM roles to fail with an unavailable error."
 pub const ACTION_ID_FIS_INJECT_API_UNAVAILABLE_ERROR: &str =
     "aws:fis:inject-api-unavailable-error";
+
+/// The published action id whose fault is an expired shard iterator: "Injects
+/// ExpiredIteratorException into the read requests of a Kinesis data stream."
+pub const ACTION_ID_KINESIS_STREAM_EXPIRED_ITERATOR: &str =
+    "aws:kinesis:stream-expired-iterator-exception";
+
+/// The signing name of the service that answers the Kinesis data stream faults.
+const SERVICE_KINESIS: &str = "kinesis";
+
+/// The read of a Kinesis data stream the expired-iterator fault is injected into: the one
+/// call that takes a shard iterator and serves the records it names, which is why a fresh
+/// iterator can still be obtained while the fault is live.
+const KINESIS_READ_OPERATIONS: &[&str] = &["GetRecords"];
 
 /// The action parameter naming the service whose API operations are affected, as the catalog
 /// publishes it ("The AWS service whose API operations are affected.").
@@ -103,12 +124,11 @@ const PARAMETER_PERCENTAGE: &str = "percentage";
 const OPERATIONS_SEPARATOR: char = ',';
 
 /// The longest a fault stands, whatever duration an action asks for: the longest span this
-/// service accepts for an action's `duration` at all, which is the documented range of the
-/// one action whose range FIS publishes
-/// ([`WAIT_DURATION_MAX_MINUTES`](super::WAIT_DURATION_MAX_MINUTES) minutes for
-/// `aws:fis:wait`). A caller cannot make a fault outlive that by asking for a longer span.
+/// service accepts for an action's `duration` at all, which is the documented range of such
+/// a parameter ([`ACTION_DURATION_MAX_MINUTES`](super::ACTION_DURATION_MAX_MINUTES)
+/// minutes). A caller cannot make a fault outlive that by asking for a longer span.
 const MAX_FAULT_SPAN: Duration =
-    Duration::from_secs(super::WAIT_DURATION_MAX_MINUTES * SECONDS_PER_MINUTE);
+    Duration::from_secs(super::ACTION_DURATION_MAX_MINUTES * SECONDS_PER_MINUTE);
 
 /// Seconds in a minute, for reading [`MAX_FAULT_SPAN`]'s documented bound in minutes.
 const SECONDS_PER_MINUTE: u64 = 60;
@@ -138,6 +158,44 @@ fn injected_fault(action_id: &str) -> Option<InjectedFault> {
             code: "Unavailable".to_string(),
             message: "The server is overloaded and cannot handle the request.".to_string(),
         }),
+        // The read of a stream whose iterator the action expires: the error class Kinesis
+        // models for a read it will not serve from the position it was given
+        // (`ExpiredIteratorException`, a client error at 400), worded as that class is.
+        ACTION_ID_KINESIS_STREAM_EXPIRED_ITERATOR => Some(InjectedFault {
+            status: 400,
+            code: "ExpiredIteratorException".to_string(),
+            message: "Iterator expired.".to_string(),
+        }),
+        _ => None,
+    }
+}
+
+/// What an action whose fault is about a RESOURCE affects: the service whose API answers it,
+/// the operations of that service, and the target resource type whose resolved ARNs the
+/// fault is scoped to.
+///
+/// Such an action states none of this in its parameters — it IS the fault, so which calls it
+/// fails is the action's own contract — which is why it is a table here and not a read of a
+/// `service` or `operations` parameter.
+struct ResourceScope {
+    /// The service whose API answers the fault, by its signing name.
+    service: &'static str,
+    /// The operations of it the action affects.
+    operations: &'static [&'static str],
+    /// The `TargetResourceTypeId` the action's target names, whose resolved ARNs the fault
+    /// is scoped to.
+    resource_type: &'static str,
+}
+
+/// The resource scope `action_id`'s fault carries, or `None` for an action whose fault is
+/// about who made the call rather than about which resource it addressed.
+fn resource_scope(action_id: &str) -> Option<ResourceScope> {
+    match action_id {
+        ACTION_ID_KINESIS_STREAM_EXPIRED_ITERATOR => Some(ResourceScope {
+            service: SERVICE_KINESIS,
+            operations: KINESIS_READ_OPERATIONS,
+            resource_type: RESOURCE_TYPE_KINESIS_STREAM,
+        }),
         _ => None,
     }
 }
@@ -159,7 +217,7 @@ impl ExperimentRecord {
     ///
     /// The walk is over this experiment's own actions, bounded by
     /// [`MAX_ACTIONS_PER_TEMPLATE`](super::MAX_ACTIONS_PER_TEMPLATE), and each lease's
-    /// operations and principals are bounded by the registry's own ceilings.
+    /// operations, principals and resources are bounded by the registry's own ceilings.
     pub fn live_api_fault_leases(&self) -> Vec<ApiFaultLease> {
         if self.status != ExperimentStatus::Running {
             return Vec::new();
@@ -179,50 +237,85 @@ impl ExperimentRecord {
                 continue;
             };
             let parameters = action.parameters.as_ref();
-            let Some(service) = parameters
-                .and_then(|parameters| parameters.get(PARAMETER_SERVICE))
-                .map(String::as_str)
-                .map(str::trim)
-                .filter(|service| !service.is_empty())
-            else {
-                // The action names no service, so there is no API for the fault to be
-                // about: nothing is published rather than a fault aimed at every service.
-                continue;
+            // What the fault is SCOPED by, which is the one thing the two action families
+            // differ in: an action about a resource names its service and operations itself
+            // and is scoped to the resources its target resolved to, while one about a
+            // caller reads the service and the operations off its own parameters and is
+            // scoped to the roles its `Roles` target resolved to. Either way a target that
+            // resolved to nothing publishes no lease: it is not a licence to fail every
+            // call.
+            let (service, operations, principals, resources) = match resource_scope(action_id) {
+                Some(scope) => {
+                    let mut resources = action_target_arns(
+                        action.targets.as_ref(),
+                        &self.targets,
+                        &self.resolved_targets,
+                        scope.resource_type,
+                    );
+                    resources.truncate(MAX_LEASE_RESOURCES);
+                    if resources.is_empty() {
+                        continue;
+                    }
+                    (
+                        scope.service.to_string(),
+                        scope
+                            .operations
+                            .iter()
+                            .map(|operation| (*operation).to_string())
+                            .collect::<Vec<String>>(),
+                        Vec::new(),
+                        resources,
+                    )
+                }
+                None => {
+                    let Some(service) = parameters
+                        .and_then(|parameters| parameters.get(PARAMETER_SERVICE))
+                        .map(String::as_str)
+                        .map(str::trim)
+                        .filter(|service| !service.is_empty())
+                    else {
+                        // The action names no service, so there is no API for the fault to
+                        // be about: nothing is published rather than a fault aimed at every
+                        // service.
+                        continue;
+                    };
+                    let operations = named_operations(
+                        parameters.and_then(|parameters| parameters.get(PARAMETER_OPERATIONS)),
+                    );
+                    if operations.is_empty() {
+                        continue;
+                    }
+                    // The `Roles` target's resolution, by the same reading every other
+                    // action's resources go through: the roles the client was told the
+                    // action would act on.
+                    let mut principals = action_target_arns(
+                        action.targets.as_ref(),
+                        &self.targets,
+                        &self.resolved_targets,
+                        RESOURCE_TYPE_IAM_ROLE,
+                    );
+                    principals.truncate(MAX_LEASE_PRINCIPALS);
+                    if principals.is_empty() {
+                        continue;
+                    }
+                    (service.to_string(), operations, principals, Vec::new())
+                }
             };
-            let operations = named_operations(
-                parameters.and_then(|parameters| parameters.get(PARAMETER_OPERATIONS)),
-            );
-            if operations.is_empty() {
-                continue;
-            }
-            // The `Roles` target's resolution, by the same reading every other action's
-            // resources go through: the roles the client was told the action would act on.
-            let mut principals = action_target_arns(
-                action.targets.as_ref(),
-                &self.targets,
-                &self.resolved_targets,
-                RESOURCE_TYPE_IAM_ROLE,
-            );
-            principals.truncate(MAX_LEASE_PRINCIPALS);
-            if principals.is_empty() {
-                // No role resolved, so the fault affects nobody: a target that identified
-                // no resource is not a licence to fail every caller's calls.
-                continue;
-            }
             let Some(percentage) = named_percentage(
                 parameters.and_then(|parameters| parameters.get(PARAMETER_PERCENTAGE)),
             ) else {
                 // The action states a share this emulator cannot read as one, so WHICH
                 // calls it affects is not known: nothing is published rather than a fault
-                // widened to every call of the targeted roles.
+                // widened to every call the action could have named.
                 continue;
             };
             leases.push(ApiFaultLease {
                 experiment_id: self.id.clone(),
                 action_name: name.clone(),
-                service: service.to_string(),
+                service,
                 operations,
                 principals,
+                resources,
                 percentage,
                 fault,
                 from: run.start_due,
@@ -414,6 +507,16 @@ mod tests {
                 failure: Some(("Unavailable", 503)),
             },
             Class {
+                case: "the expired-iterator class of a Kinesis data stream",
+                action_id: ACTION_ID_KINESIS_STREAM_EXPIRED_ITERATOR,
+                failure: Some(("ExpiredIteratorException", 400)),
+            },
+            Class {
+                case: "a Kinesis action whose message this module does not state",
+                action_id: "aws:kinesis:stream-provisioned-throughput-exception",
+                failure: None,
+            },
+            Class {
                 case: "an action that waits",
                 action_id: super::super::ACTION_ID_FIS_WAIT,
                 failure: None,
@@ -445,6 +548,48 @@ mod tests {
                 "case {:?}: expected injects_an_api_fault {}, got the other",
                 row.case,
                 row.failure.is_some()
+            );
+        }
+    }
+
+    /// RULE: an action whose fault is about a RESOURCE carries its own service, operations
+    /// and target resource type; an action whose fault is about who made the call carries
+    /// none of them here, because its own parameters state them.
+    #[test]
+    fn a_resource_scoped_action_states_the_calls_it_fails() {
+        /// One action id put to the scope table: the service, operations and target
+        /// resource type its fault is scoped by, or none.
+        struct Scoped {
+            case: &'static str,
+            action_id: &'static str,
+            scope: Option<(&'static str, &'static [&'static str], &'static str)>,
+        }
+        let rows = [
+            Scoped {
+                case: "the expired-iterator action of a Kinesis data stream",
+                action_id: ACTION_ID_KINESIS_STREAM_EXPIRED_ITERATOR,
+                scope: Some(("kinesis", &["GetRecords"], "aws:kinesis:stream")),
+            },
+            Scoped {
+                case: "an action that fails a role's calls",
+                action_id: ACTION_ID_FIS_INJECT_API_INTERNAL_ERROR,
+                scope: None,
+            },
+            Scoped {
+                case: "an action that waits",
+                action_id: super::super::ACTION_ID_FIS_WAIT,
+                scope: None,
+            },
+        ];
+        for row in &rows {
+            let scope = resource_scope(row.action_id);
+            let stated = scope
+                .as_ref()
+                .map(|scope| (scope.service, scope.operations, scope.resource_type));
+            assert_eq!(
+                stated, row.scope,
+                "case {:?}: expected {:?}, got {stated:?}",
+                row.case, row.scope
             );
         }
     }

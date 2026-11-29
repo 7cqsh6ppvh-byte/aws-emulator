@@ -6,13 +6,14 @@
 //! ## The rule this module carries
 //!
 //! A fault-injection experiment whose action injects an API error does not merely record a
-//! status: while that action is running, the API calls it names FAIL. The action states who
-//! is affected (the IAM roles its target resolved to), which service's API, which operations
-//! of it, what share of the calls, and for how long — so one request is affected exactly when
-//! it was made with one of those roles' credentials, names one of those operations of that
-//! service, and arrives inside the action's own window. Outside any of those four it is
-//! served as it always was: another principal, another operation, another service and an
-//! instant past the window are all unaffected.
+//! status: while that action is running, the API calls it names FAIL. The action states what
+//! is affected (the IAM roles its target resolved to, or the RESOURCES its target resolved
+//! to), which service's API, which operations of it, what share of the calls, and for how
+//! long — so one request is affected exactly when it was made with one of those roles'
+//! credentials or addresses one of those resources, names one of those operations of that
+//! service, and arrives inside the action's own window. Outside any of those it is served as
+//! it always was: another principal, another resource, another operation, another service and
+//! an instant past the window are all unaffected.
 //!
 //! ## Why it lives here
 //!
@@ -43,6 +44,9 @@ pub const MAX_LEASE_OPERATIONS: usize = 32;
 /// The most principals ONE lease affects, out of the ones its action's target resolved to.
 pub const MAX_LEASE_PRINCIPALS: usize = 32;
 
+/// The most resources ONE lease affects, out of the ones its action's target resolved to.
+pub const MAX_LEASE_RESOURCES: usize = 32;
+
 /// The share of calls a lease affects when its action named none: every one of them.
 ///
 /// The `percentage` parameter of an API-error action is optional, and an action that leaves
@@ -65,7 +69,12 @@ pub struct InjectedFault {
     pub message: String,
 }
 
-/// One running action's injection: who it affects, what it affects, and for how long.
+/// One running action's injection: what it affects, what it affects it on, and for how long.
+///
+/// A lease is SCOPED by whatever its action names: the principals its `Roles` target resolved
+/// to (an action that fails the calls made with a set of IAM roles), or the resources its
+/// target resolved to (an action that fails the calls addressing a set of resources). A lease
+/// naming neither is about no call at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiFaultLease {
     /// The experiment whose action published this lease, which is what a withdrawal
@@ -80,8 +89,13 @@ pub struct ApiFaultLease {
     /// [`MAX_LEASE_OPERATIONS`] of them.
     pub operations: Vec<String>,
     /// Every spelling of the principals affected: the ARNs of the IAM roles the action's
-    /// target resolved to, at most [`MAX_LEASE_PRINCIPALS`] of them.
+    /// target resolved to, at most [`MAX_LEASE_PRINCIPALS`] of them. Empty for a lease that
+    /// is not about who made the call.
     pub principals: Vec<String>,
+    /// The resources affected: the ARNs the action's target resolved to, at most
+    /// [`MAX_LEASE_RESOURCES`] of them. Empty for a lease that is not about which resource
+    /// the call addresses.
+    pub resources: Vec<String>,
     /// The share of the calls it names that are affected, 0..=100.
     pub percentage: u8,
     /// The failure an affected call answers with.
@@ -94,18 +108,22 @@ pub struct ApiFaultLease {
 
 impl ApiFaultLease {
     /// Whether this lease is about a call of `operation` on `service` made by one of
-    /// `principals`, at `now`.
+    /// `principals` and addressing one of `resources`, at `now`.
     ///
-    /// Every one of the four has to hold: the service, the operation, the principal and the
-    /// window. The service and the operation are compared without regard to ASCII case, the
-    /// spelling of an API name being the same name however a client cased it; a principal is
-    /// compared exactly, an ARN naming one resource.
+    /// The service, the operation and the window always have to hold: the service and the
+    /// operation are compared without regard to ASCII case, the spelling of an API name being
+    /// the same name however a client cased it. Then the lease's own SCOPE decides — a lease
+    /// that names principals is about a call one of them made, a lease that names resources
+    /// is about a call addressing one of them, and one that names both is about a call
+    /// satisfying each. An ARN is compared exactly, naming one resource. A lease that names
+    /// neither is about no call.
     #[must_use]
     pub fn covers(
         &self,
         service: &str,
         operation: &str,
         principals: &[String],
+        resources: &[String],
         now: SystemTime,
     ) -> bool {
         if now < self.from || now >= self.until {
@@ -121,9 +139,16 @@ impl ApiFaultLease {
         {
             return false;
         }
-        self.principals
-            .iter()
-            .any(|affected| principals.iter().any(|spelling| spelling == affected))
+        if self.principals.is_empty() && self.resources.is_empty() {
+            return false;
+        }
+        if !self.principals.is_empty() && !names_one_of(&self.principals, principals) {
+            return false;
+        }
+        if !self.resources.is_empty() && !names_one_of(&self.resources, resources) {
+            return false;
+        }
+        true
     }
 
     /// Whether a call this lease covers is affected on the draw `draw`, a value in
@@ -137,6 +162,14 @@ impl ApiFaultLease {
     pub fn affects(&self, draw: u8) -> bool {
         draw < self.percentage
     }
+}
+
+/// Whether any of `affected` is one of `named`, both being ARNs a lease and a call spell a
+/// principal or a resource by.
+fn names_one_of(affected: &[String], named: &[String]) -> bool {
+    affected
+        .iter()
+        .any(|entry| named.iter().any(|spelling| spelling == entry))
 }
 
 /// Every lease the emulator holds right now.
@@ -186,9 +219,9 @@ impl InjectedApiFaults {
         &self.leases
     }
 
-    /// The fault a call of `operation` on `service` made by one of `principals` is affected
-    /// by at `now`, or `None` when no lease covers it or no covering lease affects the draw
-    /// `draw`.
+    /// The fault a call of `operation` on `service` made by one of `principals` and
+    /// addressing one of `resources` is affected by at `now`, or `None` when no lease covers
+    /// it or no covering lease affects the draw `draw`.
     ///
     /// Every covering lease is asked, in the order they were published, and the first one
     /// whose own share the draw falls in decides: two experiments injecting into one
@@ -201,12 +234,13 @@ impl InjectedApiFaults {
         service: &str,
         operation: &str,
         principals: &[String],
+        resources: &[String],
         now: SystemTime,
         draw: u8,
     ) -> Option<&InjectedFault> {
         self.leases
             .iter()
-            .filter(|lease| lease.covers(service, operation, principals, now))
+            .filter(|lease| lease.covers(service, operation, principals, resources, now))
             .find(|lease| lease.affects(draw))
             .map(|lease| &lease.fault)
     }
@@ -239,11 +273,33 @@ mod tests {
             service: "ec2".to_string(),
             operations: vec!["DescribeAvailabilityZones".to_string()],
             principals: vec!["arn:aws:iam::000000000000:role/target".to_string()],
+            resources: Vec::new(),
             percentage,
             fault: InjectedFault {
                 status: 500,
                 code: "InternalError".to_string(),
                 message: "An internal error has occurred".to_string(),
+            },
+            from,
+            until: from + Duration::from_secs(60),
+        }
+    }
+
+    /// A lease of the whole share scoped to ONE RESOURCE rather than to a principal: the
+    /// form an action that fails the calls addressing a set of resources publishes.
+    fn resource_lease(from: SystemTime, resource: &str) -> ApiFaultLease {
+        ApiFaultLease {
+            experiment_id: "EXP000000000003".to_string(),
+            action_name: "expire".to_string(),
+            service: "kinesis".to_string(),
+            operations: vec!["GetRecords".to_string()],
+            principals: Vec::new(),
+            resources: vec![resource.to_string()],
+            percentage: EVERY_CALL,
+            fault: InjectedFault {
+                status: 400,
+                code: "ExpiredIteratorException".to_string(),
+                message: "Iterator expired.".to_string(),
             },
             from,
             until: from + Duration::from_secs(60),
@@ -349,13 +405,77 @@ mod tests {
             },
         ];
         for row in &rows {
-            let covered = held.covers(row.service, row.operation, row.principals, row.instant);
+            let covered = held.covers(row.service, row.operation, row.principals, &[], row.instant);
             assert_eq!(
                 covered, row.affected,
                 "case {:?}: expected covers {}, got {covered}",
                 row.case, row.affected
             );
         }
+    }
+
+    /// One call put to a resource-scoped lease: the resources it addresses and whether the
+    /// lease is about it.
+    struct ResourceCall<'a> {
+        case: &'a str,
+        operation: &'a str,
+        resources: &'a [String],
+        affected: bool,
+    }
+
+    /// RULE: a lease scoped to RESOURCES is about a call addressing one of them, whoever
+    /// made it — and about no call that addresses another resource or none at all.
+    #[test]
+    fn a_resource_scoped_lease_covers_only_the_calls_addressing_its_resources() {
+        let from = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let targeted = "arn:aws:kinesis:us-east-1:000000000000:stream/targeted";
+        let held = resource_lease(from, targeted);
+        let inside = from + Duration::from_secs(1);
+        let addressed = vec![targeted.to_string()];
+        let other = vec!["arn:aws:kinesis:us-east-1:000000000000:stream/other".to_string()];
+        let nothing: Vec<String> = Vec::new();
+        let rows = [
+            ResourceCall {
+                case: "the named operation on the targeted resource",
+                operation: "GetRecords",
+                resources: &addressed,
+                affected: true,
+            },
+            ResourceCall {
+                case: "another operation on the targeted resource",
+                operation: "GetShardIterator",
+                resources: &addressed,
+                affected: false,
+            },
+            ResourceCall {
+                case: "the named operation on another resource",
+                operation: "GetRecords",
+                resources: &other,
+                affected: false,
+            },
+            ResourceCall {
+                case: "a call addressing no resource at all",
+                operation: "GetRecords",
+                resources: &nothing,
+                affected: false,
+            },
+        ];
+        for row in &rows {
+            // No principal is named by such a lease, so the caller's own identity decides
+            // nothing: the rows pass none.
+            let covered = held.covers("kinesis", row.operation, &[], row.resources, inside);
+            assert_eq!(
+                covered, row.affected,
+                "case {:?}: expected covers {}, got {covered}",
+                row.case, row.affected
+            );
+        }
+        let elapsed = held.covers("kinesis", "GetRecords", &[], &addressed, from + Duration::from_secs(60));
+        assert!(
+            !elapsed,
+            "case \"the instant the action ends\": expected the lease to cover nothing, got \
+             covers true"
+        );
     }
 
     /// RULE: the share a lease affects is its `percentage` — every call at 100, none at 0,
@@ -416,6 +536,7 @@ mod tests {
             "ec2",
             "DescribeAvailabilityZones",
             &targeted,
+            &[],
             now,
             0,
         );
@@ -430,6 +551,7 @@ mod tests {
             "ec2",
             "DescribeAvailabilityZones",
             &targeted,
+            &[],
             now,
             0,
         );
@@ -458,7 +580,7 @@ mod tests {
             message: "Request limit exceeded.".to_string(),
         };
         registry.publish("EXP000000000002", vec![throttle]);
-        let answered = registry.fault_for("ec2", "DescribeAvailabilityZones", &targeted, now, 0);
+        let answered = registry.fault_for("ec2", "DescribeAvailabilityZones", &targeted, &[], now, 0);
         assert_eq!(
             answered.map(|fault| (fault.status, fault.code.as_str())),
             Some((503, "RequestLimitExceeded")),

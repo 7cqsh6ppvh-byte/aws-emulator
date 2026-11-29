@@ -83,6 +83,11 @@ pub fn injected_fault<Eng: Send + Sync + 'static>(
         super::authorization::ACTION_PREFIX,
         operation,
         &principals,
+        // A lease scoped to RESOURCES is about the resource a call addresses, which is a
+        // fact about that call's own input: this gate is taken ahead of every operation of
+        // this service, before any input is read, so it answers the principal-scoped leases
+        // and leaves a resource-scoped one to whoever reads the resource.
+        &[],
         SystemTime::now(),
         call_draw(),
     )

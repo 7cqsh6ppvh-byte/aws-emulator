@@ -506,12 +506,13 @@ async fn two_experiments_from_one_template_run_independently() {
 /// span at all, so the action contributes nothing to the run and the experiment still runs
 /// to a terminal status — the request is ANSWERED either way.
 ///
-/// `aws:fis:wait`'s `duration` is range-checked when the template is created, but every
-/// other action's is not (each action publishes its own range, which this service does not
-/// hold), so the value reaches the run plan as the caller sent it. The rows differ along
-/// why the value names no span: a magnitude past what a `Duration` can hold, in seconds and
-/// in days and in every field at once; a span whose length depends on the calendar; and a
-/// value that is not a duration at all.
+/// The value reaches the run plan as the caller sent it, because the member it travels in is
+/// not a parameter the action's published contract declares: a `duration` a contract DOES
+/// declare is range-checked when the template is created
+/// ([`crate::action_duration_range`]), so the plan is what has to stay total over every
+/// other spelling of one. The rows differ along why the value names no span: a magnitude
+/// past what a `Duration` can hold, in seconds and in days and in every field at once; a
+/// span whose length depends on the calendar; and a value that is not a duration at all.
 #[tokio::test]
 async fn a_duration_that_names_no_representable_span_is_answered_and_not_run() {
     let router = emulator();
@@ -543,12 +544,10 @@ async fn a_duration_that_names_no_representable_span_is_answered_and_not_run() {
                     "targets": {},
                     "actions": {
                         "fault": {
-                            "actionId": "aws:fis:inject-api-internal-error",
-                            "parameters": {
-                                "duration": duration,
-                                "service": "ec2",
-                                "operations": "DescribeAvailabilityZones"
-                            }
+                            // An action whose published contract declares NO `duration`
+                            // parameter, so the value travels to the run plan unjudged.
+                            "actionId": "aws:ec2:reboot-instances",
+                            "parameters": { "duration": duration }
                         }
                     }
                 }),
@@ -556,8 +555,8 @@ async fn a_duration_that_names_no_representable_span_is_answered_and_not_run() {
             .await;
             assert_eq!(
                 created.status, 200,
-                "case {case:?}: this service holds no range for a non-wait action's duration, \
-                 so the create is accepted; got {} with {:?}",
+                "case {case:?}: a `duration` this action's contract does not declare is \
+                 stored as sent, so the create is accepted; got {} with {:?}",
                 created.status, created.body
             );
             let template_id = created.member("experimentTemplate")["id"]

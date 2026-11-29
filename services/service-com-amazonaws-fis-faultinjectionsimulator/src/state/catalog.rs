@@ -1097,11 +1097,21 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
         id: "aws:kinesis:stream-expired-iterator-exception",
         description: "Injects ExpiredIteratorException into the read requests of a Kinesis data \
                       stream.",
-        parameters: &[ActionCatalogParameter {
-            name: "duration",
-            description: "The duration of the action, in ISO 8601 format.",
-            required: true,
-        }],
+        parameters: &[
+            ActionCatalogParameter {
+                name: "duration",
+                description: "The duration of the action, in ISO 8601 format.",
+                required: true,
+            },
+            // The share of the stream's affected calls the action fails, which is what the
+            // fault published for it is scoped by ([`api_fault_injection`]); optional, as it
+            // is on every other action of this reference that states a share.
+            ActionCatalogParameter {
+                name: "percentage",
+                description: "The percentage of calls to affect.",
+                required: false,
+            },
+        ],
         targets: &[ActionCatalogTarget {
             name: "KinesisStreams",
             resource_type: "aws:kinesis:stream",
@@ -1113,11 +1123,18 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
         id: "aws:kinesis:stream-provisioned-throughput-exception",
         description: "Injects ProvisionedThroughputExceededException into the requests of a \
                       Kinesis data stream.",
-        parameters: &[ActionCatalogParameter {
-            name: "duration",
-            description: "The duration of the action, in ISO 8601 format.",
-            required: true,
-        }],
+        parameters: &[
+            ActionCatalogParameter {
+                name: "duration",
+                description: "The duration of the action, in ISO 8601 format.",
+                required: true,
+            },
+            ActionCatalogParameter {
+                name: "percentage",
+                description: "The percentage of calls to affect.",
+                required: false,
+            },
+        ],
         targets: &[ActionCatalogTarget {
             name: "KinesisStreams",
             resource_type: "aws:kinesis:stream",

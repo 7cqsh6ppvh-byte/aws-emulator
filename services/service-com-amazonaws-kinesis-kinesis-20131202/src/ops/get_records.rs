@@ -256,6 +256,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
 
+        // "Specify a shard iterator using the ShardIterator parameter. The shard iterator
+        // specifies the position in the shard from which you want to start reading data
+        // records sequentially": the position travels inside the iterator, so it is read ONCE
+        // here and the three reads below — which key the stream is encrypted under, whether a
+        // fault is injected into reads of it, and the records at the position — are all about
+        // that one decoding. A string this service never issued names no position, which is
+        // the refusal the body answers once the guard is taken.
+        let named = crate::state::ShardIteratorToken::decode(&input.shard_iterator);
+
         // The stream's own CMK decides whether its data plane serves this read at all, so
         // the key is resolved against KMS first: a record of an encrypted stream is served
         // by unwrapping it under that key, and a disabled key is the modelled
@@ -265,12 +274,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // again.
         let encryption_key = {
             let store = state.lock();
-            crate::state::ShardIteratorToken::decode(&input.shard_iterator)
-                .and_then(|token| {
-                    store
-                        .stream_by_arn(now, &region, &token.stream_arn)
-                        .and_then(|stream| stream.encryption_key().map(str::to_string))
-                })
+            named.as_ref().and_then(|token| {
+                store
+                    .stream_by_arn(now, &region, &token.stream_arn)
+                    .and_then(|stream| stream.encryption_key().map(str::to_string))
+            })
         };
         if let Some(key_id) = encryption_key {
             if let crate::state::KeyState::Disabled(key_arn) =
@@ -285,14 +293,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A RUNNING fault-injection experiment whose action injects an error into this
+        // stream's reads makes this read FAIL for as long as that action runs
+        // ([`crate::state::injected_stream_fault`]): the fault is about the stream the
+        // iterator names, which is the stream this read is of. Decided before the store
+        // guard below is taken, because the leases live in another store of the same engine,
+        // and only for a stream the experiment's target resolved to — another stream's reads
+        // are served exactly as before, and so is a fresh `GetShardIterator`, which is how a
+        // reader recovers from this class of failure.
+        if let Some(token) = named.as_ref() {
+            if let Some(crate::state::InjectedStreamFault::ExpiredIterator(message)) =
+                crate::state::injected_stream_fault(&*self.engine, Self::NAME, &token.stream_arn, now)
+            {
+                return Err(GetRecordsErrorModeled::ExpiredIteratorException(
+                    ExpiredIteratorException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        }
+
         // Reading records changes nothing a later caller sees: every part of the position
         // travels inside the iterator, so the guard below is only ever read through.
         let store = state.lock();
 
-        // "Specify a shard iterator using the ShardIterator parameter. The shard iterator
-        // specifies the position in the shard from which you want to start reading data
-        // records sequentially": a string this service never issued names no position.
-        let Some(token) = crate::state::ShardIteratorToken::decode(&input.shard_iterator) else {
+        // A string this service never issued named no position.
+        let Some(token) = named else {
             return Err(invalid_argument(
                 crate::state::INVALID_SHARD_ITERATOR_MESSAGE.to_string(),
             ));

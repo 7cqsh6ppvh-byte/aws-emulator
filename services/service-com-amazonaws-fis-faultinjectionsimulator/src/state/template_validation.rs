@@ -153,10 +153,9 @@ pub(super) fn target_parameters_refusal(
 /// * `actionId` is "the ID of the action", one of the actions FIS PUBLISHES
 ///   ([`ACTION_CATALOG`], which `GetAction` reports from), so an id the catalog holds no
 ///   action for is refused rather than stored and later started;
-/// * the parameters that action's catalogued contract marks required are supplied — for the
-///   built-in wait that is its `duration`, whose documented 1 to 720 minute range is
-///   checked with it, and for every other published action the parameters that action's
-///   own entry records as required;
+/// * the parameters that action's catalogued contract marks required are supplied, and the
+///   `duration` that contract declares names a span inside the documented 1 to 720 minute
+///   window ([`action_parameters_refusal`]);
 /// * each entry of `targets` names, under a target key that action SUPPORTS, a target the
 ///   same template declares, of the resource type the action's entry records for that key.
 pub fn actions_refusal(
@@ -297,8 +296,8 @@ pub(super) fn cycle_from<'a>(
 }
 
 /// `None` when `action` supplies every parameter its catalogued contract `entry` marks
-/// required, and the built-in wait's `duration` names a span within the documented range;
-/// otherwise the `ValidationException` that refuses the template.
+/// required, and the `duration` that contract declares names a span within the documented
+/// range; otherwise the `ValidationException` that refuses the template.
 ///
 /// `ActionParameter$required` is reported by `GetAction` for every published action, so
 /// which parameters an action needs is part of the contract this service already serves —
@@ -323,23 +322,30 @@ pub(super) fn action_parameters_refusal(
             )));
         }
     }
-    // The wait is the one action FIS documents a RANGE for its `duration`: "duration — the
-    // duration of the wait", 1 to 720 minutes. Another action's `duration` names the span
-    // of that action, for which no bound is published, so its value is stored as sent.
-    if action_id != WAIT_ACTION_ID {
+    // A `duration` an action's published contract DECLARES is "the duration of the action,
+    // in ISO 8601 format", and the range the FIS actions reference publishes for such a
+    // parameter is 1 to 720 minutes: a value outside it names a span no experiment of this
+    // action could run for, so the template is refused rather than stored. A `duration` the
+    // contract declares no parameter for is not that parameter at all, so it is stored as
+    // sent.
+    if !entry
+        .parameters
+        .iter()
+        .any(|parameter| parameter.name == DURATION_PARAMETER)
+    {
         return None;
     }
     let duration = action
         .parameters
         .as_ref()
         .and_then(|parameters| parameters.get(DURATION_PARAMETER))?;
-    match wait_duration(duration) {
+    match action_duration(duration) {
         Ok(_) => None,
-        Err(WaitDurationProblem::OutOfRange) => Some(invalid_input(format!(
+        Err(ActionDurationProblem::OutOfRange) => Some(invalid_input(format!(
             "'{DURATION_PARAMETER}' must be within a range of \
-             {WAIT_DURATION_MIN_MINUTES} to {WAIT_DURATION_MAX_MINUTES} minutes."
+             {ACTION_DURATION_MIN_MINUTES} to {ACTION_DURATION_MAX_MINUTES} minutes."
         ))),
-        Err(WaitDurationProblem::NotADuration) => Some(invalid_input(format!(
+        Err(ActionDurationProblem::NotADuration) => Some(invalid_input(format!(
             "actions.{name}.parameters.'{DURATION_PARAMETER}' must be a \
              duration in ISO 8601 format."
         ))),

@@ -127,8 +127,8 @@ fn waits_for<'a>(
 /// this one and is not read as it.
 ///
 /// A value that is not an ISO 8601 duration contributes nothing rather than a made-up
-/// span: [`wait_duration`]'s own 1..720-minute range is NOT applied here, because that is
-/// the range documented for `aws:fis:wait` and each other action publishes its own.
+/// span: the documented range [`action_duration`] applies when a template is admitted is
+/// not re-applied here, because a stored action has already been judged by it.
 pub fn action_span(action: &ExperimentTemplateAction) -> Duration {
     action
         .parameters

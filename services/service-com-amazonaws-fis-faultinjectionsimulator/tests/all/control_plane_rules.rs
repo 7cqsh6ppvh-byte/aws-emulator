@@ -256,22 +256,23 @@ async fn the_wait_actions_duration_is_bounded_when_the_template_is_created() {
     }
 }
 
-/// RULE: the documented 1-to-720-minute range belongs to the `aws:fis:wait` action's
-/// `duration`, not to every parameter called `duration`: FIS publishes a range for the
-/// wait's own duration and none for another action's, so another action's is stored as
-/// sent.
+/// RULE: the documented 1-to-720-minute range belongs to a `duration` a published action's
+/// own contract DECLARES, not to every member spelled `duration`: an action whose contract
+/// records no such parameter is carrying some other value under that name, so it is stored
+/// as sent. The range itself, over every action that does declare one, is
+/// [`crate::action_duration_range`].
 #[tokio::test]
 async fn another_actions_parameters_are_stored_as_sent() {
     let router = emulator();
 
     // The rows differ along the action id and along what its published contract says about
-    // a `duration`: one whose contract records no such parameter, one that takes no
-    // parameter at all, and one that REQUIRES a duration — each carrying a span well
-    // outside the wait action's bound.
+    // a `duration`: one whose contract records a DIFFERENT span parameter, one that takes
+    // no parameter at all, and one whose only parameters are other values — each carrying a
+    // span well outside the documented window.
     let rows = [
         ("stop-instances", "aws:ec2:stop-instances", "PT13H"),
         ("reboot-instances", "aws:ec2:reboot-instances", "P2Y"),
-        ("pause-volume-io", "aws:ebs:pause-volume-io", "PT0S"),
+        ("terminate-instances", "aws:ec2:terminate-instances", "PT0S"),
     ];
 
     for (case, action_id, duration) in rows {

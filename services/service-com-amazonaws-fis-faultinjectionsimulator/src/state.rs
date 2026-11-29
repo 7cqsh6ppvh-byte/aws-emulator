@@ -313,8 +313,7 @@ pub const MAX_ACTIONS_PER_TEMPLATE: usize = 20;
 pub const MAX_PARALLEL_ACTIONS: usize = 10;
 
 /// The built-in FIS action that waits: "aws:fis:wait — Run a wait action for a specified
-/// duration". Its whole effect is elapsed time, and it is the action whose `duration`
-/// parameter FIS documents a range for.
+/// duration". Its whole effect is elapsed time.
 pub const WAIT_ACTION_ID: &str = "aws:fis:wait";
 
 /// The parameter an action's own length comes from: "duration — The duration of the
@@ -323,12 +322,13 @@ pub const WAIT_ACTION_ID: &str = "aws:fis:wait";
 /// duration of the wait").
 pub const DURATION_PARAMETER: &str = "duration";
 
-/// The smallest wait `aws:fis:wait` accepts: the documented range of its `duration` is
-/// 1 to 720 minutes (12 hours).
-pub const WAIT_DURATION_MIN_MINUTES: u64 = 1;
+/// The shortest span an action's `duration` may name: the documented range of a built-in
+/// action's `duration` is 1 to 720 minutes (12 hours), the window the FIS actions reference
+/// publishes for it.
+pub const ACTION_DURATION_MIN_MINUTES: u64 = 1;
 
-/// The largest wait `aws:fis:wait` accepts. See [`WAIT_DURATION_MIN_MINUTES`].
-pub const WAIT_DURATION_MAX_MINUTES: u64 = 720;
+/// The longest span an action's `duration` may name. See [`ACTION_DURATION_MIN_MINUTES`].
+pub const ACTION_DURATION_MAX_MINUTES: u64 = 720;
 
 /// The service principal a template's execution role must let assume it, so FIS can run
 /// the experiment under that role.
@@ -4123,9 +4123,9 @@ pub fn store_full(resource: &str, limit: usize) -> ServiceQuotaExceededException
     }
 }
 
-/// Why a `duration` an `aws:fis:wait` action carries is not one FIS would accept.
+/// Why the `duration` an action carries is not one FIS would accept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaitDurationProblem {
+pub enum ActionDurationProblem {
     /// The value is not an ISO 8601 duration, or names a span whose length is not fixed
     /// (a year or a month).
     NotADuration,
@@ -4133,18 +4133,19 @@ pub enum WaitDurationProblem {
     OutOfRange,
 }
 
-/// The wait an `aws:fis:wait` action's `duration` parameter names.
+/// The span an action's `duration` parameter names.
 ///
-/// "duration — The duration of the wait" is given in ISO 8601 format ([`iso8601_span`] is
+/// "duration — The duration of the action" is given in ISO 8601 format ([`iso8601_span`] is
 /// the parse) and its documented range is
-/// [`WAIT_DURATION_MIN_MINUTES`]..=[`WAIT_DURATION_MAX_MINUTES`] minutes, so a value
-/// outside that bound is not a wait this service accepts.
-pub fn wait_duration(value: &str) -> Result<Duration, WaitDurationProblem> {
-    let span = iso8601_span(value).ok_or(WaitDurationProblem::NotADuration)?;
+/// [`ACTION_DURATION_MIN_MINUTES`]..=[`ACTION_DURATION_MAX_MINUTES`] minutes, so a value
+/// outside that bound is not a span this service accepts for an action.
+pub fn action_duration(value: &str) -> Result<Duration, ActionDurationProblem> {
+    let span = iso8601_span(value).ok_or(ActionDurationProblem::NotADuration)?;
     let minutes = span.as_secs_f64() / 60.0;
     #[allow(clippy::cast_precision_loss)]
-    if minutes < WAIT_DURATION_MIN_MINUTES as f64 || minutes > WAIT_DURATION_MAX_MINUTES as f64 {
-        return Err(WaitDurationProblem::OutOfRange);
+    if minutes < ACTION_DURATION_MIN_MINUTES as f64 || minutes > ACTION_DURATION_MAX_MINUTES as f64
+    {
+        return Err(ActionDurationProblem::OutOfRange);
     }
     Ok(span)
 }
@@ -4338,11 +4339,11 @@ pub fn run_span(modelled: Duration) -> Duration {
 ///
 /// A duration whose length depends on the calendar (a year or a month designator) names no
 /// fixed span, so it is read as no duration at all rather than guessed at — the same
-/// reading [`wait_duration`], which is this parse under `aws:fis:wait`'s documented range,
-/// takes of one.
+/// reading [`action_duration`], which is this parse under the documented range of an
+/// action's `duration`, takes of one.
 ///
-/// TOTAL over every string a caller can send, and nothing in it may panic: the `duration`
-/// of an action that is not `aws:fis:wait` is never range-checked when the template is
+/// TOTAL over every string a caller can send, and nothing in it may panic: a `duration` an
+/// action's published contract does not declare is never range-checked when the template is
 /// created, so this parse runs on unvalidated request text inside `StartExperiment`, while
 /// that handler holds the store guard.
 pub fn iso8601_span(value: &str) -> Option<Duration> {
