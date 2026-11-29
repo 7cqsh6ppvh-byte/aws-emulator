@@ -504,6 +504,13 @@ pub use archive::{is_over_the_unzipped_limit, unzipped_bytes, unzipped_limit_mes
 pub mod invocation_payload;
 pub use invocation_payload::unparseable_payload_message;
 
+/// What an invocation's `ClientContext` carries, and the refusal for a value that carries no
+/// client context at all, live in [`invocation_client_context`], beside the payload above. It
+/// is re-exported here for the same reason as [`capacity_provider`]: every operation that
+/// takes a client context names it as `crate::state::…`.
+pub mod invocation_client_context;
+pub use invocation_client_context::{client_context_document, INVALID_CLIENT_CONTEXT_MESSAGE};
+
 /// The managed runtime VERSION a function runs on — the ARN it is addressed by, the digest
 /// that ARN carries, the BUILD an execution environment reports initialising on, and the
 /// runtime an offered ARN names back — lives in [`runtime_version`]. It is re-exported here

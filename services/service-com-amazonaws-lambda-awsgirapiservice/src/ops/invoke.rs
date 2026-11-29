@@ -446,24 +446,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let log_type = input.log_type.clone();
         // "Up to 3,583 bytes of base64-encoded data about the invoking client to pass to
         // the function in the context object": the handler is given the DECODED document,
-        // which is what `context.client_context` is on the real runtime. A value that is
-        // not base64 is refused rather than passed on as itself.
+        // which is what `context.client_context` is on the real runtime. A value carrying no
+        // such document — one that is not base64, or whose base64 is no JSON object — is
+        // refused rather than passed on as itself
+        // (`crate::state::invocation_client_context`).
         let client_context = match input.client_context.as_deref() {
             None => None,
-            Some(encoded) => match ::base64::Engine::decode(
-                &::base64::engine::general_purpose::STANDARD,
-                encoded,
-            )
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            {
+            Some(encoded) => match crate::state::client_context_document(encoded) {
                 Some(decoded) => Some(decoded),
                 None => {
                     return Err(InvokeErrorModeled::InvalidRequestContentException(
                         InvalidRequestContentException {
                             r#type: None,
                             message: Some(
-                                "ClientContext is not valid base64-encoded data.".to_string(),
+                                crate::state::INVALID_CLIENT_CONTEXT_MESSAGE.to_string(),
                             ),
                         },
                     )

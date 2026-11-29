@@ -754,7 +754,8 @@ async fn a_payload_is_refused_only_where_no_json_value_can_be_read_out_of_it() {
             br#"{"k":1}xx"#.to_vec(),
             Expected::Unmarshalled(
                 "Runtime.UnmarshalError",
-                "Unable to unmarshal input: Extra data: line 1 column 8 (char 7)",
+                "Unable to unmarshal input: Extra data: line 1 column 8 - line 1 column 10 \
+                 (char 7 - 9)",
             ),
         ),
         (
@@ -762,7 +763,8 @@ async fn a_payload_is_refused_only_where_no_json_value_can_be_read_out_of_it() {
             br#"{"k":1} {"k":2}"#.to_vec(),
             Expected::Unmarshalled(
                 "Runtime.UnmarshalError",
-                "Unable to unmarshal input: Extra data: line 1 column 9 (char 8)",
+                "Unable to unmarshal input: Extra data: line 1 column 9 - line 1 column 16 \
+                 (char 8 - 15)",
             ),
         ),
         (

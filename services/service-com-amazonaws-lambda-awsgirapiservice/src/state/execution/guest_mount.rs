@@ -13,12 +13,14 @@
 //! ([`super::bootstrap`]), so a file is reachable through an import and through a filesystem
 //! call because it is ONE held entry either way.
 //!
-//! It is not a host seam and holds no host call:
+//! It is not a host seam for the FILESYSTEM of the host: nothing here opens a host path.
 //!
 //! * the entries are the ones the HOST already read out of the archives this emulator holds
-//!   ([`super::package`]) and handed to the run, so a file this answers for is one the
-//!   function's own package or one of its layers really carries, and one it does not carry
-//!   reads as absent (`ENOENT`);
+//!   ([`super::package`]), so a file this answers for is one the function's own package or one
+//!   of its layers really carries, and one it does not carry reads as absent (`ENOENT`). The
+//!   files of the function's own mounts are HELD by the host and read one at a time
+//!   ([`super::python::MountedFiles`]), which is what makes a mount behave like one: a `stat`
+//!   is the file's size, and only a read of a file is memory the run holds;
 //! * the calls go on `os`, which is the module a handler reads its filesystem through. The
 //!   `posix` module `os` is built on is left exactly as the host narrowed it
 //!   ([`super::host_posix`], `super::python`'s `narrow_posix`): every call on it still refuses,
@@ -62,7 +64,9 @@ import errno
 import io
 import os
 
-# Every FILE the mounts hold: its absolute path, to the text the archive carried.
+# Every FILE the mounts hold: its absolute path, to what the mount itself holds for it — the
+# text or the bytes the archive carried, or `None` for an entry the HOST holds and answers on
+# demand ([_mount_held]).
 _MOUNT_FILES = {}
 # Every DIRECTORY they hold: the directories of those files, the roots the mounts are at and
 # the directories those roots are under.
@@ -185,22 +189,48 @@ def _mount_governs(resolved):
     return False
 
 
+def _mount_held(resolved):
+    """What the file at `resolved` holds: the text or the bytes the archive carried, and `None`
+    when the mounts hold no such file.
+
+    An entry of the function's OWN mounts — its deployment package, its layers — is held by the
+    HOST rather than copied into this environment (`_lambda_host.mount`): the mount holds its
+    path and the content is answered when something really reads it, so extracting a mount
+    costs this run nothing and only a READ of a file is memory the function holds. The
+    runtime's own modules are text of this environment and are held here.
+    """
+    held = _MOUNT_FILES.get(resolved)
+    if held is None:
+        return _host.mount(resolved)
+    return held
+
+
 def _mount_bytes(resolved):
     """The bytes the file at `resolved` holds.
 
     An entry the archive carried as TEXT is those characters encoded; one it carried as bytes
     that are no text at all is held as the bytes themselves, which are the file.
     """
-    held = _MOUNT_FILES[resolved]
+    held = _mount_held(resolved)
+    if held is None:
+        raise _mount_absent(resolved)
     if isinstance(held, bytes):
         return held
     return held.encode("utf-8")
 
 
 def _mount_size(resolved):
-    """How many bytes the file at `resolved` is, kept once it has been asked for."""
+    """How many bytes the file at `resolved` is, kept once it has been asked for.
+
+    A file the HOST holds is asked for its SIZE and not for its content: how large a file of a
+    mount is, is known from the mount, so a `stat` of a large file a layer ships reports the
+    size that layer really carries without the run holding any of it.
+    """
     if resolved not in _MOUNT_SIZES:
-        _MOUNT_SIZES[resolved] = len(_mount_bytes(resolved))
+        if _MOUNT_FILES.get(resolved) is None:
+            _MOUNT_SIZES[resolved] = _host.mount_size(resolved)
+        else:
+            _MOUNT_SIZES[resolved] = len(_mount_bytes(resolved))
     return _MOUNT_SIZES[resolved]
 
 
@@ -211,7 +241,7 @@ def _mount_text(resolved):
     How the runtime's own path processing reads a file of a mount (a path-configuration file
     of a layer's site directory), rather than going through the calls below.
     """
-    held = _MOUNT_FILES.get(resolved)
+    held = _mount_held(resolved)
     if isinstance(held, bytes):
         return None
     return held

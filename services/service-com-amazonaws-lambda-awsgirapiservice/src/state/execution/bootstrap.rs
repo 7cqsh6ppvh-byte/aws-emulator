@@ -23,9 +23,13 @@
 //! host's own interpreter surface stays as small as a string in and a string out:
 //!
 //! * `__lambda_input` — a JSON document the host hands to the first call below: the
-//!   handler name, the package's modules and its own data files, the content the function's
-//!   LAYERS mount, the modules the RUNTIME supplies beside them (the AWS SDK), the event and
-//!   the environment the invocation runs with.
+//!   handler name, the PATHS of the package's modules and its own data files, the paths of the
+//!   content the function's LAYERS mount, the modules the RUNTIME supplies beside them (the
+//!   AWS SDK, whose own source does travel in it), the event and the environment the
+//!   invocation runs with. What the function's own entries HOLD does not travel in it: the
+//!   host holds those files and answers one when something really reads it
+//!   ([`super::python::MountedFiles`]), so a mount is extracted whole however large its
+//!   entries are and only a read of one is memory the run holds.
 //! * `__lambda_prepare` — the INIT phase: it installs this runtime, imports the handler's
 //!   module and resolves its entry point, answering the empty string when the environment
 //!   is ready and an error document for an initialization that failed. None of that is the
@@ -523,8 +527,8 @@ class _PackageLoader:
         return None
 
     def exec_module(self, module):
-        source = self._sources[self._path]
         filename = self._root + "/" + self._path
+        source = self._source(filename)
         module.__dict__["__file__"] = filename
         # The source is held in memory, not on a filesystem, so the lookup a traceback
         # does for the SOURCE LINE of a frame — `linecache`, which stats the file the
@@ -541,8 +545,19 @@ class _PackageLoader:
         code = compile(source, filename, "exec")
         exec(code, module.__dict__)
 
+    def _source(self, filename):
+        """The TEXT of this module's own entry.
+
+        A mount of the FUNCTION's own files holds its entries' paths and the host holds their
+        content ([`super::guest_mount`]'s `_mount_held`), so the text is asked for when the
+        module is really imported; the runtime's own modules are text this environment holds
+        itself.
+        """
+        held = self._sources[self._path]
+        return _mount_held(filename) if held is None else held
+
     def get_source(self, name):
-        return self._sources[self._path]
+        return self._source(self._root + "/" + self._path)
 
     def is_package(self, name):
         return self._path.endswith("/__init__.py")
@@ -594,11 +609,15 @@ def _mount_entries(sources):
     serves is paths ([`super::guest_mount`]), and the prefixes are this runtime's own way of
     keeping an entry where no module name resolves to it. An entry held as BYTES is decoded
     back to them, so the mount carries the bytes the archive carried.
+
+    An entry the HOST holds carries no content here at all: the mount holds its path and the
+    host answers its content when something reads it, which is how the function's own mounts
+    are served ([`super::python::MountedFiles`]).
     """
     entries = {}
     for held in sources:
         value = sources[held]
-        if held.startswith(_BINARY_PREFIX):
+        if value is not None and held.startswith(_BINARY_PREFIX):
             value = base64.b64decode(value)
         entries[_entry_path(held)] = value
     return entries
@@ -670,11 +689,16 @@ class _PackageFile:
         held = self._held()
         if held is None:
             raise FileNotFoundError(self._root + "/" + self._path)
+        carried = self._sources[held]
+        # An entry the HOST holds is read from it by path, exactly as the filesystem of this
+        # environment reads one ([`super::guest_mount`]).
+        if carried is None:
+            return _mount_bytes(self._root + "/" + self._path)
         # An entry held as BYTES carries their base64, because every held entry travels as
         # text; what the file IS is those bytes.
         if held.startswith(_BINARY_PREFIX):
-            return base64.b64decode(self._sources[held])
-        return self._sources[held].encode("utf-8")
+            return base64.b64decode(carried)
+        return carried.encode("utf-8")
 
     def open(self, mode="r", encoding=None, errors=None, newline=None):
         held = self._bytes()
@@ -1168,6 +1192,11 @@ def _frame_origin(filename):
     return "<frozen %s>" % module, False
 
 
+# The UNIT this runtime's own source is compiled as, which the host names it when it compiles
+# it (`super::python`'s `RUNTIME_UNIT`): a frame standing in this unit is the RUNTIME's own.
+_RUNTIME_UNIT = "<lambda-runtime>"
+
+
 def _frames(trace):
     """One rendered frame per entry of ``trace``, as the error document carries them.
 
@@ -1176,10 +1205,17 @@ def _frames(trace):
     run under the source line) this interpreter can render are not part of the frame the
     runtime reports, and a frozen module's frame is its location alone
     ([_frame_origin]).
+
+    A frame of this runtime's OWN source is no frame of the reported stack: the runtime is the
+    environment the code runs in, exactly as the managed runtime's own entry point is, and
+    neither reports its own frames. So the stack of a failure reaches from the first frame the
+    caller's own import or call stands in to the one that raised.
     """
 
     rendered = []
     for frame in traceback.extract_tb(trace):
+        if frame.filename == _RUNTIME_UNIT:
+            continue
         origin, carries_source = _frame_origin(frame.filename)
         text = '  File "%s", line %s, in %s\n' % (
             origin,
@@ -1190,6 +1226,27 @@ def _frames(trace):
             text += "    %s\n" % frame.line.strip()
         rendered.append(text)
     return rendered
+
+
+def _syntax_frames(error):
+    """The ONE frame a module that does not COMPILE is reported with.
+
+    A syntax error has no stack of its own — no line of the module ran — so what locates it is
+    the compiler's own reading: the file it was compiling, the line it stopped at and that
+    line's own source text, as the uploaded package holds it. The frame is written the way a
+    syntax reporter writes one rather than the way a traceback frame is written ([_frames]).
+
+    The source text is the compiler's when it carried one and the file's own line otherwise,
+    read out of the same entry the module was compiled from ([_PackageLoader.exec_module],
+    which seeds the line cache under that file's name).
+    """
+
+    filename = getattr(error, "filename", None) or ""
+    line_number = getattr(error, "lineno", None)
+    text = getattr(error, "text", None)
+    if not text and filename and line_number:
+        text = linecache.getline(filename, line_number)
+    return ['  File "%s" Line %s\n    %s' % (filename, line_number, text or "")]
 
 
 def _bounded_sleep(seconds):
@@ -1207,6 +1264,19 @@ def _built_in_modules():
     """
 
     return frozenset(sys.builtin_module_names) | {"builtins", "sys"}
+
+
+def _module_path(module_name):
+    """``module_name`` as the dotted path the import system resolves.
+
+    A `Handler` may name its module by PATH as well as by dotted name — the form a handler
+    organised into directories is written in — and the two name the SAME module: a directory
+    separator in a handler's module name is a package separator, so the module is imported as
+    a submodule of the packages above it and a relative import inside it resolves against
+    them.
+    """
+
+    return module_name.replace("/", ".")
 
 
 def _prepare(request, library):
@@ -1336,7 +1406,7 @@ def _prepare(request, library):
         )
 
     try:
-        module = importlib.import_module(module_name)
+        module = importlib.import_module(_module_path(module_name))
     except ImportError as error:
         # A module that is not THERE, under the name the handler gave for it.
         return _raised(
@@ -1346,17 +1416,23 @@ def _prepare(request, library):
         )
     except SyntaxError as error:
         # A module that is there and does not COMPILE, which is the package's own syntax
-        # rather than a missing module.
+        # rather than a missing module. Nothing of it ran, so what locates the failure is the
+        # compiler's own reading of the offending line ([_syntax_frames]).
         return _raised(
             "Runtime.UserCodeSyntaxError",
             "Syntax error in module '%s': %s" % (module_name, error),
-            [],
+            _syntax_frames(error),
         )
     except BaseException as error:
         # The module imported and its own top-level code raised: the failure is the
-        # package's own exception, so it is reported under that exception's class rather
-        # than as a module that could not be imported.
-        return _raised(type(error).__name__, str(error), [])
+        # package's own exception, so it is reported under that exception's class — and with
+        # the FRAMES the raise stood on, which are the import that was running and the
+        # module's own body, so the line of the package that failed to initialise is named.
+        return _raised(
+            type(error).__name__,
+            str(error),
+            _frames(error.__traceback__),
+        )
 
     try:
         entry = getattr(module, attribute)
@@ -1444,6 +1520,51 @@ def _main_prepare(payload):
     return ""
 
 
+# What a JSON reader calls the fault of a document carrying data AFTER a complete value: the
+# one fault whose offending region runs to the end of the document.
+_EXTRA_DATA = "Extra data"
+
+
+def _document_position(document, offset):
+    """``offset`` in ``document`` as a line and a column, both counted from one."""
+
+    line = document.count("\n", 0, offset) + 1
+    column = offset - document.rfind("\n", 0, offset)
+    return "line %d column %d" % (line, column)
+
+
+def _unmarshal_fault(document, error):
+    """Why ``document`` could not be unmarshalled, as this runtime reports it.
+
+    A decode failure says WHERE in the document it happened, and where it happened is a SPAN
+    whenever the offending region HAS an end: the start and the end position, each as a line
+    and a column, with the character offset of both. So a consumer reads the whole of the
+    region to fix and not only the point the reader stopped at.
+
+    The region of data trailing a complete value runs to the END of the document — everything
+    after that value is the data that should not be there — which is what the end position
+    reports for it. A failure the reader states no region for is reported as the reader words
+    it.
+    """
+
+    message = getattr(error, "msg", None)
+    start = getattr(error, "pos", None)
+    if message is None or start is None:
+        return str(error)
+    end = getattr(error, "end", None)
+    if end is None:
+        if message != _EXTRA_DATA:
+            return str(error)
+        end = len(document)
+    return "%s: %s - %s (char %d - %d)" % (
+        message,
+        _document_position(document, start),
+        _document_position(document, end),
+        start,
+        end,
+    )
+
+
 def _bind(request):
     """Put ONE invocation's own request on the prepared environment.
 
@@ -1490,7 +1611,9 @@ def _bind(request):
         event = json.loads(event_text) if event_text else {}
     except BaseException as error:
         return _raised(
-            "Runtime.UnmarshalError", "Unable to unmarshal input: %s" % error, []
+            "Runtime.UnmarshalError",
+            "Unable to unmarshal input: %s" % _unmarshal_fault(event_text, error),
+            [],
         )
 
     try:
@@ -1548,3 +1671,28 @@ __lambda_invoke = _main_invoke
     )
     )
 );
+
+#[cfg(test)]
+mod tests {
+    /// The unit this runtime's own source is compiled as is the one the source itself skips
+    /// the frames of, and the two directories the function's own mounts are mounted at are
+    /// the ones the host holds their files under, so a change to either side cannot leave the
+    /// other behind.
+    #[test]
+    fn the_runtime_source_names_what_the_host_names_with_it() {
+        let declared = [
+            format!(
+                "_RUNTIME_UNIT = \"{}\"",
+                super::super::python::RUNTIME_UNIT
+            ),
+            format!("_TASK_ROOT = \"{}\"", super::super::python::TASK_ROOT),
+            format!("_LAYER_ROOT = \"{}\"", super::super::python::LAYER_ROOT),
+        ];
+        for statement in declared {
+            assert!(
+                super::RUNTIME_SOURCE.contains(&statement),
+                "expected the runtime source to declare {statement:?}"
+            );
+        }
+    }
+}

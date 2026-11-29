@@ -12,10 +12,12 @@
 //!
 //! * [`MAX_PACKAGE_ENTRIES`] entries are read at most, so an archive with a very large
 //!   directory cannot make a very large read;
-//! * [`MAX_UNZIPPED_BYTES`] of INFLATED bytes are read across the whole archive, counted
-//!   as they are produced and capped per entry by what is left of it, so a small archive
-//!   that inflates to a large one stops at the cap rather than filling memory;
-//! * [`MAX_MODULE_BYTES`] of one entry, for the same reason at the level of a single file.
+//! * [`MAX_UNZIPPED_BYTES`] of INFLATED bytes are read across the mounts of one invocation,
+//!   counted as they are produced and capped per entry by what is left of the budget, so a
+//!   small archive that inflates to a large one stops at the cap rather than filling memory.
+//!   The figure is the service's OWN published ceiling on what a function's files come to
+//!   unzipped, which is what the create and the update refuse a function above, so every file
+//!   of a function this emulator admits is read WHOLE and none is held cut short.
 //!
 //! Only entries that are SOURCE the engine running the package can compile — one of its
 //! suffixes ([`PYTHON_SUFFIXES`], [`JAVASCRIPT_SUFFIXES`]) and valid UTF-8 — are kept as
@@ -61,11 +63,20 @@ pub enum PackageFault {
 /// How many entries of one archive are read.
 pub const MAX_PACKAGE_ENTRIES: usize = 4_096;
 
-/// How many INFLATED bytes are read across one archive.
-pub const MAX_UNZIPPED_BYTES: u64 = 64 * 1024 * 1024;
-
-/// How many INFLATED bytes of ONE entry are read.
-pub const MAX_MODULE_BYTES: u64 = 8 * 1024 * 1024;
+/// How many INFLATED bytes are read across the mounts of ONE invocation.
+///
+/// The figure is the ceiling the SERVICE itself publishes for the files a function has: "the
+/// unzipped deployment package size" quota ([`crate::state::CODE_SIZE_UNZIPPED_LIMIT`], "250
+/// MB (unzipped)"), which `CreateFunction` and `UpdateFunctionConfiguration` refuse a function
+/// above once its layers are counted in ([`crate::state::combined_unzipped_refusal`]) and
+/// `PublishLayerVersion` refuses a layer above. So the budget is exactly what a function this
+/// emulator admits can legitimately hold: every entry of its package and of its layers is read
+/// whole, and a file it ships reports the size it really has rather than the size a smaller
+/// private ceiling left of it.
+///
+/// There is no SECOND, per-entry ceiling: one entry may be the whole budget, because a
+/// function whose files are one large file is as legitimate as one whose files are many.
+pub const MAX_UNZIPPED_BYTES: u64 = crate::state::CODE_SIZE_UNZIPPED_LIMIT.unsigned_abs();
 
 /// What is left of one INVOCATION's read of its mounts: the entries and the inflated bytes
 /// still to be spent across the deployment package and every layer it holds.
@@ -74,6 +85,16 @@ pub const MAX_MODULE_BYTES: u64 = 8 * 1024 * 1024;
 /// number of layers the configuration names. This is the one budget they SHARE, carried
 /// across the reads of a single invocation and spent as entries are produced, so what a run
 /// holds is bounded whatever the configuration lists.
+///
+/// What this PROCESS holds inflated is that budget once per ENVIRONMENT, because the bytes are
+/// read once for the environment and held by the host for as long as it stands
+/// ([`super::python::MountedFiles`]) rather than copied into the interpreter or read again for
+/// the next invocation served there. So the sum is bounded by the environments that stand: the
+/// ones serving a run, which is what the mount-read pool admits at one instant
+/// ([`super::max_concurrent_mount_reads`]), and the ones parked idle, which the pool that keeps
+/// them bounds by COUNT ([`super::warm_pool`]). The idle pool's own byte bound is a reading of
+/// its environments' THREADS and does not see these host-side bytes, so the count is what
+/// bounds them there.
 #[derive(Debug)]
 pub struct ReadBudget {
     /// How many entries are left to read.
@@ -238,9 +259,9 @@ fn entries_within(
         if !kept(&path) {
             continue;
         }
-        // The read is capped by what is LEFT of the whole-invocation budget and by the
-        // per-entry one, never by the size the archive declares for the entry.
-        let room = budget.bytes.min(MAX_MODULE_BYTES);
+        // The read is capped by what is LEFT of the whole-invocation budget, never by the
+        // size the archive declares for the entry.
+        let room = budget.bytes;
         if room == 0 {
             break;
         }
@@ -377,7 +398,7 @@ mod tests {
     }
 
     /// The source read back is the source stored, for an entry of each size class up to
-    /// the per-entry cap.
+    /// the budget one invocation's mounts are read within.
     #[test]
     fn a_modules_source_is_the_source_the_package_holds() {
         for size in [0_usize, 1, 1_024, 64 * 1024] {
