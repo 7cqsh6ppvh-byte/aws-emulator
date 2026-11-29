@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ReplaceTransitGatewayRoute
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ReplaceTransitGatewayRoute`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ReplaceTransitGatewayRoute::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -138,18 +129,169 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ReplaceTransitGatewayRoute` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ReplaceTransitGatewayRouteErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // `ctx` carries request metadata only; a route is a resource of the route table the
+        // request names, so nothing here is read off it.
+        let _ = ctx;
+        use crate::state;
+
+        // Both `@required` members are modelled `clientOptional`, so a request that left one
+        // out reaches this handler as an empty string rather than being refused at the
+        // boundary. A parameter the request did not carry is EC2's `MissingParameter` — read
+        // exactly as `CreateTransitGatewayRoute` reads the same two members.
+        for (parameter, value) in [
+            ("destinationCidrBlock", input.destination_cidr_block.as_str()),
+            (
+                "transitGatewayRouteTableId",
+                input.transit_gateway_route_table_id.as_str(),
+            ),
+        ] {
+            if value.is_empty() {
+                return Err(state::missing_parameter(format!(
+                    "The request must contain the parameter {parameter}"
+                )));
+            }
+        }
+
+        // "The CIDR range used for the destination match" (`DestinationCidrBlock`): a value
+        // that is not a CIDR block at all matches no destination, so it is refused with the
+        // code EC2 answers a parameter value it cannot accept with, before anything is
+        // resolved.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ReplaceTransitGatewayRoute"))
+        // Read in the CANONICAL form of the prefix it names, because that is what names the
+        // route inside its table: two spellings of one address prefix (`10.0.1.5/24` and
+        // `10.0.1.0/24`) are one destination, so a replacement addresses the route a create
+        // stored for it rather than a second record beside it.
+        let Some(destination) = state::canonical_cidr_block(&input.destination_cidr_block) else {
+            return Err(state::invalid_parameter_value(format!(
+                "Invalid value '{destination}' for destinationCidrBlock. A destination is a \
+                 CIDR block",
+                destination = input.destination_cidr_block,
+            )));
+        };
+
+        // "Indicates whether traffic matching this route is to be dropped" (`Blackhole`): a
+        // blackhole route drops the traffic instead of sending it to an attachment, so a
+        // request that asks for both names two destinations for one route and cannot hold
+        // together — EC2's `InvalidParameterCombination`, as the create of such a route
+        // answers it.
+        let blackhole = input.blackhole.unwrap_or(false);
+        if blackhole && input.transit_gateway_attachment_id.is_some() {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
+                "transitGatewayAttachmentId cannot be given for a route whose blackhole is \
+                 set: a blackhole route drops the traffic that matches it",
+            ));
+        }
+
+        // The form of each id the request names, before anything is looked up, so "not an id
+        // of this kind" never reads as "no such resource".
+        state::require_well_formed_transit_gateway_route_table_id(
+            &input.transit_gateway_route_table_id,
+        )?;
+        if let Some(attachment_id) = input.transit_gateway_attachment_id.as_deref() {
+            if !state::prefixed_id_is_well_formed(
+                state::TRANSIT_GATEWAY_ATTACHMENT_ID_PREFIX,
+                attachment_id,
+            ) {
+                return Err(state::invalid_parameter_value(
+                    state::INVALID_TRANSIT_GATEWAY_ATTACHMENT_ID_MESSAGE,
+                ));
+            }
+        }
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation. Otherwise, it is
+        // UnauthorizedOperation" (`DryRun`): the flag asks about PERMISSION, not about the
+        // route table the request names, so it is answered before anything is resolved or
+        // written — the order `CreateTransitGatewayRoute` answers it in beside this operation.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let service_state = state::require_service_state(&*self.engine)?;
+        let mut store = service_state.lock();
+        // The clock first: whether the route table and the attachment admit this call is asked
+        // of the state they are ACTUALLY in.
+        store.materialize_due_transitions();
+
+        // "The ID of the route table" the route is replaced in (`TransitGatewayRouteTableId`):
+        // a route is a resource OF that table, so an id this account holds no route table for
+        // has no route to replace. Resolved against the store alone, by the one refusal every
+        // operation of this crate answers an unresolvable transit gateway route table id with.
+        if !store
+            .transit_gateway_route_tables
+            .contains_key(&input.transit_gateway_route_table_id)
+        {
+            return Err(state::invalid_transit_gateway_route_table_id_not_found(
+                &input.transit_gateway_route_table_id,
+            ));
+        }
+
+        // "The ID of the attachment" the route sends its traffic to from now on
+        // (`TransitGatewayAttachmentId`), resolved the same way: an id naming no attachment of
+        // the account has nothing to send traffic to.
+        if let Some(attachment_id) = input.transit_gateway_attachment_id.as_deref() {
+            if !store.transit_gateway_attachments.contains_key(attachment_id) {
+                return Err(state::invalid_transit_gateway_attachment_id_not_found(
+                    attachment_id,
+                ));
+            }
+        }
+
+        // A route that is not a blackhole sends the traffic it matches to an attachment, so a
+        // replacement that names neither leaves the route nowhere to send it. Asked AFTER the
+        // route table has been resolved, exactly as the create asks it: a request that names
+        // no table at all cannot be told about a target it also left out.
+        if !blackhole && input.transit_gateway_attachment_id.is_none() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter transitGatewayAttachmentId for a \
+                 route whose blackhole is not set",
+            ));
+        }
+
+        // "The attachments" a report of the route names
+        // (`TransitGatewayRoute$TransitGatewayAttachments`): the resource the attachment
+        // attaches and that resource's type are read off the STORED attachment, never taken
+        // from the request, so the route and the attachment it forwards to cannot disagree
+        // about what is on the other end of it. A blackhole route names none.
+        let attachment = input
+            .transit_gateway_attachment_id
+            .as_deref()
+            .and_then(|attachment_id| {
+                let record = store.transit_gateway_attachments.get(attachment_id)?;
+                Some(TransitGatewayRouteAttachment {
+                    resource_id: record.view.resource_id().map(str::to_string),
+                    transit_gateway_attachment_id: Some(attachment_id.to_string()),
+                    resource_type: Some(record.view.resource_type().to_string()),
+                })
+            });
+
+        // "Replaces the specified route in the specified transit gateway route table": the
+        // route is addressed by the destination it matches in that table — a transit gateway
+        // route having no id of its own — and what replaces it is a whole static route, so a
+        // re-pointed route carries no member of the target it used to have and one pointed at
+        // a blackhole reports no attachment at all. A destination the table routes no traffic
+        // for yet is STORED by this call, as the recorded surface answers one: the request
+        // names the route the table is to hold for that destination, which is the same route
+        // whether or not the table already held one.
+        let route = store
+            .replace_transit_gateway_route(state::TransitGatewayRouteSpec {
+                transit_gateway_route_table_id: input.transit_gateway_route_table_id.clone(),
+                destination_cidr_block: destination,
+                attachment,
+            })
+            // The writer declines a route table it does not hold as well, but that was
+            // resolved above under this same lock, so the only bound left for it to decline on
+            // is how much this store will hold.
+            .ok_or_else(|| {
+                state::transit_gateway_route_limit_exceeded(&input.transit_gateway_route_table_id)
+            })?;
+
+        // "Information about the modified route" (`ReplaceTransitGatewayRouteResult$Route`):
+        // the route as it was STORED, so this operation and `SearchTransitGatewayRoutes` cannot
+        // report one route differently.
+        Ok(ReplaceTransitGatewayRouteOutput {
+            route: Some(route),
+        })
     }
 }

@@ -270,6 +270,43 @@ pub fn transit_gateway_route_filter_values<'a>(
     }
 }
 
+/// One static transit gateway route, as every writer of one stores it.
+///
+/// The ONE place a transit gateway route is built, so a create
+/// ([`ComAmazonawsEc2Amazonec2State::insert_transit_gateway_route`]), a replacement
+/// ([`ComAmazonawsEc2Amazonec2State::replace_transit_gateway_route`]) and every later reader of
+/// one report the same member set. What the request does not decide is decided here:
+///
+/// * the type, which "Creates a static route for the specified transit gateway route table"
+///   (`CreateTransitGatewayRoute`) fixes at [`TRANSIT_GATEWAY_ROUTE_TYPE_STATIC`];
+/// * the state, which is [`TRANSIT_GATEWAY_ROUTE_STATE_BLACKHOLE`] for a route that drops the
+///   traffic it matches and [`TRANSIT_GATEWAY_ROUTE_STATE_ACTIVE`] for one that forwards it —
+///   both terminal, so the clock owes such a route no later move;
+/// * `PrefixListId` and `TransitGatewayRouteTableAnnouncementId`, which name the OTHER two ways
+///   a route reaches a table (a prefix list reference and a route table announcement) and so
+///   are left unset on a route a caller named a CIDR range for.
+fn static_transit_gateway_route(spec: TransitGatewayRouteSpec) -> TransitGatewayRoute {
+    let blackhole = spec.attachment.is_none();
+    TransitGatewayRoute {
+        destination_cidr_block: Some(spec.destination_cidr_block),
+        prefix_list_id: None,
+        transit_gateway_route_table_announcement_id: None,
+        // "The attachments" (`TransitGatewayRoute$TransitGatewayAttachments`): the one the
+        // route forwards to, and nothing at all for a blackhole route — a dropped packet
+        // reaches no attachment.
+        transit_gateway_attachments: spec.attachment.map(|attachment| vec![attachment]),
+        r#type: Some(TRANSIT_GATEWAY_ROUTE_TYPE_STATIC.to_string()),
+        state: Some(
+            if blackhole {
+                TRANSIT_GATEWAY_ROUTE_STATE_BLACKHOLE
+            } else {
+                TRANSIT_GATEWAY_ROUTE_STATE_ACTIVE
+            }
+            .to_string(),
+        ),
+    }
+}
+
 impl ComAmazonawsEc2Amazonec2State {
     /// The route the transit gateway route table `route_table_id` holds for `destination`, if
     /// it holds one.
@@ -296,17 +333,9 @@ impl ComAmazonawsEc2Amazonec2State {
     /// such table, that table already holds a route for the destination, or the route does not
     /// fit inside the store's bounds.
     ///
-    /// The ONE place a transit gateway route is built, so the create and every later reader of
-    /// one report the same member set. What the request does not decide is decided here:
-    ///
-    /// * the type, which "Creates a static route for the specified transit gateway route table"
-    ///   (`CreateTransitGatewayRoute`) fixes at [`TRANSIT_GATEWAY_ROUTE_TYPE_STATIC`];
-    /// * the state, which is [`TRANSIT_GATEWAY_ROUTE_STATE_BLACKHOLE`] for a route that drops
-    ///   the traffic it matches and [`TRANSIT_GATEWAY_ROUTE_STATE_ACTIVE`] for one that
-    ///   forwards it — both terminal, so the clock owes a created route no later move;
-    /// * `PrefixListId` and `TransitGatewayRouteTableAnnouncementId`, which name the OTHER two
-    ///   ways a route reaches a table (a prefix list reference and a route table announcement)
-    ///   and so are left unset on a route a caller named a CIDR range for.
+    /// The route itself is built the one way every writer of one builds it
+    /// ([`static_transit_gateway_route`]), so the create and every later reader of one report
+    /// the same member set.
     ///
     /// Like every other insert of this crate, the caller-chosen bytes of the record are charged
     /// against the store's byte budget here, so no path can store a route uncharged.
@@ -336,25 +365,7 @@ impl ComAmazonawsEc2Amazonec2State {
         {
             return None;
         }
-        let blackhole = spec.attachment.is_none();
-        let route = TransitGatewayRoute {
-            destination_cidr_block: Some(spec.destination_cidr_block),
-            prefix_list_id: None,
-            transit_gateway_route_table_announcement_id: None,
-            // "The attachments" (`TransitGatewayRoute$TransitGatewayAttachments`): the one the
-            // route forwards to, and nothing at all for a blackhole route — a dropped packet
-            // reaches no attachment.
-            transit_gateway_attachments: spec.attachment.map(|attachment| vec![attachment]),
-            r#type: Some(TRANSIT_GATEWAY_ROUTE_TYPE_STATIC.to_string()),
-            state: Some(
-                if blackhole {
-                    TRANSIT_GATEWAY_ROUTE_STATE_BLACKHOLE
-                } else {
-                    TRANSIT_GATEWAY_ROUTE_STATE_ACTIVE
-                }
-                .to_string(),
-            ),
-        };
+        let route = static_transit_gateway_route(spec);
         let payload_bytes = transit_gateway_route_payload_bytes(&route);
         if self.would_exceed_stored_bytes(payload_bytes) {
             return None;
@@ -363,6 +374,54 @@ impl ComAmazonawsEc2Amazonec2State {
         // route that was not stored.
         self.transit_gateway_routes.insert(key, route.clone());
         self.add_stored_bytes(payload_bytes);
+        Some(route)
+    }
+
+    /// Point the static route the transit gateway route table its spec names holds for that
+    /// spec's destination at what the spec names instead — storing it when the table holds no
+    /// static route for that destination yet — and answer the route as the store now holds it.
+    ///
+    /// "Replaces the specified route in the specified transit gateway route table"
+    /// (`ReplaceTransitGatewayRoute`): a route of a transit gateway is named by the destination
+    /// it matches inside one table, so the replacement is the route THAT PAIR names, built the
+    /// one way [`Self::insert_transit_gateway_route`] builds one
+    /// ([`static_transit_gateway_route`]) — a re-pointed route therefore carries no member of
+    /// the target it used to have, and a route pointed at a blackhole reports no attachment at
+    /// all.
+    ///
+    /// The bytes of the record it replaces are given back and the new record's charged, so the
+    /// store's byte budget holds exactly what it holds now; a replacement that would take the
+    /// store past that budget is declined with NOTHING written, like every other write here.
+    ///
+    /// `None`, with nothing written, for a table the store does not hold or a route that does
+    /// not fit inside the store's bounds.
+    pub fn replace_transit_gateway_route(
+        &mut self,
+        spec: TransitGatewayRouteSpec,
+    ) -> Option<TransitGatewayRoute> {
+        let key = (
+            spec.transit_gateway_route_table_id.clone(),
+            spec.destination_cidr_block.clone(),
+        );
+        // A destination the table holds no static route for is one this call PUTS there, which
+        // is the writer that admits a new route — every bound a create is held against, the
+        // table it names included, is therefore asked by it rather than restated here.
+        let Some(held) = self.transit_gateway_routes.get(&key) else {
+            return self.insert_transit_gateway_route(spec);
+        };
+        let released = transit_gateway_route_payload_bytes(held);
+        let route = static_transit_gateway_route(spec);
+        let charged = transit_gateway_route_payload_bytes(&route);
+        // Only what the replacement ADDS is asked of the budget: the record being replaced is
+        // already charged, and its bytes are given back below.
+        if self.would_exceed_stored_bytes(charged.saturating_sub(released)) {
+            return None;
+        }
+        // The write FIRST and the charge after it, so the budget can never be charged for a
+        // route that was not stored.
+        self.transit_gateway_routes.insert(key, route.clone());
+        self.release_stored_bytes(released);
+        self.add_stored_bytes(charged);
         Some(route)
     }
 
