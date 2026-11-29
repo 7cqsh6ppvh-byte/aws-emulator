@@ -8,6 +8,9 @@ build = "build.rs"
 
 [dependencies]
 engine = { workspace = true }
+# `service_common::validation`: the shared pre-handler constraint walk this crate's
+# boundary refusal is built from, and the rendering of a `@pattern` a clause states.
+service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

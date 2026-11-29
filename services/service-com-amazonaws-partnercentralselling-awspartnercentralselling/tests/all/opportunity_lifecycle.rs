@@ -26,6 +26,17 @@ use service_com_amazonaws_partnercentralselling_awspartnercentralselling::state:
 use service_com_amazonaws_partnercentralselling_awspartnercentralselling::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+/// How a request refused for breaking a modelled input constraint is stated: the
+/// modelled `ValidationException` with its `Reason` and its `ErrorList`. A child module
+/// of this suite because it drives the same wire harness ([`call`], [`emulator`],
+/// [`Call`]) over the same front door.
+///
+/// The `#[path]` is what points it into this suite's own directory: a child module of a
+/// file this test target reaches through a `#[path]` of its own resolves beside that
+/// file, not under a directory named for it.
+#[path = "opportunity_lifecycle/modelled_validation_refusals.rs"]
+mod modelled_validation_refusals;
+
 /// The region every test signs for; it is also the region the ARNs must carry.
 const REGION: &str = "us-east-1";
 

@@ -13,19 +13,25 @@
 //! table — built from the Smithy model at compile time. You do not edit the
 //! entry; you edit the behavioral seams below.
 //!
-//! Five opt-in seams are yours to change; every one defaults to the framework's
-//! own behaviour, so an unedited service still routes and answers correctly:
+//! Five opt-in seams are yours to change; every one but `override_operation` defaults to
+//! the framework's own behaviour, so an unedited service still routes and answers
+//! correctly:
 //!
 //! - `can_handle` — which requests this service claims. The default matches the
 //!   request's resolved route key against this service's signing name. Edit it
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. EDITED HERE: every modelled operation is served through its
+//!   boundary-validation wrapper ([`boundary_validation`]), which states a request
+//!   refused before any handler ran in this service's own modelled
+//!   `ValidationException` and hands every other request to the operation the generated
+//!   routing table names.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   wording: that seam carries a code and a message, so it cannot carry the members
+//!   this service's `ValidationException` declares, and the refusal is stated in
+//!   [`boundary_validation`] instead.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -40,10 +46,11 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
-};
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
+use std::collections::HashMap;
 use std::sync::Arc;
+
+pub mod boundary_validation;
 
 /// The `com-amazonaws-partnercentralselling-awspartnercentralselling` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -52,6 +59,12 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The modelled-refusal wrapper for every operation this service serves, keyed by
+    /// the routing key the model names that operation by — see
+    /// [`boundary_validation`]. Built once here, never per request; each entry is
+    /// zero-sized, so the operation that serves a request is still the one the generated
+    /// routing table built from the shared engine.
+    refusals: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -61,6 +74,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            refusals: boundary_validation::modelled_validation_table::<Eng>(),
         }
     }
 }
@@ -87,24 +101,31 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Serve every modelled operation through its boundary-validation wrapper, so a
+        // request this service refuses before the handler runs is stated in the
+        // service's OWN modelled `ValidationException` — with the model-required
+        // `Reason` and an `ErrorList` — instead of the framework's two-member refusal
+        // body. The wrapper hands every request it does not refuse to the generated
+        // operation in the routing table, which remains the only thing that serves one.
+        //
+        // Keyed by the protocol's own routing key, so a request the model names no
+        // operation for resolves to nothing here and keeps the framework's routing
+        // failure.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.refusals.get(key).map(|wrapper| &**wrapper)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
+        // required member, or a value outside a declared bound) to let this service
+        // reword it. This hook can reword a refusal but not RESHAPE it: `Refused`
+        // carries a code and a message, so nothing reached through here can carry the
+        // `Reason` the model marks `@required` on `ValidationException`. Every
+        // constraint refusal of this service is therefore stated where the modelled
+        // shape can be returned — in [`boundary_validation`] for the ones no handler
+        // sees, and in a handler for the rules the model states only in prose — and this
+        // stays the framework's own wording for whatever is left (a codec failure the
+        // wrapper declines, say).
         let _ = refusal;
         None
     }
