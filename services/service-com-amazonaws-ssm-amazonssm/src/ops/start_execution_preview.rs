@@ -6,6 +6,10 @@
 //! are counted, and the preview that works out is persisted under the id this answers
 //! with — which [`crate::ops::get_execution_preview`] reports.
 //!
+//! The start is asynchronous and models no not-found error, so a runbook or a version that
+//! resolves to nothing is not refused here: the preview is persisted all the same and ends
+//! `Failed`, stating why. Only what is wrong with the REQUEST itself is refused.
+//!
 //! ## Reaching this service's state
 //!
 //! The engine is held on `self` (constructor-injected), NOT passed per request — so
@@ -155,45 +159,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         };
 
-        // "The name of the Automation runbook to run. The result of the execution preview
-        // indicates what the impact would be of running this runbook" (`DocumentName`),
-        // resolved through the endpoint the start was signed for by the one lookup every
-        // document read of this service uses.
-        let runbook_not_found = || {
-            invalid(crate::state::automation::RUNBOOK_NOT_FOUND_MESSAGE.to_string())
-        };
-        let Some(document) = store.resolve_document_for_request(&input.document_name, &region, now)
-        else {
-            return Err(runbook_not_found().into());
-        };
-        // Only an Automation runbook has an execution to preview, so a document of any
-        // other type is no runbook of that name.
-        if document.document_type != crate::state::automation::AUTOMATION_DOCUMENT_TYPE {
-            return Err(runbook_not_found().into());
-        }
-        // "The version of the Automation runbook to run. The default value is $DEFAULT"
-        // (`DocumentVersion`): each spelling the modelled pattern admits names one of the
-        // versions the document holds, and a number it does not hold names none.
-        let requested_version = input
-            .document_version
-            .as_deref()
-            .filter(|version| !version.is_empty())
-            .unwrap_or(crate::state::DOCUMENT_VERSION_DEFAULT);
-        let Some(version) = document.select(requested_version) else {
-            return Err(invalid(
-                crate::state::automation::runbook_version_not_found_message(
-                    &document.name,
-                    requested_version,
-                ),
-            )
-            .into());
-        };
-
         // "Information about the inputs that can be specified for the preview operation"
         // (`ExecutionInputs`): the inputs an Automation preview takes are the ones an
-        // automation START takes, so they are held to the same rules — the parameters the
-        // runbook declares, and the target members that cannot hold together without each
-        // other.
+        // automation START takes, so they are held to the same rules — the target members
+        // that cannot hold together without each other, and the parameters the runbook
+        // declares.
         let automation = input
             .execution_inputs
             .as_ref()
@@ -212,12 +182,97 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let target_parameter_name = automation
             .and_then(|inputs| inputs.target_parameter_name.as_deref())
             .filter(|name| !name.is_empty());
-        if let Some(why) = crate::state::automation::target_rejection(
-            &document.name,
-            &version.parsed.parameters,
+        // Whether the target members can hold together is a fact of the REQUEST — nothing
+        // has to resolve for it — so it is judged first, and a request that names its
+        // targets two ways at once is the invalid request this refuses.
+        if let Some(why) = crate::state::automation::target_member_rejection(
             target_parameter_name,
             &targets,
             target_maps.len(),
+        ) {
+            return Err(invalid(why).into());
+        }
+
+        // "The version of the Automation runbook to run. The default value is $DEFAULT"
+        // (`DocumentVersion`): each spelling the modelled pattern admits names one of the
+        // versions the document holds, and a number it does not hold names none.
+        let requested_version = input
+            .document_version
+            .as_deref()
+            .filter(|version| !version.is_empty())
+            .unwrap_or(crate::state::DOCUMENT_VERSION_DEFAULT);
+
+        // "The name of the Automation runbook to run. The result of the execution preview
+        // indicates what the impact would be of running this runbook" (`DocumentName`),
+        // resolved through the endpoint the start was signed for by the one lookup every
+        // document read of this service uses.
+        let held = store.resolve_document_for_request(&input.document_name, &region, now);
+        // The runbook this is a preview OF, or why there is none: a name this endpoint
+        // holds no document under is that READ's own miss, worded the way this service
+        // words a document miss; a document of another type exists but has no execution to
+        // preview, so there is no Automation runbook of that name.
+        let runbook = match held {
+            Some(document)
+                if document.document_type
+                    == crate::state::automation::AUTOMATION_DOCUMENT_TYPE =>
+            {
+                Ok(document)
+            }
+            Some(_) => Err(crate::state::automation::RUNBOOK_NOT_FOUND_MESSAGE.to_string()),
+            None => Err(crate::state::document_not_found_message(
+                &input.document_name,
+            )),
+        };
+        // The version of it this start reads, or why the runbook holds none of that number.
+        let resolved = runbook
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|document| match document.select(requested_version) {
+                Some(version) => Ok((document, version)),
+                None => Err(
+                    crate::state::automation::runbook_version_not_found_message(
+                        &document.name,
+                        requested_version,
+                    ),
+                ),
+            });
+        // A runbook, or a version of it, that resolves to NOTHING is not a refusal of this
+        // start: the start answers with the id of a preview nothing has worked out yet, and
+        // the only client error it models is the invalid request. So the miss is reported by
+        // the PREVIEW — persisted here, terminal `Failed` once the clock makes it due
+        // (`crate::ops::get_execution_preview`), stating why nothing was worked out.
+        let (document, version) = match resolved {
+            Ok(resolved) => resolved,
+            Err(unresolved) => {
+                let preview_id = store.mint_execution_preview_id();
+                store.insert_execution_preview(
+                    crate::state::execution_previews::ExecutionPreviewRecord {
+                        preview_id: preview_id.clone(),
+                        region: region.clone(),
+                        // What the start named, which is all there is to hold for a preview
+                        // of a runbook or a version that resolved to nothing.
+                        document_name: input.document_name.clone(),
+                        document_version: requested_version.to_string(),
+                        status: crate::state::execution_previews::STATUS_PENDING.to_string(),
+                        status_message: None,
+                        started_at: now,
+                        ready_at: now + crate::state::execution_previews::COMPLETION_DELAY,
+                        computed: crate::state::execution_previews::ComputedPreview::default(),
+                        failure: Some(unresolved),
+                    },
+                );
+                return Ok(StartExecutionPreviewOutput {
+                    execution_preview_id: Some(preview_id),
+                });
+            }
+        };
+
+        // The targets are bound to one of the resolved runbook's own parameters, so the name
+        // they name is judged against what that runbook declares.
+        if let Some(why) = crate::state::automation::undeclared_target_parameter_rejection(
+            &document.name,
+            &version.parsed.parameters,
+            target_parameter_name,
         ) {
             return Err(invalid(why).into());
         }
@@ -277,6 +332,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             started_at: now,
             ready_at: now + crate::state::execution_previews::COMPLETION_DELAY,
             computed,
+            // Everything the preview is of resolved, so there is a preview to report.
+            failure: None,
         });
 
         Ok(StartExecutionPreviewOutput {

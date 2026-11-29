@@ -419,7 +419,7 @@ async fn a_delete_of_what_is_already_gone_is_a_miss() {
             (
                 400,
                 "InvalidDocument".to_string(),
-                format!("Document with name {name} does not exist.")
+                format!("Document {name} does not exist in your account")
             ),
             "case {name}: a second delete of one document is a miss, got {status} {response}"
         );
@@ -486,7 +486,7 @@ async fn a_delete_reaches_only_the_documents_its_own_endpoint_holds() {
         (
             400,
             "InvalidDocument".to_string(),
-            format!("Document with name {name} does not exist.")
+            format!("Document {name} does not exist in your account")
         ),
         "case {THIRD_REGION}: a delete at an endpoint holding no such document is a miss, \
          got {status} {response}"

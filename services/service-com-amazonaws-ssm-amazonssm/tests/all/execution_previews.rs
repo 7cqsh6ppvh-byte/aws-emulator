@@ -360,7 +360,7 @@ async fn a_preview_counts_each_step_by_the_impact_its_action_would_have() {
         ImpactRow {
             case: "an action Run Command performs",
             action: "aws:runCommand",
-            inputs: json!({"DocumentName": "AWS-RunShellScript"}),
+            inputs: json!({"DocumentName": PUBLISHED_COMMAND}),
             impact: execution_previews::IMPACT_UNDETERMINED,
         },
         ImpactRow {
@@ -767,34 +767,19 @@ async fn a_read_of_a_preview_nothing_started_is_the_modelled_miss() {
     );
 }
 
-/// A start that resolves no runbook, no version or no parameter set is refused as invalid
-/// and persists nothing: a preview is of something, so there is nothing to work out.
+/// A start whose INPUTS resolve nothing is refused as invalid and persists nothing: the
+/// parameters and targets one request carries are judged against the runbook it resolved.
+///
+/// A runbook name or VERSION that resolves to nothing is NOT in this table: that start is
+/// served and the preview it mints ends `Failed`
+/// (`all/execution_preview_deferred_resolution.rs`).
 #[tokio::test]
-async fn a_start_that_resolves_nothing_is_refused_and_persists_nothing() {
+async fn a_start_whose_inputs_resolve_nothing_is_refused_and_persists_nothing() {
     let (router, engine) = service();
     runbook(&router, "Resolving", &targeting_runbook()).await;
     let held = stored(&engine);
 
     let rows: Vec<(&str, Value, String)> = vec![
-        (
-            "a name no document carries",
-            json!({"DocumentName": "No-Such-Runbook"}),
-            // A runbook that resolves to nothing is refused with AWS's FIXED sentence,
-            // which repeats no part of the request.
-            "Invalid input for field document name, expected valid document in account."
-                .to_string(),
-        ),
-        (
-            "a document that is no Automation runbook",
-            json!({"DocumentName": PUBLISHED_COMMAND}),
-            "Invalid input for field document name, expected valid document in account."
-                .to_string(),
-        ),
-        (
-            "a version the runbook does not hold",
-            json!({"DocumentName": "Resolving", "DocumentVersion": "7"}),
-            "Document Resolving version 7 does not exist.".to_string(),
-        ),
         (
             "a parameter the runbook does not declare",
             json!({"DocumentName": "Resolving", "ExecutionInputs": {"Automation": {

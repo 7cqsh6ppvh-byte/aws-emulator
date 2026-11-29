@@ -2007,6 +2007,19 @@ pub fn document_not_found_message(name: &str) -> String {
     format!("Document with name {name} does not exist.")
 }
 
+/// How this service states that the account holds no document of the name a DELETE named.
+///
+/// A delete acts on the caller's OWN documents, and Systems Manager words its miss
+/// account-scoped for that reason: `Document <name> does not exist in your account` — the
+/// name is not THEIRS to delete, which is the distinction between this refusal and the one
+/// a document that resolves but cannot be removed is refused with. Recorded behavior: the
+/// sentence states the name and nothing else of the request, and carries no terminating
+/// period. Separate from [`document_not_found_message`], which is the wording a document
+/// READ answers a miss with.
+pub fn document_not_in_account_message(name: &str) -> String {
+    format!("Document {name} does not exist in your account")
+}
+
 /// How this service states that the document a call named holds no version of the number
 /// the call asked for, when the refusal names BOTH the document and that number.
 ///

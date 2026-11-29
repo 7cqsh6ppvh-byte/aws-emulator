@@ -48,11 +48,6 @@ const NOT_ENABLED: &str = "Just-In-Time Node Access service is not enabled in th
 const ACCESS_REQUEST_NOT_FOUND: &str =
     "The specified access request ID doesn't exist. Verify the ID and try again.";
 
-/// The sentence an operation that previews an Automation runbook refuses a name no runbook
-/// of the Region carries with.
-const RUNBOOK_NOT_FOUND: &str =
-    "Invalid input for field document name, expected valid document in account.";
-
 /// The sentence a `NextToken` an operation never issued is refused with.
 const INVALID_NEXT_TOKEN: &str = "The NextToken value is not valid";
 
@@ -172,14 +167,26 @@ async fn every_validation_exception_keys_its_text_as_the_service_serves_it() {
         });
     }
 
-    // Another operation, another condition: a runbook name this Region holds no Automation
-    // document for.
-    for name in ["NoSuchRunbook", "Another_Missing.Runbook"] {
+    // Another operation, another condition: an execution preview whose target members
+    // cannot hold together. (A runbook name that resolves to nothing is NOT a refusal of
+    // that start — the preview it mints reports the miss instead.)
+    for (form, inputs) in [
+        (
+            "targets with no parameter to bind them to",
+            json!({"Automation": {"Targets": [
+                { "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] }
+            ]}}),
+        ),
+        (
+            "a target parameter with no targets",
+            json!({"Automation": {"TargetParameterName": "Node"}}),
+        ),
+    ] {
         cases.push(Case {
-            name: format!("StartExecutionPreview of the unknown runbook {name}"),
+            name: format!("StartExecutionPreview with {form}"),
             operation: "StartExecutionPreview",
-            body: json!({ "DocumentName": name }),
-            message: Some(RUNBOOK_NOT_FOUND.to_string()),
+            body: json!({ "DocumentName": "NoSuchRunbook", "ExecutionInputs": inputs }),
+            message: None,
         });
     }
 

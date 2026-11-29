@@ -639,7 +639,8 @@ async fn a_delete_the_service_cannot_serve_is_refused_and_removes_nothing() {
     let router = router();
     let shell = command_with_step("aws:runShellScript", None);
 
-    // A name no document is held under, however it is spelled.
+    // A name no document is held under, however it is spelled. A delete states that miss
+    // account-scoped: the name is not this account's to delete.
     for name in ["NoSuchDocument", "Another.Missing-Document_1", "abc"] {
         let (status, response) = delete(&router, &json!({ "Name": name })).await;
         assert_eq!(
@@ -647,7 +648,7 @@ async fn a_delete_the_service_cannot_serve_is_refused_and_removes_nothing() {
             (
                 400,
                 "InvalidDocument".to_string(),
-                format!("Document with name {name} does not exist.")
+                format!("Document {name} does not exist in your account")
             ),
             "case {name:?}: a delete of a name nothing holds is refused, got {status} {response}"
         );

@@ -184,11 +184,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The document this deletes, resolved the way every document call resolves one —
         // which also materialises the status move the clock already owed. A name neither
-        // the account's documents nor the published catalogue holds names no document,
-        // which is what `InvalidDocument` reports.
+        // the account's documents nor the published catalogue holds names no document of
+        // this account, which is what `InvalidDocument` reports — in the account-scoped
+        // wording a delete states it in.
         let Some(record) = store.resolve_document_for_request(&input.name, &region, now) else {
             return Err(DeleteDocumentErrorModeled::InvalidDocument(InvalidDocument {
-                message: Some(crate::state::document_not_found_message(&input.name)),
+                message: Some(crate::state::document_not_in_account_message(&input.name)),
             })
             .into());
         };

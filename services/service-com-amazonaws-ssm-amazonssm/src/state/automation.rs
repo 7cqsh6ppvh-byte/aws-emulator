@@ -2308,6 +2308,24 @@ pub fn target_rejection(
     targets: &[Target],
     target_maps: usize,
 ) -> Option<String> {
+    target_member_rejection(target_parameter_name, targets, target_maps).or_else(|| {
+        undeclared_target_parameter_rejection(document_name, declared, target_parameter_name)
+    })
+}
+
+/// The half of [`target_rejection`] that is about the REQUEST alone: why
+/// `TargetParameterName`, `Targets` and `TargetMaps` cannot hold together as members of one
+/// request, or `None` when they can.
+///
+/// "Required if you specify targets" (`TargetParameterName`), "Required if you specify
+/// TargetParameterName" (`Targets`) and "Both Targets and TargetMaps can't be specified
+/// together" (`TargetMaps`) are rules about the members themselves, so nothing has to
+/// resolve for them to be judged — which is why they are separable from the half below.
+pub fn target_member_rejection(
+    target_parameter_name: Option<&str>,
+    targets: &[Target],
+    target_maps: usize,
+) -> Option<String> {
     match (target_parameter_name, targets.is_empty()) {
         (Some(name), true) => {
             return Some(format!(
@@ -2319,9 +2337,21 @@ pub fn target_rejection(
         }
         _ => {}
     }
-    if !targets.is_empty() && target_maps > 0 {
-        return Some(TARGETS_AND_TARGET_MAPS_MESSAGE.to_string());
-    }
+    (!targets.is_empty() && target_maps > 0).then(|| TARGETS_AND_TARGET_MAPS_MESSAGE.to_string())
+}
+
+/// The other half of [`target_rejection`]: why the runbook the start resolved declares no
+/// parameter of the name the targets are bound to, or `None` when it declares one.
+///
+/// A target parameter is one of the runbook's own parameters — it is the parameter each
+/// target's value is bound to — so a name the runbook does not declare names nothing to
+/// bind. Judged only once a runbook has resolved, because its declaration is what it is
+/// judged against.
+pub fn undeclared_target_parameter_rejection(
+    document_name: &str,
+    declared: &[crate::ops::types::DocumentParameter],
+    target_parameter_name: Option<&str>,
+) -> Option<String> {
     let name = target_parameter_name?;
     let declares = declared
         .iter()

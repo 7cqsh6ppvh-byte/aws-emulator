@@ -62,6 +62,14 @@ pub const STATUS_PENDING: &str = "Pending";
 /// The `ExecutionPreviewStatus` of a preview that has been worked out (same enum).
 pub const STATUS_SUCCESS: &str = "Success";
 
+/// The `ExecutionPreviewStatus` of a preview the service worked out nothing for because
+/// what the start named did not resolve (same enum).
+///
+/// The start that minted it was ACCEPTED — it answers with a preview id and models no
+/// not-found error — so the miss is reported here, as the status the preview reaches, with
+/// the reason as its `StatusMessage`.
+pub const STATUS_FAILED: &str = "Failed";
+
 /// How long after a start the service has the preview worked out: the one transition this
 /// emulator owes a `StartExecutionPreview`, from `Pending` to `Success`. The same span this
 /// service's other asynchronous start owes ([`super::automation::PICKUP_DELAY`]), so a
@@ -603,7 +611,8 @@ pub struct ExecutionPreviewRecord {
     /// The version of that runbook the start resolved, so a later update of the document
     /// does not change what was previewed.
     pub document_version: String,
-    /// An `ExecutionPreviewStatus` value ([`STATUS_PENDING`], [`STATUS_SUCCESS`]).
+    /// An `ExecutionPreviewStatus` value ([`STATUS_PENDING`], [`STATUS_SUCCESS`],
+    /// [`STATUS_FAILED`]).
     pub status: String,
     /// "Supplemental information about the current status of the execution preview"
     /// (`GetExecutionPreviewResponse$StatusMessage`); `None` while there is nothing
@@ -616,6 +625,12 @@ pub struct ExecutionPreviewRecord {
     pub ready_at: SystemTime,
     /// What the start worked out ([`compute`]), reported once the preview has ended.
     pub computed: ComputedPreview,
+    /// Why there is nothing to work out — the runbook or the version the start named
+    /// resolved to nothing — or `None` for a preview that was worked out.
+    ///
+    /// A preview holding one reaches [`STATUS_FAILED`] rather than [`STATUS_SUCCESS`] when
+    /// the clock makes it due, and states this reason as its status message.
+    pub failure: Option<String>,
 }
 
 impl ExecutionPreviewRecord {
@@ -623,16 +638,24 @@ impl ExecutionPreviewRecord {
     ///
     /// The ONE transition a start owes: a preview the service has had time to work out is
     /// `Success` from the instant it was DUE, so its `EndedAt` is that instant rather than
-    /// whenever a read happened to arrive.
+    /// whenever a read happened to arrive. A preview there was nothing to work out for
+    /// ([`Self::failure`]) reaches [`STATUS_FAILED`] at that same instant, stating why.
     pub fn materialize_due(&mut self, now: SystemTime) {
-        if self.status == STATUS_PENDING && now >= self.ready_at {
-            self.status = STATUS_SUCCESS.to_string();
+        if self.status != STATUS_PENDING || now < self.ready_at {
+            return;
+        }
+        match &self.failure {
+            Some(why) => {
+                self.status = STATUS_FAILED.to_string();
+                self.status_message = Some(why.clone());
+            }
+            None => self.status = STATUS_SUCCESS.to_string(),
         }
     }
 
-    /// Whether this preview has been worked out, and so reports what it computed.
+    /// Whether the preview operation has ended, whichever terminal status it reached.
     pub fn ended(&self) -> bool {
-        self.status == STATUS_SUCCESS
+        self.status == STATUS_SUCCESS || self.status == STATUS_FAILED
     }
 
     /// "A UTC timestamp indicating when the execution preview operation ended"
@@ -643,9 +666,10 @@ impl ExecutionPreviewRecord {
 
     /// "Information about the changes that would be made if an execution were run"
     /// (`GetExecutionPreviewResponse$ExecutionPreview`), or `None` for a preview that has
-    /// not been worked out yet: there is nothing to report until it has.
+    /// not been worked out yet: there is nothing to report until it has, and nothing at all
+    /// for one that ended without being worked out ([`STATUS_FAILED`]).
     pub fn execution_preview(&self) -> Option<ExecutionPreview> {
-        self.ended().then(|| self.computed.to_execution_preview())
+        (self.status == STATUS_SUCCESS).then(|| self.computed.to_execution_preview())
     }
 }
 
