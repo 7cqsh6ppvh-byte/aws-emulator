@@ -617,6 +617,46 @@ pub const DURATION_WITHOUT_SCHEDULE: &str =
     "You must provide a schedule expression or rotation frequency when using the duration \
      option.";
 
+/// The shortest rotation window the rules may state, in hours: a window is a span the
+/// rotation happens somewhere inside, and the member states it in whole hours ("The
+/// length of the rotation window in hours, for example 3h for a three hour window",
+/// `RotationRulesType$Duration`, this service's Smithy model).
+pub const MIN_ROTATION_WINDOW_HOURS: u64 = 1;
+
+/// The longest rotation window the rules may state, in hours: "The window must not
+/// extend into the next rotation window or the next UTC day"
+/// (`RotationRulesType$Duration`, this service's Smithy model) — so no window outlasts
+/// the day it opens in, whatever schedule starts it.
+pub const MAX_ROTATION_WINDOW_HOURS: u64 = 24;
+
+/// What a rotation window longer than the span to the next rotation is refused with: such
+/// a window "extend[s] into the next rotation window" (`RotationRulesType$Duration`, this
+/// service's Smithy model) — the span being the interval an interval schedule states, or
+/// the gap between two starts a `cron()` calendar opens in one UTC day.
+///
+/// The CLASS, the status and the SENTENCE are AWS's (`InvalidParameterException`, HTTP
+/// 400); it interpolates nothing from the request.
+pub const DURATION_OVER_THE_INTERVAL: &str = "Duration cannot be greater than Rate in hour.";
+
+/// What a rotation window whose start carries it into the next UTC day is refused with:
+/// "The window must not extend into the next rotation window or the next UTC day"
+/// (`RotationRulesType$Duration`, this service's Smithy model), which for a `cron()`
+/// schedule is decided by the hour the window opens at — a `rate()` window "starts at
+/// midnight" (`RotationRulesType$ScheduleExpression`), so its length alone bounds it.
+pub const DURATION_CROSSES_THE_DAY: &str = "Starting hour and duration must be within a day.";
+
+/// What a rotation window outside [`MIN_ROTATION_WINDOW_HOURS`] ..=
+/// [`MAX_ROTATION_WINDOW_HOURS`] is refused with.
+///
+/// One fixed sentence apart from the two bounds it states, which are the ones it is
+/// checked against, so the refusal and the rule cannot drift apart.
+pub fn duration_out_of_bounds_message() -> String {
+    format!(
+        "Duration must be at least {MIN_ROTATION_WINDOW_HOURS} hour, at most \
+         {MAX_ROTATION_WINDOW_HOURS} hour."
+    )
+}
+
 /// The schedule the rules in `rules` rotate the secret on, or the
 /// `InvalidParameterException` message for rules that cannot hold together.
 ///
@@ -639,17 +679,69 @@ pub fn parse_rotation_rules(
     {
         return Err(DURATION_WITHOUT_SCHEDULE.to_string());
     }
-    if let Some(days) = rules.automatically_after_days {
-        return Ok(Some(RotationSchedule::Every(interval_of(
+    let window = window_of(rules.duration.as_deref());
+    let schedule = if let Some(days) = rules.automatically_after_days {
+        Some(RotationSchedule::Every(interval_of(
             u64::try_from(days).unwrap_or_default(),
             SECONDS_PER_DAY,
             "AutomaticallyAfterDays",
-        )?)));
+        )?))
+    } else {
+        match rules.schedule_expression.as_deref() {
+            Some(expression) => parse_schedule_expression(expression, window)?,
+            None => None,
+        }
+    };
+    // A window is bounded BY the schedule that starts it, so it is checked once that
+    // schedule is read: rules stating a window the schedule cannot hold are refused
+    // rather than stored.
+    if let (Some(window), Some(schedule)) = (window, schedule.as_ref()) {
+        rotation_window_refusal(window, schedule)?;
     }
-    match rules.schedule_expression.as_deref() {
-        Some(expression) => parse_schedule_expression(expression, window_of(rules.duration.as_deref())),
-        None => Ok(None),
+    Ok(schedule)
+}
+
+/// The refusal for a rotation window of length `window` under `schedule`, or `Ok(())`
+/// for one that schedule can hold.
+///
+/// "Secrets Manager rotates your secret at any time during this window. The window must
+/// not extend into the next rotation window or the next UTC day. The window starts
+/// according to the ScheduleExpression" (`RotationRulesType$Duration`, this service's
+/// Smithy model) — three statements about one span, each with its own refusal:
+///
+/// * its LENGTH stands on its own: a window is at least an hour and never outlasts a UTC
+///   day, whatever starts it;
+/// * it must end before the NEXT rotation is due, which is the interval an interval
+///   schedule states and, for a `cron()` calendar naming several starts in one day — a
+///   schedule in hours — the gap between two of those starts;
+/// * it must end inside the UTC day it opened in, which is decided by the hour it opens
+///   at: a `cron()` schedule names that hour, while "if you use a rate() expression, the
+///   rotation window starts at midnight" (`RotationRulesType$ScheduleExpression`), so for
+///   a rate its length alone already answers for the day. A calendar naming one start a
+///   day opens its next one in the next day, so that bound is the whole of what it owes.
+fn rotation_window_refusal(window: Duration, schedule: &RotationSchedule) -> Result<(), String> {
+    let hours = window.as_secs() / SECONDS_PER_HOUR;
+    if !(MIN_ROTATION_WINDOW_HOURS..=MAX_ROTATION_WINDOW_HOURS).contains(&hours) {
+        return Err(duration_out_of_bounds_message());
     }
+    let (next_rotation_in, latest_start_hour) = match schedule {
+        RotationSchedule::Every(interval) => (Some(interval.as_secs()), None),
+        RotationSchedule::Calendar { occurrences, .. } => (
+            occurrences
+                .shortest_hours_between_starts()
+                .map(|gap| gap.saturating_mul(SECONDS_PER_HOUR)),
+            occurrences.latest_start_hour(),
+        ),
+    };
+    if next_rotation_in.is_some_and(|due_in| window.as_secs() > due_in) {
+        return Err(DURATION_OVER_THE_INTERVAL.to_string());
+    }
+    if latest_start_hour.is_some_and(|hour| {
+        hour.saturating_mul(SECONDS_PER_HOUR) + window.as_secs() > SECONDS_PER_DAY
+    }) {
+        return Err(DURATION_CROSSES_THE_DAY.to_string());
+    }
+    Ok(())
 }
 
 /// The rotation window a `Duration` states, in the form the member declares it:

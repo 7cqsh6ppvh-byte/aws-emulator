@@ -34,6 +34,7 @@
 use std::time::SystemTime;
 
 use ::chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
+use ::cron::TimeUnitSpec;
 
 /// How many fields the documented cron form carries: "A cron() or rate() expression
 /// that defines the schedule for rotating your secret", in the six-field form
@@ -145,6 +146,35 @@ impl Calendar {
     fn states_the_day_of(&self, at: DateTime<Utc>) -> bool {
         self.day_of_month.is_none_or(|stated| stated.names(at))
             && self.day_of_week.is_none_or(|stated| stated.names(at))
+    }
+
+    /// The LATEST hour of a UTC day this calendar opens an occurrence at, which is where
+    /// a rotation window of a given length reaches furthest into the day.
+    ///
+    /// The hour field alone states it: the day, the month and the year restrict WHICH days
+    /// hold an occurrence, never the hour one falls at, so the highest hour the field names
+    /// is the latest start any day of this calendar has. `None` for a calendar whose hour
+    /// field names none at all.
+    #[must_use]
+    pub fn latest_start_hour(&self) -> Option<u64> {
+        self.occurrences.hours().iter().map(u64::from).max()
+    }
+
+    /// The SHORTEST span, in hours, between two starts this calendar opens in one UTC day,
+    /// which is how soon the rotation window one of them opens has to have closed.
+    ///
+    /// The hour field states those starts: a field naming several hours is a schedule in
+    /// hours, and the smallest step between two of them is the tightest gap any day of this
+    /// calendar has. `None` for a field naming at most one hour, which opens one start a day
+    /// — there the next start falls in the NEXT UTC day, so the day is what bounds the
+    /// window instead.
+    #[must_use]
+    pub fn shortest_hours_between_starts(&self) -> Option<u64> {
+        let hours: Vec<u64> = self.occurrences.hours().iter().map(u64::from).collect();
+        hours
+            .windows(2)
+            .filter_map(|pair| pair[1].checked_sub(pair[0]))
+            .min()
     }
 
     /// Whether this calendar names MORE THAN ONE occurrence in the UTC day `at` falls

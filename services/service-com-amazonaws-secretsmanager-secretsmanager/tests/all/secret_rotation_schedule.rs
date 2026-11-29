@@ -27,11 +27,31 @@
 //! expressions are the six-field form the service documents (minutes, hours, day-of-month,
 //! month, day-of-week, year); the expected calendar of each row is asserted from the reported
 //! instant's own UTC fields rather than from a value one run produced.
+//!
+//! WHICH windows the rules may state at all is the second rule here: a rotation window is a
+//! span bounded BY the schedule that starts it — "Secrets Manager rotates your secret at any
+//! time during this window. The window must not extend into the next rotation window or the
+//! next UTC day. The window starts according to the ScheduleExpression"
+//! (`RotationRulesType$Duration`) — so rules stating a window the schedule cannot hold are
+//! refused with `InvalidParameterException` (HTTP 400), each violation carrying its own fixed
+//! sentence, and store nothing: a window shorter than an hour or longer than a UTC day is
+//! outside what a window can be at all; one opening at an hour a `cron()` schedule names and
+//! running past the end of that UTC day extends into the next day, while "if you use a rate()
+//! expression, the rotation window starts at midnight"
+//! (`RotationRulesType$ScheduleExpression`), so for a rate its length alone answers for the
+//! day; and one longer than the span to the next rotation — the interval an interval schedule
+//! states, or the gap between two starts a `cron()` calendar opens in one UTC day — extends
+//! into the next rotation window. Being a PARAMETER of the request, the window is read before
+//! anything about the secret's own rotation state is.
 
 use std::time::SystemTime;
 
 use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc, Weekday};
 use serde_json::{json, Value};
+use service_com_amazonaws_secretsmanager_secretsmanager::state::{
+    duration_out_of_bounds_message, DURATION_CROSSES_THE_DAY, DURATION_OVER_THE_INTERVAL,
+    NO_ROTATION_FUNCTION_MESSAGE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 // The harness this suite drives the emulator with is the rotation suite's own, beside it in
@@ -678,4 +698,351 @@ async fn a_manual_write_of_the_value_re_anchors_the_schedule() {
             );
         }
     }
+}
+
+/// The modelled code for a parameter value the service cannot use.
+const PARAMETER: &str = "InvalidParameterException";
+
+/// The modelled code for a request the secret's current state does not admit.
+const STATE: &str = "InvalidRequestException";
+
+/// Send one `RotateSecret` that must be refused, and return its wire error code and
+/// sentence. The status is asserted here: every client error of this service travels with
+/// 400.
+async fn refusal(router: &MultiServiceRouter, body: Value, case: &str) -> (String, String) {
+    let (status, parsed) = call(router, "RotateSecret", &body).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400 from RotateSecret, got {status} with body {parsed}"
+    );
+    let raw = parsed
+        .get("__type")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: no __type in error body {parsed}"));
+    let code = raw.split('#').next_back().unwrap_or(raw).to_string();
+    let message = parsed
+        .get("message")
+        .or_else(|| parsed.get("Message"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: no message in error body {parsed}"))
+        .to_string();
+    (code, message)
+}
+
+/// Assert the code and the sentence of one refusal.
+fn refused(case: &str, answered: (String, String), code: &str, message: &str) {
+    let (actual_code, actual_message) = answered;
+    assert_eq!(
+        actual_code, code,
+        "case {case:?}: expected {code}, got {actual_code} with message {actual_message:?}"
+    );
+    assert_eq!(
+        actual_message, message,
+        "case {case:?}: expected {message:?}, got {actual_message:?}"
+    );
+}
+
+/// The body of a `RotateSecret` that configures `rules` for `secret_id` through the rotation
+/// function and asks for no rotation now, so each row below asserts the CONFIGURATION alone.
+fn configure(secret_id: &str, rules: &Value) -> Value {
+    json!({
+        "SecretId": secret_id,
+        "RotationLambdaARN": LAMBDA_ARN,
+        "RotationRules": rules,
+        "RotateImmediately": false,
+    })
+}
+
+/// Assert that `DescribeSecret` reports no rotation configuration at all for `secret_id`:
+/// the rotation view is reported only for a secret rotation has been configured for, and a
+/// refused call configured none.
+async fn reports_no_rotation(router: &MultiServiceRouter, secret_id: &str, case: &str) {
+    let described = describe(router, secret_id, case).await;
+    for member in [
+        "RotationEnabled",
+        "RotationRules",
+        "NextRotationDate",
+        "RotationLambdaARN",
+    ] {
+        assert!(
+            described.get(member).is_none_or(Value::is_null),
+            "case {case:?}: expected no {member} after a refused call, got {described}"
+        );
+    }
+}
+
+/// `RotateSecret` stores a rotation window the schedule that starts it can hold, and reports
+/// it back through `DescribeSecret` beside the instant that schedule next makes a rotation
+/// due.
+///
+/// The rows differ along the schedule's form and the window's length, including the published
+/// bounds the rule admits: a window exactly as long as the rate that starts it, one of a whole
+/// UTC day, one of the shortest hour, a `cron()` window closing exactly at the end of its day,
+/// and a `cron()` window exactly as long as the gap to the next start of its own day.
+#[tokio::test]
+async fn a_rotation_window_the_schedule_can_hold_is_stored_and_reported_back() {
+    // (case, the RotationRules the call carries)
+    let rows: &[(&str, Value)] = &[
+        (
+            "a window exactly as long as the rate in hours that starts it",
+            json!({"ScheduleExpression": "rate(4 hours)", "Duration": "4h"}),
+        ),
+        (
+            "a window shorter than the rate in hours that starts it",
+            json!({"ScheduleExpression": "rate(12 hours)", "Duration": "6h"}),
+        ),
+        (
+            "a window of a whole UTC day on a rate in days",
+            json!({"ScheduleExpression": "rate(10 days)", "Duration": "24h"}),
+        ),
+        (
+            "a window of the shortest hour on a rotation frequency",
+            json!({"AutomaticallyAfterDays": 7, "Duration": "1h"}),
+        ),
+        (
+            "a cron window closing exactly at the end of its UTC day",
+            json!({"ScheduleExpression": "cron(0 20 * * ? *)", "Duration": "4h"}),
+        ),
+        (
+            "a cron window of a whole UTC day, opening at midnight",
+            json!({"ScheduleExpression": "cron(0 0 1 * ? *)", "Duration": "24h"}),
+        ),
+        (
+            "a cron window exactly as long as the gap to the next start of its day",
+            json!({"ScheduleExpression": "cron(0 0,8 * * ? *)", "Duration": "8h"}),
+        ),
+    ];
+
+    let router = emulator();
+    for (index, (case, rules)) in rows.iter().enumerate() {
+        let name = format!("held-window-{index}");
+        create_secret(&router, &name, "the-current-value", case).await;
+        ok(&router, "RotateSecret", configure(&name, rules), case).await;
+
+        let described = describe(&router, &name, case).await;
+        assert_eq!(
+            described.get("RotationRules"),
+            Some(rules),
+            "case {case:?}: expected the stored rules back, got {described}"
+        );
+        assert_eq!(
+            described.get("RotationEnabled").and_then(Value::as_bool),
+            Some(true),
+            "case {case:?}: expected rotation enabled, got {described}"
+        );
+        assert!(
+            described
+                .get("NextRotationDate")
+                .and_then(Value::as_f64)
+                .is_some_and(|due| due > 0.0),
+            "case {case:?}: expected a scheduled next rotation, got {described}"
+        );
+    }
+}
+
+/// A rotation window the schedule cannot hold is refused on the PARAMETER, with the sentence
+/// its own violation carries, and stores nothing.
+///
+/// The rows differ along which half of the rule the window breaks and along the schedule that
+/// bounds it: a rate in hours shorter than the window (one hour past the rate and far past
+/// it), the published length bounds of a window (one hour below the shortest and one past the
+/// longest, under a rate in days and under a rotation frequency), a `cron()` start hour whose
+/// window would cross the UTC day (one hour past the close, a window opening late in the day,
+/// a whole day's window opening after midnight, and the latest hour of a list), and a `cron()`
+/// window longer than the gap to the next start of its own day (a list of hours and a stepped
+/// hour field).
+#[tokio::test]
+async fn a_rotation_window_the_schedule_cannot_hold_is_refused_on_the_parameter() {
+    let out_of_bounds = duration_out_of_bounds_message();
+    // (case, the RotationRules the call carries, the sentence the refusal carries)
+    let rows: &[(&str, Value, &str)] = &[
+        (
+            "a window one hour longer than the rate in hours that starts it",
+            json!({"ScheduleExpression": "rate(4 hours)", "Duration": "5h"}),
+            DURATION_OVER_THE_INTERVAL,
+        ),
+        (
+            "a window far longer than the rate in hours that starts it",
+            json!({"ScheduleExpression": "rate(4 hours)", "Duration": "20h"}),
+            DURATION_OVER_THE_INTERVAL,
+        ),
+        (
+            "a window one hour longer than a twelve-hour rate",
+            json!({"ScheduleExpression": "rate(12 hours)", "Duration": "13h"}),
+            DURATION_OVER_THE_INTERVAL,
+        ),
+        (
+            "a window one hour past the longest, on a rate in days",
+            json!({"ScheduleExpression": "rate(10 days)", "Duration": "25h"}),
+            out_of_bounds.as_str(),
+        ),
+        (
+            "a window one hour past the longest, on a rotation frequency",
+            json!({"AutomaticallyAfterDays": 5, "Duration": "25h"}),
+            out_of_bounds.as_str(),
+        ),
+        (
+            "a window far past the longest",
+            json!({"AutomaticallyAfterDays": 30, "Duration": "99h"}),
+            out_of_bounds.as_str(),
+        ),
+        (
+            "a window of no hours at all",
+            json!({"ScheduleExpression": "rate(10 days)", "Duration": "0h"}),
+            out_of_bounds.as_str(),
+        ),
+        (
+            "a cron window one hour past the end of its UTC day",
+            json!({"ScheduleExpression": "cron(0 20 * * ? *)", "Duration": "5h"}),
+            DURATION_CROSSES_THE_DAY,
+        ),
+        (
+            "a cron window opening late in the UTC day",
+            json!({"ScheduleExpression": "cron(0 22 * * ? *)", "Duration": "4h"}),
+            DURATION_CROSSES_THE_DAY,
+        ),
+        (
+            "a whole day's cron window opening after midnight",
+            json!({"ScheduleExpression": "cron(30 1 1 * ? *)", "Duration": "24h"}),
+            DURATION_CROSSES_THE_DAY,
+        ),
+        (
+            "a cron window past the end of the day of the latest hour a list names",
+            json!({"ScheduleExpression": "cron(0 4,21 * * ? *)", "Duration": "4h"}),
+            DURATION_CROSSES_THE_DAY,
+        ),
+        (
+            "a cron window longer than the gap to the next start of its day",
+            json!({"ScheduleExpression": "cron(0 0,4 * * ? *)", "Duration": "5h"}),
+            DURATION_OVER_THE_INTERVAL,
+        ),
+        (
+            "a cron window over the hourly gap of a stepped hour field",
+            json!({"ScheduleExpression": "cron(0 */6 * * ? *)", "Duration": "7h"}),
+            DURATION_OVER_THE_INTERVAL,
+        ),
+    ];
+
+    let router = emulator();
+    for (index, (case, rules, sentence)) in rows.iter().enumerate() {
+        let name = format!("refused-window-{index}");
+        create_secret(&router, &name, "the-current-value", case).await;
+
+        let answered = refusal(&router, configure(&name, rules), case).await;
+        refused(case, answered, PARAMETER, sentence);
+        // A refused call changes nothing: no rules are stored, rotation stays off and no
+        // rotation is scheduled.
+        reports_no_rotation(&router, &name, case).await;
+    }
+}
+
+/// A refused window leaves the schedule the secret ALREADY carries exactly as it was.
+///
+/// The rows differ along which half of the window rule the refused call breaks.
+#[tokio::test]
+async fn a_refused_window_leaves_the_stored_schedule_untouched() {
+    let held = json!({"ScheduleExpression": "rate(10 days)", "Duration": "3h"});
+    let opening = "a stored schedule a later refused window does not replace";
+    let router = emulator();
+    create_secret(&router, "configured", "the-current-value", opening).await;
+    ok(
+        &router,
+        "RotateSecret",
+        configure("configured", &held),
+        opening,
+    )
+    .await;
+    let before = describe(&router, "configured", opening).await;
+
+    for rules in [
+        json!({"ScheduleExpression": "rate(4 hours)", "Duration": "20h"}),
+        json!({"ScheduleExpression": "cron(0 22 * * ? *)", "Duration": "4h"}),
+        json!({"AutomaticallyAfterDays": 5, "Duration": "25h"}),
+    ] {
+        let case = format!("{opening}: {rules}");
+        let (code, message) = refusal(&router, configure("configured", &rules), &case).await;
+        assert_eq!(
+            code, PARAMETER,
+            "case {case:?}: expected {PARAMETER}, got {code} with message {message:?}"
+        );
+        let after = describe(&router, "configured", &case).await;
+        assert_eq!(
+            after.get("RotationRules"),
+            Some(&held),
+            "case {case:?}: expected the stored rules unchanged, got {after}"
+        );
+        assert_eq!(
+            after.get("NextRotationDate"),
+            before.get("NextRotationDate"),
+            "case {case:?}: expected the scheduled rotation unchanged, got {after}"
+        );
+        assert_eq!(
+            after.get("RotationEnabled").and_then(Value::as_bool),
+            Some(true),
+            "case {case:?}: expected rotation still enabled, got {after}"
+        );
+    }
+}
+
+/// The WINDOW is a parameter of the request, so it is read before the secret's own rotation
+/// state is: a call carrying a window the schedule cannot hold is refused on that parameter
+/// even for a secret with no rotation function at all, and the missing function is reported
+/// only once the window holds.
+///
+/// The rows differ along which half of the window rule the call breaks, so each sentence is
+/// reached through the state check that would otherwise pre-empt it.
+#[tokio::test]
+async fn a_window_the_schedule_cannot_hold_is_refused_before_the_missing_rotation_function() {
+    let out_of_bounds = duration_out_of_bounds_message();
+    // (case, the RotationRules the call carries, the sentence the refusal carries)
+    let rows: &[(&str, Value, &str)] = &[
+        (
+            "a window longer than the rate in hours that starts it",
+            json!({"ScheduleExpression": "rate(4 hours)", "Duration": "20h"}),
+            DURATION_OVER_THE_INTERVAL,
+        ),
+        (
+            "a window past the longest a window can be",
+            json!({"AutomaticallyAfterDays": 5, "Duration": "25h"}),
+            out_of_bounds.as_str(),
+        ),
+        (
+            "a cron window crossing the UTC day",
+            json!({"ScheduleExpression": "cron(0 22 * * ? *)", "Duration": "4h"}),
+            DURATION_CROSSES_THE_DAY,
+        ),
+    ];
+
+    let router = emulator();
+    for (index, (case, rules, sentence)) in rows.iter().enumerate() {
+        let name = format!("unconfigured-{index}");
+        create_secret(&router, &name, "the-current-value", case).await;
+        // No `RotationLambdaARN`, and the secret carries none: the window is still what the
+        // call is refused for.
+        let answered = refusal(
+            &router,
+            json!({"SecretId": name, "RotationRules": rules, "RotateImmediately": false}),
+            case,
+        )
+        .await;
+        refused(case, answered, PARAMETER, sentence);
+        reports_no_rotation(&router, &name, case).await;
+    }
+
+    // The same call carrying a window the schedule CAN hold reaches the state check, which is
+    // the one that reports the secret has no rotation function to rotate it with.
+    let case = "a window the schedule holds, on a secret with no rotation function";
+    create_secret(&router, "unconfigured-held", "the-current-value", case).await;
+    let answered = refusal(
+        &router,
+        json!({
+            "SecretId": "unconfigured-held",
+            "RotationRules": {"ScheduleExpression": "rate(10 days)", "Duration": "3h"},
+            "RotateImmediately": false,
+        }),
+        case,
+    )
+    .await;
+    refused(case, answered, STATE, NO_ROTATION_FUNCTION_MESSAGE);
+    reports_no_rotation(&router, "unconfigured-held", case).await;
 }
