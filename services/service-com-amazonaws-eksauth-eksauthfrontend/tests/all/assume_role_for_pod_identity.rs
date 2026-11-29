@@ -16,8 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_eksauth_eksauthfrontend::state::{
-    service_state, AssociationRefusal, ProgrammedAssociation, ServiceAccountTokenRequest,
-    DEFAULT_REGION, PODS_AUDIENCE, TOKEN_RECORD_GRACE,
+    service_state, AssociationRefusal, ComAmazonawsEksauthEksauthfrontendState,
+    ProgrammedAssociation, ServiceAccountTokenRequest, DEFAULT_REGION, PODS_AUDIENCE,
+    TOKEN_RECORD_GRACE,
 };
 use service_com_amazonaws_eksauth_eksauthfrontend::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -1215,4 +1216,419 @@ async fn a_reported_provider_arn_follows_the_association_record() {
         "case {plain:?}: an association with no workload identity must report no provider, \
          got {body}"
     );
+}
+
+/// One entry of a programmed set, as the plane publishing it states it: the Kubernetes
+/// identity it binds and the name of the IAM role it binds that identity to.
+type ProgrammedEntry = (&'static str, &'static str, &'static str);
+
+/// One entry as the control plane published it, under an association id of its own that
+/// identifies WHICH entry of the set it is.
+fn programmed_pair(
+    cluster: &str,
+    index: usize,
+    namespace: &str,
+    service_account: &str,
+    role_name: &str,
+) -> ProgrammedAssociation {
+    let account = engine::emulator_account_id();
+    let association_id = format!("a-{index:017}");
+    ProgrammedAssociation {
+        association_arn: format!(
+            "arn:aws:eks:{DEFAULT_REGION}:{account}:podidentityassociation/{cluster}\
+             /{association_id}"
+        ),
+        association_id,
+        namespace: namespace.to_string(),
+        service_account: service_account.to_string(),
+        role_arn: format!("arn:aws:iam::{account}:role/{role_name}"),
+        policy: None,
+        target_role_arn: None,
+        external_id: None,
+        disable_session_tags: None,
+        workload_identity_provider_arn: None,
+    }
+}
+
+/// The role ARNs on record, sorted — the shared state a refused programming must leave
+/// untouched.
+fn recorded_role_arns(
+    state: &engine::ServiceState<ComAmazonawsEksauthEksauthfrontendState>,
+) -> Vec<String> {
+    let mut arns: Vec<String> = state.lock().role_ids.keys().cloned().collect();
+    arns.sort();
+    arns
+}
+
+/// The cluster names registered, sorted.
+fn registered_clusters(
+    state: &engine::ServiceState<ComAmazonawsEksauthEksauthfrontendState>,
+) -> Vec<String> {
+    let mut names: Vec<String> = state.lock().clusters.keys().cloned().collect();
+    names.sort();
+    names
+}
+
+/// Programming the associations of a cluster whose name names no cluster this service can
+/// hold writes NOTHING — no cluster, and not even the id of a role one of the entries
+/// names, which is state the whole service shares. A name it can hold registers the
+/// cluster and records exactly those entries.
+#[tokio::test]
+async fn programming_a_refused_cluster_name_records_nothing() {
+    let harness = Harness::seeded();
+    let state = service_state(&*harness.engine).expect("state");
+
+    // The class the rule generalises over is the cluster NAME: `ClusterName` admits 1 to
+    // 100 characters matching `^[0-9A-Za-z][A-Za-z0-9\-_]*$`
+    // (`smithy_query shape=ClusterName`), so the rows differ in the character that puts a
+    // name outside it, and the published length bounds are checked on each side.
+    let forms: &[(&str, &str, bool)] = &[
+        ("empty", "", false),
+        ("a dot", "cluster.one", false),
+        ("a slash", "cluster/one", false),
+        ("a leading dash", "-cluster", false),
+        ("a leading underscore", "_cluster", false),
+        ("a space", "my cluster", false),
+        ("an underscore after a letter", "New_Cluster-2", true),
+        ("a leading digit", "9lives", true),
+        ("already registered", "demo-cluster", true),
+    ];
+    let mut cases: Vec<(String, String, bool)> = forms
+        .iter()
+        .map(|(case, name, admitted)| ((*case).to_string(), (*name).to_string(), *admitted))
+        .collect();
+    for (characters, admitted) in [(1_usize, true), (100, true), (101, false)] {
+        cases.push((
+            format!("{characters} characters"),
+            "c".repeat(characters),
+            admitted,
+        ));
+    }
+
+    for (index, (case, cluster, admitted)) in cases.iter().enumerate() {
+        // Two eligible entries, each naming a role no earlier case named, so a role id
+        // minted for them is visible in the shared map.
+        let first_role = format!("programmed-role-{index}-a");
+        let second_role = format!("programmed-role-{index}-b");
+        let programmed = [
+            programmed_pair(cluster, 2 * index, "default", "sa-one", &first_role),
+            programmed_pair(cluster, 2 * index + 1, "team-a", "sa-two", &second_role),
+        ];
+        let roles_before = recorded_role_arns(&state);
+        let clusters_before = registered_clusters(&state);
+
+        let count = state
+            .lock()
+            .program_pod_identity_associations(cluster, DEFAULT_REGION, &programmed);
+
+        if !*admitted {
+            assert_eq!(
+                count, 0,
+                "case {case:?}: {cluster:?} names no cluster, so nothing can be programmed, \
+                 got {count}"
+            );
+            assert_eq!(
+                registered_clusters(&state),
+                clusters_before,
+                "case {case:?}: a refused programming must register no cluster"
+            );
+            assert_eq!(
+                recorded_role_arns(&state),
+                roles_before,
+                "case {case:?}: a refused programming must record no role id, got the role \
+                 ARNs above"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            count,
+            programmed.len(),
+            "case {case:?}: both entries must be programmed onto {cluster:?}, got {count}"
+        );
+        let held: Vec<(String, String)> = {
+            let guard = state.lock();
+            let registered = guard
+                .cluster(cluster)
+                .unwrap_or_else(|| panic!("case {case:?}: {cluster:?} must be registered"));
+            registered
+                .associations
+                .iter()
+                .map(|record| (record.association_id.clone(), record.role_arn.clone()))
+                .collect()
+        };
+        let expected: Vec<(String, String)> = programmed
+            .iter()
+            .map(|association| {
+                (
+                    association.association_id.clone(),
+                    association.role_arn.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            held, expected,
+            "case {case:?}: the cluster must hold the entries that were programmed"
+        );
+        let roles_after = recorded_role_arns(&state);
+        for association in &programmed {
+            assert!(
+                roles_after.contains(&association.role_arn),
+                "case {case:?}: a recorded registration must record the role's id for {:?}, \
+                 got {roles_after:?}",
+                association.role_arn
+            );
+        }
+
+        // End to end on the cluster the programming registered: the exchange resolves the
+        // association that was programmed for the pod's pair.
+        let token = harness.token_request(
+            cluster,
+            ServiceAccountTokenRequest::for_pod("default", "sa-one", "sa-one-pod"),
+        );
+        let (status, body) = harness.assume(cluster, &token).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 for {cluster:?}, got {status} {body}"
+        );
+        assert_eq!(
+            body["podIdentityAssociation"]["associationId"].as_str(),
+            Some(programmed[0].association_id.as_str()),
+            "case {case:?}: expected the programmed association, got {}",
+            body["podIdentityAssociation"]
+        );
+    }
+}
+
+/// One programmed set and what the cluster must hold once it is programmed.
+#[derive(Debug, Clone, Copy)]
+struct ProgrammedPairCase {
+    case: &'static str,
+    /// The entries, in the order the publishing plane states them.
+    entries: &'static [ProgrammedEntry],
+    /// The entries, by index into `entries`, the cluster holds afterwards, in order.
+    held: &'static [usize],
+}
+
+/// The sets below differ along what the uniqueness rule generalises over: how often a
+/// (namespace, service account) pair is stated, where in the set the repeats sit, whether
+/// the repeat names the same role or another one, whether an entry naming the pair is
+/// eligible at all, and which part of the pair two entries share. `Default`/`my-sa` is an
+/// entry no Kubernetes identity could be (a namespace must be a DNS label), so it is
+/// skipped rather than held.
+const PROGRAMMED_PAIR_CASES: &[ProgrammedPairCase] = &[
+    ProgrammedPairCase {
+        case: "a pair stated twice, naming two roles",
+        entries: &[
+            ("default", "my-sa", "pair-role-a"),
+            ("default", "my-sa", "pair-role-b"),
+        ],
+        held: &[1],
+    },
+    ProgrammedPairCase {
+        case: "a pair stated three times",
+        entries: &[
+            ("default", "my-sa", "pair-role-c"),
+            ("default", "my-sa", "pair-role-d"),
+            ("default", "my-sa", "pair-role-e"),
+        ],
+        held: &[2],
+    },
+    ProgrammedPairCase {
+        case: "a pair stated twice, naming one role",
+        entries: &[
+            ("default", "my-sa", "pair-role-f"),
+            ("default", "my-sa", "pair-role-f"),
+        ],
+        held: &[1],
+    },
+    ProgrammedPairCase {
+        case: "a pair repeated after another pair",
+        entries: &[
+            ("default", "my-sa", "pair-role-g"),
+            ("team-a", "worker", "pair-role-h"),
+            ("default", "my-sa", "pair-role-i"),
+        ],
+        held: &[2, 1],
+    },
+    ProgrammedPairCase {
+        case: "one service account name in two namespaces",
+        entries: &[
+            ("default", "my-sa", "pair-role-j"),
+            ("kube-system", "my-sa", "pair-role-k"),
+        ],
+        held: &[0, 1],
+    },
+    ProgrammedPairCase {
+        case: "two service accounts in one namespace",
+        entries: &[
+            ("default", "sa-one", "pair-role-l"),
+            ("default", "sa-two", "pair-role-m"),
+        ],
+        held: &[0, 1],
+    },
+    ProgrammedPairCase {
+        case: "an ineligible entry for a pair an eligible entry states",
+        entries: &[
+            ("default", "my-sa", "pair-role-n"),
+            ("Default", "my-sa", "pair-role-o"),
+        ],
+        held: &[0],
+    },
+    ProgrammedPairCase {
+        case: "an ineligible entry stated before the eligible one",
+        entries: &[
+            ("Default", "my-sa", "pair-role-p"),
+            ("default", "my-sa", "pair-role-q"),
+        ],
+        held: &[1],
+    },
+    ProgrammedPairCase {
+        case: "a dotted service account stated twice",
+        entries: &[
+            ("team-a", "checkout.worker", "pair-role-r"),
+            ("team-a", "checkout.worker", "pair-role-s"),
+        ],
+        held: &[1],
+    },
+];
+
+/// A cluster holds at most one association per (namespace, service account) pair, whatever
+/// the programmed set states: a pair stated again supersedes the entry already held for
+/// it, so the exchange resolves that one record rather than whichever entry came first in
+/// input order — and a role only a superseded or skipped entry names is a role this plane
+/// never associated, so no id is recorded for it.
+#[tokio::test]
+async fn a_programmed_cluster_holds_one_association_per_pair() {
+    for case in PROGRAMMED_PAIR_CASES {
+        let harness = Harness::seeded();
+        let state = service_state(&*harness.engine).expect("state");
+        let cluster = "demo-cluster";
+        let programmed: Vec<ProgrammedAssociation> = case
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| programmed_pair(cluster, index, entry.0, entry.1, entry.2))
+            .collect();
+
+        let count = state
+            .lock()
+            .program_pod_identity_associations(cluster, DEFAULT_REGION, &programmed);
+        assert_eq!(
+            count,
+            case.held.len(),
+            "case {:?}: expected {} associations held, got {count}",
+            case.case,
+            case.held.len()
+        );
+
+        let held: Vec<ProgrammedAssociation> = case
+            .held
+            .iter()
+            .map(|index| programmed[*index].clone())
+            .collect();
+        let recorded: Vec<(String, String, String, String)> = {
+            let guard = state.lock();
+            guard
+                .cluster(cluster)
+                .unwrap_or_else(|| panic!("case {:?}: {cluster} is registered", case.case))
+                .associations
+                .iter()
+                .map(|record| {
+                    (
+                        record.namespace.clone(),
+                        record.service_account.clone(),
+                        record.association_id.clone(),
+                        record.role_arn.clone(),
+                    )
+                })
+                .collect()
+        };
+        let expected: Vec<(String, String, String, String)> = held
+            .iter()
+            .map(|association| {
+                (
+                    association.namespace.clone(),
+                    association.service_account.clone(),
+                    association.association_id.clone(),
+                    association.role_arn.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            recorded, expected,
+            "case {:?}: expected the surviving entries, got the records above",
+            case.case
+        );
+        // The invariant itself, asserted on the records rather than on the table: no pair
+        // is held twice.
+        for (left, right) in (0..recorded.len()).flat_map(|l| (l + 1..recorded.len()).map(move |r| (l, r)))
+        {
+            assert!(
+                (recorded[left].0.as_str(), recorded[left].1.as_str())
+                    != (recorded[right].0.as_str(), recorded[right].1.as_str()),
+                "case {:?}: {:?} is held twice, as {:?} and {:?}",
+                case.case,
+                (&recorded[left].0, &recorded[left].1),
+                recorded[left].2,
+                recorded[right].2
+            );
+        }
+
+        // A role no held entry names was never associated here, so the shared role-id map
+        // holds nothing for it.
+        let roles = recorded_role_arns(&state);
+        for (index, association) in programmed.iter().enumerate() {
+            let is_held = held
+                .iter()
+                .any(|kept| kept.role_arn == association.role_arn);
+            assert_eq!(
+                roles.contains(&association.role_arn),
+                is_held,
+                "case {:?}: entry {index} names {:?}; expected recorded={is_held}, got \
+                 {roles:?}",
+                case.case,
+                association.role_arn
+            );
+        }
+
+        // End to end: the exchange for each held pair resolves THAT record — its published
+        // association id and the id of the role it binds.
+        for association in &held {
+            let token = harness.token_request(
+                cluster,
+                ServiceAccountTokenRequest::for_pod(
+                    &association.namespace,
+                    &association.service_account,
+                    &format!("{}-pod", association.service_account),
+                ),
+            );
+            let (status, body) = harness.assume(cluster, &token).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: expected HTTP 200 for {}/{}, got {status} {body}",
+                case.case, association.namespace, association.service_account
+            );
+            assert_eq!(
+                body["podIdentityAssociation"]["associationId"].as_str(),
+                Some(association.association_id.as_str()),
+                "case {:?}: expected the surviving association for {}/{}, got {}",
+                case.case,
+                association.namespace,
+                association.service_account,
+                body["podIdentityAssociation"]
+            );
+            let reported_role_id = body["assumedRoleUser"]["assumeRoleId"]
+                .as_str()
+                .unwrap_or_default()
+                .split_once(':')
+                .map(|(id, _)| id.to_string());
+            let recorded_role_id = state.lock().role_ids.get(&association.role_arn).cloned();
+            assert_eq!(
+                reported_role_id, recorded_role_id,
+                "case {:?}: the exchange must report the id of {:?}, got {reported_role_id:?}",
+                case.case, association.role_arn
+            );
+        }
+    }
 }

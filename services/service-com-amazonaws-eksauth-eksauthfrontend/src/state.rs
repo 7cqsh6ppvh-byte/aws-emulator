@@ -313,29 +313,57 @@ impl ComAmazonawsEksauthEksauthfrontendState {
     /// here, and one it deleted is gone — which is what makes an exchange against a
     /// deleted association resolve to nothing. An entry naming something no Kubernetes
     /// identity or IAM role could be is skipped, on the same rules as the other seam.
+    ///
+    /// The two invariants the other seam states hold here too, because they are the state
+    /// `AssumeRoleForPodIdentity` resolves an exchange against:
+    ///
+    /// * a (namespace, service account) pair carries at most one association in a cluster
+    ///   ([`Cluster::association_for`]), so a pair an entry names again SUPERSEDES the
+    ///   entry already held for it — the re-point the other seam's registration performs
+    ///   — rather than being recorded beside it, where which of the two an exchange
+    ///   resolved to would be a matter of input order;
+    /// * nothing is recorded for a refused registration — not even the id of a role an
+    ///   entry names, which is state the whole service shares — so a cluster name this
+    ///   service refuses leaves the store exactly as it was.
     pub fn program_pod_identity_associations(
         &mut self,
         cluster_name: &str,
         region: &str,
         programmed: &[ProgrammedAssociation],
     ) -> usize {
-        let eligible: Vec<&ProgrammedAssociation> = programmed
-            .iter()
-            .filter(|association| {
-                is_role_arn(&association.role_arn)
-                    && is_dns_label(&association.namespace)
-                    && is_dns_subdomain(&association.service_account)
-            })
-            .collect();
-        // The role ids are state the whole service shares, so they are resolved — and
-        // minted for a role this service has not seen — before the cluster is borrowed.
+        let mut eligible: Vec<&ProgrammedAssociation> = Vec::new();
+        for association in programmed.iter().filter(|association| {
+            is_role_arn(&association.role_arn)
+                && is_dns_label(&association.namespace)
+                && is_dns_subdomain(&association.service_account)
+        }) {
+            // The pair this entry names, where the set already states one: the entry
+            // supersedes it in place, so the cluster holds one association per pair and
+            // the order the control plane stated them in is kept.
+            let held = eligible.iter().position(|other: &&ProgrammedAssociation| {
+                other.namespace == association.namespace
+                    && other.service_account == association.service_account
+            });
+            match held {
+                Some(index) => eligible[index] = association,
+                None => eligible.push(association),
+            }
+        }
+        // Registering the cluster is what says this programming is going to be recorded:
+        // a name this service refuses registers nothing, and then nothing else is written
+        // either — the role ids below are state the whole service shares.
+        if self.register_cluster(cluster_name, region).is_none() {
+            return 0;
+        }
+        // Resolved — and minted for a role this service has not seen — only for the
+        // entries the cluster is about to hold, and before the cluster is borrowed.
         let role_ids: Vec<String> = eligible
             .iter()
             .map(|association| self.role_id(&association.role_arn))
             .collect();
-        let Some(cluster) = self.register_cluster(cluster_name, region) else {
-            return 0;
-        };
+        let cluster = self
+            .cluster_mut(cluster_name)
+            .expect("the cluster registered above is present");
         cluster.associations = eligible
             .iter()
             .zip(role_ids)
