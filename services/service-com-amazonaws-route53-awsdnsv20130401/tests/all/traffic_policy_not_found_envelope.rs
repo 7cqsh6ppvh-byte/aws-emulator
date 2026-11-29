@@ -82,7 +82,10 @@ const INSTANCE_NAME: &str = "www.example.com";
 /// Ids no traffic policy of this account carries, each in a different form the model's
 /// `TrafficPolicyId` (`len 1..36`,
 /// smithy_query(query="shape",shape="TrafficPolicyId")) admits.
-const UNMINTED_IDS: &[(&str, &str)] = &[
+///
+/// `pub(crate)` so the suite asserting the WORDING of the version refusal asks its rows
+/// under the SAME ids that hold no policy record rather than growing a second list.
+pub(crate) const UNMINTED_IDS: &[(&str, &str)] = &[
     (
         "an unminted id of the minted form",
         "00000000-0000-0000-0000-000000000000",
@@ -153,8 +156,12 @@ pub(crate) fn assert_no_such_traffic_policy_version(reply: &Reply, case: &str) {
 /// `AddressesVersion` operations name both halves of `(Id, Version)`, so they
 /// are refused for a version a policy does not hold as well as for an id that
 /// names no policy; the others name the `Id` alone.
+///
+/// `pub(crate)` so every suite that asserts something about this one error class drives
+/// the SAME set of operations through the SAME requests rather than growing a second
+/// table of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PolicyOperation {
+pub(crate) enum PolicyOperation {
     GetTrafficPolicy,
     DeleteTrafficPolicy,
     UpdateTrafficPolicyComment,
@@ -165,7 +172,7 @@ enum PolicyOperation {
 
 impl PolicyOperation {
     /// Whether the request names a `TrafficPolicyVersion` at all.
-    fn addresses_version(self) -> bool {
+    pub(crate) fn addresses_version(self) -> bool {
         !matches!(
             self,
             Self::CreateTrafficPolicyVersion | Self::ListTrafficPolicyVersions
@@ -176,7 +183,7 @@ impl PolicyOperation {
     /// about the request valid — so the traffic policy the account does not hold
     /// is the only thing wrong with it. `zone_id` is the hosted zone a traffic
     /// policy instance would be applied to, which does exist.
-    async fn send(
+    pub(crate) async fn send(
         self,
         router: &MultiServiceRouter,
         zone_id: &str,
@@ -210,7 +217,9 @@ impl PolicyOperation {
 }
 
 /// Every operation above, as the tables below iterate them.
-const POLICY_OPERATIONS: &[PolicyOperation] = &[
+///
+/// `pub(crate)` for the same reason the enum is.
+pub(crate) const POLICY_OPERATIONS: &[PolicyOperation] = &[
     PolicyOperation::GetTrafficPolicy,
     PolicyOperation::DeleteTrafficPolicy,
     PolicyOperation::UpdateTrafficPolicyComment,
@@ -220,7 +229,10 @@ const POLICY_OPERATIONS: &[PolicyOperation] = &[
 ];
 
 /// Create a policy and return the `Id` its create answered with.
-async fn policy_id(router: &MultiServiceRouter, name: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite populates the policy its rows address through the
+/// SAME create rather than growing a second copy of it.
+pub(crate) async fn policy_id(router: &MultiServiceRouter, name: &str) -> String {
     let created = create_policy(
         router,
         name,
