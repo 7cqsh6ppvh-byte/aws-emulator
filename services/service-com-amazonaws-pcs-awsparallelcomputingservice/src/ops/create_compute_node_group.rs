@@ -237,18 +237,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateComputeNodeGroupErrorModeled::ValidationException(refusal).into());
         }
 
-        // The caller-sized lists this create would PERSIST. The model bounds neither
-        // `StringList` nor `InstanceList`, so one request could otherwise size one
-        // stored record arbitrarily. `tags` needs no entry: `RequestTagMap` is modelled
-        // `@length(min: 1, max: 200)` with bounded keys and values, enforced at the
-        // boundary.
+        // EVERY caller-sized list this create would PERSIST, held to the ceiling the store
+        // states as an invariant of itself, exactly as the update path holds the same
+        // members: the model bounds none of these lists, so one request could otherwise
+        // size one stored record arbitrarily. The lists the model DOES bound need no entry,
+        // and neither do the maps: `tags` is modelled `@length(min: 1, max: 200)` with
+        // bounded keys and values and `nodeLifecycleActions`' script lists
+        // `@length(min: 1, max: 20)`, all enforced at the boundary.
         //
         // Asked HERE, ahead of the cluster this create is scoped to, because these are the
         // very lists the hops below carry into IAM and EC2: this bound is what keeps those
         // hops from being sized by the request, so it cannot wait for a store lookup that
         // happens after them.
         let slurm = input.slurm_configuration.as_ref();
-        let stored_lists: [(&str, usize); 4] = [
+        let stored_lists: [(&str, usize); 5] = [
             ("subnetIds", input.subnet_ids.len()),
             ("instanceConfigs", input.instance_configs.len()),
             (
@@ -259,6 +261,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "slurmConfiguration.slurmCustomSettings",
                 slurm.map_or(0, |slurm| {
                     slurm.slurm_custom_settings.as_ref().map_or(0, Vec::len)
+                }),
+            ),
+            (
+                "slurmConfiguration.gresCustomSettings",
+                slurm.map_or(0, |slurm| {
+                    slurm.gres_custom_settings.as_ref().map_or(0, Vec::len)
                 }),
             ),
         ];

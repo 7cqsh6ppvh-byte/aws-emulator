@@ -55,6 +55,11 @@ mod documented_member_defaults;
 #[path = "cluster_lifecycle/slurm_cluster_secrets.rs"]
 mod slurm_cluster_secrets;
 
+// How large a caller-sized list a CREATE may persist on the record it mints is its own suite,
+// declared the same way.
+#[path = "cluster_lifecycle/created_record_list_ceiling.rs"]
+mod created_record_list_ceiling;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use service_com_amazonaws_pcs_awsparallelcomputingservice::state::{
