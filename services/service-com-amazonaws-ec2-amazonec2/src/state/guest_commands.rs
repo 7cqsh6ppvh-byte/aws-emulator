@@ -111,7 +111,16 @@ pub const MAX_GUEST_SCRIPT_STACK_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_GUEST_RUN_OUTPUT_LINES: usize = 256;
 
 /// See [`MAX_GUEST_RUN_OUTPUT_LINES`].
-pub const MAX_GUEST_RUN_OUTPUT_LINE_BYTES: usize = 2_048;
+///
+/// A LINE is what a caller of this seam reads back and parses: the universal way a program of a
+/// guest reports something it computed is to write it as ONE line — a JSON document the client
+/// then parses — so a ceiling a line of that kind runs past would hand that client a document cut
+/// in half, which is no document at all. It is therefore sized above the whole stream any caller
+/// of this seam reports in one member (the largest is Systems Manager's Run Command, whose
+/// `GetCommandInvocationResult$StandardOutputContent` is modelled `len 0..24000`), so what a
+/// caller reports is cut where its own model says and never before. Still the emulator's own
+/// number, and what one run retains is bounded by the line count above.
+pub const MAX_GUEST_RUN_OUTPUT_LINE_BYTES: usize = 32 * 1024;
 
 /// How many bytes ONE stage of a pipeline in a delivered script may hand the stage after it, and
 /// how much of a redirected command's output is collected for the file it goes to.

@@ -89,8 +89,9 @@ use ::service_common::posix_shell_session::{
 };
 
 use super::guest_machine_files::{
-    held_by_the_machine, keep_what_was_left, LeftOnTheMachine, GUEST_STORAGE_ROOT,
-    MAX_STORAGE_BYTES, MAX_STORAGE_DEPTH, MAX_STORAGE_FILES, MAX_STORAGE_FILE_BYTES,
+    held_by_the_machine, keep_what_was_left, HeldByTheMachine, LeftOnTheMachine,
+    GUEST_STORAGE_ROOT, MAX_STORAGE_BYTES, MAX_STORAGE_DEPTH, MAX_STORAGE_FILES,
+    MAX_STORAGE_FILE_BYTES,
 };
 
 /// The names the interpreter is invoked under, which is the ONE catalog of them this
@@ -165,10 +166,12 @@ const MAX_CONCURRENT_PROGRAMS: usize = 4;
 
 /// How long a command waits for one of [`MAX_CONCURRENT_PROGRAMS`] places, at most.
 ///
-/// CHOSEN, the same span this crate's automation scripts wait for an interpreter
-/// ([`super::automation::actions::SCRIPT_PERMIT_WAIT`]): the wait is bounded, so the command
-/// is answered either way, and a program that waited the whole wait has not been run at all.
-const PLACE_WAIT: Duration = Duration::from_secs(5);
+/// CHOSEN: as long as ONE run may take of this host ([`HOST_CEILING`]), so a command that
+/// arrives while every place is taken waits for the run ahead of it to END rather than being
+/// refused while a place is about to come free — which is what a client driving several nodes at
+/// once, or several scripts of one node, does. It is still bounded, so the command is answered
+/// either way, and a program that waited the whole wait has not been run at all.
+const PLACE_WAIT: Duration = HOST_CEILING;
 
 /// The places [`MAX_CONCURRENT_PROGRAMS`] hands out, for the whole process.
 ///
@@ -334,9 +337,15 @@ const MAX_RECURSION: usize = 2_000;
 /// How much of what one program WROTE this emulator holds while the run is in flight.
 const MAX_LOG_BYTES: usize = 64 * 1024;
 
-/// How large the answer one run may hand back is: the two streams the kernel reports and the
-/// status, so this is what bounds what one program can make this process hold of its output.
-const MAX_ANSWER_BYTES: usize = 256 * 1024;
+/// How large the answer one run may hand back is: the two streams the kernel reports, the
+/// status, and the files the program LEFT on the machine's storage, which cross back in that
+/// same answer ([`super::guest_machine_files`]).
+///
+/// So it is what that crossing may carry — [`MAX_STORAGE_BYTES`] of files, as the base64 a
+/// document holds bytes in (four characters per three bytes) — and room for the streams beside
+/// them. A ceiling below that would stop a program for writing more than it may REPORT where
+/// what it wrote is a file of the machine the crossing was going to carry anyway.
+const MAX_ANSWER_BYTES: usize = 4 * MAX_STORAGE_BYTES / 3 + 1024 * 1024;
 
 /// What one guest program run may spend.
 fn run_budget() -> Budget {
@@ -460,11 +469,12 @@ impl EnvironmentPrograms for GuestInterpreter {
 /// and reports the difference of afterwards.
 fn with_the_machines_files(
     mut event: ::serde_json::Value,
-    held: &BTreeMap<String, String>,
+    held: &HeldByTheMachine,
 ) -> ::serde_json::Value {
     let storage = ::serde_json::json!({
         "root": GUEST_STORAGE_ROOT,
-        "files": held,
+        "directories": held.directories,
+        "files": held.files,
         "maxFiles": MAX_STORAGE_FILES,
         "maxFileBytes": MAX_STORAGE_FILE_BYTES,
         "maxBytes": MAX_STORAGE_BYTES,
@@ -807,8 +817,9 @@ fn performed(
                         // It is no Lambda durable execution's run either, so it takes no step
                         // of one and checkpoints nothing onto one.
                         durable: None,
-                        // And it mounts no Amazon EFS file system: the files this program
-                        // reaches are the machine's own, which the session holds.
+                        // And it mounts no Amazon EFS file system: the one filesystem this
+                        // program reaches is the MACHINE's own, served at that machine's root
+                        // ([`super::guest_machine_files`]).
                         file_systems: &[],
                     },
                     // The clock the run's own span is read against: one the RUN drives, a tick
@@ -996,6 +1007,7 @@ fn read_answer(name: &str, answer: &str) -> Ran {
 const KERNEL_SOURCE: &str = r#"
 """The program one `python3` invocation of a node's guest runs."""
 
+import base64
 import io
 import os
 import sys
@@ -1027,11 +1039,12 @@ def _reported(out, err):
 
 
 def _storage(event):
-    """What the host stated about the MACHINE's storage: where it is served and the bounds the
-    files of it cross this boundary under."""
+    """What the host stated about the MACHINE's storage: where it is served, what it holds and
+    the bounds the files of it cross this boundary under."""
     stated = event.get("storage") or {}
     return {
         "root": stated.get("root") or "/",
+        "directories": stated.get("directories") or [],
         "files": stated.get("files") or {},
         "maxFiles": int(stated.get("maxFiles") or 0),
         "maxFileBytes": int(stated.get("maxFileBytes") or 0),
@@ -1041,32 +1054,44 @@ def _storage(event):
 
 
 def _held(storage):
-    """Put the files the MACHINE holds in this run's filesystem, before a line of the program is
-    read: the program opens the files the commands around it wrote, at the machine's own paths.
+    """Put what the MACHINE holds in this run's filesystem, before a line of the program is read:
+    the directories it has, then the files the commands around the program wrote, at the
+    machine's own paths.
     """
+    for path in storage["directories"]:
+        try:
+            if not os.path.isdir(path):
+                os.makedirs(path)
+        except OSError:
+            pass
     sent = storage["files"]
     for path in sorted(sent):
         _put(path, sent[path])
     return sent
 
 
-def _put(path, text):
-    """Write `text` at `path`, with the directories above it."""
+def _put(path, encoded):
+    """Write the BYTES `encoded` carries at `path`, with the directories above it.
+
+    A file of a machine's storage is bytes, so the content crosses this boundary as base64 and is
+    written as the bytes it is — a program that opens an object its script fetched reads that
+    object, not a reading of it as text.
+    """
     directory = path.rsplit("/", 1)[0]
     try:
         if directory and not os.path.isdir(directory):
             os.makedirs(directory)
-        with open(path, "w") as stream:
-            stream.write(text)
+        with open(path, "wb") as stream:
+            stream.write(base64.b64decode(encoded))
     except OSError:
         pass
     except ValueError:
         pass
 
 
-def _text(path, limit):
-    """What the file at `path` holds, as the text that crosses back — `None` for a file whose
-    bytes are not text, and for one larger than a file of this crossing may be."""
+def _content(path, limit):
+    """What the file at `path` holds, as the base64 that crosses back — `None` for a file larger
+    than one of this crossing may be, and for one this run cannot read at all."""
     try:
         with open(path, "rb") as stream:
             held = stream.read(limit + 1)
@@ -1076,10 +1101,7 @@ def _text(path, limit):
         return None
     if len(held) > limit:
         return None
-    try:
-        return held.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
+    return base64.b64encode(held).decode("ascii"), len(held)
 
 
 def _walked(path, depth, found, held, storage):
@@ -1097,11 +1119,11 @@ def _walked(path, depth, found, held, storage):
             continue
         if len(found) >= storage["maxFiles"] or held[0] >= storage["maxBytes"]:
             return
-        text = _text(entry, storage["maxFileBytes"])
-        if text is None:
+        content = _content(entry, storage["maxFileBytes"])
+        if content is None:
             continue
-        held[0] = held[0] + len(text)
-        found[entry] = text
+        held[0] = held[0] + content[1]
+        found[entry] = content[0]
 
 
 def _left(storage, sent):

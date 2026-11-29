@@ -546,12 +546,35 @@ pub trait ProgramFiles {
     /// What reading `path` answers in that tree, or `None` when it holds no file there.
     fn read(&self, path: &str) -> Option<String>;
 
+    /// The BYTES that file holds, for a program whose files are not text — an agent carrying an
+    /// object onto the machine, which is bytes whatever is in it.
+    ///
+    /// A file of a tree IS bytes ([`super::posix_shell_volume::ShellVolume::read_bytes`]), so a
+    /// session whose tree holds them answers them here; the default is the bytes of the text
+    /// above, which is what a tree holding text holds.
+    fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        self.read(path).map(String::into_bytes)
+    }
+
     /// Write `contents` at `path`, replacing what the tree holds there.
     ///
     /// `false` is a write that did not happen — a path the tree does not accept, an entry it
     /// will not let a program write, or a write past one of its bounds — which the program
     /// reports as its own failure.
     fn write(&mut self, path: &str, contents: &str) -> bool;
+
+    /// Write `bytes` at `path`, the counterpart of [`Self::read_bytes`]: what a program that
+    /// carries an object onto the machine writes, whatever is in it.
+    ///
+    /// The default writes bytes that ARE text as that text and answers `false` for any other —
+    /// a tree that holds text has nowhere to put them, which the program reports as its own
+    /// failure.
+    fn write_bytes(&mut self, path: &str, bytes: &[u8]) -> bool {
+        match ::std::str::from_utf8(bytes) {
+            Ok(text) => self.write(path, text),
+            Err(_) => false,
+        }
+    }
 
     /// Remove the file at `path`, answering whether there was one to remove — what a program
     /// that MOVES a file does to the one it carried away.
@@ -1553,8 +1576,16 @@ impl ProgramFiles for SessionFiles<'_> {
         self.session.read_path(path)
     }
 
+    fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        self.session.read_path_bytes(path)
+    }
+
     fn write(&mut self, path: &str, contents: &str) -> bool {
         self.session.write_path(path, contents, false)
+    }
+
+    fn write_bytes(&mut self, path: &str, bytes: &[u8]) -> bool {
+        self.session.write_path_bytes(path, bytes, false)
     }
 
     fn remove(&mut self, path: &str) -> bool {
@@ -2722,6 +2753,12 @@ impl ShellSession {
         // (`export NAME=VALUE`), so what it reaches the command as is the word itself: an
         // option value carrying an `=` (`-o key=value`) is one of the command's own words, not
         // a variable this session sets.
+        //
+        // An assignment word is ONE word whatever its value expands to: an assignment's value
+        // is not field split — "the assignment shall be subject to tilde expansion, parameter
+        // expansion, command substitution, arithmetic expansion, and quote removal" and to
+        // nothing else — so `export NAME=$(…)` exports the whole of what that command wrote,
+        // the way the utilities that take an assignment read one.
         for item in suffix.into_iter().flatten() {
             match item {
                 ::brush_parser::ast::CommandPrefixOrSuffixItem::Word(word) => {
@@ -3069,6 +3106,18 @@ impl ShellSession {
         }
     }
 
+    /// [`Self::read_path`] as the BYTES that file holds, for a program of the environment whose
+    /// files are not text ([`ProgramFiles::read_bytes`]).
+    ///
+    /// A machine's tree holds bytes, so its answer is the file itself; a session whose tree is
+    /// its own holds text, so its answer is that text's bytes.
+    fn read_path_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        match &self.volume {
+            Some(volume) => volume.read_bytes(&self.at(path)),
+            None => Some(self.files.get(&file_path(path)?)?.clone().into_bytes()),
+        }
+    }
+
     /// What the command being performed reads from STANDARD INPUT, and `None` when there is
     /// none to read.
     ///
@@ -3156,6 +3205,22 @@ impl ShellSession {
         self.tree_bytes = would_hold;
         self.files.insert(path, whole);
         true
+    }
+
+    /// [`Self::write_path`] of BYTES, for a program of the environment whose files are not text
+    /// ([`ProgramFiles::write_bytes`]).
+    ///
+    /// A machine's tree holds bytes, so the bytes are written as they are; a session whose tree
+    /// is its own holds text, so bytes that are no text at all are a write it cannot take.
+    fn write_path_bytes(&mut self, path: &str, bytes: &[u8], append: bool) -> bool {
+        let resolved = self.at(path);
+        if let Some(volume) = self.volume.as_mut() {
+            return volume.write_bytes(&resolved, bytes, append);
+        }
+        match ::std::str::from_utf8(bytes) {
+            Ok(text) => self.write_path(path, text, append),
+            Err(_) => false,
+        }
     }
 
     /// Whether `path` is one the tree this session works over will let a program READ but not
@@ -3278,10 +3343,19 @@ impl ShellSession {
     /// The names directly under the DIRECTORY `directory` of the tree this session works
     /// over (its root for the empty path), each once and in path order.
     ///
-    /// The tree keys a file by its whole path and holds no entry of its own for a directory,
-    /// so a name here is either a file directly under that path or the first segment of a
-    /// deeper file's path, which is what makes it a directory.
+    /// A MACHINE's tree answers its own entry names
+    /// ([`super::posix_shell_volume::ShellVolume::entry_names`]): it keeps a directory entry of
+    /// its own, it holds devices, and a FILE of it is BYTES — so a file whose bytes are no text
+    /// at all is an entry of that directory exactly as any other is, which is what a script that
+    /// lists what it wrote and works over the names it gets back depends on.
+    ///
+    /// A session whose tree is its OWN keys a file by its whole path and holds no entry of its
+    /// own for a directory, so a name there is either a file directly under that path or the
+    /// first segment of a deeper file's path, which is what makes it a directory.
     fn tree_entry_names(&self, directory: &str) -> Vec<String> {
+        if let Some(volume) = self.volume.as_ref() {
+            return volume.entry_names(&self.at(directory));
+        }
         let resolved = self.at(directory);
         let held = resolved.trim();
         let held = held.strip_prefix("./").unwrap_or(held);

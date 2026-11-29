@@ -558,14 +558,20 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
 
 /// Write `contents` as the object at `address` through the low-level command, and answer what
 /// the CLI prints for it: the response document, as the members the service answered.
-pub async fn put_object_api(
+/// Write `bytes` as the object at `address` through the low-level command, and answer what the
+/// CLI prints for it: the response document, as the members the service answered.
+///
+/// The form every transfer of a session whose storage holds BYTES is carried in, beside
+/// [`get_object_api_bytes`]; [`put_object_api`] is this one with the caller's text as those
+/// bytes.
+pub async fn put_object_api_bytes(
     client: &::aws_sdk_s3::Client,
     address: &ObjectAddress,
-    contents: &str,
+    bytes: &[u8],
     content_type: Option<&str>,
     max_bytes: usize,
 ) -> Result<String, String> {
-    if contents.len() > max_bytes {
+    if bytes.len() > max_bytes {
         return Err(format!(
             "The file is past the {max_bytes} bytes one transfer carries."
         ));
@@ -574,9 +580,7 @@ pub async fn put_object_api(
         .put_object()
         .bucket(&address.bucket)
         .key(&address.key)
-        .body(::aws_sdk_s3::primitives::ByteStream::from(
-            contents.as_bytes().to_vec(),
-        ));
+        .body(::aws_sdk_s3::primitives::ByteStream::from(bytes.to_vec()));
     if let Some(content_type) = content_type {
         request = request.content_type(content_type);
     }
@@ -587,13 +591,30 @@ pub async fn put_object_api(
     Ok(printed_document(&[("ETag", written.e_tag().map(ToString::to_string))]))
 }
 
-/// Read the object at `address` through the low-level command: its bytes, and what the CLI
+/// [`put_object_api_bytes`] with `contents` as the bytes written, for a caller whose own storage
+/// holds text.
+pub async fn put_object_api(
+    client: &::aws_sdk_s3::Client,
+    address: &ObjectAddress,
+    contents: &str,
+    content_type: Option<&str>,
+    max_bytes: usize,
+) -> Result<String, String> {
+    put_object_api_bytes(client, address, contents.as_bytes(), content_type, max_bytes).await
+}
+
+/// Read the object at `address` through the low-level command: its BYTES, and what the CLI
 /// prints for the call — the metadata members the service answered.
-pub async fn get_object_api(
+///
+/// An object is BYTES, and so is the file a transfer lands in on a machine whose storage holds
+/// bytes, so this is the form every transfer of such a session is carried in; a caller whose own
+/// storage holds TEXT reads [`get_object_api`] instead, which is this and the reading that the
+/// bytes are text.
+pub async fn get_object_api_bytes(
     client: &::aws_sdk_s3::Client,
     address: &ObjectAddress,
     max_bytes: usize,
-) -> Result<(String, String), String> {
+) -> Result<(Vec<u8>, String), String> {
     let read = client
         .get_object()
         .bucket(&address.bucket)
@@ -619,7 +640,21 @@ pub async fn get_object_api(
             "The object is past the {max_bytes} bytes one transfer carries."
         ));
     }
-    let text = String::from_utf8(bytes.to_vec())
+    Ok((bytes.to_vec(), document))
+}
+
+/// Read the object at `address` through the low-level command: its bytes, and what the CLI
+/// prints for the call — the metadata members the service answered.
+///
+/// [`get_object_api_bytes`] for a caller whose own storage holds TEXT: an object that is not text
+/// is no file of such a storage, so it is reported as a transfer that wrote none.
+pub async fn get_object_api(
+    client: &::aws_sdk_s3::Client,
+    address: &ObjectAddress,
+    max_bytes: usize,
+) -> Result<(String, String), String> {
+    let (bytes, document) = get_object_api_bytes(client, address, max_bytes).await?;
+    let text = String::from_utf8(bytes)
         .map_err(|_| "The object is not text, so no file was written.".to_string())?;
     Ok((text, document))
 }
@@ -691,16 +726,16 @@ fn answered_document(members: &[(&str, Option<String>)]) -> ::serde_json::Value 
     )
 }
 
-/// The object at `address`, as the text a transfer carries — read whole and bounded by
+/// The object at `address`, as the BYTES a transfer carries — read whole and bounded by
 /// `max_bytes`, which is the caller's bound on what one transfer takes into this process.
 ///
-/// `Err` carries what the CLI would report about the transfer: the store's own refusal, an
-/// object past that bound, or one that is not text.
-pub async fn get_object_text(
+/// `Err` carries what the CLI would report about the transfer: the store's own refusal, or an
+/// object past that bound.
+pub async fn get_object_bytes(
     client: &::aws_sdk_s3::Client,
     address: &ObjectAddress,
     max_bytes: usize,
-) -> Result<String, String> {
+) -> Result<Vec<u8>, String> {
     let read = client
         .get_object()
         .bucket(&address.bucket)
@@ -722,18 +757,29 @@ pub async fn get_object_text(
             "The object is past the {max_bytes} bytes one transfer carries."
         ));
     }
-    String::from_utf8(bytes.to_vec())
+    Ok(bytes.to_vec())
+}
+
+/// The object at `address`, as the text a transfer carries — [`get_object_bytes`] for a caller
+/// whose own storage holds TEXT, so an object that is not text is a transfer that wrote no file.
+pub async fn get_object_text(
+    client: &::aws_sdk_s3::Client,
+    address: &ObjectAddress,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let bytes = get_object_bytes(client, address, max_bytes).await?;
+    String::from_utf8(bytes)
         .map_err(|_| "The object is not text, so no file was written.".to_string())
 }
 
-/// Write `contents` as the object at `address`, up to the caller's `max_bytes`.
-pub async fn put_object_text(
+/// Write `bytes` as the object at `address`, up to the caller's `max_bytes`.
+pub async fn put_object_write(
     client: &::aws_sdk_s3::Client,
     address: &ObjectAddress,
-    contents: &str,
+    bytes: &[u8],
     max_bytes: usize,
 ) -> Result<(), String> {
-    if contents.len() > max_bytes {
+    if bytes.len() > max_bytes {
         return Err(format!(
             "The file is past the {max_bytes} bytes one transfer carries."
         ));
@@ -742,13 +788,22 @@ pub async fn put_object_text(
         .put_object()
         .bucket(&address.bucket)
         .key(&address.key)
-        .body(::aws_sdk_s3::primitives::ByteStream::from(
-            contents.as_bytes().to_vec(),
-        ))
+        .body(::aws_sdk_s3::primitives::ByteStream::from(bytes.to_vec()))
         .send()
         .await
         .map(|_written| ())
         .map_err(|error| store_answered("PutObject", &error))
+}
+
+/// [`put_object_write`] with `contents` as the bytes written, for a caller whose own storage
+/// holds text.
+pub async fn put_object_text(
+    client: &::aws_sdk_s3::Client,
+    address: &ObjectAddress,
+    contents: &str,
+    max_bytes: usize,
+) -> Result<(), String> {
+    put_object_write(client, address, contents.as_bytes(), max_bytes).await
 }
 
 /// Copy the object at `source` to `destination`, in the store itself — the one transfer whose

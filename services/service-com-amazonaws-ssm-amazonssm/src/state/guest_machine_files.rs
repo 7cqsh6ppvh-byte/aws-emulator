@@ -34,6 +34,12 @@
 //!   from what it was handed, so what crosses back is what the program really changed and a
 //!   file it only read is not rewritten.
 //!
+//! A file of a machine's storage is BYTES — a program writes an object it fetched, a slice of
+//! one, a digest — so both crossings carry the file's own bytes, base64 where a document holds
+//! them ([`::service_common::posix_shell_session::ProgramFiles::read_bytes`], the seam that
+//! reaches them). Carrying text instead would hand the program a corrupted file and keep a
+//! corrupted one: the bytes of an object are not a string.
+//!
 //! Nothing here opens a host path: both sides are trees this process holds in memory, and a
 //! path is a key of one of them.
 
@@ -53,47 +59,83 @@ pub(super) const GUEST_STORAGE_ROOT: &str = "/";
 /// copy is bounded here. A file larger than one of them is left out rather than truncated — a
 /// program handed half a file would read a file that was never written — and the same bounds are
 /// stated to the run for what it hands back.
+///
+/// The sizes are stated for what a TRANSFER of the guest's own AWS CLI leaves on the machine
+/// (`super::guest_aws_cli::MAX_TRANSFERRED_BYTES`, which is the machine's own storage): the
+/// universal shape of an in-guest job is a command that fetches an object into a file and a
+/// program that then computes over that file, so a ceiling below what such a transfer leaves
+/// would hand that program nothing where the command before it had just written the file.
 pub(super) const MAX_STORAGE_FILES: usize = 512;
 
 /// See [`MAX_STORAGE_FILES`].
-pub(super) const MAX_STORAGE_FILE_BYTES: usize = 128 * 1024;
+pub(super) const MAX_STORAGE_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 /// See [`MAX_STORAGE_FILES`].
-pub(super) const MAX_STORAGE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_STORAGE_BYTES: usize = 8 * 1024 * 1024;
 
 /// How deep into the machine's storage the crossing walks.
 pub(super) const MAX_STORAGE_DEPTH: usize = 24;
 
-/// What the machine the program runs on HOLDS: every file of its storage, keyed by its absolute
-/// path, within the bounds above.
+/// What the machine the program runs on HOLDS: the DIRECTORIES of its storage and every file of
+/// it, keyed by absolute path and carrying the BYTES that file holds as base64, within the
+/// bounds above.
 ///
 /// Read through the session's own seam, which is the one tree the commands of the script read
-/// and write, so the files handed to the program are the files those commands left.
-pub(super) fn held_by_the_machine(files: &dyn ProgramFiles) -> BTreeMap<String, String> {
-    let mut held = BTreeMap::new();
+/// and write, so what the program is handed is what those commands left — as the bytes they are,
+/// because that is what a file of that storage holds.
+///
+/// The directories cross as well as the files: a machine HAS directories of its own, and a
+/// program writing `/tmp/manifest.json` on a machine whose `/tmp` is a directory writes a file
+/// there rather than failing for a directory nothing holds — an `open` for writing creates the
+/// file and never the directories above it.
+pub(super) fn held_by_the_machine(files: &dyn ProgramFiles) -> HeldByTheMachine {
+    let mut held = HeldByTheMachine::default();
     let mut bytes = 0;
     walked(files, GUEST_STORAGE_ROOT, MAX_STORAGE_DEPTH, &mut held, &mut bytes);
     held
 }
 
-/// Collect the files under the directory `path` into `held`, with `bytes` as how many bytes
-/// they come to so far and `depth` as how much further the walk may descend.
+/// What the machine holds, as the run is handed it: its directories, and its files by path.
+#[derive(Debug, Default)]
+pub(super) struct HeldByTheMachine {
+    /// Every directory of the machine's storage the walk reached, in path order.
+    pub(super) directories: Vec<String>,
+    /// Every file it holds, keyed by absolute path, carrying the base64 of its bytes.
+    pub(super) files: BTreeMap<String, String>,
+}
+
+/// `bytes` as a document carries the content of a file: base64, which is how bytes that are no
+/// text at all cross a JSON boundary — through the one encoder this crate already carries.
+fn encoded(bytes: &[u8]) -> String {
+    ::aws_smithy_types::base64::encode(bytes)
+}
+
+/// The bytes `encoded` carries, and none for a value that is no base64 at all.
+fn decoded(encoded: &str) -> Option<Vec<u8>> {
+    ::aws_smithy_types::base64::decode(encoded).ok()
+}
+
+/// Collect what lies under the directory `path` into `held`, with `bytes` as how many bytes its
+/// files come to so far and `depth` as how much further the walk may descend.
 fn walked(
     files: &dyn ProgramFiles,
     path: &str,
     depth: usize,
-    held: &mut BTreeMap<String, String>,
+    held: &mut HeldByTheMachine,
     bytes: &mut usize,
 ) {
     if depth == 0 {
         return;
     }
     for name in files.entries_in(path) {
-        if held.len() >= MAX_STORAGE_FILES || *bytes >= MAX_STORAGE_BYTES {
+        if held.files.len() >= MAX_STORAGE_FILES
+            || held.directories.len() >= MAX_STORAGE_FILES
+            || *bytes >= MAX_STORAGE_BYTES
+        {
             return;
         }
         let under = format!("{}/{name}", path.trim_end_matches('/'));
-        match files.read(&under) {
+        match files.read_bytes(&under) {
             // A file: handed to the program as it stands, unless it is larger than one file of
             // this crossing may be.
             Some(contents) => {
@@ -101,10 +143,14 @@ fn walked(
                     continue;
                 }
                 *bytes = bytes.saturating_add(contents.len());
-                held.insert(under, contents);
+                held.files.insert(under, encoded(&contents));
             }
-            // Not a file: a directory of the machine, walked for the files under it.
-            None => walked(files, &under, depth - 1, held, bytes),
+            // Not a file: a directory of the machine, handed over as one and walked for what it
+            // holds.
+            None => {
+                held.directories.push(under.clone());
+                walked(files, &under, depth - 1, held, bytes);
+            }
         }
     }
 }
@@ -113,7 +159,8 @@ fn walked(
 /// changed, and the paths it removed.
 #[derive(Debug, Default)]
 pub(super) struct LeftOnTheMachine {
-    /// The files the program wrote or changed, keyed by absolute path.
+    /// The files the program wrote or changed, keyed by absolute path, carrying the base64 of
+    /// the bytes it left in them.
     pub(super) written: BTreeMap<String, String>,
     /// The files it removed, which the machine no longer holds.
     pub(super) removed: Vec<String>,
@@ -159,14 +206,17 @@ impl LeftOnTheMachine {
 /// refusal stands, and nothing is reported for it here.
 pub(super) fn keep_what_was_left(files: &mut dyn ProgramFiles, left: &LeftOnTheMachine) {
     for (path, contents) in &left.written {
-        if files.write(path, contents) {
+        let Some(contents) = decoded(contents) else {
+            continue;
+        };
+        if files.write_bytes(path, &contents) {
             continue;
         }
         // The directories above it first, for a file the program made in a directory the
         // machine did not hold yet — which is what the shell's own `mkdir -p` does for one.
         if let Some(directory) = ::service_common::posix_shell_volume::parent_path(path) {
             if files.make_directories(&directory) {
-                files.write(path, contents);
+                files.write_bytes(path, &contents);
             }
         }
     }

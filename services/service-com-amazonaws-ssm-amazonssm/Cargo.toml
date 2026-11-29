@@ -145,6 +145,12 @@ automod = { workspace = true }
 # The suite about the DNS a node's guest resolves a name through creates the private hosted
 # zone and its records over Route 53's own front door.
 service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
+# The suite about the OBJECT CALLS a command's script makes in a node's guest
+# (`state::guest_aws_cli`) drives them against Amazon S3's own front door and reads the object
+# events that bucket's notification configuration publishes off an Amazon SQS queue, which is
+# what a client that ships an in-VPC node a job observes its effects through.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 
 [lints]
 workspace = true

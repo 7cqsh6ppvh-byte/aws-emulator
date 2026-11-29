@@ -22,6 +22,8 @@ use service_com_amazonaws_ec2_amazonec2 as ec2;
 use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam;
 use service_com_amazonaws_route53_awsdnsv20130401 as route53;
 use service_com_amazonaws_route53resolver_route53resolver as route53resolver;
+use service_com_amazonaws_s3_amazons3 as s3;
+use service_com_amazonaws_sqs_amazonsqs as sqs;
 use service_com_amazonaws_ssm_amazonssm as ssm;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
 
@@ -37,6 +39,10 @@ const IAM_API_VERSION: &str = "2010-05-08";
 /// The AWS STS API version an `awsQuery` body carries, for the suite that signs a call as a
 /// principal of its own rather than as the account's published credential.
 const STS_API_VERSION: &str = "2011-06-15";
+
+/// The Amazon SQS `X-Amz-Target` prefix, from that crate's `OPERATIONS.md` wire-protocol
+/// section (`awsJson1_0`, `POST /` with `X-Amz-Target: AmazonSQS.<OperationName>`).
+const SQS_TARGET_PREFIX: &str = "AmazonSQS";
 
 /// The path prefix every Route 53 request carries, which is that service's own API version.
 pub(crate) const ROUTE53_PREFIX: &str = "/2013-04-01";
@@ -108,6 +114,13 @@ impl Emulator {
         // services' own records, created over their own front doors.
         router.register_service(route53::EmulatedService::new(Arc::clone(&engine)));
         router.register_service(route53resolver::EmulatedService::new(Arc::clone(&engine)));
+        // Amazon S3 and Amazon SQS, for the suite about the OBJECT CALLS a command's script
+        // makes in a node's guest: the objects it writes are that service's own, and the events
+        // the bucket's notification configuration publishes for them are read off a queue of
+        // this one — which is how a client observes what a job it shipped to an in-VPC node
+        // really did.
+        router.register_service(s3::EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(sqs::EmulatedService::new(Arc::clone(&engine)));
         Self { engine, router }
     }
 
@@ -218,6 +231,84 @@ impl Emulator {
         assert_eq!(
             status, 200,
             "case {case:?}: Route 53 Resolver {operation} must be served, got {status}: {text}"
+        );
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    /// One Amazon S3 call over that service's `restXml` wire: the method, the path under the
+    /// bucket's own endpoint and the payload, answering the status and the body so a case can
+    /// read either.
+    pub(crate) async fn s3(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        content_type: &str,
+    ) -> (u16, String) {
+        let host = format!("s3.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path}"))
+            .header("host", host)
+            .header("content-type", content_type)
+            .header("authorization", authorization("s3", REGION))
+            .body(Bytes::from(body.to_owned()))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        (status, String::from_utf8_lossy(response.body()).to_string())
+    }
+
+    /// One Amazon S3 `HEAD` of `path`: the status, the `Content-Length` the object reports and
+    /// its `ETag` — the two readings a client checks a stored object's bytes by, both of which
+    /// Amazon S3 answers in HEADERS rather than in a body.
+    pub(crate) async fn s3_head(&self, path: &str) -> (u16, Option<String>, Option<String>) {
+        let host = format!("s3.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method("HEAD")
+            .uri(format!("https://{host}{path}"))
+            .header("host", host)
+            .header("authorization", authorization("s3", REGION))
+            .body(Bytes::new())
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        };
+        (
+            response.status().as_u16(),
+            header("content-length"),
+            header("etag"),
+        )
+    }
+
+    /// One Amazon SQS call over that service's `awsJson1_0` wire.
+    pub(crate) async fn sqs(&self, case: &str, operation: &str, body: &Value) -> Value {
+        let host = format!("sqs.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", host)
+            .header("content-type", "application/x-amz-json-1.0")
+            .header(
+                "x-amz-target",
+                format!("{SQS_TARGET_PREFIX}.{operation}"),
+            )
+            .header("authorization", authorization("sqs", REGION))
+            .body(Bytes::from(
+                serde_json::to_vec(body).expect("serialize the request body"),
+            ))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let text = String::from_utf8_lossy(response.body()).to_string();
+        assert_eq!(
+            status, 200,
+            "case {case:?}: Amazon SQS {operation} must be served, got {status}: {text}"
         );
         serde_json::from_str(&text).unwrap_or(Value::Null)
     }

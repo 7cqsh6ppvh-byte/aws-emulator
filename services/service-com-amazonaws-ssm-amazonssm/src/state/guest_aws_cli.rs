@@ -28,7 +28,9 @@
 //! or answer a different status. What this module adds is the GUEST's own half:
 //!
 //! * the FILES a local path names, which are the machine's own storage — the tree the script's
-//!   own redirections wrote and its `cat` reads ([`ProgramFiles`]);
+//!   own redirections wrote and its `cat` reads ([`ProgramFiles`]), carried as the BYTES a file
+//!   of that storage holds, so an object that is no text at all is carried onto the machine and
+//!   back exactly as it is;
 //! * WHO the calls are made by: the session of the role the instance profile carries, minted for
 //!   the machine by the service that owns instances, so Amazon S3 judges a write from this guest
 //!   against the policies in force on that role exactly as it judges any other signed request.
@@ -52,6 +54,7 @@
 use ::std::sync::Arc;
 use ::std::time::Duration;
 
+use ::service_com_amazonaws_ec2_amazonec2::state as ec2_store;
 use ::service_common::aws_s3_cli::{
     self as cli, ApiOperation, Location, ObjectAddress, Requested, API_COMMAND_ERROR,
     API_SERVICE_ERROR, CLI_PROGRAM, NO_CREDENTIAL_LOCATED, TRANSFER_FAILED, TRANSFER_SUCCEEDED,
@@ -63,12 +66,15 @@ use ::service_common::vpc_endpoint_calls::CallEgress;
 
 /// How many bytes ONE transfer of a guest's CLI carries.
 ///
-/// CHOSEN, not an AWS limit: the bytes are a client's object or a file of the machine's own
-/// storage, so what one transfer takes into this process is bounded here rather than by the
-/// object's size. It is the bound the other sessions of this workspace give one
-/// (`…ecs…::state::container_aws_cli::MAX_TRANSFERRED_BYTES`), and a transfer carries TEXT only,
-/// because the storage these sessions hold holds text.
-pub const MAX_TRANSFERRED_BYTES: usize = 256 * 1024;
+/// NOT an AWS limit — a single `PutObject` carries five gibibytes and a `GetObject` the whole
+/// object — but the bytes are held in this process while the transfer is performed, so it has a
+/// ceiling. The ceiling is the MACHINE's own: the other end of every transfer this program makes
+/// is a file of that machine's storage, so what one carries is what that storage holds
+/// ([`ec2_store::MAX_GUEST_FILE_BYTES`]) and nothing smaller. An object the machine has room for
+/// is therefore carried whole, which is what a client that ships a node a program to digest an
+/// object depends on; one past that could not land on the machine at all, and is reported the way
+/// the CLI reports a transfer it could not make.
+pub const MAX_TRANSFERRED_BYTES: usize = ec2_store::MAX_GUEST_FILE_BYTES;
 
 /// The wall clock ONE command's calls may spend.
 ///
@@ -218,10 +224,11 @@ impl GuestAwsCli {
                 body,
                 content_type,
             } => {
-                // The bytes the write carries are the file the command names; an invocation
-                // naming none writes an empty object, which is what that form does.
+                // The bytes the write carries are the file the command names — the file itself,
+                // whatever is in it, because a file of a machine's storage is BYTES; an
+                // invocation naming none writes an empty object, which is what that form does.
                 let contents = match body {
-                    Some(path) => match files.read(path) {
+                    Some(path) => match files.read_bytes(path) {
                         Some(held) => held,
                         // A local path that is not there is the CLI's own failure, in the words
                         // it words a path it was pointed at and could not read.
@@ -232,10 +239,10 @@ impl GuestAwsCli {
                             )
                         }
                     },
-                    None => String::new(),
+                    None => Vec::new(),
                 };
                 self.carried_out(operation, target, region, |client| async move {
-                    cli::put_object_api(
+                    cli::put_object_api_bytes(
                         &client,
                         target,
                         &contents,
@@ -247,12 +254,12 @@ impl GuestAwsCli {
             }
             ApiOperation::GetObject { source, outfile } => {
                 match self.carried_out(operation, source, region, |client| async move {
-                    cli::get_object_api(&client, source, MAX_TRANSFERRED_BYTES).await
+                    cli::get_object_api_bytes(&client, source, MAX_TRANSFERRED_BYTES).await
                 }) {
                     // The bytes go to the local path the command named, and the document the CLI
                     // prints is what the service answered about the object.
                     Ok((contents, document)) => {
-                        if files.write(outfile, &contents) {
+                        if files.write_bytes(outfile, &contents) {
                             Ok(document)
                         } else {
                             return failed(
@@ -403,14 +410,14 @@ impl GuestAwsCli {
             }
             (Location::Local(path), Location::Object(destination)) => {
                 let contents = files
-                    .read(path)
+                    .read_bytes(path)
                     .ok_or_else(|| format!("The user-provided path {path} does not exist."))?;
                 self.put(destination, &contents, region)?;
                 Ok(None)
             }
             (Location::Object(source), Location::Local(path)) => {
                 let contents = self.get(source, region)?;
-                if !files.write(path, &contents) {
+                if !files.write_bytes(path, &contents) {
                     return Err(format!("The file {path} was not written."));
                 }
                 Ok(None)
@@ -421,12 +428,19 @@ impl GuestAwsCli {
             (Location::Stream, Location::Object(destination)) => {
                 let contents = standard_input
                     .ok_or_else(|| "The command was given no standard input to upload.".to_string())?;
-                self.put(destination, contents, region)?;
+                self.put(destination, contents.as_bytes(), region)?;
                 Ok(None)
             }
             // A download TO it answers the object's own text, which the caller writes onto that
-            // stream.
-            (Location::Object(source), Location::Stream) => self.get(source, region).map(Some),
+            // stream — an object that is not text is no stream of a shell's, and is reported as
+            // the transfer it could not make.
+            (Location::Object(source), Location::Stream) => self
+                .get(source, region)
+                .and_then(|contents| {
+                    String::from_utf8(contents)
+                        .map_err(|_| "The object is not text, so nothing was written.".to_string())
+                })
+                .map(Some),
             // Filtered out by the shared parse: a transfer with no end in the object store is not
             // one this program performs.
             (Location::Local(_) | Location::Stream, Location::Local(_) | Location::Stream) => {
@@ -435,8 +449,8 @@ impl GuestAwsCli {
         }
     }
 
-    /// The object's own text, bounded by [`MAX_TRANSFERRED_BYTES`].
-    fn get(&self, address: &ObjectAddress, region: &str) -> Result<String, String> {
+    /// The object's own bytes, bounded by [`MAX_TRANSFERRED_BYTES`].
+    fn get(&self, address: &ObjectAddress, region: &str) -> Result<Vec<u8>, String> {
         self.carried_out(
             &ApiOperation::GetObject {
                 source: address.clone(),
@@ -444,12 +458,12 @@ impl GuestAwsCli {
             },
             address,
             region,
-            |client| async move { cli::get_object_text(&client, address, MAX_TRANSFERRED_BYTES).await },
+            |client| async move { cli::get_object_bytes(&client, address, MAX_TRANSFERRED_BYTES).await },
         )
     }
 
     /// Write `contents` as the object at `address`, up to the same bound.
-    fn put(&self, address: &ObjectAddress, contents: &str, region: &str) -> Result<(), String> {
+    fn put(&self, address: &ObjectAddress, contents: &[u8], region: &str) -> Result<(), String> {
         self.carried_out(
             &ApiOperation::PutObject {
                 target: address.clone(),
@@ -459,7 +473,7 @@ impl GuestAwsCli {
             address,
             region,
             |client| async move {
-                cli::put_object_text(&client, address, contents, MAX_TRANSFERRED_BYTES).await
+                cli::put_object_write(&client, address, contents, MAX_TRANSFERRED_BYTES).await
             },
         )
     }
