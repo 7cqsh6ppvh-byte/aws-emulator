@@ -25,10 +25,12 @@
 //! * an enumerated type's admitted values are stated in the order THIS SERVICE lists that
 //!   set in ([`crate::state::STATED_VALUE_SETS`]), which is a property of the enumerated
 //!   type rather than of the member, the operation or the request that carried the value;
-//! * a `Name` the service cannot use carries the one sentence stating what a name may be
-//!   built from ([`crate::state::INVALID_SECRET_NAME_MESSAGE`]), the same sentence the
-//!   create's own charset check answers with, so one unusable name reads the same whether
-//!   the boundary or the handler refused it; and a value past one of the maximums this
+//! * a `Name` the service cannot use, and the EMPTY `SecretId` — which names no secret
+//!   either — carry the one sentence stating what a name may be built from
+//!   ([`crate::state::INVALID_SECRET_NAME_MESSAGE`]), the same sentence the create's own
+//!   charset check and the handler-side identifier reading answer with, so one unusable
+//!   name reads the same whether the boundary or the handler refused it; and a value past
+//!   one of the maximums this
 //!   service enforces ITSELF ([`STATED_MAXIMUMS`]), or outside one of the grammars it states
 //!   itself ([`STATED_GRAMMARS`]), states that operation's own modelled refusal instead of a
 //!   constraint clause \u2014 as does a `SecretId` past the size a `SecretId` may be
@@ -408,7 +410,7 @@ pub(super) fn reword_quoting(
     // A name outside what a name may be is one refusal with one sentence, whichever bound
     // it fell outside. An ABSENT name is not an unusable one — it is a member the shape
     // requires — so it keeps the shared "must not be null" clause.
-    if violations.iter().any(unusable_name) {
+    if violations.iter().any(unusable_identifier) {
         return Some(Refused {
             code: CONSTRAINT_CODE.to_string(),
             message: crate::state::INVALID_SECRET_NAME_MESSAGE.to_string(),
@@ -506,14 +508,21 @@ fn shapes() -> Vec<&'static Schema> {
     ]
 }
 
-/// Whether `violation` is a `Name` the service cannot use: a value that failed one of the
-/// rules a name has to satisfy, rather than an absent member.
-fn unusable_name(violation: &Violation) -> bool {
-    violation.path == NAME_PATH
-        && matches!(
+/// Whether `violation` is an identifier that names nothing this service could hold: a
+/// `Name` that failed one of the rules a name has to satisfy, or a `SecretId` BELOW its
+/// minimum — the EMPTY identifier, which is neither an ARN nor a name, exactly as the
+/// handler-side reading of an identifier has it
+/// ([`crate::state::unusable_secret_id`], whose `NotAName` answer carries this very
+/// sentence). An ABSENT member is not an unusable one, so it keeps the shared clause.
+fn unusable_identifier(violation: &Violation) -> bool {
+    match violation.path.as_str() {
+        NAME_PATH => matches!(
             violation.kind,
             ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) | ViolationKind::Pattern(_)
-        )
+        ),
+        SECRET_ID_PATH => matches!(violation.kind, ViolationKind::MinLength(_)),
+        _ => false,
+    }
 }
 
 /// `violation` as this service states it: the admitted values of an enumerated type in the

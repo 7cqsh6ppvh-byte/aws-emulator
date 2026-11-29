@@ -8,15 +8,18 @@
 //!
 //! * a document that is not a policy document fails the SYNTAX check and is
 //!   REFUSED with `MalformedPolicyDocumentException`, never reported as a
-//!   validation error;
-//! * a statement names the identities it applies to, and each has to be one that
-//!   exists: a statement naming no principal, or one no identity of the account
-//!   this emulator serves could be, is refused the same way;
+//!   validation error — a `Version` the policy language does not define and a
+//!   statement that names no principal included, both being elements the grammar
+//!   requires;
+//! * a statement's principals have to be identities that exist: one that names an
+//!   identity no account this emulator serves could hold is refused the same way,
+//!   with the sentence for THAT condition;
 //! * every other check is REPORTED, not refused: a document that fails one comes
 //!   back with `PolicyValidationPassed` false and one entry per failed check —
-//!   the broad-access check for an ALLOW of every principal, the lock-out check
-//!   for an unconditional DENY of every principal — and a document that fails
-//!   none passes with no entries;
+//!   the malformed-document check for a statement that leaves out an element a
+//!   statement is made of, the broad-access check for an ALLOW of every
+//!   principal, the lock-out check for an unconditional DENY of every principal —
+//!   and a document that fails none passes with no entries;
 //! * the `SecretId` is optional attribution that is never resolved: the verdict
 //!   is decided by the document alone, so the same document gets the same answer
 //!   whether the id is absent, names a live secret in any of its forms, names a
@@ -175,6 +178,12 @@ fn policy(effect: &str, principal: Value) -> String {
 /// A policy document carrying exactly these statements.
 fn statements(statements: Value) -> String {
     json!({"Version": "2012-10-17", "Statement": statements}).to_string()
+}
+
+/// A policy document carrying these statements under the stated policy language
+/// `Version`, which is what the version rows vary.
+fn statements_under(version: &str, statements: Value) -> String {
+    json!({"Version": version, "Statement": statements}).to_string()
 }
 
 /// One statement, as a row writes it.
@@ -388,7 +397,9 @@ async fn every_failed_check_is_reported_and_a_clean_document_passes() {
 /// The rows span the ways a document can fail the policy-document grammar: not
 /// JSON at all, JSON that is not an object, an object with no `Statement`, a
 /// `Statement` that is neither a statement nor a list of them, an empty list,
-/// and a statement with no usable `Effect`.
+/// a statement with no usable `Effect`, a statement that names no principal at
+/// all (a required element left out, which is a syntax defect rather than an
+/// unresolvable identifier), and a `Version` the policy language does not define.
 #[tokio::test]
 async fn a_document_that_is_not_a_policy_document_is_refused() {
     let malformed: Vec<(&str, String)> = vec![
@@ -418,6 +429,59 @@ async fn a_document_that_is_not_a_policy_document_is_refused() {
             "effect-is-neither-allow-nor-deny",
             json!({"Statement": [{"Effect": "Maybe", "Principal": "*"}]}).to_string(),
         ),
+        (
+            // A statement names the identities it applies to, so one that leaves
+            // the element out is a required field missing — a SYNTAX defect, not
+            // an identifier the service cannot resolve.
+            "statement-naming-no-principal",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": "secretsmanager:GetSecretValue",
+                    "Resource": "*"
+                }]
+            })
+            .to_string(),
+        ),
+        (
+            "statement-naming-no-principal-as-the-statement-object",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": {
+                    "Effect": "Allow",
+                    "Action": "secretsmanager:GetSecretValue",
+                    "Resource": "*"
+                }
+            })
+            .to_string(),
+        ),
+        (
+            // The `Version` element names the policy LANGUAGE the document is
+            // written in, so a version the language does not define is a document
+            // the service cannot read.
+            "a-version-the-policy-language-does-not-define",
+            statements_under("2020-01-01", json!([statement("Allow", json!("*"))])),
+        ),
+        (
+            "the-current-version-misspelled-by-one-day",
+            statements_under("2012-10-18", json!([statement("Allow", json!("*"))])),
+        ),
+        (
+            "a-version-that-is-not-a-string",
+            json!({"Version": 2012, "Statement": [statement("Allow", json!("*"))]}).to_string(),
+        ),
+        (
+            // A principal element that is there but names nobody names no principal
+            // at all, which is the same clause as leaving it out.
+            "a-principal-element-naming-nobody",
+            statements(json!([{
+                "Effect": "Allow",
+                "Principal": {},
+                "Action": "secretsmanager:GetSecretValue",
+                "Resource": "*"
+            }])),
+        ),
     ];
 
     let router = emulator();
@@ -444,9 +508,10 @@ async fn a_document_that_is_not_a_policy_document_is_refused() {
     }
 }
 
-/// A statement's principals have to be identities that exist: one that names
-/// none, or names an identity no account this emulator serves could hold, is
-/// refused; every principal that does name one is validated.
+/// A statement's principals have to be identities that exist: one that names an
+/// identity no account this emulator serves could hold is refused; every
+/// principal that does name one is validated. A statement that names no
+/// principal at all is a SYNTAX defect and is refused by the table above.
 ///
 /// The rows span the form of the principal (bare string, a principal type, a
 /// list), the account it belongs to, the principal type it sits under, and the
@@ -520,19 +585,6 @@ async fn a_principal_that_names_no_existing_identity_is_refused() {
         (
             "an-account-id-that-is-too-short",
             policy("Allow", json!({"AWS": "12345"})),
-            false,
-        ),
-        (
-            "a-statement-naming-no-principal",
-            json!({
-                "Version": "2012-10-17",
-                "Statement": [{
-                    "Effect": "Allow",
-                    "Action": "secretsmanager:GetSecretValue",
-                    "Resource": "*"
-                }]
-            })
-            .to_string(),
             false,
         ),
         (
@@ -746,5 +798,148 @@ async fn validating_a_document_attaches_nothing() {
             reported, expected,
             "case {case:?}: the attached document must survive validating, got {reported:?}"
         );
+    }
+}
+
+/// A document that IS a policy document but whose statement leaves out an element a
+/// statement is made of is REPORTED, not refused: the answer carries
+/// `PolicyValidationPassed` false and one `MalformedCheck` entry naming the element left
+/// out, beside whatever other checks the document fails.
+///
+/// The rows span which form of the element the statement carries (`Action`, `NotAction`,
+/// neither), the values under it (one action, a list, the empty list), the number of
+/// statements and which of them leaves the element out, and the element missing beside
+/// another failed check.
+#[tokio::test]
+async fn a_statement_missing_an_element_is_reported_rather_than_refused() {
+    let account = this_account();
+    let root = format!("arn:aws:iam::{account}:root");
+    // The check name and sentence the service reports for a statement that names no
+    // actions: both fixed text, the sentence naming the element left out.
+    let malformed = (
+        "MalformedCheck".to_string(),
+        "Missing required field Action".to_string(),
+    );
+    let broad = (
+        BROAD_ACCESS_CHECK_NAME.to_string(),
+        BROAD_ACCESS_CHECK_MESSAGE.to_string(),
+    );
+
+    // One statement with this principal and these members beside `Effect`, so each row
+    // varies what the statement carries.
+    let with = |principal: Value, members: Vec<(&str, Value)>| {
+        let mut rendered = serde_json::Map::new();
+        rendered.insert("Effect".to_string(), json!("Allow"));
+        rendered.insert("Principal".to_string(), principal);
+        for (member, value) in members {
+            rendered.insert(member.to_string(), value);
+        }
+        Value::Object(rendered)
+    };
+
+    let rows: Vec<(&str, String, Vec<ReportedCheck>)> = vec![
+        (
+            "action-naming-one-operation",
+            statements(json!([with(
+                json!({"AWS": &root}),
+                vec![
+                    ("Action", json!("secretsmanager:GetSecretValue")),
+                    ("Resource", json!("*")),
+                ],
+            )])),
+            vec![],
+        ),
+        (
+            "action-naming-a-list-of-operations",
+            statements(json!([with(
+                json!({"AWS": &root}),
+                vec![
+                    (
+                        "Action",
+                        json!(["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]),
+                    ),
+                    ("Resource", json!("*")),
+                ],
+            )])),
+            vec![],
+        ),
+        (
+            // The element is there but names no action, which the policy language
+            // reads as naming none at all — the same clause as leaving it out.
+            "action-naming-no-operation-at-all",
+            statements(json!([with(
+                json!({"AWS": &root}),
+                vec![("Action", json!([])), ("Resource", json!("*"))],
+            )])),
+            vec![malformed.clone()],
+        ),
+        (
+            // The other form the policy language states actions in.
+            "not-action-instead-of-action",
+            statements(json!([with(
+                json!({"AWS": &root}),
+                vec![
+                    ("NotAction", json!("secretsmanager:DeleteSecret")),
+                    ("Resource", json!("*")),
+                ],
+            )])),
+            vec![],
+        ),
+        (
+            "no-action-element-at-all",
+            statements(json!([with(
+                json!({"AWS": &root}),
+                vec![("Resource", json!("*"))],
+            )])),
+            vec![malformed.clone()],
+        ),
+        (
+            "no-action-and-no-resource-either",
+            statements(json!([with(json!({"AWS": &root}), vec![])])),
+            vec![malformed.clone()],
+        ),
+        (
+            // Reported once per CHECK, however many statements fail it.
+            "two-statements-neither-naming-an-action",
+            statements(json!([
+                with(json!({"AWS": &root}), vec![("Resource", json!("*"))]),
+                with(json!("*"), vec![("Resource", json!("*"))]),
+            ])),
+            vec![malformed.clone(), broad.clone()],
+        ),
+        (
+            "the-second-of-two-statements-naming-no-action",
+            statements(json!([
+                with(
+                    json!({"AWS": &root}),
+                    vec![
+                        ("Action", json!("secretsmanager:GetSecretValue")),
+                        ("Resource", json!("*")),
+                    ],
+                ),
+                with(json!({"AWS": &root}), vec![("Resource", json!("*"))]),
+            ])),
+            vec![malformed.clone()],
+        ),
+        (
+            "no-action-beside-a-wildcard-allow",
+            statements(json!([with(json!("*"), vec![("Resource", json!("*"))])])),
+            vec![malformed.clone(), broad.clone()],
+        ),
+    ];
+
+    let router = emulator();
+    let name = "reported-check-secret";
+    create(&router, name, "setup").await;
+
+    for (case, document, expected) in &rows {
+        for secret_id in [Some(name), None] {
+            let row = format!("{case}/SecretId={secret_id:?}");
+            let reported = validated_checks(&router, secret_id, document, &row).await;
+            assert_eq!(
+                &reported, expected,
+                "case {row:?}: expected the checks {expected:?}, got {reported:?}"
+            );
+        }
     }
 }

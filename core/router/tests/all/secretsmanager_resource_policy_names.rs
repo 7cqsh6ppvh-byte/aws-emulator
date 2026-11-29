@@ -299,9 +299,9 @@ async fn every_policy_call_addresses_the_default_policy_and_reports_the_name_it_
                  {deleted}"
             );
 
-            // The document is gone, so the read answers the secret with no policy and names
-            // no policy either — "Secrets Manager only returns fields that have a value in
-            // the response" (`DescribeSecret`, the Secrets Manager Smithy model).
+            // The document is gone, so the read answers the secret with no policy — but it
+            // still names the policy it ADDRESSED, which is the one policy a secret can
+            // carry whether or not a document is attached.
             let read = ok(
                 &router,
                 "GetResourcePolicy",
@@ -314,9 +314,9 @@ async fn every_policy_call_addresses_the_default_policy_and_reports_the_name_it_
                     member(&read, "ResourcePolicy"),
                     member(&read, "PolicyName")
                 ),
-                (None, None),
-                "case {case:?}: expected a secret carrying no policy to report neither the \
-                 document nor a name, got {read}"
+                (None, Some(DEFAULT_RESOURCE_POLICY_NAME.to_string())),
+                "case {case:?}: expected a secret carrying no policy to report no document and \
+                 still name the policy the read addressed, got {read}"
             );
         }
     }

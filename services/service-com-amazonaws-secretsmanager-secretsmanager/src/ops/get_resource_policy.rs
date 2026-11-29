@@ -233,12 +233,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The name of the resource policy. If you didn't specify PolicyName in
             // the request, this is `default`."
             // (`GetResourcePolicyResponse$PolicyName`, this service's Smithy model.)
-            // It names the policy this read answers with, so a secret carrying none
-            // reports no name either.
-            policy_name: view.content.resource_policy.as_ref().map(|_| {
+            // It names the policy this read ADDRESSED — the one policy a secret can
+            // carry — rather than a document that happens to be attached, so a
+            // secret carrying none still reports the name the read was answered
+            // for.
+            policy_name: Some(
                 crate::state::addressed_resource_policy_name(input.policy_name.as_deref())
-                    .to_string()
-            }),
+                    .to_string(),
+            ),
         })
     }
 }

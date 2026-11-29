@@ -1020,17 +1020,24 @@ pub fn is_valid_secret_name(name: &str) -> bool {
 /// this service's Smithy model), which is what a `SecretId` carrying a NAME may be.
 pub const SECRET_NAME_CHARS: usize = 512;
 
-/// The size limit Secrets Manager states for a `SecretId` ITSELF, past which the identifier
-/// is refused as an invalid parameter before anything is looked up.
+/// The size limit Secrets Manager states for a `SecretId` ITSELF, at and past which the
+/// identifier is refused as an invalid parameter before anything is looked up.
 ///
-/// `SecretIdType` is modelled `@length` 1..2048 (this service's Smithy model) and the
-/// service's own size check refuses an identifier that REACHES that ceiling: a recorded
-/// refusal of a 2048-character `SecretId` carries [`SECRET_ID_TOO_LONG_MESSAGE`] rather than
-/// a constraint clause or a lookup miss (`issues/things-that-now-work/\
+/// `SecretIdType` is modelled `@length` 1..2048 (this service's Smithy model), and the
+/// service's own size check bites BELOW that ceiling: recorded refusals carry
+/// [`SECRET_ID_TOO_LONG_MESSAGE`] rather than a constraint clause or a lookup miss for an
+/// identifier of 2047 characters (the resource-policy length-edge recording), and for one of
+/// 2048 and 2049 (`issues/things-that-now-work/\
 /// 20261127T233456Z-secretsmanager-9-net-new-causes-batchgetsecretvalue-refusals-take.md`,
-/// cause 9), so this is stated as the length at which the check bites rather than as the
-/// model's bound.
-pub const SECRET_ID_SIZE_LIMIT: usize = 2048;
+/// cause 9), while a 513-character identifier CLEARS the size check and is refused as a name
+/// instead (the same recording).
+///
+/// So the length is stated from those refusals rather than from the model's bound, and it is
+/// the LOWEST length one shows the check biting at: they bound it to 514..=2047 and no
+/// recording of this service pins it finer, so a shorter identifier is judged by what it IS
+/// ([`names_a_secret`]) rather than by how long it is. A recording that refuses a shorter one
+/// for its size moves this constant down.
+pub const SECRET_ID_SIZE_LIMIT: usize = 2047;
 
 /// The `InvalidParameterException` message a `SecretId` at or past
 /// [`SECRET_ID_SIZE_LIMIT`] is refused with: one fixed sentence naming the member, which
@@ -1323,28 +1330,77 @@ const PRINCIPAL_ELEMENTS: &[&str] = &["Principal", "NotPrincipal"];
 /// `MalformedPolicyDocumentException` message for one that is not a policy
 /// document.
 ///
-/// The grammar enforced is the IAM policy-document one: the document is a JSON
-/// object, its `Statement` element is one statement or a non-empty list of
-/// them, and every statement is an object carrying an `Effect` of `Allow` or
-/// `Deny`. Everything else a statement may carry is passed through untouched,
-/// so a document this emulator does not interpret is still reported whole.
+/// The grammar is the tree's one reading of the IAM JSON policy language
+/// ([`::service_common::iam_policy::resource_policy_defect_of`]), so this service
+/// cannot come to differ from another about which versions the language defines or
+/// which elements a statement is made of. Everything else a statement may carry is
+/// passed through untouched, so a document this emulator does not interpret is
+/// still reported whole.
 pub fn parse_resource_policy(document: &str) -> Result<Value, String> {
     let parsed: Value =
         ::serde_json::from_str(document).map_err(|_| MALFORMED_POLICY_MESSAGE.to_string())?;
-    if !parsed.is_object() {
+    if breaks_a_refused_policy_clause(&parsed) {
         return Err(MALFORMED_POLICY_MESSAGE.to_string());
-    }
-    let statements = policy_statements(&parsed).ok_or_else(|| MALFORMED_POLICY_MESSAGE.to_string())?;
-    if statements.is_empty() {
-        return Err(MALFORMED_POLICY_MESSAGE.to_string());
-    }
-    for statement in &statements {
-        if statement_effect(statement).is_none() {
-            return Err(MALFORMED_POLICY_MESSAGE.to_string());
-        }
     }
     Ok(parsed)
 }
+
+/// Whether `policy` breaks a clause of that grammar this service REFUSES a document
+/// for.
+///
+/// One clause it does not: a statement that names no action is REPORTED rather than
+/// refused — the validating channel answers such a document at 200 with the
+/// malformed-document check ([`resource_policy_check_failures`]) and an attach
+/// stores it — so a document whose only defect is that one is a policy document
+/// here. The shared reading answers the FIRST clause a document breaks and weighs
+/// the action clause ahead of the principal one, so a document excused for its
+/// action is read once more with an action named in every statement
+/// ([`with_an_action_named`]) and is refused for whatever clause is left.
+fn breaks_a_refused_policy_clause(policy: &Value) -> bool {
+    match ::service_common::iam_policy::resource_policy_defect_of(policy) {
+        None => false,
+        Some(::service_common::iam_policy::PolicyDefect::MissingAction) => {
+            ::service_common::iam_policy::resource_policy_defect_of(&with_an_action_named(policy))
+                .is_some()
+        }
+        Some(_) => true,
+    }
+}
+
+/// `policy` with the wildcard action named in every statement, which is the document
+/// the grammar is asked about a second time so the clause an excused document breaks
+/// NEXT is the one it is refused for.
+///
+/// A rendering used for that question alone: what an attach stores and what a read
+/// reports is the document the caller sent.
+fn with_an_action_named(policy: &Value) -> Value {
+    let named: Vec<Value> = policy_statements(policy)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|statement| {
+            let mut statement = statement.clone();
+            if let Some(members) = statement.as_object_mut() {
+                members.remove(NOT_ACTION_ELEMENT);
+                members.insert(
+                    ACTION_ELEMENT.to_string(),
+                    Value::String(POLICY_WILDCARD.to_string()),
+                );
+            }
+            statement
+        })
+        .collect();
+    let mut asked = policy.clone();
+    if let Some(members) = asked.as_object_mut() {
+        members.insert(STATEMENT_ELEMENT.to_string(), Value::Array(named));
+    }
+    asked
+}
+
+/// The policy elements a statement names its actions under, and the one it holds its
+/// statements under: the names the shared grammar reads them by.
+const ACTION_ELEMENT: &str = "Action";
+const NOT_ACTION_ELEMENT: &str = "NotAction";
+const STATEMENT_ELEMENT: &str = "Statement";
 
 /// The statements of a policy document: the single statement a `Statement`
 /// object is, or the list one holds. `None` for a document whose `Statement` is
@@ -1616,14 +1672,41 @@ pub const LOCKS_OUT_CALLER_CHECK_MESSAGE: &str =
     "The resource policy locks out callers: a statement denies every principal access to the \
      secret.";
 
+/// The name reported for the check that a document is a well-formed policy:
+/// "Checks for correct syntax in a policy" (`ValidateResourcePolicy`, this
+/// service's Smithy model). A document that cannot be read as a policy at all is
+/// REFUSED ([`parse_resource_policy`]); one that is a policy whose statements
+/// leave out an element a statement is made of is reported under this name.
+pub const MALFORMED_DOCUMENT_CHECK_NAME: &str = "MalformedCheck";
+
+/// What that check reports for a statement that names no action: fixed text naming
+/// the element left out and nothing of the request.
+pub const MISSING_ACTION_MESSAGE: &str = "Missing required field Action";
+
+/// Whether a statement of `policy` names no action, which is the one clause of the
+/// policy grammar this service reports rather than refuses
+/// ([`breaks_a_refused_policy_clause`]).
+///
+/// The clause is the shared reading's, not a second one: a statement applies to the
+/// actions it names, under either of the two elements the policy language states them
+/// in, and an element naming no value names none.
+fn names_no_action(policy: &Value) -> bool {
+    ::service_common::iam_policy::resource_policy_defect_of(policy)
+        == Some(::service_common::iam_policy::PolicyDefect::MissingAction)
+}
+
 /// Every check a policy document fails, as `(check name, message)` pairs in the
 /// order the operation documents its checks.
 ///
-/// The document has already satisfied the syntax check by being parsed by
-/// [`parse_resource_policy`]; what is left is the broad-access check and the
-/// lock-out check, each a property of the statements the document carries.
+/// The document has already been read as a policy document by
+/// [`parse_resource_policy`]; what is left is the malformed-document check over the
+/// elements its statements carry, the broad-access check and the lock-out check,
+/// each a property of the statements the document carries.
 pub fn resource_policy_check_failures(policy: &Value) -> Vec<(&'static str, &'static str)> {
     let mut failures = Vec::new();
+    if names_no_action(policy) {
+        failures.push((MALFORMED_DOCUMENT_CHECK_NAME, MISSING_ACTION_MESSAGE));
+    }
     if policy_grants_public_access(policy) {
         failures.push((BROAD_ACCESS_CHECK_NAME, BROAD_ACCESS_CHECK_MESSAGE));
     }
@@ -1642,29 +1725,53 @@ pub const VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE: &str =
 /// resolve to an identity that exists.
 ///
 /// A RESOURCE-based policy statement names the identities it applies to, and
-/// each of them has to be one that EXISTS: a document whose statement names
-/// none, or names an identity that cannot exist, is refused rather than reported
-/// on. This emulator serves exactly one account
-/// (`engine::emulator_account_id`), so an identity belonging to any other
-/// account cannot exist here, and neither can an identifier that is neither an
-/// account id nor an ARN. The wildcard names every principal instead of one
-/// identity, and a principal under any other type (a service, a federated
-/// provider, a canonical user) names no account, so neither is resolved here.
+/// each of them has to be one that EXISTS: a document whose statement names an
+/// identity that cannot exist is refused rather than reported on. This emulator
+/// serves exactly one account (`engine::emulator_account_id`), so an identity
+/// belonging to any other account cannot exist here, and neither can an
+/// identifier that is neither an account id nor an ARN. The wildcard names every
+/// principal instead of one identity, and a principal under any other type (a
+/// service, a federated provider, a canonical user) names no account, so neither
+/// is resolved here.
 pub fn names_unsupported_policy_principal(policy: &Value) -> bool {
+    account_policy_principals(policy)
+        .iter()
+        .any(|principal| !names_this_account(principal))
+}
+
+/// Whether a resource policy document names, under the `AWS` principal type, an
+/// identifier that is no principal of ANY account — neither the wildcard, an
+/// account id nor an ARN ([`names_an_account_principal`]).
+///
+/// The reading an ATTACH makes of the document's principals, and a weaker one
+/// than [`names_unsupported_policy_principal`]: a resource policy is how a secret
+/// is shared with another account ("Permissions policy examples",
+/// `PutResourcePolicyRequest$ResourcePolicy`), so an identity in an account this
+/// emulator does not serve is still a principal and is attached. What cannot be
+/// attached is an identifier that names no identity anywhere — a bare role name, a
+/// half-written ARN, a number that is no account id — since a statement naming one
+/// could never grant or deny anything.
+pub fn names_an_unusable_policy_principal(policy: &Value) -> bool {
+    account_policy_principals(policy)
+        .iter()
+        .any(|principal| !names_an_account_principal(principal))
+}
+
+/// Every identifier the statements of `policy` name under a principal type that
+/// names an identity by ACCOUNT, across both principal elements: the identifiers
+/// this service reads. A document whose statements name none yields nothing.
+fn account_policy_principals(policy: &Value) -> Vec<String> {
     policy_statements(policy)
         .unwrap_or_default()
         .into_iter()
-        .any(|statement| {
-            let elements: Vec<&Value> = PRINCIPAL_ELEMENTS
+        .flat_map(|statement| {
+            PRINCIPAL_ELEMENTS
                 .iter()
                 .filter_map(|element| statement.get(element))
-                .collect();
-            elements.is_empty()
-                || elements
-                    .into_iter()
-                    .flat_map(account_principals)
-                    .any(|principal| !names_this_account(&principal))
+                .flat_map(account_principals)
+                .collect::<Vec<String>>()
         })
+        .collect()
 }
 
 /// Every identifier of one `Principal` element that names an identity by
@@ -1693,6 +1800,13 @@ fn names_this_account(principal: &str) -> bool {
         return true;
     }
     principal_account(principal).is_some_and(|account| account == ::engine::emulator_account_id())
+}
+
+/// Whether one `AWS` principal identifier names an identity in SOME account: the
+/// wildcard, an account id, or an ARN carrying one ([`principal_account`]). The
+/// weaker half of [`names_this_account`], and what an attach reads.
+fn names_an_account_principal(principal: &str) -> bool {
+    principal == POLICY_WILDCARD || principal_account(principal).is_some()
 }
 
 /// The account an `AWS` principal identifier belongs to: the identifier itself

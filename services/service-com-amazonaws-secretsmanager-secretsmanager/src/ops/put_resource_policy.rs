@@ -217,6 +217,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         )?;
 
+        // And its statements have to name principals a policy could apply to: an
+        // identifier that is no principal of any account — a bare role name, a
+        // half-written ARN — names nobody, so a statement carrying one could never
+        // grant or deny anything and the document is refused rather than attached
+        // ([`crate::state::names_an_unusable_policy_principal`], which is also why
+        // a principal in ANOTHER account is attached: sharing the secret with one
+        // is what a resource policy is for). The same sentence the validating
+        // channel states for the condition, since it is the same condition.
+        if crate::state::names_an_unusable_policy_principal(&policy) {
+            return Err(
+                PutResourcePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(
+                            crate::state::VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "Specifies whether to block resource-based policies that allow broad
         // access to the secret, for example those that use a wildcard for the
         // principal. By default, public policies aren't blocked"

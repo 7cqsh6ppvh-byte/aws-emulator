@@ -16,19 +16,26 @@
 //!   full ARN or by partial ARN — and reports the secret's ARN and name;
 //! * a `ResourcePolicy` that is not an IAM policy document (JSON object whose
 //!   `Statement` is a statement, or a non-empty list of statements, each with an
-//!   `Effect` of `Allow` or `Deny`) is refused with
+//!   `Effect` of `Allow` or `Deny` and naming the principals it applies to, under
+//!   a `Version` the policy language defines) is refused with
 //!   `MalformedPolicyDocumentException`, carrying the one sentence the service
-//!   says about that condition, and attaches nothing;
+//!   says about that condition, and attaches nothing; so is one whose statement
+//!   names an identifier that is no principal of any account, with the one
+//!   sentence the service says about THAT condition;
+//! * the policy a call addresses is the one named `default`, which is the only
+//!   name a secret carries: a write of another name is refused as a parameter and
+//!   a read of another name as a resource that does not exist, and every answer
+//!   names the policy it addressed whether or not a document is attached;
+//! * a `SecretId` is judged before any lookup: one past the size the service
+//!   accepts for an identifier is an invalid parameter, one inside that size that
+//!   is neither an ARN nor a usable name carries the name sentence, and one that
+//!   could name a secret is answered by the lookup;
 //! * a request that blocks public policies is refused with
 //!   `PublicPolicyException` exactly when the document ALLOWS a wildcard
 //!   principal; without that flag the same document attaches;
 //! * a `SecretId` that names nothing is `ResourceNotFoundException`, and a
 //!   secret inside its recovery window still exists, so these operations refuse
-//!   it with `InvalidRequestException`;
-//! * the policy a call addresses is the one named `default`, which is the only
-//!   name a secret carries: a write of another name is refused as a parameter and
-//!   a read of another name as a resource that does not exist, and every answer
-//!   reports the name it addressed.
+//!   it with `InvalidRequestException`.
 //!
 //! Every test is a TABLE over the class its rule generalises: the shape, size
 //! and charset of the policy document, the form of the `SecretId`, the
@@ -993,9 +1000,396 @@ async fn only_the_default_resource_policy_is_addressed_by_every_policy_call() {
     )
     .await;
     assert_eq!(
-        (policy_of(&read), read.get("PolicyName")),
-        (None, None),
-        "expected a secret carrying no policy to report neither the document nor a name, got \
-         {read}"
+        (policy_of(&read), read.get("PolicyName").and_then(Value::as_str)),
+        (None, Some(DEFAULT_RESOURCE_POLICY_NAME)),
+        "expected a secret carrying no policy to report no document and still name the policy \
+         the read addressed, got {read}"
     );
+}
+
+/// One fixed sentence Secrets Manager says about a document whose statement names an
+/// identifier that is no principal: `MalformedPolicyDocumentException`'s own, the same on
+/// the attaching channel as on the validating one.
+const UNSUPPORTED_PRINCIPAL_MESSAGE: &str =
+    "This resource policy contains an unsupported principal.";
+
+/// An attach runs the document checks a validation REFUSES on before it stores anything:
+/// a document outside the policy-document grammar is a syntax error and one whose
+/// statement names an identifier that is no principal of any account is an unsupported
+/// principal — and neither replaces the document the secret already carries.
+///
+/// The rows span what the grammar covers beyond the shapes
+/// `a_document_that_is_not_a_policy_is_refused` already spans: the `Version` element (both
+/// versions the policy language defines, a version it does not, one that is not a string,
+/// and no `Version` at all), the principal ELEMENT (present, absent, `NotPrincipal`), and
+/// the FORM of an `AWS` identifier (an account id, an ARN of this account and of another,
+/// the wildcard, a list of them, a bare name, a number too short to be an account, a
+/// half-written ARN) — plus a principal type that names no account at all.
+#[tokio::test]
+async fn an_attach_refuses_the_documents_a_validation_refuses() {
+    let account = engine::emulator_account_id();
+    let root = format!("arn:aws:iam::{account}:root");
+    let other = "arn:aws:iam::210987654321:role/app-reader".to_string();
+
+    // One statement with this `Version` element and this principal element, so each row
+    // varies one thing. `None` leaves the element out.
+    let document = |version: Option<Value>, principal: Option<(&str, Value)>| {
+        let mut statement = serde_json::Map::new();
+        statement.insert("Effect".to_string(), json!("Allow"));
+        if let Some((element, named)) = principal {
+            statement.insert(element.to_string(), named);
+        }
+        statement.insert("Action".to_string(), json!("secretsmanager:GetSecretValue"));
+        statement.insert("Resource".to_string(), json!("*"));
+        let mut policy = serde_json::Map::new();
+        if let Some(version) = version {
+            policy.insert("Version".to_string(), version);
+        }
+        policy.insert("Statement".to_string(), json!([Value::Object(statement)]));
+        Value::Object(policy).to_string()
+    };
+    let current = || Some(json!("2012-10-17"));
+
+    // `None` is a document that attaches; `Some(message)` the sentence it is refused with.
+    let rows: Vec<(&str, String, Option<&str>)> = vec![
+        (
+            "the current policy language version",
+            document(current(), Some(("Principal", json!({"AWS": &root})))),
+            None,
+        ),
+        (
+            "the earlier policy language version",
+            document(Some(json!("2008-10-17")), Some(("Principal", json!({"AWS": &root})))),
+            None,
+        ),
+        (
+            "no version element at all",
+            document(None, Some(("Principal", json!({"AWS": &root})))),
+            None,
+        ),
+        (
+            "a version the policy language does not define",
+            document(Some(json!("2020-01-01")), Some(("Principal", json!({"AWS": &root})))),
+            Some(SYNTAX_ERROR_MESSAGE),
+        ),
+        (
+            "the current version misspelled by one day",
+            document(Some(json!("2012-10-18")), Some(("Principal", json!({"AWS": &root})))),
+            Some(SYNTAX_ERROR_MESSAGE),
+        ),
+        (
+            "a version that is not a string",
+            document(Some(json!(2012)), Some(("Principal", json!({"AWS": &root})))),
+            Some(SYNTAX_ERROR_MESSAGE),
+        ),
+        (
+            "a statement naming no principal",
+            document(current(), None),
+            Some(SYNTAX_ERROR_MESSAGE),
+        ),
+        (
+            "a principal element naming nobody",
+            document(current(), Some(("Principal", json!({})))),
+            Some(SYNTAX_ERROR_MESSAGE),
+        ),
+        (
+            "a statement naming its principals under NotPrincipal",
+            document(current(), Some(("NotPrincipal", json!({"AWS": &root})))),
+            None,
+        ),
+        (
+            "the account this emulator serves, as a bare id",
+            document(current(), Some(("Principal", json!({"AWS": account})))),
+            None,
+        ),
+        (
+            "a role of another account",
+            document(current(), Some(("Principal", json!({"AWS": &other})))),
+            None,
+        ),
+        (
+            "the wildcard principal",
+            document(current(), Some(("Principal", json!("*")))),
+            None,
+        ),
+        (
+            "two accounts in one list",
+            document(current(), Some(("Principal", json!({"AWS": [&root, &other]})))),
+            None,
+        ),
+        (
+            "a service principal, which names no account",
+            document(current(), Some(("Principal", json!({"Service": "lambda.amazonaws.com"})))),
+            None,
+        ),
+        (
+            "a bare role name, which is no principal",
+            document(current(), Some(("Principal", json!({"AWS": "app-reader"})))),
+            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
+        ),
+        (
+            "a number too short to be an account id",
+            document(current(), Some(("Principal", json!({"AWS": "12345"})))),
+            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
+        ),
+        (
+            "a half-written ARN",
+            document(current(), Some(("Principal", json!({"AWS": "arn:aws:iam::"})))),
+            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
+        ),
+        (
+            "an identifier that is no principal beside one that is",
+            document(current(), Some(("Principal", json!({"AWS": [&root, "app-reader"]})))),
+            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
+        ),
+        (
+            "an identifier that is no principal under NotPrincipal",
+            document(current(), Some(("NotPrincipal", json!({"AWS": "app-reader"})))),
+            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
+        ),
+    ];
+
+    let router = emulator();
+    let name = "policy-document-checks";
+    create(&router, name, "setup").await;
+    // The document the secret carries throughout, so a refused attach is seen to have
+    // replaced nothing.
+    let attached = policy_for("arn:aws:iam::123456789012:root");
+    ok(
+        &router,
+        "PutResourcePolicy",
+        json!({"SecretId": name, "ResourcePolicy": &attached}),
+        "setup",
+    )
+    .await;
+
+    for (case, candidate, refused_with) in &rows {
+        match refused_with {
+            Some(message) => {
+                let (code, said) = refusal(
+                    &router,
+                    "PutResourcePolicy",
+                    json!({"SecretId": name, "ResourcePolicy": candidate}),
+                    case,
+                )
+                .await;
+                assert_eq!(
+                    (code.as_str(), said.as_str()),
+                    ("MalformedPolicyDocumentException", *message),
+                    "case {case:?}: expected the malformed-document refusal {message:?}, got \
+                     {code} {said:?}"
+                );
+                let read = ok(&router, "GetResourcePolicy", json!({"SecretId": name}), case).await;
+                assert_eq!(
+                    policy_of(&read),
+                    Some(reported_policy(&attached).as_str()),
+                    "case {case:?}: a refused attach must leave the attached document in place, \
+                     got {:?}",
+                    policy_of(&read)
+                );
+            }
+            None => {
+                ok(
+                    &router,
+                    "PutResourcePolicy",
+                    json!({"SecretId": name, "ResourcePolicy": candidate}),
+                    case,
+                )
+                .await;
+                let read = ok(&router, "GetResourcePolicy", json!({"SecretId": name}), case).await;
+                assert_eq!(
+                    policy_of(&read),
+                    Some(reported_policy(candidate).as_str()),
+                    "case {case:?}: expected the attached document back, got {:?}",
+                    policy_of(&read)
+                );
+                // Put the reference document back, so the next refused row is measured
+                // against the same attached document.
+                ok(
+                    &router,
+                    "PutResourcePolicy",
+                    json!({"SecretId": name, "ResourcePolicy": &attached}),
+                    case,
+                )
+                .await;
+            }
+        }
+    }
+}
+
+/// Every answer of the three policy calls names the policy it ADDRESSED — the one policy a
+/// secret can carry — whether or not a document is attached, so a read taken before an
+/// attach, after one and after a delete all report the same name.
+///
+/// The rows span the stage of the document's life and whether the call states the name
+/// itself.
+#[tokio::test]
+async fn every_policy_answer_names_the_policy_it_addressed() {
+    let document = policy_for("arn:aws:iam::123456789012:root");
+    for stated in [false, true] {
+        let router = emulator();
+        let name = format!("policy-name-reported-{stated}");
+        create(&router, &name, "setup").await;
+        let addressed = |mut body: Value| {
+            if stated {
+                body["PolicyName"] = json!(DEFAULT_RESOURCE_POLICY_NAME);
+            }
+            body
+        };
+
+        // Before anything is attached, with a document attached, and after it is
+        // detached: the document member follows the attach, the name never does.
+        let before = ok(
+            &router,
+            "GetResourcePolicy",
+            addressed(json!({"SecretId": &name})),
+            "before the attach",
+        )
+        .await;
+        let attached = ok(
+            &router,
+            "PutResourcePolicy",
+            addressed(json!({"SecretId": &name, "ResourcePolicy": &document})),
+            "the attach",
+        )
+        .await;
+        let read = ok(
+            &router,
+            "GetResourcePolicy",
+            addressed(json!({"SecretId": &name})),
+            "with a document attached",
+        )
+        .await;
+        let deleted = ok(
+            &router,
+            "DeleteResourcePolicy",
+            addressed(json!({"SecretId": &name})),
+            "the delete",
+        )
+        .await;
+        let after = ok(
+            &router,
+            "GetResourcePolicy",
+            addressed(json!({"SecretId": &name})),
+            "after the delete",
+        )
+        .await;
+
+        for (case, answer) in [
+            ("before the attach", &before),
+            ("the attach", &attached),
+            ("with a document attached", &read),
+            ("the delete", &deleted),
+            ("after the delete", &after),
+        ] {
+            let row = format!("{case}/PolicyName stated: {stated}");
+            assert_eq!(
+                answer.get("PolicyName").and_then(Value::as_str),
+                Some(DEFAULT_RESOURCE_POLICY_NAME),
+                "case {row:?}: expected the answer to name the policy it addressed, got {answer}"
+            );
+        }
+        assert_eq!(
+            (policy_of(&before), policy_of(&read), policy_of(&after)),
+            (None, Some(reported_policy(&document).as_str()), None),
+            "case \"PolicyName stated: {stated}\": the document member follows the attach, got \
+             {before}, {read}, {after}"
+        );
+    }
+}
+
+/// A `SecretId` is judged before any lookup, and HOW it is refused follows what is wrong
+/// with it: one past the size the service accepts for an identifier is an invalid
+/// parameter naming the member, and one inside that size which is neither an ARN nor a
+/// usable name is refused with the one sentence stating what a name may be built from —
+/// while an identifier that could name a secret is answered by the lookup.
+///
+/// The rows run over the published bounds of the identifier and of a name, and one past
+/// each: the empty identifier the model's own minimum refuses, a one-character name, a
+/// name at `NameType`'s 512-character maximum and one past it, an identifier well inside
+/// the identifier bound that is no name, the 2047-character identifier the size check is
+/// recorded biting at, and `SecretIdType`'s own 2048-character maximum and one past that.
+#[tokio::test]
+async fn a_secret_id_is_refused_for_what_is_wrong_with_it() {
+    // The one sentence this service states for an identifier that names no secret, and the
+    // one it states for an identifier past the size it accepts.
+    const INVALID_NAME: &str = "Invalid name. Must be a valid name containing alphanumeric \
+                                characters, or any of the following: -/_+=.@!";
+    const TOO_LONG: &str = "SecretId exceeds size limit.";
+
+    let rows: Vec<(&str, String, &str, &str)> = vec![
+        (
+            "the empty identifier",
+            String::new(),
+            "ValidationException",
+            INVALID_NAME,
+        ),
+        (
+            "a one-character name no secret carries",
+            "a".to_string(),
+            "ResourceNotFoundException",
+            "Secrets Manager can't find the specified secret.",
+        ),
+        (
+            "a name at the published maximum",
+            "n".repeat(512),
+            "ResourceNotFoundException",
+            "Secrets Manager can't find the specified secret.",
+        ),
+        (
+            "a character outside the documented set",
+            "no spaces allowed".to_string(),
+            "ValidationException",
+            INVALID_NAME,
+        ),
+        (
+            "one character past the published name maximum",
+            "n".repeat(513),
+            "ValidationException",
+            INVALID_NAME,
+        ),
+        (
+            "well inside the identifier bound but no name",
+            "n".repeat(1024),
+            "ValidationException",
+            INVALID_NAME,
+        ),
+        (
+            "the size the check bites at",
+            "n".repeat(2047),
+            "InvalidParameterException",
+            TOO_LONG,
+        ),
+        (
+            "the identifier's own published maximum",
+            "n".repeat(2048),
+            "InvalidParameterException",
+            TOO_LONG,
+        ),
+        (
+            "one character past that maximum",
+            "n".repeat(2049),
+            "InvalidParameterException",
+            TOO_LONG,
+        ),
+    ];
+
+    let router = emulator();
+    // A secret the store does hold, so a refusal cannot be mistaken for an empty account.
+    create(&router, "a-held-secret", "setup").await;
+
+    for (case, secret_id, code, message) in &rows {
+        let (answered, said) = refusal(
+            &router,
+            "DeleteResourcePolicy",
+            json!({"SecretId": secret_id}),
+            case,
+        )
+        .await;
+        assert_eq!(
+            (answered.as_str(), said.as_str()),
+            (*code, *message),
+            "case {case:?}: expected {code} {message:?}, got {answered} {said:?}"
+        );
+    }
 }
