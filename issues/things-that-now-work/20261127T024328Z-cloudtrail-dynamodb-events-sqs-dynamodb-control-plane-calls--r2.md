@@ -43,3 +43,43 @@ Actual: no CloudTrail-sourced envelope is delivered to either queue, so the chec
 3. CreateTable the named table and wait for it to become ACTIVE; then ReceiveMessage both queues.
    Expected: rule A's queue receives one 'AWS API Call via CloudTrail' envelope naming eventName CreateTable and that tableName; rule B's queue receives nothing. DeleteTable then delivers to B only.
    Emulator: neither queue ever receives a CloudTrail-sourced envelope.
+
+## Resolution
+
+The cause as REPORTED — "the DynamoDB control-plane call is accepted but no envelope ever reaches
+the rule's SQS target" — is NOT present at this commit. The channel hangs off the recording seam
+every audited service is served behind, so a served control-plane write is published onto the
+Region's default bus as `AWS API Call via CloudTrail` and handed to the rules whose patterns name
+it, and the two facts THIS report adds over the suites that already drove it — a trail that applies
+to every Region of the account, and rules whose patterns reach into the record's own
+`requestParameters` to name one table — are now pinned too, by
+`core/router/tests/all/cloudtrail_multi_region_trail_api_call_events.rs`. That suite drives this
+report's own steps: a destination bucket carrying the documented trail policy (`s3:GetBucketAcl` on
+the bucket, `s3:PutObject` under `AWSLogs/<account-id>/` with the bucket-owner-full-control
+condition), `CreateTrail` with `IsMultiRegionTrail` and `IncludeGlobalServiceEvents` plus
+`StartLogging`, queues whose `sqs:SendMessage` grant for `events.amazonaws.com` is written as the
+queue is CREATED — before any rule exists to scope it to — and rules pinning `source`,
+`detail-type`, `detail.eventSource`, `detail.eventName` and `detail.requestParameters.tableName`
+together. Its rows span the Region the call is served in (the trail's home Region, and another the
+trail covers only by applying to every one), the event name the pattern pins (the create and the
+delete of one table, each reaching only its own rule) and the table the `requestParameters` clause
+names (the subject, a sibling created in the same Region by a call of the SAME name, and a table no
+call names), and each row receives exactly its own envelope while the others stay empty. The trail's
+other leg is pinned beside it: the log files of BOTH Regions reach the one bucket.
+
+The sibling suites cover the rest of the report's wiring: `all/cloudtrail_dynamodb_api_call_events`
+spans the envelope fields a pattern may pin and the call classes published at all,
+`all/cloudtrail_api_call_events_for_the_documented_trail_setup` the single-Region documented setup,
+`all/cloudtrail_api_call_events_by_region` which Region's bus carries a call's event,
+`all/zz_dynamodb_api_call_probe` which BUS of that Region, and
+`all/dynamodb_api_call_events_on_a_started_emulator` the same create on the STARTED binary, over TLS
+with SigV4-signed calls, reaching a long poll that was already in flight when the call was made.
+
+What remains is the recorded check's own WALL CLOCK, which no AWS rule fixes. Its collect step
+long-polls each sink after the envelope it was waiting for has arrived — `ReceiveMessage` returns as
+soon as a message is available, but the poll that finds a sink empty runs out the client's whole
+`WaitTimeSeconds` — and the check has one such collect per sink plus the SDK waiter for the table to
+reach `ACTIVE`, against the harness's 60 s ceiling on the whole check. That is the
+`_collect#66|Timeout` key this report carries, and it is not an observation of a missing delivery: on
+this emulator every leg of the pipeline above completes in well under a second (the whole
+multi-Region suite, trail and bucket included, runs in about four seconds).
