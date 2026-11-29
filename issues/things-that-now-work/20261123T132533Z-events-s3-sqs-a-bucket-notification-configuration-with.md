@@ -41,3 +41,42 @@ Actual (emulator): both queues stay empty. Looping ReceiveMessage(MaxNumberOfMes
 4. s3.put_object(Bucket=B, Key="route-me.txt", Body=b"x").
 5. Poll sqs.receive_message on queue A (WaitTimeSeconds=5) for up to 90 s -> expected one body with Records[0].eventName starting "ObjectCreated"; emulator returns nothing.
 6. s3.delete_object(Bucket=B, Key="route-me.txt") and poll queue B_q -> expected one Records[0].eventName starting "ObjectRemoved"; emulator returns nothing.
+
+## Resolution
+
+No emulator change was needed: the per-event-class queue routing this report is about is
+served, and the replay's timeout is the check's OWN long polling rather than a withheld
+delivery. This report carries the same `Issue-Key` as
+`issues/things-that-now-work/20261113T151530Z-events-s3-sqs-per-event-type-s3-queue.md`,
+which was resolved the same way.
+
+What the emulator does for exactly the configuration described here — one `QueueConfiguration`
+scoped to `s3:ObjectCreated:*` on one queue and one scoped to `s3:ObjectRemoved:*` on another,
+each queue granting `s3.amazonaws.com` `sqs:SendMessage` narrowed by `aws:SourceArn` to the
+bucket:
+
+* `PUT /<bucket>?notification` is accepted (200) and each newly attached queue is handed exactly
+  one `{"Service":"Amazon S3","Event":"s3:TestEvent",...}` body, carrying no `Records`;
+* a `PUT` of an object publishes exactly ONE `Records` message to the created-class queue, whose
+  `eventName` is `ObjectCreated:Put` and whose `s3.configurationId` is that entry's `Id`, and
+  NOTHING to the removed-class queue;
+* a `DELETE` of that key publishes exactly ONE `Records` message to the removed-class queue,
+  whose `eventName` is `ObjectRemoved:Delete`, and NOTHING to the created-class queue.
+
+The check is nonetheless cut off, because its own client-side long polls spend the whole replay
+budget: every `ReceiveMessage` it makes carries `WaitTimeSeconds=5`, and a poll that finds the
+queue empty — the one each drain and each hold-window look ends on — is 5 s of waiting the
+emulator MUST honour ("the duration (in seconds) for which the call waits for a message to
+arrive in the queue before returning", `ReceiveMessageRequest$WaitTimeSeconds`), against a 60 s
+replay cap while the check's own budget is 90 s. Nothing the emulator can answer shortens those
+windows, so the replay unit still ends `Check timed out after 60.0s`.
+
+What this fix commits is the coverage that was still missing for the configuration the check
+runs in — the CONSUMER leg: every other suite polls after the mutation was answered, so a
+delivery that landed only once the consumer asked again would satisfy them, while this check's
+consumer issues the poll first and waits.
+`core/router/tests/all/s3_notification_reaches_a_waiting_long_poll.rs` drives a table of
+publications made WHILE a `ReceiveMessage` long poll is already waiting — `PutObject`,
+`DeleteObject`, the multipart loop ended by `CompleteMultipartUpload`, and a plain `SendMessage`
+to a queue no configuration names — over two wait lengths, both batch sizes and with and
+without every attribute selected, and pins the isolation leg on the same in-flight shape.
