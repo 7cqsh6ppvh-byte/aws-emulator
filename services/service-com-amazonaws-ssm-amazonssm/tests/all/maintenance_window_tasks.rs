@@ -761,9 +761,8 @@ async fn a_task_belongs_to_one_window_of_one_region() {
     );
     assert_eq!(
         error_message(&response),
-        format!("Maintenance window {again} has no task {window_task_id}"),
-        "case {case:?}: expected the refusal to name the window and the task asked for, got \
-         {response}"
+        format!("Maintenance window task {window_task_id} does not exist"),
+        "case {case:?}: expected the refusal to name the task asked for, got {response}"
     );
 }
 

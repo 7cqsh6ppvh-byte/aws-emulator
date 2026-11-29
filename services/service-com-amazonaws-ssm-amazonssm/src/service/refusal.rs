@@ -317,13 +317,36 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   `Target` outside the expression the service publishes for that parameter, stated
 ///   `Value at 'target' …`), so the session START withholds the value the session reports
 ///   withhold too.
+/// * The nine MAINTENANCE WINDOW operations below, each recorded in corpus
+///   `simparity-wire-aws-v1` and each over a member of its own: the window a
+///   `CreateMaintenanceWindow` names (`ssm-maintenance-window-name-length-bounds` step
+///   `task#1`, stated `Value at 'name' …`, and `ssm-maintenance-window-schedule-length-bound`
+///   for its `Schedule`), the window a `DeleteMaintenanceWindow` addresses
+///   (`ssm-delete-maintenance-window-id-pattern-and-legal-neighbour` step `task#2`), the task
+///   a `DeregisterTaskFromMaintenanceWindow` removes (`maintenance-window-task-id-pattern`
+///   step `task#6`), the target a `DeregisterTargetFromMaintenanceWindow` removes
+///   (`ssm-deregister-window-target-id-fixed-length` step `task#3`), the execution a
+///   `CancelMaintenanceWindowExecution` stops
+///   (`ssm-cancel-maintenance-window-execution-id-length-bounds` step `task#2`), the
+///   invocation a `GetMaintenanceWindowExecutionTaskInvocation` reads
+///   (`ssm-maintenance-window-invocation-id-pattern` step `task#1`), the filter values a
+///   `DescribeMaintenanceWindowExecutionTaskInvocations` narrows by
+///   (`ssm-describe-task-invocations-filter-value-length-bounds` step `task#3`, a clause
+///   stated at the collection member with no collection quoted either), the document version
+///   a `RegisterTaskWithMaintenanceWindow` registers
+///   (`ssm-maintenance-window-automation-task-document-version-grammar` step `task#6`) and
+///   the page size a `DescribeMaintenanceWindowSchedule` asks for
+///   (`ssm-maintenance-window-schedule-max-results-floor` step `task#3`, stated
+///   `Value at 'maxResults' …`). The one maintenance-window read recorded BEFORE them is
+///   stated the same way (`DescribeMaintenanceWindowsForTarget`, above).
 ///
 /// So the decision belongs to the OPERATION rather than to one member, one list position
 /// or one constraint class — and every OTHER operation quotes the value the framework
 /// recorded: the same `Contains` is withheld by the managed-node describe and quoted back
-/// by `GetInventory` (fixture `ssm-w22n-traj-inventory-filter-mistakes`), and the keys
+/// by `GetInventory` (fixture `ssm-w22n-traj-inventory-filter-mistakes`), the keys
 /// `ListCloudConnectors`, `ListCommandInvocations` and `DescribeOpsItems` refuse are quoted
-/// too.
+/// too, and so is the `ResourceType` the REGISTER of a window's target refuses, beside the
+/// read of windows for a target that withholds it.
 const VALUELESS_OPERATIONS: &[&str] = &[
     "DescribeSessions",
     "DescribeInstanceInformation",
@@ -333,6 +356,15 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "DescribeAutomationStepExecutions",
     "DescribeMaintenanceWindowsForTarget",
     "StartSession",
+    "CreateMaintenanceWindow",
+    "DeleteMaintenanceWindow",
+    "DeregisterTaskFromMaintenanceWindow",
+    "DeregisterTargetFromMaintenanceWindow",
+    "CancelMaintenanceWindowExecution",
+    "GetMaintenanceWindowExecutionTaskInvocation",
+    "DescribeMaintenanceWindowExecutionTaskInvocations",
+    "RegisterTaskWithMaintenanceWindow",
+    "DescribeMaintenanceWindowSchedule",
 ];
 
 /// Whether the clauses of a refusal of `operation` state no value: it is one of
@@ -874,11 +906,11 @@ mod tests {
                 "a value outside a pattern",
                 violation(
                     "documentName",
-                    ViolationKind::Pattern("^[a-zA-Z0-9_\\-.]{3,128}$".to_string()),
+                    ViolationKind::Pattern("^[a-zA-Z0-9_\\-.:/]{3,128}$".to_string()),
                     Some("no"),
                 ),
                 "Value 'no' at 'documentName' failed to satisfy constraint: Member must \
-                 satisfy regular expression pattern: [a-zA-Z0-9_\\-.]{3,128}",
+                 satisfy regular expression pattern: [a-zA-Z0-9_\\-.:/]{3,128}",
             ),
             (
                 "a number over its range maximum",

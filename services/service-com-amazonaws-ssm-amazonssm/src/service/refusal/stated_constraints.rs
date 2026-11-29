@@ -108,6 +108,76 @@ const PREVIEW_DOCUMENT_NAME_PATTERN: &str = r"^[a-zA-Z0-9_\-.:/]{3,200}$";
 /// (`smithy_query(query="shape",shape="DocumentName")`).
 const DOCUMENT_NAME_PATTERN: &str = r"^[a-zA-Z0-9_\-.]{3,128}$";
 
+/// The id of a MAINTENANCE WINDOW, as the model declares it
+/// (`smithy_query(query="shape",shape="MaintenanceWindowId")`: `length 20..20`,
+/// `pattern ^mw-[0-9a-f]{17}$`) and as this service publishes it — the whole-value pair
+/// included.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-delete-maintenance-window-id-pattern-and-legal-neighbour` step `task#2`): a
+/// `DeleteMaintenanceWindow` whose `WindowId` is outside the expression is refused with it
+/// quoted, the anchors included.
+const MAINTENANCE_WINDOW_ID_PATTERN: &str = "^mw-[0-9a-f]{17}$";
+
+/// The UUID every id of a maintenance window's PARTS is: the model declares this one text,
+/// with the hyphens escaped, for the five shapes that name one
+/// (`smithy_query(query="shape",shape="MaintenanceWindowTaskId,MaintenanceWindowTargetId,
+/// MaintenanceWindowExecutionId,MaintenanceWindowExecutionTaskId,
+/// MaintenanceWindowExecutionTaskInvocationId")`: each `length 36..36` with this pattern),
+/// and this service publishes it as declared.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`): the task id of a deregister
+/// (fixture `maintenance-window-task-id-pattern` step `task#6`), the execution id of a
+/// cancel (`ssm-cancel-maintenance-window-execution-id-length-bounds` step `task#2`), the
+/// target id of a target deregister (`ssm-deregister-window-target-id-fixed-length` step
+/// `task#3`) and the invocation id of an invocation read
+/// (`ssm-maintenance-window-invocation-id-pattern` step `task#1`) are each refused with this
+/// expression quoted, the anchors included.
+///
+/// The ids of this service's OTHER resources that are UUIDs carry their own texts — an
+/// association id spells the same groups with bare hyphens, an inventory deletion id and an
+/// activation id in lower case — so a row keyed by this text is about the maintenance-window
+/// plane alone.
+const MAINTENANCE_WINDOW_UUID_PATTERN: &str =
+    r"^[0-9a-fA-F]{8}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{12}$";
+
+/// The NAME a caller gives a resource of this service, as the model declares it and as the
+/// service publishes it — the whole-value pair included.
+///
+/// ONE expression text, which four shapes of this model declare alike
+/// (`smithy_query(query="shape",shape="MaintenanceWindowName,DocumentName,BaselineName,
+/// AssociationName")`), so publishing it belongs to the text rather than to one of them, as
+/// it does for every other entry of [`PUBLISHED_AS_DECLARED`]. It is NOT the text
+/// `DocumentARN` declares (`^[a-zA-Z0-9_\-.:/]{3,128}$`, which this service publishes without
+/// the pair) nor the one the execution preview publishes for its own document name
+/// ([`PREVIEW_DOCUMENT_NAME_PATTERN`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-maintenance-window-name-length-bounds` step `task#1`): a `CreateMaintenanceWindow`
+/// whose `Name` is too short is refused with this expression quoted, the anchors included.
+///
+/// The TEXT is written once, where the first of those four shapes states it
+/// ([`DOCUMENT_NAME_PATTERN`]): the rendering and the row signatures are keyed by the
+/// expression, so two literals of one text could not be told apart by either.
+const MAINTENANCE_WINDOW_NAME_PATTERN: &str = DOCUMENT_NAME_PATTERN;
+
+/// The version of the Automation runbook a maintenance window TASK runs, as the live service
+/// publishes it for that parameter: the same alternation
+/// [`DOCUMENT_VERSION_PATTERN`] holds, widened by the two DOCUMENT REVIEW labels a shared
+/// runbook may be selected by.
+///
+/// This checkout's model gives the member the shape `DocumentVersion` carried by every other
+/// document-version member of this service, whose recorded refusals publish the narrower
+/// alternation, so the wider one belongs to this PARAMETER — which is why the row stating it
+/// names the operations it holds for ([`STATED_PATHS`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-maintenance-window-automation-task-document-version-grammar` step `task#6`): a
+/// `RegisterTaskWithMaintenanceWindow` whose automation `DocumentVersion` is outside the
+/// alternation is refused with the five-branch expression quoted.
+const MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION_PATTERN: &str =
+    r"^([$]LATEST|[$]DEFAULT|[$]APPROVED|[$]PENDING_REVIEW|^[1-9][0-9]*$)$";
+
 /// `com.amazonaws.ssm#ConfigConnectorArn`'s expression, which this service publishes as the
 /// model declares it (`smithy_query(query="shape",shape="ConfigConnectorArn")`) — recorded
 /// behaviour, fixture `ssm-cloudconnector-create-invalid-input` step `task#1`, where a
@@ -212,6 +282,9 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     SESSION_TARGET_PATTERN,
     COMMAND_PLUGIN_NAME_PATTERN,
     COMMAND_FILTER_VALUE_PATTERN,
+    MAINTENANCE_WINDOW_ID_PATTERN,
+    MAINTENANCE_WINDOW_UUID_PATTERN,
+    MAINTENANCE_WINDOW_NAME_PATTERN,
 ];
 
 /// The expressions this service publishes with the anchor they OPEN with and without the one
@@ -524,6 +597,47 @@ const COMMAND_PLUGIN_NAME: &[Constraint] = &[
     Constraint::MinLength(4),
 ];
 
+/// The id of a maintenance window: the expression the service publishes for it, then the
+/// fixed length the model declares.
+///
+/// The EXPRESSION FIRST, which is the order every recorded refusal of the maintenance-window
+/// plane states the two clauses in — corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-delete-maintenance-window-id-pattern-and-legal-neighbour`,
+/// `ssm-maintenance-window-delete-window-id-length` and
+/// `ssm-cancel-maintenance-window-execution-id-length-bounds`, where an id that is neither
+/// the published form nor the declared length refuses the expression first and the length
+/// second. (The order belongs to the PARAMETER: the managed-node id of the inventory and
+/// patch reads is recorded the other way round, which is why [`INSTANCE_ID`] keeps it.)
+const MAINTENANCE_WINDOW_ID: &[Constraint] = &[
+    Constraint::Pattern(MAINTENANCE_WINDOW_ID_PATTERN),
+    Constraint::MaxLength(20),
+    Constraint::MinLength(20),
+];
+
+/// The id of one of a maintenance window's PARTS — an execution, one task of an execution,
+/// one invocation of such a task, a registered target or a registered task: the UUID the
+/// service publishes for it ([`MAINTENANCE_WINDOW_UUID_PATTERN`]), then the fixed length the
+/// model declares, in the order [`MAINTENANCE_WINDOW_ID`] states its own two clauses in.
+///
+/// A value of exactly 36 characters that is not that form breaks the expression alone, and a
+/// shorter or longer one breaks the expression and the one length bound it falls outside.
+const MAINTENANCE_WINDOW_UUID: &[Constraint] = &[
+    Constraint::Pattern(MAINTENANCE_WINDOW_UUID_PATTERN),
+    Constraint::MaxLength(36),
+    Constraint::MinLength(36),
+];
+
+/// The name a maintenance window, one of its targets or one of its tasks carries: the
+/// expression the service publishes for it, then the band the model declares, in the order
+/// [`MAINTENANCE_WINDOW_ID`] states its own two clauses in (recorded behaviour — fixture
+/// `ssm-maintenance-window-name-length-bounds` step `task#1`, where a `Name` shorter than
+/// the floor refuses the expression first and the floor second).
+const MAINTENANCE_WINDOW_NAME: &[Constraint] = &[
+    Constraint::Pattern(MAINTENANCE_WINDOW_NAME_PATTERN),
+    Constraint::MaxLength(128),
+    Constraint::MinLength(3),
+];
+
 /// Every SHAPE of this service whose stated constraint set is its own.
 const STATED_SHAPES: &[StatedShape] = &[
     StatedShape {
@@ -635,6 +749,64 @@ const STATED_SHAPES: &[StatedShape] = &[
         operations: &[],
         constraints: COMMAND_PLUGIN_NAME,
     },
+    StatedShape {
+        shapes: &["com.amazonaws.ssm#MaintenanceWindowId"],
+        declared: Declared {
+            pattern: Some(MAINTENANCE_WINDOW_ID_PATTERN),
+            min_length: Some(20),
+            max_length: Some(20),
+            min_value: None,
+            max_value: None,
+        },
+        members: &[],
+        operations: &[],
+        constraints: MAINTENANCE_WINDOW_ID,
+    },
+    StatedShape {
+        // The five ids of a maintenance window's parts declare ONE signature, so one row
+        // holds for all of them: the same constraints in the same order, wherever one is
+        // carried.
+        shapes: &[
+            "com.amazonaws.ssm#MaintenanceWindowExecutionId",
+            "com.amazonaws.ssm#MaintenanceWindowExecutionTaskId",
+            "com.amazonaws.ssm#MaintenanceWindowExecutionTaskInvocationId",
+            "com.amazonaws.ssm#MaintenanceWindowTargetId",
+            "com.amazonaws.ssm#MaintenanceWindowTaskId",
+        ],
+        declared: Declared {
+            pattern: Some(MAINTENANCE_WINDOW_UUID_PATTERN),
+            min_length: Some(36),
+            max_length: Some(36),
+            min_value: None,
+            max_value: None,
+        },
+        members: &[],
+        operations: &[],
+        constraints: MAINTENANCE_WINDOW_UUID,
+    },
+    StatedShape {
+        // `BaselineName` declares the same signature without being the same shape, so the
+        // row names the member and the operations whose parameter the recorded order
+        // belongs to: every maintenance-window operation that takes a `Name`.
+        shapes: &["com.amazonaws.ssm#MaintenanceWindowName"],
+        declared: Declared {
+            pattern: Some(MAINTENANCE_WINDOW_NAME_PATTERN),
+            min_length: Some(3),
+            max_length: Some(128),
+            min_value: None,
+            max_value: None,
+        },
+        members: &["name"],
+        operations: &[
+            "CreateMaintenanceWindow",
+            "UpdateMaintenanceWindow",
+            "RegisterTargetWithMaintenanceWindow",
+            "RegisterTaskWithMaintenanceWindow",
+            "UpdateMaintenanceWindowTarget",
+            "UpdateMaintenanceWindowTask",
+        ],
+        constraints: MAINTENANCE_WINDOW_NAME,
+    },
 ];
 
 /// `com.amazonaws.ssm#CommandFilterValue`: the expression the live service publishes for a
@@ -657,16 +829,38 @@ const COMMAND_FILTER_VALUE: &[Constraint] = &[
     Constraint::MinLength(1),
 ];
 
+/// The version of the Automation runbook a maintenance window task runs: the expression the
+/// live service publishes for that parameter
+/// ([`MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION_PATTERN`]), which admits the two document
+/// review labels the narrower alternation of every other document-version member does not.
+///
+/// The LENGTH half of [`DOCUMENT_VERSION`] is not stated here: the recorded refusal of this
+/// parameter carries the expression clause alone.
+const MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION: &[Constraint] =
+    &[Constraint::Pattern(MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION_PATTERN)];
+
 /// Every NESTED member of this service whose stated constraint set is its own.
-const STATED_PATHS: &[StatedPath] = &[StatedPath {
-    // The two Run Command history reads, whose `Filters` carry this shape. Named because the
-    // path alone is not a shape: other reads of this service spell a filter's `value` over
-    // value shapes of their own.
-    operations: &["ListCommands", "ListCommandInvocations"],
-    member: "filters.member.value",
-    shape: "com.amazonaws.ssm#CommandFilterValue",
-    constraints: COMMAND_FILTER_VALUE,
-}];
+const STATED_PATHS: &[StatedPath] = &[
+    StatedPath {
+        // The two Run Command history reads, whose `Filters` carry this shape. Named because
+        // the path alone is not a shape: other reads of this service spell a filter's
+        // `value` over value shapes of their own.
+        operations: &["ListCommands", "ListCommandInvocations"],
+        member: "filters.member.value",
+        shape: "com.amazonaws.ssm#CommandFilterValue",
+        constraints: COMMAND_FILTER_VALUE,
+    },
+    StatedPath {
+        // The two operations that WRITE a maintenance window task's invocation parameters,
+        // which is where this parameter is carried. Named because the expression is this
+        // PARAMETER's rather than the shape's: every other member targeting
+        // `DocumentVersion` keeps the alternation the model declares.
+        operations: &["RegisterTaskWithMaintenanceWindow", "UpdateMaintenanceWindowTask"],
+        member: "taskInvocationParameters.automation.documentVersion",
+        shape: "com.amazonaws.ssm#DocumentVersion",
+        constraints: MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION,
+    },
+];
 
 /// Every COLLECTION member of this service whose element set a clause states itself.
 const STATED_ELEMENTS: &[StatedElements] = &[
@@ -695,7 +889,41 @@ const STATED_ELEMENTS: &[StatedElements] = &[
         shape: "com.amazonaws.ssm#NotificationEvent",
         constraints: NOTIFICATION_EVENT,
     },
+    StatedElements {
+        // `MaintenanceWindowFilter$Values`, a list nested inside a structure element: no
+        // schema here can read the set its elements have to satisfy, so it is stated as the
+        // data it is. Named for the six reads whose `Filters` are a
+        // `MaintenanceWindowFilterList` (`smithy_query(query="shape",
+        // shape="MaintenanceWindowFilter")` lists them), each of which spells the same path
+        // over these elements; the other reads of this service spell `filters.member.values`
+        // over value shapes of their own.
+        operations: &[
+            "DescribeMaintenanceWindows",
+            "DescribeMaintenanceWindowTargets",
+            "DescribeMaintenanceWindowTasks",
+            "DescribeMaintenanceWindowExecutions",
+            "DescribeMaintenanceWindowExecutionTasks",
+            "DescribeMaintenanceWindowExecutionTaskInvocations",
+        ],
+        collection: "filters.member.values",
+        shape: "com.amazonaws.ssm#MaintenanceWindowFilterValue",
+        constraints: MAINTENANCE_WINDOW_FILTER_VALUE,
+    },
 ];
+
+/// `com.amazonaws.ssm#MaintenanceWindowFilterValue`: the band the model declares for the
+/// elements of a maintenance-window filter's values
+/// (`smithy_query(query="shape",shape="MaintenanceWindowFilterValues")`: the member targets
+/// `MaintenanceWindowFilterValue`, `length 1..256`), stated at the VALUES member that holds
+/// them rather than at the element that broke the band.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-describe-task-invocations-filter-value-length-bounds` step `task#3`): a
+/// `DescribeMaintenanceWindowExecutionTaskInvocations` whose filter carries a value one
+/// character past the band is refused with ONE clause, stated at
+/// `filters.1.member.values` with the element shape's whole band nested inside it.
+const MAINTENANCE_WINDOW_FILTER_VALUE: &[Constraint] =
+    &[Constraint::MaxLength(256), Constraint::MinLength(1)];
 
 /// `com.amazonaws.ssm#NotificationEvent`: the values the model declares for the events a
 /// notification configuration may ask for

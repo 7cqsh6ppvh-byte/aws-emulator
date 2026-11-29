@@ -830,14 +830,14 @@ async fn an_update_resolves_both_ids_against_the_regions_records() {
             REGION,
             here.as_str(),
             UNKNOWN_TASK_ID,
-            format!("Maintenance window {here} has no task {UNKNOWN_TASK_ID}"),
+            format!("Maintenance window task {UNKNOWN_TASK_ID} does not exist"),
         ),
         (
             "a task of another window of this Region",
             REGION,
             other_window.as_str(),
             id.as_str(),
-            format!("Maintenance window {other_window} has no task {id}"),
+            format!("Maintenance window task {id} does not exist"),
         ),
         (
             "this Region's task at the other endpoint",

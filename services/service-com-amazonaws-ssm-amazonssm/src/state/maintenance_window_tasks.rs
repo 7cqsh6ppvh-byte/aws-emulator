@@ -165,9 +165,20 @@ pub fn task_ceiling_message(window_id: &str) -> String {
 /// How this service reports a `WindowTaskId` that names no task of the window the request
 /// addressed, through `DoesNotExistException` — whose own account of its class is "the
 /// specified resource, such as a maintenance window or patch baseline, doesn't exist".
+///
+/// The sentence names the KIND of resource that does not exist and the id the request asked
+/// for, and nothing else: "Maintenance window task " + the `WindowTaskId` the request
+/// carried + " does not exist". It is the task counterpart of the two sentences beside it —
+/// the window's own ([`super::maintenance_windows::maintenance_window_not_found_message`])
+/// and the target's ([`super::maintenance_window_targets::target_not_found_message`]) — so a
+/// client reading the refusal of any one of the three reads one form.
+///
+/// The WINDOW's id is NOT part of it: a window the endpoint holds none of is the other
+/// refusal, answered before this one, so a request reaching this sentence named a window
+/// that does exist and a task it does not hold.
 #[must_use]
-pub fn task_not_found_message(window_id: &str, window_task_id: &str) -> String {
-    format!("Maintenance window {window_id} has no task {window_task_id}")
+pub fn task_not_found_message(window_task_id: &str) -> String {
+    format!("Maintenance window task {window_task_id} does not exist")
 }
 
 /// How `DeregisterTargetFromMaintenanceWindow` reports a target it will not remove because a

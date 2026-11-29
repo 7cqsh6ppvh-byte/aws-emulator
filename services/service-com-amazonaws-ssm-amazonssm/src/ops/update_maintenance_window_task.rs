@@ -359,10 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(mut record) = held else {
             return Err(UpdateMaintenanceWindowTaskErrorModeled::DoesNotExistException(
                 DoesNotExistException {
-                    message: Some(tasks::task_not_found_message(
-                        &input.window_id,
-                        &input.window_task_id,
-                    )),
+                    message: Some(tasks::task_not_found_message(&input.window_task_id)),
                 },
             )
             .into());
