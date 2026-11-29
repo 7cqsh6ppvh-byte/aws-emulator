@@ -35,6 +35,13 @@
 //! counts and the failure reason that go with it, is the [`JobOutcome`] of the run
 //! [`matching_run`] performed.
 //!
+//! An ID mapping workflow's runs are the same two things one level over: the ID MAPPING
+//! JOBS it has been run with ([`IdMappingJob`]) take their status lifecycle from the
+//! same clock ([`materialize_job_due`]) and their outcome from the run
+//! [`id_mapping_run`] performed, and what such a run resolves is persisted as that
+//! workflow's ID MAPPING TABLE ([`IdMappingTable`]) — the mappings a later incremental
+//! run adds to and a batch run replaces.
+//!
 //! The RESOURCE-BASED POLICIES ([`ResourcePolicy`]) are keyed by the ARN of the
 //! resource they are attached to, because one policy API covers all four resource
 //! types a `VeniceGlobalArn` names. The policy DOCUMENT is stored as the writer left
@@ -55,6 +62,17 @@ pub mod match_groups;
 /// What a matching job's RUN does: read the records of the workflow's input sources,
 /// resolve them into match groups and write the matched records to its output source.
 pub mod matching_run;
+
+/// What an ID mapping job's RUN does: read the records of the workflow's source and
+/// target input sources, resolve each source record to the target record the workflow's
+/// rules map it to, and write the ID mapping table.
+pub mod id_mapping_run;
+
+/// The ID mapping JOBS a workflow has been run with, and the ID mapping table those
+/// runs produce.
+mod id_mapping_jobs;
+pub use id_mapping_jobs::*;
+
 mod provider_catalog;
 pub use provider_catalog::*;
 
@@ -219,14 +237,17 @@ pub const JOB_RUN_INCOMPLETE_MESSAGE: &str =
 /// and it is what keeps a job from holding its workflow's run slot for ever.
 pub const RUN_OUTCOME_GRACE: Duration = Duration::from_secs(30);
 
-/// How many jobs the store retains per matching workflow.
+/// How many jobs the store retains per workflow.
 ///
 /// A RETENTION policy rather than a refusal: a workflow can be run any number of
-/// times, so `StartMatchingJob` drops that workflow's OLDEST jobs that are no longer
+/// times, so a start drops that workflow's OLDEST jobs that are no longer
 /// in progress once it would hold more than this, exactly as a real service ages out
 /// old job history, and the store cannot grow without limit however many starts a
 /// caller issues. A job still in progress is never dropped, and an aged-out job reads
 /// as the modelled "no such job" exactly as a job id that never existed does.
+///
+/// One bound for every kind of job this service runs: a matching workflow's jobs and an
+/// ID mapping workflow's jobs are each retained to it, in their own collection.
 pub const MAX_JOBS_PER_WORKFLOW: usize = 50;
 
 /// One run of a matching workflow as this service persists it.
@@ -263,24 +284,29 @@ pub struct MatchingJob {
     pub outcome: Option<JobOutcome>,
 }
 
-/// What one run of a matching workflow produced: the terminal `JobStatus` the work
-/// reached, the `JobMetrics` it counted and the `ErrorDetails$errorMessage` a failed
-/// run gives.
+/// What one run of a workflow produced: the terminal `JobStatus` the work reached, the
+/// metrics it counted and the `ErrorDetails$errorMessage` a failed run gives.
+///
+/// Generic over WHAT a run counts, because that is the only part that differs between
+/// the kinds of job this service runs — a matching job reports `JobMetrics` and an ID
+/// mapping job `IdMappingJobMetrics` — while "a run ends in one of
+/// [`TERMINAL_JOB_STATUSES`], carrying either counts or a reason" is one rule for both.
+/// `JobMetrics` is the default, so the matching paths name this type unchanged.
 #[derive(Debug, Clone)]
-pub struct JobOutcome {
+pub struct JobOutcome<Metrics = JobMetrics> {
     /// One of the [`TERMINAL_JOB_STATUSES`].
     pub status: String,
     /// Why the run failed; `None` on a run that succeeded.
     pub error_message: Option<String>,
     /// What the run counted; `None` on a run that counted nothing because it could not
     /// read its input at all.
-    pub metrics: Option<JobMetrics>,
+    pub metrics: Option<Metrics>,
 }
 
-impl JobOutcome {
+impl<Metrics> JobOutcome<Metrics> {
     /// The outcome of a run that read its input sources, resolved every record and
     /// wrote its output: `SUCCEEDED`, carrying what it counted.
-    pub fn succeeded(metrics: JobMetrics) -> Self {
+    pub fn succeeded(metrics: Metrics) -> Self {
         Self {
             status: job_status::SUCCEEDED.to_string(),
             error_message: None,
@@ -299,56 +325,100 @@ impl JobOutcome {
     }
 }
 
+/// The lifecycle members of ONE job, borrowed so [`materialize_job_due`] drives every
+/// kind of job this service runs through one implementation.
+pub(crate) struct JobProgress<'a> {
+    /// One of [`job_status`].
+    pub status: &'a mut String,
+    /// `endTime`: set only once the status is terminal.
+    pub end_time: &'a mut Option<i64>,
+    /// `errorDetails.errorMessage`: set only on a `FAILED` job.
+    pub error_message: &'a mut Option<String>,
+    /// The instant the next status transition becomes due, while one is owed.
+    pub next_transition_at: &'a mut Option<i64>,
+}
+
+/// Apply to `job` every status transition the clock has ALREADY made due at `now`
+/// (epoch milliseconds).
+///
+/// The lifecycle is clock-driven, so each reader materialises it before answering and
+/// nothing sleeps: `QUEUED` -> `RUNNING` -> the terminal status `reached` carries, i.e.
+/// the status of the work the start performed, with the reason a failed run gave. A
+/// transition that is not due yet is left alone, and a terminal job is never touched
+/// again — so a read only ever writes what was already owed at the same instant had
+/// nobody called.
+///
+/// A job still `RUNNING` whose run left no outcome behind is failed with
+/// `incomplete_message` once [`RUN_OUTCOME_GRACE`] has passed, rather than holding its
+/// workflow's run slot for ever; until then it keeps running, because nothing here
+/// invents a terminal status for work that may still be in flight.
+pub(crate) fn materialize_job_due(
+    job: JobProgress<'_>,
+    now: i64,
+    mut reached: Option<(String, Option<String>)>,
+    incomplete_message: &str,
+) {
+    let JobProgress {
+        status,
+        end_time,
+        error_message,
+        next_transition_at,
+    } = job;
+    while let Some(due) = *next_transition_at {
+        if is_terminal_job_status(status) {
+            // Nothing is owed from a terminal status: drop any stale due instant.
+            *next_transition_at = None;
+            return;
+        }
+        if due > now {
+            return;
+        }
+        let span = i64::try_from(JOB_STATUS_TRANSITION.as_millis()).unwrap_or(i64::MAX);
+        if status.as_str() == job_status::QUEUED {
+            *status = job_status::RUNNING.to_string();
+            *next_transition_at = Some(due.saturating_add(span));
+            continue;
+        }
+        // `RUNNING`, the only other non-terminal `JobStatus`.
+        let Some((terminal, reason)) = reached.take() else {
+            let grace = i64::try_from(RUN_OUTCOME_GRACE.as_millis()).unwrap_or(i64::MAX);
+            let abandoned = due.saturating_add(grace);
+            if now < abandoned {
+                return;
+            }
+            *status = job_status::FAILED.to_string();
+            *error_message = Some(incomplete_message.to_string());
+            *end_time = Some(abandoned);
+            *next_transition_at = None;
+            return;
+        };
+        *status = terminal;
+        *error_message = reason;
+        *end_time = Some(due);
+        *next_transition_at = None;
+    }
+}
+
 impl MatchingJob {
     /// Apply every status transition the clock has ALREADY made due at `now` (epoch
-    /// milliseconds).
-    ///
-    /// The lifecycle is clock-driven, so each reader materialises it before answering
-    /// and nothing sleeps: `QUEUED` -> `RUNNING` -> the terminal status of
-    /// [`Self::outcome`], i.e. of the work the start performed. A transition that is
-    /// not due yet is left alone, and a terminal job is never touched again — so a read
-    /// only ever writes what was already owed at the same instant had nobody called.
+    /// milliseconds), as [`materialize_job_due`] defines them for every job this
+    /// service runs.
     pub fn materialize_due(&mut self, now: i64) {
-        while let Some(due) = self.next_transition_at {
-            if is_terminal_job_status(&self.status) {
-                // Nothing is owed from a terminal status: drop any stale due instant.
-                self.next_transition_at = None;
-                return;
-            }
-            if due > now {
-                return;
-            }
-            let span = i64::try_from(JOB_STATUS_TRANSITION.as_millis()).unwrap_or(i64::MAX);
-            match self.status.as_str() {
-                job_status::QUEUED => {
-                    self.status = job_status::RUNNING.to_string();
-                    self.next_transition_at = Some(due.saturating_add(span));
-                }
-                _ => {
-                    // `RUNNING`, the only other non-terminal `JobStatus`. The status it
-                    // leaves for is the one the WORK reached, so a job with no outcome
-                    // yet is still running: nothing here invents a terminal status for
-                    // work that may still be in flight.
-                    let Some(outcome) = self.outcome.clone() else {
-                        let grace =
-                            i64::try_from(RUN_OUTCOME_GRACE.as_millis()).unwrap_or(i64::MAX);
-                        let abandoned = due.saturating_add(grace);
-                        if now < abandoned {
-                            return;
-                        }
-                        self.status = job_status::FAILED.to_string();
-                        self.error_message = Some(JOB_RUN_INCOMPLETE_MESSAGE.to_string());
-                        self.end_time = Some(abandoned);
-                        self.next_transition_at = None;
-                        return;
-                    };
-                    self.status = outcome.status;
-                    self.error_message = outcome.error_message;
-                    self.end_time = Some(due);
-                    self.next_transition_at = None;
-                }
-            }
-        }
+        let reached = self
+            .outcome
+            .as_ref()
+            .map(|outcome| (outcome.status.clone(), outcome.error_message.clone()));
+        materialize_job_due(
+            JobProgress {
+                status: &mut self.status,
+                end_time: &mut self.end_time,
+                error_message: &mut self.error_message,
+                next_transition_at: &mut self.next_transition_at,
+            },
+            now,
+            reached,
+            JOB_RUN_INCOMPLETE_MESSAGE,
+        );
     }
 
     /// The `JobMetrics` this job REPORTS: what its run counted, once the job has
@@ -790,6 +860,14 @@ pub struct ComAmazonawsEntityresolutionAwsveniceserviceState {
     /// create/get/list/delete operations and their own URI prefixes, so the same name
     /// can name one of each.
     pub id_mapping_workflows: BTreeMap<String, IdMappingWorkflow>,
+    /// Every ID mapping job that exists, keyed by its `jobId`, on the same terms
+    /// [`Self::matching_jobs`] holds a matching job: the id is unique across workflows
+    /// and the job's own `workflow_name` says which ID mapping workflow it belongs to.
+    pub id_mapping_jobs: BTreeMap<String, IdMappingJob>,
+    /// The ID MAPPING TABLE each ID mapping workflow's runs have produced:
+    /// `workflowName` -> the mappings, keyed by the source record each one resolves
+    /// ([`IdMappingTable`]). A workflow no run has mapped anything for has no entry.
+    pub id_mapping_tables: BTreeMap<String, IdMappingTable>,
     /// The records each matching workflow has processed: `workflowName` ->
     /// `uniqueId` -> the record. A workflow with no processed record has no entry.
     pub match_index: BTreeMap<String, BTreeMap<String, IndexedRecord>>,
@@ -835,6 +913,8 @@ impl Default for ComAmazonawsEntityresolutionAwsveniceserviceState {
             matching_jobs: BTreeMap::new(),
             provider_services: provider_service_catalog(),
             id_mapping_workflows: BTreeMap::new(),
+            id_mapping_jobs: BTreeMap::new(),
+            id_mapping_tables: BTreeMap::new(),
             // The data plane starts empty too: a workflow has processed no record
             // until `GenerateMatchId` indexes one.
             match_index: BTreeMap::new(),
@@ -1015,6 +1095,46 @@ pub mod messages {
     /// recorded [`GET_SCHEMA_MAPPING_NOT_FOUND`], spelled with the resource type the
     /// API uses for it.
     pub const GET_ID_MAPPING_WORKFLOW_NOT_FOUND: &str = "IdMappingWorkflow Not Found";
+
+    /// `StartIdMappingJob`'s `ResourceNotFoundException$message` (HTTP 404) when no ID
+    /// mapping workflow of the requested name exists — the condition this operation's
+    /// own doc describes ("The workflow must have previously been created using the
+    /// CreateIdMappingWorkflow endpoint").
+    ///
+    /// The whole string is this start path's own fixed text as the corpus shows AWS
+    /// wording it: a sentence, spelling the resource `Workflow`, with no name of the
+    /// workflow that was asked for composed into it. It is deliberately NOT the
+    /// reader's text — the same missing workflow reads
+    /// [`GET_ID_MAPPING_WORKFLOW_NOT_FOUND`] from `GetIdMappingWorkflow`.
+    pub const START_ID_MAPPING_JOB_WORKFLOW_NOT_FOUND: &str = "Workflow not found.";
+
+    /// `StartIdMappingJob`'s `ConflictException$message` (HTTP 400) when a job of that
+    /// workflow is still in progress — the condition `ConflictException`'s own doc
+    /// gives as an example ("Workflow is currently running"). This operation's own
+    /// constant, spelled with the resource type the API uses for it, in the same form
+    /// as [`START_MATCHING_JOB_ALREADY_RUNNING`]: no value from the request is
+    /// composed into it.
+    pub const START_ID_MAPPING_JOB_ALREADY_RUNNING: &str =
+        "IdMappingWorkflow is currently running";
+
+    /// `GetIdMappingJob`'s `ResourceNotFoundException$message` (HTTP 404) when the
+    /// `workflowName` names no ID mapping workflow. This reader's own constant: not
+    /// recorded, so it stands on the `<ResourceType> Not Found` form this API's readers
+    /// use rather than on any other operation's observed text.
+    pub const GET_ID_MAPPING_JOB_WORKFLOW_NOT_FOUND: &str = "IdMappingWorkflow Not Found";
+
+    /// `GetIdMappingJob`'s `ResourceNotFoundException$message` (HTTP 404) when the
+    /// workflow exists but holds no job of the requested `jobId` — including a job id
+    /// that belongs to ANOTHER workflow, which this workflow does not have. This
+    /// reader's own constant, naming the resource type that was not found.
+    pub const GET_ID_MAPPING_JOB_NOT_FOUND: &str = "IdMappingJob Not Found";
+
+    /// `ListIdMappingJobs`'s `ResourceNotFoundException$message` (HTTP 404) when the
+    /// `workflowName` names no ID mapping workflow. The jobs are listed ON a workflow,
+    /// so a missing workflow is reported as such rather than as an empty page; this
+    /// reader's own constant, in the same `<ResourceType> Not Found` form as
+    /// [`GET_ID_MAPPING_JOB_WORKFLOW_NOT_FOUND`].
+    pub const LIST_ID_MAPPING_JOBS_WORKFLOW_NOT_FOUND: &str = "IdMappingWorkflow Not Found";
 
     /// `DeleteIdMappingWorkflowOutput$message` — modelled @required, target `String`,
     /// doc "A successful operation message"
@@ -1747,6 +1867,37 @@ pub fn new_hex_id() -> String {
 /// against it, so the two cannot drift.
 pub const ID_NAMESPACE_RESOURCE_PREFIX: &str = "idnamespace/";
 
+/// The resource-type segment every `IdMappingWorkflowArn` carries
+/// (`arn:…:entityresolution:<region>:<account>:idmappingworkflow/<name>`). Named here
+/// because the create mints an ARN with it and [`id_mapping_workflow_key`] matches one
+/// against it, so the two cannot drift.
+pub const ID_MAPPING_WORKFLOW_RESOURCE_PREFIX: &str = "idmappingworkflow/";
+
+/// The `workflowName` an ID mapping job operation names, reduced to the key the store
+/// holds the workflow under, or `None` when the value cannot name a workflow served for
+/// this request.
+///
+/// The job operations of an ID mapping workflow take an
+/// `EntityNameOrIdMappingWorkflowArn` — "^[a-zA-Z_0-9-=+/]*$" or an
+/// `idmappingworkflow/<name>` ARN
+/// (`smithy_query(query="operation",operation="StartIdMappingJob")`) — so one label
+/// carries either form, and both address the same stored record. An ARN names a
+/// resource here only when it is EXACTLY the ARN this service mints for that workflow
+/// while serving this request, which is the scoping rule [`id_namespace_key`] applies to
+/// the other ARN-or-name label in this API.
+pub fn id_mapping_workflow_key<'a>(name_or_arn: &'a str, region: &str) -> Option<&'a str> {
+    if !name_or_arn.starts_with("arn:") {
+        return Some(name_or_arn);
+    }
+    let (_, name) = name_or_arn.rsplit_once(ID_MAPPING_WORKFLOW_RESOURCE_PREFIX)?;
+    let minted = ::emulator_server::emulator_arn(
+        "entityresolution",
+        region,
+        &format!("{ID_MAPPING_WORKFLOW_RESOURCE_PREFIX}{name}"),
+    );
+    (name_or_arn == minted).then_some(name)
+}
+
 /// The `idNamespaceName` a request names, reduced to the key the store holds it
 /// under, or `None` when the value cannot name a namespace served for this request.
 ///
@@ -2209,11 +2360,33 @@ impl ComAmazonawsEntityresolutionAwsveniceserviceState {
         workflow: &MatchingWorkflow,
         matching_key: &str,
     ) -> Vec<String> {
+        let schema_names: Vec<&str> = workflow
+            .input_source_config
+            .iter()
+            .map(|source| source.schema_name.as_str())
+            .collect();
+        self.matching_key_fields_of(&schema_names, matching_key)
+    }
+
+    /// The record attributes `matching_key` compares, resolved over the schema mappings
+    /// `schema_names` names — the rule of [`Self::matching_key_fields`] stated over the
+    /// schemas themselves, because a workflow's `matchingKeys` resolve against the
+    /// schema of each of its input sources whichever kind of workflow declares them: an
+    /// ID mapping workflow's `inputSourceConfig` names a `schemaName` per input source
+    /// exactly as a matching workflow's does.
+    ///
+    /// A name no stored schema mapping holds is the DELETED-schema case: the key cannot
+    /// be looked up at all, so it falls back to the record attribute of that name.
+    pub fn matching_key_fields_of(
+        &self,
+        schema_names: &[&str],
+        matching_key: &str,
+    ) -> Vec<String> {
         let mut grouped: Vec<String> = Vec::new();
         let mut named: Vec<String> = Vec::new();
         let mut schema_missing = false;
-        for source in &workflow.input_source_config {
-            let Some(schema) = self.schema_mappings.get(&source.schema_name) else {
+        for schema_name in schema_names {
+            let Some(schema) = self.schema_mappings.get(*schema_name) else {
                 schema_missing = true;
                 continue;
             };
@@ -2586,12 +2759,7 @@ impl ComAmazonawsEntityresolutionAwsveniceserviceState {
         job_id: &str,
         now: i64,
     ) -> Option<&mut MatchingJob> {
-        let job = self.matching_jobs.get_mut(job_id)?;
-        if job.workflow_name != workflow_name {
-            return None;
-        }
-        job.materialize_due(now);
-        Some(job)
+        job_of_mut(&mut self.matching_jobs, workflow_name, job_id, now)
     }
 
     /// Every job OF ONE WORKFLOW, in `jobId` order, with its clock-owed transitions
@@ -2604,14 +2772,7 @@ impl ComAmazonawsEntityresolutionAwsveniceserviceState {
         workflow_name: &str,
         now: i64,
     ) -> impl Iterator<Item = &mut MatchingJob> {
-        let workflow_name = workflow_name.to_string();
-        self.matching_jobs.values_mut().filter_map(move |job| {
-            if job.workflow_name != workflow_name {
-                return None;
-            }
-            job.materialize_due(now);
-            Some(job)
-        })
+        jobs_of_mut(&mut self.matching_jobs, workflow_name, now)
     }
 
     /// Drop `workflow_name`'s oldest finished jobs until it holds at most `retain` of
@@ -2622,26 +2783,7 @@ impl ComAmazonawsEntityresolutionAwsveniceserviceState {
     /// never dropped — retention ages out HISTORY, it does not cancel work — so a
     /// workflow whose jobs are all in progress keeps every one of them.
     pub fn retain_newest_jobs(&mut self, workflow_name: &str, retain: usize) -> usize {
-        let mut finished: Vec<(i64, String)> = self
-            .matching_jobs
-            .values()
-            .filter(|job| job.workflow_name == workflow_name && !job.is_in_progress())
-            .map(|job| (job.start_time, job.job_id.clone()))
-            .collect();
-        let held = self
-            .matching_jobs
-            .values()
-            .filter(|job| job.workflow_name == workflow_name)
-            .count();
-        let excess = held.saturating_sub(retain).min(finished.len());
-        if excess == 0 {
-            return 0;
-        }
-        finished.sort_unstable();
-        for (_, job_id) in finished.into_iter().take(excess) {
-            self.matching_jobs.remove(&job_id);
-        }
-        excess
+        retain_newest_jobs_of(&mut self.matching_jobs, workflow_name, retain)
     }
 
     /// Remove EVERY job of `workflow_name`, in progress or not, and report how many
@@ -2654,17 +2796,135 @@ impl ComAmazonawsEntityresolutionAwsveniceserviceState {
     /// therefore never touches a job in progress, this says the workflow is GONE, so
     /// nothing of it is kept.
     pub fn remove_jobs_of(&mut self, workflow_name: &str) -> usize {
-        let doomed: Vec<String> = self
-            .matching_jobs
-            .values()
-            .filter(|job| job.workflow_name == workflow_name)
-            .map(|job| job.job_id.clone())
-            .collect();
-        let removed = doomed.len();
-        for job_id in doomed {
-            self.matching_jobs.remove(&job_id);
+        remove_jobs_of_workflow(&mut self.matching_jobs, workflow_name)
+    }
+}
+
+/// One run of a workflow as a job COLLECTION reads it: which workflow it belongs to,
+/// when it started, whether it still holds that workflow's run slot, and its
+/// clock-driven lifecycle.
+///
+/// Implemented by every kind of job this service runs, so the per-workflow lookup, the
+/// retention and the delete cascade below are written ONCE rather than once per
+/// collection.
+pub(crate) trait WorkflowJob {
+    /// The `jobId` the collection keys this job by.
+    fn job_id(&self) -> &str;
+    /// The `workflowName` of the workflow this job runs.
+    fn workflow_name(&self) -> &str;
+    /// `startTime` in epoch milliseconds, which is what the retention orders by.
+    fn start_time(&self) -> i64;
+    /// True while this job holds its workflow's run slot: any status that is not
+    /// terminal.
+    fn in_progress(&self) -> bool;
+    /// Apply every status transition the clock has already made due at `now`.
+    fn materialize(&mut self, now: i64);
+}
+
+/// Materialise the clock-owed transitions of the job of `workflow_name` named `job_id`
+/// and hand it back.
+///
+/// A job of ANOTHER workflow is matched out first, so a call about one workflow never
+/// reads — or advances — another workflow's job. The only write is the one the clock had
+/// already made due at `now`, which is the state the caller would have seen had nobody
+/// called at all.
+pub(crate) fn job_of_mut<'a, Job: WorkflowJob>(
+    jobs: &'a mut BTreeMap<String, Job>,
+    workflow_name: &str,
+    job_id: &str,
+    now: i64,
+) -> Option<&'a mut Job> {
+    let job = jobs.get_mut(job_id)?;
+    if job.workflow_name() != workflow_name {
+        return None;
+    }
+    job.materialize(now);
+    Some(job)
+}
+
+/// Every job of ONE workflow, in `jobId` order, with its clock-owed transitions
+/// materialised. The workflow filter runs before the materialisation.
+pub(crate) fn jobs_of_mut<'a, Job: WorkflowJob>(
+    jobs: &'a mut BTreeMap<String, Job>,
+    workflow_name: &str,
+    now: i64,
+) -> impl Iterator<Item = &'a mut Job> {
+    let workflow_name = workflow_name.to_string();
+    jobs.values_mut().filter_map(move |job| {
+        if job.workflow_name() != workflow_name {
+            return None;
         }
-        removed
+        job.materialize(now);
+        Some(job)
+    })
+}
+
+/// Drop `workflow_name`'s oldest finished jobs until it holds at most `retain` of them,
+/// and report how many were dropped. See
+/// [`ComAmazonawsEntityresolutionAwsveniceserviceState::retain_newest_jobs`].
+pub(crate) fn retain_newest_jobs_of<Job: WorkflowJob>(
+    jobs: &mut BTreeMap<String, Job>,
+    workflow_name: &str,
+    retain: usize,
+) -> usize {
+    let mut finished: Vec<(i64, String)> = jobs
+        .values()
+        .filter(|job| job.workflow_name() == workflow_name && !job.in_progress())
+        .map(|job| (job.start_time(), job.job_id().to_string()))
+        .collect();
+    let held = jobs
+        .values()
+        .filter(|job| job.workflow_name() == workflow_name)
+        .count();
+    let excess = held.saturating_sub(retain).min(finished.len());
+    if excess == 0 {
+        return 0;
+    }
+    finished.sort_unstable();
+    for (_, job_id) in finished.into_iter().take(excess) {
+        jobs.remove(&job_id);
+    }
+    excess
+}
+
+/// Remove EVERY job of `workflow_name`, in progress or not, and report how many were
+/// removed. See
+/// [`ComAmazonawsEntityresolutionAwsveniceserviceState::remove_jobs_of`].
+pub(crate) fn remove_jobs_of_workflow<Job: WorkflowJob>(
+    jobs: &mut BTreeMap<String, Job>,
+    workflow_name: &str,
+) -> usize {
+    let doomed: Vec<String> = jobs
+        .values()
+        .filter(|job| job.workflow_name() == workflow_name)
+        .map(|job| job.job_id().to_string())
+        .collect();
+    let removed = doomed.len();
+    for job_id in doomed {
+        jobs.remove(&job_id);
+    }
+    removed
+}
+
+impl WorkflowJob for MatchingJob {
+    fn job_id(&self) -> &str {
+        &self.job_id
+    }
+
+    fn workflow_name(&self) -> &str {
+        &self.workflow_name
+    }
+
+    fn start_time(&self) -> i64 {
+        self.start_time
+    }
+
+    fn in_progress(&self) -> bool {
+        self.is_in_progress()
+    }
+
+    fn materialize(&mut self, now: i64) {
+        self.materialize_due(now);
     }
 }
 

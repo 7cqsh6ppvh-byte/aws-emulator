@@ -133,6 +133,21 @@ pub fn id_namespace_resource(region: &str, name_or_arn: &str) -> String {
     resource_arn(region, super::ID_NAMESPACE_RESOURCE_TYPE, named)
 }
 
+/// The ARN of the ID mapping workflow a request's `EntityNameOrIdMappingWorkflowArn`
+/// label addresses.
+///
+/// The same rule [`id_namespace_resource`] applies to the other ARN-or-name label in
+/// this API: that label admits either the workflow's name or the ARN the create minted
+/// (`smithy_query(query="operation",operation="StartIdMappingJob")`), so the value is
+/// reduced to the name the store keys the workflow under
+/// ([`super::id_mapping_workflow_key`]) and the decision is made about the ARN that name
+/// carries. A value that names nothing here is decided as the resource it spells, so the
+/// refusal still comes before the operation resolves anything.
+pub fn id_mapping_workflow_resource(region: &str, name_or_arn: &str) -> String {
+    let named = super::id_mapping_workflow_key(name_or_arn, region).unwrap_or(name_or_arn);
+    resource_arn(region, super::ID_MAPPING_WORKFLOW_RESOURCE_TYPE, named)
+}
+
 /// The principal a request speaks for, and everything the decision is made from.
 #[derive(Debug, Clone)]
 pub struct Caller {

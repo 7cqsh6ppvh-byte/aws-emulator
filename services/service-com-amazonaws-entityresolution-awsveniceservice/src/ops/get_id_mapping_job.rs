@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetIdMappingJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetIdMappingJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetIdMappingJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reads back one run of an ID mapping workflow: the job the start persisted, with the
+//! status the clock has made due by the time of the read, the `IdMappingJobMetrics` its
+//! run counted and the reason a failed run gave
+//! ([`crate::state::IdMappingJob`]).
+//!
+//! A @readonly report: the only write is the clock-owed status transition every reader
+//! of a job materialises, which is the state the caller would have seen had nobody
+//! called at all. A `workflowName` the store holds no ID mapping workflow for, and a
+//! `jobId` that workflow holds no job for — an id belonging to ANOTHER workflow
+//! included — are each the modelled `ResourceNotFoundException` (404).
 //!
 //! ## Shape of an operation
 //!
@@ -176,9 +178,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::resource_arn(
+            &crate::state::authorization::id_mapping_workflow_resource(
                 &region,
-                crate::state::ID_MAPPING_WORKFLOW_RESOURCE_TYPE,
                 &input.workflow_name,
             ),
         ) {
@@ -189,18 +190,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetIdMappingJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetIdMappingJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetIdMappingJob"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetIdMappingJobErrorModeled::InternalServerException(InternalServerException {
+                message: Some(
+                    "the Entity Resolution emulator has no state store attached".to_string(),
+                ),
+            })
+        })?;
+
+        let now = crate::state::now_millis();
+        // The `workflowName` label is an `EntityNameOrIdMappingWorkflowArn`: either form
+        // addresses the same stored record, and a value that names no workflow served for
+        // this request reads as the missing workflow below.
+        let workflow_name = crate::state::id_mapping_workflow_key(&input.workflow_name, &region)
+            .unwrap_or_default()
+            .to_string();
+        let mut store = state.lock();
+
+        // The job is addressed by (workflowName, jobId), so a workflow that does not
+        // exist is reported as the missing WORKFLOW rather than as a missing job.
+        if !store.id_mapping_workflows.contains_key(&workflow_name) {
+            return Err(GetIdMappingJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(
+                        crate::state::messages::GET_ID_MAPPING_JOB_WORKFLOW_NOT_FOUND.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        let job = store
+            .id_mapping_job_mut(&workflow_name, &input.job_id, now)
+            .ok_or_else(|| {
+                GetIdMappingJobErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: Some(
+                        crate::state::messages::GET_ID_MAPPING_JOB_NOT_FOUND.to_string(),
+                    ),
+                })
+            })?;
+
+        Ok(GetIdMappingJobOutput {
+            job_id: job.job_id.clone(),
+            status: job.status.clone(),
+            start_time: ::aws_smithy_types::DateTime::from_millis(job.start_time),
+            // Set only once the status is terminal, which is where the record sets it.
+            end_time: job.end_time.map(::aws_smithy_types::DateTime::from_millis),
+            // What the RUN counted, once the job reports the terminal status that run
+            // produced.
+            metrics: job.reported_metrics(),
+            error_details: job.error_message.clone().map(|error_message| ErrorDetails {
+                error_message: Some(error_message),
+            }),
+            // Only the override the START carried, as the job holds it: a job that
+            // supplied none ran to the workflow's own output source, which is read back
+            // through `GetIdMappingWorkflow`.
+            output_source_config: job.output_source_config.clone(),
+            job_type: Some(job.job_type.clone()),
+        })
     }
 }

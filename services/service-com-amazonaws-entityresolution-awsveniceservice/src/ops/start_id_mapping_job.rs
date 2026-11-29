@@ -1,15 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartIdMappingJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartIdMappingJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartIdMappingJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts one run of an ID mapping workflow: mints the modelled `jobId`, PERSISTS the
+//! job against the workflow it runs, and answers that id with the `jobType` the run
+//! uses. The job's lifecycle is then clock-driven — `QUEUED` -> `RUNNING` -> a terminal
+//! status — and every reader materialises what the clock already made due
+//! ([`crate::state::IdMappingJob`]).
+//!
+//! ## What is refused, and why
+//!
+//! * The workflow must exist: this operation's doc says so ("The workflow must have
+//!   previously been created using the CreateIdMappingWorkflow endpoint"), so a name the
+//!   store does not hold is the modelled `ResourceNotFoundException` (404).
+//! * One run at a time: a workflow that still has a job in progress answers the modelled
+//!   `ConflictException` (400), the condition `ConflictException`'s own doc names
+//!   ("Workflow is currently running"). Both refusals are decided BEFORE anything is
+//!   minted or stored, so a refused start leaves the store exactly as it was.
+//!
+//! ## The run itself
+//!
+//! The job is ADMITTED first and then RUN: once the record holding the workflow's single
+//! run slot exists, the store's lock is released and the mapping is performed — the
+//! records of the workflow's `SOURCE` and `TARGET` input sources are read out of their
+//! AWS Glue tables in Amazon S3, each source record is resolved to the target record the
+//! workflow's rules map it to, and the mappings are written as the ID mapping table
+//! under the job's own `outputS3Path` or the workflow's
+//! ([`crate::state::id_mapping_run`]). What that work reached is recorded against the
+//! job as its outcome, and the clock decides only WHEN the job reports it. A run that
+//! could not read its input or write its output therefore ends `FAILED` carrying the
+//! reason on the modelled `ErrorDetails`, and a run that succeeded reports the
+//! `IdMappingJobMetrics` it counted — never a status, a count or an error for work
+//! nothing performed.
 //!
 //! ## Shape of an operation
 //!
@@ -186,9 +208,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::resource_arn(
+            &crate::state::authorization::id_mapping_workflow_resource(
                 &region,
-                crate::state::ID_MAPPING_WORKFLOW_RESOURCE_TYPE,
                 &input.workflow_name,
             ),
         ) {
@@ -199,18 +220,166 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartIdMappingJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartIdMappingJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartIdMappingJob"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartIdMappingJobErrorModeled::InternalServerException(InternalServerException {
+                message: Some(
+                    "the Entity Resolution emulator has no state store attached".to_string(),
+                ),
+            })
+        })?;
+
+        let started = crate::state::now_millis();
+        // The `workflowName` label is an `EntityNameOrIdMappingWorkflowArn`, so it carries
+        // either the name or the ARN the create minted: both address the same stored record,
+        // and a value that names no workflow served for this request is the 404 below.
+        let workflow_name = crate::state::id_mapping_workflow_key(&input.workflow_name, &region)
+            .unwrap_or_default()
+            .to_string();
+
+        // Everything the store decides about this start happens under ONE guard, in a
+        // scope that ends before the run below is awaited: the refusals, the job the start
+        // mints, and the plan of what that job's run reads and writes. No store guard is
+        // alive while anything outside this service is called.
+        let (job_id, job_type, plan) = {
+            let mut store = state.lock();
+
+            // The workflow this job would run has to exist: a job is a run OF a workflow,
+            // and the workflow is what says what that run reads, maps and writes.
+            let workflow = store
+                .id_mapping_workflows
+                .get(&workflow_name)
+                .cloned()
+                .ok_or_else(|| {
+                    StartIdMappingJobErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(
+                                crate::state::messages::START_ID_MAPPING_JOB_WORKFLOW_NOT_FOUND
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                })?;
+
+            // Decided on the CURRENT status of that workflow's jobs, so the clock-owed
+            // transitions are materialised first: a job whose run is already over by now
+            // does not block the next start.
+            if store
+                .id_mapping_jobs_of_mut(&workflow_name, started)
+                .any(|job| job.is_in_progress())
+            {
+                return Err(StartIdMappingJobErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(
+                            crate::state::messages::START_ID_MAPPING_JOB_ALREADY_RUNNING
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into());
+            }
+
+            // Age out this workflow's oldest finished jobs so the store stays bounded
+            // however many starts a caller issues, leaving room for the one being minted.
+            store.retain_newest_id_mapping_jobs(
+                &workflow_name,
+                crate::state::MAX_JOBS_PER_WORKFLOW.saturating_sub(1),
+            );
+
+            // A fresh random id, and never one the store already holds: `jobId` is the key
+            // every later read addresses the job by.
+            let mut job_id = crate::state::new_job_id();
+            while store.id_mapping_jobs.contains_key(&job_id) {
+                job_id = crate::state::new_job_id();
+            }
+
+            // The type the start asked for, else the one the WORKFLOW's own configuration
+            // makes the default ([`crate::state::default_job_type`]).
+            let job_type = input
+                .job_type
+                .clone()
+                .unwrap_or_else(|| crate::state::default_job_type(&workflow).to_string());
+
+            let span =
+                i64::try_from(crate::state::JOB_STATUS_TRANSITION.as_millis()).unwrap_or(i64::MAX);
+            let record = crate::state::IdMappingJob {
+                job_id: job_id.clone(),
+                workflow_name: workflow_name.clone(),
+                // A started job is QUEUED; the clock owes it every later status, and
+                // nothing here sleeps for them.
+                status: crate::state::job_status::QUEUED.to_string(),
+                start_time: started,
+                end_time: None,
+                error_message: None,
+                next_transition_at: Some(started.saturating_add(span)),
+                job_type: job_type.clone(),
+                output_source_config: input.output_source_config.clone(),
+                // Filled in below, by the run this start performs.
+                outcome: None,
+            };
+            store.id_mapping_jobs.insert(job_id.clone(), record);
+
+            // What that run reads, maps and writes, resolved against the store under the
+            // same guard, so the run is planned from the workflow as it stood when the job
+            // was admitted.
+            let plan = crate::state::id_mapping_run::plan(
+                &store,
+                &workflow,
+                &job_id,
+                &job_type,
+                input.output_source_config.as_deref(),
+            );
+            (job_id, job_type, plan)
+        };
+
+        // The run is PERFORMED here, before this call answers: the outcome is what the
+        // reading, the mapping and the writing produced, so the terminal status the clock
+        // later reveals is backed by the ID mapping table this wrote. No store guard is
+        // held across these calls.
+        let result =
+            crate::state::id_mapping_run::perform(&*self.engine, ctx, &region, &plan).await;
+
+        let mut store = state.lock();
+        // Recorded against the job the start minted. A `DeleteIdMappingWorkflow` that
+        // landed while the run was reading took the job with it, and then there is nothing
+        // to record the outcome against — and nothing to store the table against either.
+        let reached = result.outcome.status.clone();
+        if store.id_mapping_jobs.contains_key(&job_id) {
+            if let Some(table) = result.table {
+                store.store_id_mapping_table(&workflow_name, table);
+            }
+            if let Some(job) = store.id_mapping_jobs.get_mut(&job_id) {
+                job.outcome = Some(result.outcome);
+            }
+        }
+
+        // An access record for the mutation, naming the resource and the outcome only: a
+        // record's `uniqueId` and the id it was mapped to are customer data, so neither is
+        // logged.
+        ::tracing::info!(
+            operation = Self::NAME,
+            workflow_name = %workflow_name,
+            akid = %::emulator_server::extract_akid(&ctx.parts().headers),
+            job_id = %job_id,
+            job_type = %job_type,
+            outcome = "success",
+            reached = %reached,
+            "id mapping job started"
+        );
+
+        // Answered from the STORED record where it still stands, so this response and a
+        // later `GetIdMappingJob` cannot disagree about which job was started, which type
+        // it runs with or where it writes.
+        let stored = store.id_mapping_jobs.get(&job_id);
+        Ok(StartIdMappingJobOutput {
+            job_id: stored.map_or(job_id, |job| job.job_id.clone()),
+            // The type the job RUNS with — "the job type for the started ID mapping job" —
+            // which is the default the workflow's configuration decides when the request
+            // named none.
+            job_type: Some(stored.map_or(job_type, |job| job.job_type.clone())),
+            // Only an override the START carried is echoed: the destination of a run that
+            // supplied none is the WORKFLOW's own output source, read back through
+            // `GetIdMappingWorkflow` rather than reported here as if the job carried it.
+            output_source_config: stored.and_then(|job| job.output_source_config.clone()),
+        })
     }
 }

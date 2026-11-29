@@ -288,6 +288,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "id mapping workflow deleted"
         );
 
+        // The workflow's jobs and its ID mapping table go with it: a job is a run OF the
+        // workflow and the table is what those runs mapped, so leaving either behind would
+        // let a workflow recreated under the same name inherit runs and mappings it never
+        // had. This is also what keeps the per-workflow mapping bound self-healing.
+        let jobs_removed = store.remove_id_mapping_jobs_of(&input.workflow_name);
+        store.release_id_mapping_table(&input.workflow_name);
+        ::tracing::debug!(
+            operation = "DeleteIdMappingWorkflow",
+            workflow_name = %input.workflow_name,
+            jobs_removed,
+            "id mapping workflow runs released"
+        );
+
         // `message` is a modelled @required output member carrying this operation's own
         // constant success text, not a sentence about the removed record.
         Ok(DeleteIdMappingWorkflowOutput {

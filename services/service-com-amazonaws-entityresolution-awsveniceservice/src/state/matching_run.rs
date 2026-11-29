@@ -37,6 +37,12 @@
 //! Every bound on how much is listed, read, held and written is a constant below, and
 //! each is applied before the allocation it caps. Nothing here parses a format by
 //! hand: the comma-separated reading and writing is the `csv` crate's.
+//!
+//! Reading an input table is not specific to MATCHING: resolving an input source's Glue
+//! table, listing and reading its objects under every bound below, and reading each row
+//! as a record keyed by that table's columns is the same work for every job this
+//! service runs, so [`super::id_mapping_run`] performs its reads through the same items
+//! rather than keeping a second reader.
 
 use std::collections::HashMap;
 
@@ -105,7 +111,7 @@ pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 /// A run reads the comma-separated form, which is what a Glue table over
 /// comma-separated objects carries; a table stored in another format is the stated
 /// reason the run failed rather than a table read as something it is not.
-const CSV_DELIMITER: u8 = b',';
+pub(super) const CSV_DELIMITER: u8 = b',';
 
 /// The Hive SerDe parameter that says how many leading lines of each object are a
 /// header rather than data, as a Glue table over comma-separated objects declares it.
@@ -130,7 +136,7 @@ const MATCH_RULE_COLUMN: &str = "MatchRule";
 
 /// The name of the object one run writes its output table as, under the per-run prefix
 /// [`output_key`] builds.
-const OUTPUT_PART_NAME: &str = "part-00000.csv";
+pub(super) const OUTPUT_PART_NAME: &str = "part-00000.csv";
 
 /// What a run needs in order to be performed, copied out of the store under its lock so
 /// nothing is read from the store while Glue or Amazon S3 is being called.
@@ -189,19 +195,19 @@ pub struct SourceRead {
 /// One input table as the catalog describes it: where its objects are and what its
 /// columns are called.
 #[derive(Debug, Clone)]
-struct TableRead {
-    input_source_arn: String,
-    normalize: bool,
-    unique_id_field: Option<String>,
-    bucket: String,
+pub(super) struct TableRead {
+    pub(super) input_source_arn: String,
+    pub(super) normalize: bool,
+    pub(super) unique_id_field: Option<String>,
+    pub(super) bucket: String,
     /// The key prefix the table's `StorageDescriptor$Location` names.
-    prefix: String,
+    pub(super) prefix: String,
     /// The table's own column names, in catalog order; empty when the stored table
     /// declares none.
-    columns: Vec<String>,
+    pub(super) columns: Vec<String>,
     /// How many leading records of each object are a header
     /// ([`SKIP_HEADER_PARAMETER`]).
-    skip_header_lines: usize,
+    pub(super) skip_header_lines: usize,
 }
 
 /// What `workflow` would run with, read out of `store`.
@@ -322,7 +328,7 @@ pub fn plan(store: &State, workflow: &MatchingWorkflow, job_id: &str) -> RunPlan
 /// The `SchemaAttributeType` of the attribute that identifies a record inside its
 /// workflow (`smithy_query(query="shape",shape="SchemaAttributeType")` lists it among
 /// the attribute types), i.e. the column a record's `uniqueId` is read from.
-const UNIQUE_ID_ATTRIBUTE_TYPE: &str = "UNIQUE_ID";
+pub(super) const UNIQUE_ID_ATTRIBUTE_TYPE: &str = "UNIQUE_ID";
 
 /// What one run produced: the terminal state it reached, and the records a successful
 /// run resolved, ready for the workflow's match index.
@@ -358,7 +364,7 @@ pub async fn perform<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         RunPlan::Ready(run) => run,
         RunPlan::Unperformable(reason) => return failed(reason.clone()),
     };
-    let tables = match input_tables(engine, run) {
+    let tables = match input_tables(engine, &run.sources) {
         Ok(tables) => tables,
         Err(reason) => return failed(reason),
     };
@@ -506,7 +512,7 @@ pub fn glue_table_arn_parts(arn: &str) -> Option<(String, String, String)> {
 
 /// The `(bucket, key)` an `s3://bucket/key` path names, or `None` for a value that is
 /// not one. The key is empty for a path naming only a bucket.
-fn s3_location(path: &str) -> Option<(String, String)> {
+pub(super) fn s3_location(path: &str) -> Option<(String, String)> {
     let rest = path.strip_prefix("s3://")?;
     let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
     (!bucket.is_empty()).then(|| (bucket.to_string(), key.to_string()))
@@ -520,7 +526,7 @@ fn s3_location(path: &str) -> Option<(String, String)> {
 /// writes its table under rather than an object name of its own. The run's own two
 /// segments are CHOSEN for this emulator — the model fixes no layout — and they are what
 /// keeps one run's output from replacing another's: a job reports where THAT run wrote.
-fn output_key(prefix: &str, workflow_name: &str, job_id: &str) -> String {
+pub(super) fn output_key(prefix: &str, workflow_name: &str, job_id: &str) -> String {
     let mut key = prefix.to_string();
     if !key.is_empty() && !key.ends_with('/') {
         key.push('/');
@@ -533,13 +539,13 @@ fn output_key(prefix: &str, workflow_name: &str, job_id: &str) -> String {
     key
 }
 
-/// Resolve every input source of `run` against the Glue Data Catalog on the shared
+/// Resolve every input source in `sources` against the Glue Data Catalog on the shared
 /// engine, or answer the reason the run could not be performed.
 ///
 /// The catalog's lock is taken and released here: nothing is awaited while it is held.
-fn input_tables<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+pub(super) fn input_tables<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
-    run: &ReadyRun,
+    sources: &[SourceRead],
 ) -> Result<Vec<TableRead>, String> {
     let Some(catalog) = glue_state::service_state(engine) else {
         return Err(
@@ -550,7 +556,7 @@ fn input_tables<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     };
     let catalog = catalog.lock();
     let mut tables: Vec<TableRead> = Vec::new();
-    for source in &run.sources {
+    for source in sources {
         let Some(database) = catalog.database(&source.catalog_id, &source.database) else {
             return Err(table_not_found(&source.input_source_arn));
         };
@@ -617,7 +623,7 @@ fn skipped_header_lines(
 /// listing Amazon S3 reports as truncated is the stated reason the run failed rather
 /// than a run that matched a part of the table. A "folder" marker — a key ending in
 /// `/`, which carries no records — is left out.
-async fn object_keys(
+pub(super) async fn object_keys(
     client: &::aws_sdk_s3::Client,
     table: &TableRead,
 ) -> Result<Vec<String>, String> {
@@ -681,7 +687,7 @@ fn selects(key: &str, prefix: &str) -> bool {
 /// ceiling plus the one byte that shows the object is past it — and again against the
 /// length the answer declares and the bytes that arrive, so an answer that declared no
 /// length is bounded too.
-async fn read_object(
+pub(super) async fn read_object(
     client: &::aws_sdk_s3::Client,
     bucket: &str,
     key: &str,
@@ -725,7 +731,7 @@ async fn read_object(
 }
 
 /// Write the output table as one object, or answer the reason the run could not.
-async fn write_object(
+pub(super) async fn write_object(
     client: &::aws_sdk_s3::Client,
     bucket: &str,
     key: &str,
@@ -753,9 +759,9 @@ async fn write_object(
 /// How many rows one object contributed, and how many of them could not be read as
 /// records of their table.
 #[derive(Debug, Clone, Copy, Default)]
-struct RowCounts {
-    rows: usize,
-    not_processed: usize,
+pub(super) struct RowCounts {
+    pub(super) rows: usize,
+    pub(super) not_processed: usize,
 }
 
 /// Read the records one object of `table` holds into `records`, and count the rows.
@@ -771,7 +777,7 @@ struct RowCounts {
 /// allocated, and a run past [`MAX_RUN_RECORD_BYTES`] is the stated reason the run failed.
 /// The keys of one record are bounded in turn by [`bounded_columns`], so neither how wide
 /// a table is nor how long its column names are can make a run hold an unbounded amount.
-fn read_table_records(
+pub(super) fn read_table_records(
     bytes: &[u8],
     table: &TableRead,
     records: &mut Vec<RunRecord>,
@@ -997,7 +1003,7 @@ fn object_too_large(bucket: &str, key: &str, declared: usize) -> String {
 }
 
 /// The reason a run fails for reading more than [`MAX_RUN_INPUT_BYTES`] in total.
-fn run_input_too_large() -> String {
+pub(super) fn run_input_too_large() -> String {
     format!(
         "The workflow's input sources hold more than the {MAX_RUN_INPUT_BYTES} bytes this \
          emulator reads in one job run."
@@ -1037,7 +1043,7 @@ fn too_many_columns(held: usize) -> String {
 }
 
 /// The reason a run fails for an output table larger than [`MAX_OUTPUT_BYTES`].
-fn output_too_large() -> String {
+pub(super) fn output_too_large() -> String {
     format!(
         "The job's output table is larger than the {MAX_OUTPUT_BYTES} bytes this emulator \
          writes in one job run."
@@ -1057,7 +1063,7 @@ fn output_too_large() -> String {
 /// algorithm nor a media type of its own, so the object store applies its own defaults to a
 /// write that stated none. The Region is narrowed to a Region label before it reaches the
 /// authority.
-fn s3_client(
+pub(super) fn s3_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_s3::Client {

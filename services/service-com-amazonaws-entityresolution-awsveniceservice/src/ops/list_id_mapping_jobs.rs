@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListIdMappingJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListIdMappingJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListIdMappingJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages over the ID mapping JOBS of one workflow — the runs `StartIdMappingJob`
+//! persisted — as `JobSummary` records, in `jobId` order
+//! ([`crate::state::IdMappingJob`]).
+//!
+//! A @readonly report: the only write is the clock-owed status transition every reader
+//! of a job materialises, which is the state the caller would have seen had nobody
+//! called at all. A `workflowName` the store holds no ID mapping workflow for is the
+//! modelled `ResourceNotFoundException` (404), so an empty page means "this workflow has
+//! not been run" rather than "no such workflow".
 //!
 //! ## Shape of an operation
 //!
@@ -161,9 +162,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::authorization::resource_arn(
+            &crate::state::authorization::id_mapping_workflow_resource(
                 &region,
-                crate::state::ID_MAPPING_WORKFLOW_RESOURCE_TYPE,
                 &input.workflow_name,
             ),
         ) {
@@ -174,18 +174,83 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListIdMappingJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListIdMappingJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListIdMappingJobs"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListIdMappingJobsErrorModeled::InternalServerException(InternalServerException {
+                message: Some(
+                    "the Entity Resolution emulator has no state store attached".to_string(),
+                ),
+            })
+        })?;
+
+        // The modelled `NextToken` is wider than the `jobId`s this service mints as page
+        // tokens, so a token it never issued is refused rather than served as an
+        // arbitrary suffix of the collection.
+        if input
+            .next_token
+            .as_deref()
+            .is_some_and(|token| !crate::state::is_issued_page_token(token))
+        {
+            return Err(ListIdMappingJobsErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some("Invalid nextToken".to_string()),
+                },
+            )
+            .into());
+        }
+
+        let now = crate::state::now_millis();
+        // The `workflowName` label is an `EntityNameOrIdMappingWorkflowArn`: either form
+        // addresses the same stored record, and a value that names no workflow served for
+        // this request is the 404 below.
+        let workflow_name = crate::state::id_mapping_workflow_key(&input.workflow_name, &region)
+            .unwrap_or_default()
+            .to_string();
+        let mut store = state.lock();
+
+        // The jobs are listed ON a workflow, so a workflow that does not exist is
+        // reported as the missing workflow rather than as an empty page.
+        if !store.id_mapping_workflows.contains_key(&workflow_name) {
+            return Err(ListIdMappingJobsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(
+                        crate::state::messages::LIST_ID_MAPPING_JOBS_WORKFLOW_NOT_FOUND.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // Every job OF THIS WORKFLOW, in `jobId` order, each with the status the clock has
+        // already made due — so a listing and a `GetIdMappingJob` of the same job cannot
+        // disagree about where that job's lifecycle has reached.
+        let summaries: Vec<(String, JobSummary)> = store
+            .id_mapping_jobs_of_mut(&workflow_name, now)
+            .map(|job| {
+                (
+                    job.job_id.clone(),
+                    JobSummary {
+                        job_id: job.job_id.clone(),
+                        status: job.status.clone(),
+                        start_time: ::aws_smithy_types::DateTime::from_millis(job.start_time),
+                        end_time: job.end_time.map(::aws_smithy_types::DateTime::from_millis),
+                    },
+                )
+            })
+            .collect();
+        let (jobs, next_token) = crate::state::page(
+            summaries,
+            input.next_token.as_deref(),
+            crate::state::page_size(input.max_results, MAX_RESULTS),
+        );
+
+        Ok(ListIdMappingJobsOutput {
+            jobs: Some(jobs),
+            next_token,
+        })
     }
 }
+
+/// The largest page `ListIdMappingJobs` serves, and the page it serves a caller that set
+/// no bound: `maxResults` is modelled `range 1..25`
+/// (`smithy_query(query="operation",operation="ListIdMappingJobs")`).
+const MAX_RESULTS: usize = 25;
