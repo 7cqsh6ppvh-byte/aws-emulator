@@ -85,7 +85,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::ops::describe_db_engine_versions::is_cluster_engine;
+use crate::ops::describe_db_engine_versions::{is_cluster_engine, serves_another_control_plane};
 use crate::ops::describe_orderable_db_instance_options::{
     allocated_storage_range, available_processor_features, instance_class_profile,
     instance_classes, invalid_storage_size_message, max_allocated_storage, storage_bounds,
@@ -376,13 +376,13 @@ fn valid_storage_options(
             }]
         }),
         // Storage autoscaling raises `AllocatedStorage`, so it applies exactly where
-        // storage is the instance's own. An engine of the DocumentDB control plane publishes
-        // no storage autoscaling at all — its cluster owns the storage and its create models
-        // no allocation to raise — so the member is left ABSENT for it, exactly as it is on
-        // an orderable option of that engine
+        // storage is the instance's own. An engine of one of the SIBLING control planes this
+        // door serves publishes no storage autoscaling at all — its cluster owns the storage,
+        // and its own control plane's shapes model no such member — so the member is left
+        // ABSENT for it, exactly as it is on an orderable option of that engine
         // (`crate::ops::describe_orderable_db_instance_options`): the two reports answer the
         // same fact about one engine and cannot disagree about it.
-        supports_storage_autoscaling: (engine != ::service_common::docdb_engine_catalog::ENGINE)
+        supports_storage_autoscaling: (!serves_another_control_plane(engine))
             .then_some(profile.size_range.is_some()),
     }
 }

@@ -3668,18 +3668,59 @@ fn valid_upgrade_targets(
 /// Whether `entry` can be upgraded IN PLACE to `target`, both rows of one engine.
 ///
 /// A later version of the same engine is reachable unless that engine publishes a floor on
-/// the major line an in-place major version upgrade can land on. Amazon DocumentDB does:
-/// the shared catalog of that engine holds the rule its own control plane publishes
-/// ([`::service_common::docdb_engine_catalog::upgrade_targets`]), so this report's upgrade
-/// path for a DocumentDB version is the one the DocumentDB view of the same front door
-/// reports, rather than every later row of the table.
+/// the major line an in-place major version upgrade can land on. Two engines of the sibling
+/// control planes this front door serves do:
+///
+/// * Amazon DocumentDB — the shared catalog of that engine holds the rule its own control
+///   plane publishes ([`::service_common::docdb_engine_catalog::upgrade_targets`]), so this
+///   report's upgrade path for a DocumentDB version is the one the DocumentDB view of the
+///   same front door reports, rather than every later row of the table;
+/// * the GRAPH engine, whose major version upgrade is a step onto the NEXT published major
+///   version line rather than a jump across lines ([`graph_engine_upgrades_in_place`]).
 fn upgrades_in_place(entry: &CatalogVersion, target: &CatalogVersion) -> bool {
-    if entry.engine != ::service_common::docdb_engine_catalog::ENGINE {
+    if entry.engine == ::service_common::docdb_engine_catalog::ENGINE {
+        return ::service_common::docdb_engine_catalog::upgrade_targets(entry.engine_version)
+            .iter()
+            .any(|reachable| reachable.version == target.engine_version);
+    }
+    if entry.engine == crate::state::NEPTUNE_ENGINE {
+        return graph_engine_upgrades_in_place(entry, target);
+    }
+    true
+}
+
+/// Whether the GRAPH engine offers an in-place upgrade from `entry` onto `target`.
+///
+/// That control plane upgrades a cluster's major version ONE published major version line at
+/// a time: a release can be upgraded to the later releases of its own line (a minor upgrade)
+/// and to the releases of the line published after it (a major upgrade), and a line two steps
+/// on is reached by taking the step between them first. So the upgrade targets of a release
+/// are those two groups rather than every later release the engine publishes, and a client
+/// walking `ValidUpgradeTarget` to plan an upgrade is offered the path the service performs
+/// instead of a jump across lines it does not offer.
+///
+/// Which line comes after `entry`'s is read off the catalogue itself
+/// ([`next_published_major_version`]), so a line added to the table moves the path with it.
+fn graph_engine_upgrades_in_place(entry: &CatalogVersion, target: &CatalogVersion) -> bool {
+    if target.major_engine_version == entry.major_engine_version {
         return true;
     }
-    ::service_common::docdb_engine_catalog::upgrade_targets(entry.engine_version)
+    next_published_major_version(entry.engine, entry.major_engine_version)
+        .is_some_and(|next| next == target.major_engine_version)
+}
+
+/// The major version line `engine` publishes AFTER `major_engine_version`, or `None` for its
+/// latest line.
+///
+/// Read off [`CATALOG`], whose rows of one engine ascend by version and so name that engine's
+/// lines in the order it published them.
+fn next_published_major_version(engine: &str, major_engine_version: &str) -> Option<&'static str> {
+    CATALOG
         .iter()
-        .any(|reachable| reachable.version == target.engine_version)
+        .filter(|entry| entry.engine.eq_ignore_ascii_case(engine))
+        .map(|entry| entry.major_engine_version)
+        .skip_while(|major| !major.eq_ignore_ascii_case(major_engine_version))
+        .find(|major| !major.eq_ignore_ascii_case(major_engine_version))
 }
 
 /// Whether the engine version `engine_version` is a release of the major version LINE

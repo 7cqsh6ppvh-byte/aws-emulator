@@ -509,6 +509,17 @@ const GRAPH_LARGEST_MEMORY_SIZES: &[&str] = &[
     "32xlarge",
 ];
 
+/// The sizes the memory-optimised Intel `r7i` generation is published in.
+///
+/// The line's own published sizes: it runs from `large` to `48xlarge` — one size past where
+/// every earlier memory-optimised line stops — and publishes no `32xlarge` between its
+/// `24xlarge` and `48xlarge`, so the sizes are the line's rather than the earlier Intel
+/// generations' ([`MEMORY_OPTIMISED_SIZES`], [`GRAPH_LARGEST_MEMORY_SIZES`]).
+const R7I_SIZES: &[&str] = &[
+    "large", "xlarge", "2xlarge", "4xlarge", "8xlarge", "12xlarge", "16xlarge", "24xlarge",
+    "48xlarge",
+];
+
 /// The DB instance families a non-Aurora (provisioned-storage) DB instance can be ordered
 /// in.
 ///
@@ -589,10 +600,11 @@ const DOCUMENT_FAMILIES: &[InstanceFamily] = &[
 /// publishes that control plane's OWN class list rather than the Aurora one
 /// ([`CLUSTER_FAMILIES`]): beside the two burstable `medium` classes it offers the
 /// memory-optimised `r5` and `r5d` lines up to `24xlarge`, the `r6i` line up to
-/// `32xlarge`, the Graviton `r6g`, `r7g` and `x2g` lines, and the `x2iedn` line — so a
-/// class that engine publishes is reported as orderable instead of being absent from the
-/// report a client pre-flights a create against. `db.serverless`, the serverless capacity
-/// class, is not a family-and-size class and is added by [`instance_classes`].
+/// `32xlarge`, the `r7i` line up to `48xlarge`, the Graviton `r6g`, `r7g` and `x2g` lines,
+/// and the `x2iedn` line — so a class that engine publishes is reported as orderable
+/// instead of being absent from the report a client pre-flights a create against.
+/// `db.serverless`, the serverless capacity class, is not a family-and-size class and is
+/// added by [`instance_classes`].
 ///
 /// Published per CONTROL PLANE because the class list is: an option of an engine another
 /// control plane owns is that control plane's own catalogue entry, and the two lists differ
@@ -607,6 +619,9 @@ const GRAPH_FAMILIES: &[InstanceFamily] = &[
     family("r6g", STANDARD_SIZES, false, true),
     family("r6i", GRAPH_LARGEST_MEMORY_SIZES, false, false),
     family("r7g", STANDARD_SIZES, false, true),
+    // The current Intel memory-optimised generation, which that control plane publishes for
+    // a cluster member beside the earlier `r6i` line ([`R7I_SIZES`]).
+    family("r7i", R7I_SIZES, false, false),
     family("x2g", STANDARD_SIZES, false, true),
     family("x2iedn", X2IEDN_SIZES, false, false),
 ];
@@ -679,6 +694,7 @@ fn vcpus(size: &str) -> Option<i32> {
         ("16xlarge", 64),
         ("24xlarge", 96),
         ("32xlarge", 128),
+        ("48xlarge", 192),
     ];
 
     SIZE_VCPUS
@@ -1662,14 +1678,16 @@ fn to_wire(
         // Storage autoscaling raises `AllocatedStorage`, so it applies exactly where
         // storage is ordered per instance rather than managed by a cluster. It is reported
         // for every option of an engine whose DB instance keeps its own storage, including
-        // a cluster engine of THIS door, because `DescribeValidDBInstanceModifications`
-        // answers the same fact for a STORED instance of that engine and the two reports
-        // must agree about it. An engine of the DocumentDB control plane publishes no
-        // storage autoscaling at all — its cluster owns the storage and its create models no
-        // allocation to raise — so the member is left ABSENT on an option of that engine
-        // rather than answered false about a facility it does not have.
-        supports_storage_autoscaling: docdb
-            .is_none()
+        // this door's OWN cluster engines, because `DescribeValidDBInstanceModifications`
+        // answers the same fact for a STORED instance of one and the two reports must agree
+        // about it. An engine of one of the SIBLING control planes this door serves publishes
+        // no storage autoscaling at all — its cluster owns the storage, and its own control
+        // plane's option shape models no such member
+        // (`smithy_query(query="shape",shape="OrderableDBInstanceOption")` on the Amazon
+        // DocumentDB and Amazon Neptune models) — so the member is left ABSENT on an option
+        // of either of their engines rather than answered false about a facility that
+        // catalogue does not publish.
+        supports_storage_autoscaling: (!serves_another_control_plane(engine))
             .then_some(storage.size_range.is_some()),
         min_storage_size: storage_size.map(|(min, _)| min),
         max_storage_size: storage_size.map(|(_, max)| max),
@@ -1849,3 +1867,4 @@ fn reported_network_types() -> Vec<String> {
         .map(|network_type| (*network_type).to_string())
         .collect()
 }
+

@@ -789,12 +789,12 @@ async fn a_class_is_offered_once_per_storage_type_it_can_be_ordered_with() {
                 option.xml
             );
             // Storage autoscaling raises AllocatedStorage, so it is offered exactly where
-            // storage is ordered with the instance. An engine of the DocumentDB control
-            // plane publishes no such facility at all — its cluster owns the storage and its
-            // create models no allocation to raise — so an option of it carries no answer
-            // rather than a false one.
-            let expected_autoscaling =
-                (*engine != "docdb").then(|| reported_min.is_some().to_string());
+            // storage is ordered with the instance. An engine of one of the SIBLING control
+            // planes this front door serves publishes no such facility at all — its cluster
+            // owns the storage and that control plane's own option shape models no such
+            // member — so an option of it carries no answer rather than a false one.
+            let expected_autoscaling = (!matches!(*engine, "docdb" | "neptune"))
+                .then(|| reported_min.is_some().to_string());
             assert_eq!(
                 optional_text(&option.xml, "SupportsStorageAutoscaling"),
                 expected_autoscaling,
