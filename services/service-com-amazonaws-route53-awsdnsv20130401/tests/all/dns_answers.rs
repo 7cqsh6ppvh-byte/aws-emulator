@@ -907,7 +907,7 @@ async fn an_alias_walk_is_bounded_whatever_the_zone_holds() {
     // it references, so the walk follows one record set per hop and ends when it
     // returns to a (zone, name, type) it already resolved. Whatever arrangement
     // of alias record sets a zone holds — a self-reference, a two-record cycle, a
-    // cycle through a multivalue group, or a chain longer than the bound — one
+    // cycle through a routing group, or a chain longer than the bound — one
     // query is answered promptly and with bounded record data, rather than
     // expanding into the product of the groups along the chain.
     let router = router();
@@ -953,15 +953,19 @@ async fn an_alias_walk_is_bounded_whatever_the_zone_holds() {
         "closing the two-record alias cycle: expected 200, got {} with body {}",
         closed.status, closed.body
     );
-    // A multivalue answer group of eight alias members, every one of them
-    // aliasing the group's own name: the shape whose fan-out would multiply.
+    // A weighted group of eight alias members, every one of them aliasing the
+    // group's own name: the shape whose fan-out would multiply. Weighted rather
+    // than multivalue answer, because "You can't create multivalue answer alias
+    // records" (`MultiValueAnswer`'s own documentation) — the fan-out is a
+    // property of the GROUP, which any routing policy that admits an alias
+    // makes.
     for member in 0..8 {
         seed(
             &router,
             &zone_id,
             &Rrset::new("fan.example.com", "A")
                 .set_identifier(&format!("m{member}"))
-                .routing("<MultiValueAnswer>true</MultiValueAnswer>")
+                .routing("<Weight>10</Weight>")
                 .alias(&zone_id, "fan.example.com"),
         )
         .await;

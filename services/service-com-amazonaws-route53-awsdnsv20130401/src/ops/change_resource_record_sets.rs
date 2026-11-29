@@ -106,6 +106,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::geo_location::{self, Location};
 use crate::state::vpc_association_authority::caller_arn;
 use crate::state::{
     alias_target_not_found, alias_target_zone_problem, canonical_dns_name, change_history,
@@ -328,21 +329,20 @@ fn group_members<'a, V>(
         .take_while(move |(key, _)| key.name_sort_key == name_sort_key && key.rr_type == rr_type)
 }
 
-/// The record sets at one (name, type) in the state the batch would LEAVE:
-/// those `stored` ones the overlay does not touch, plus those the overlay
-/// WRITES. Bounded by the group, since both walks are [`group_members`] ranges.
+/// The record sets at one (name, type) in the state the batch would LEAVE, as
+/// `(key, record set)` pairs: those `stored` ones the overlay does not touch,
+/// plus those the overlay WRITES. Bounded by the group, since both walks are
+/// [`group_members`] ranges.
 fn surviving_group<'a>(
     stored: &'a BTreeMap<RecordKey, ResourceRecordSet>,
     staged: &'a BTreeMap<RecordKey, Option<ResourceRecordSet>>,
     of: &RecordKey,
-) -> impl Iterator<Item = &'a RecordKey> + 'a {
+) -> impl Iterator<Item = (&'a RecordKey, &'a ResourceRecordSet)> + 'a {
     group_members(stored, of)
         .filter(move |(member, _)| !staged.contains_key(*member))
-        .map(|(member, _)| member)
         .chain(
             group_members(staged, of)
-                .filter(|(_, pending)| pending.is_some())
-                .map(|(member, _)| member),
+                .filter_map(|(member, pending)| pending.as_ref().map(|record| (member, record))),
         )
 }
 
@@ -459,7 +459,7 @@ fn routing_conflict(
 ) -> Option<String> {
     let mut simple = false;
     let mut grouped = false;
-    for member in surviving_group(stored, staged, key) {
+    for (member, _) in surviving_group(stored, staged, key) {
         if member.set_identifier.is_none() {
             simple = true;
         } else {
@@ -483,33 +483,378 @@ fn routing_conflict(
     ))
 }
 
-/// The member that gives a record set a routing policy other than simple, if it
-/// carries one.
+/// How many members give a record set a routing policy other than simple.
 ///
 /// `SetIdentifier`'s own documentation is about exactly this split: it belongs
 /// to "resource record sets that have a routing policy other than simple" and
 /// "differentiates among multiple resource record sets that have the same
 /// combination of name and type". Each member below selects one such policy —
-/// weighted, latency, geolocation, failover, multivalue answer, geoproximity
-/// and IP-based routing — so a record set carrying any of them is one member of
-/// a group, while a record set carrying none of them is the single simple
-/// record set at its name and type. Reported in the modelled member order, so
-/// the refusal does not depend on the order a request wrote them in.
-fn routing_policy_member(record: &ResourceRecordSet) -> Option<&'static str> {
+/// weighted, latency, geolocation, failover, multivalue answer, geoproximity,
+/// IP-based and availability-zone affinity routing, which is every member
+/// `ResourceRecordSet` declares for one — so a record set carrying ONE of them
+/// is one member of a group, a record set carrying none of them is the single
+/// simple record set at its name and type, and a record set carrying several
+/// names no one policy to answer by at all.
+fn routing_policy_members(record: &ResourceRecordSet) -> usize {
     [
-        ("Weight", record.weight.is_some()),
-        ("Region", record.region.is_some()),
-        ("GeoLocation", record.geo_location.is_some()),
-        ("Failover", record.failover.is_some()),
-        ("MultiValueAnswer", record.multi_value_answer.is_some()),
-        ("CidrRoutingConfig", record.cidr_routing_config.is_some()),
-        (
-            "GeoProximityLocation",
-            record.geo_proximity_location.is_some(),
-        ),
+        record.weight.is_some(),
+        record.region.is_some(),
+        record.geo_location.is_some(),
+        record.failover.is_some(),
+        record.multi_value_answer.is_some(),
+        record.cidr_routing_config.is_some(),
+        record.geo_proximity_location.is_some(),
+        record.az_affinity.is_some(),
     ]
     .into_iter()
-    .find_map(|(member, given)| given.then_some(member))
+    .filter(|given| *given)
+    .count()
+}
+
+/// The members a change's routing policy is stated against, as the service
+/// states them.
+///
+/// Fixed text rather than a rendering of what the request carried: the clause
+/// names every member that could have selected a policy — the eight
+/// [`routing_policy_members`] counts — in the service's own order, whatever the
+/// change wrote, so the sentence a client matches on does not depend on its own
+/// request.
+const ROUTING_POLICY_MEMBERS: &str = "[Weight, Region, Failover, GeoLocation, MultiValueAnswer, \
+                                      GeoProximityLocation, CidrRoutingConfig, or AZAffinity]";
+
+/// Why a record set is not ONE routing policy's record set, if it is not.
+///
+/// A record set is answered by exactly one routing policy, and `SetIdentifier`
+/// is what tells one member of such a policy's group from its siblings — so the
+/// identifier and a single policy member stand or fall together: a record set
+/// with no policy and no identifier is the simple record set at its name and
+/// type, one with a policy and an identifier is a member of a group, and every
+/// other combination names either no policy to answer by or several.
+fn routing_policy_problem(action: &str, record: &ResourceRecordSet) -> Option<String> {
+    let found = match (
+        routing_policy_members(record),
+        set_identifier_of(record).is_some(),
+    ) {
+        // The simple record set at its name and type, and one member of a
+        // routing group: the two well-formed record sets.
+        (0, false) | (1, true) => return None,
+        // One policy with nothing to tell it from its siblings, which is about
+        // the MISSING member rather than about the policy count.
+        (1, false) => {
+            return Some(format!(
+                "Invalid request: Missing field 'SetIdentifier' in Change with {}",
+                change_descriptor(action, record)
+            ))
+        }
+        (0, true) => "none",
+        _ => "more than one",
+    };
+    Some(format!(
+        "Invalid request: Expected exactly one of {ROUTING_POLICY_MEMBERS}, but found {found} in \
+         Change with {}",
+        change_descriptor(action, record)
+    ))
+}
+
+/// Where a geoproximity record set's resource is: the ONE place its location
+/// names.
+///
+/// "Only one of `LocalZoneGroup`, `Coordinates`, or `Amazon Web
+/// ServicesRegion` is allowed per request at a time"
+/// (`GeoProximityLocation`'s own documentation), so exactly one of those three
+/// members names the place. `Bias` is no part of it: it "increases or decreases
+/// the size of the geographic region from which Route 53 routes traffic to a
+/// resource" around the place, so two locations differing only in their bias are
+/// two routings from the SAME place.
+#[derive(Debug, PartialEq, Eq)]
+enum GeoProximityPlace {
+    /// An Amazon Web Services Region, by its code.
+    Region(String),
+    /// An Amazon Web Services Local Zone group, by its code.
+    LocalZoneGroup(String),
+    /// A point on the Earth, by its latitude and longitude.
+    Coordinates(String, String),
+}
+
+/// One coordinate in the ONE form every spelling of that position maps onto.
+///
+/// A coordinate is a POSITION on the Earth rather than the characters it was
+/// written with — `Latitude`'s documented syntax admits a sign and trailing
+/// decimals, so `5`, `+5` and `5.00` are one position, and so are `0` and `-0`,
+/// the sign of a zero being no part of where it is — and a value outside that
+/// syntax keeps its own spelling, since nothing else can be said about it.
+fn coordinate(value: &str) -> String {
+    match value.trim().parse::<f64>() {
+        // A position, so a finite number of degrees: a value that parses to an
+        // infinity or to a NaN names no position and keeps its own spelling,
+        // like one that does not parse at all.
+        Ok(degrees) if degrees.is_finite() => match degrees.to_string() {
+            spelled if spelled == "-0" => "0".to_string(),
+            spelled => spelled,
+        },
+        _ => value.to_string(),
+    }
+}
+
+/// The place a geoproximity location names, or how many places it named instead
+/// of one.
+///
+/// A code is an identifier rather than a label — the same Region is the same
+/// place however a client spells it — so the codes are folded for comparison,
+/// and a member the request sent empty names nothing, `AWSRegion`'s modelled
+/// `@length` starting at 1.
+fn geo_proximity_place(
+    location: &GeoProximityLocation,
+) -> Result<GeoProximityPlace, &'static str> {
+    let named = |value: &Option<String>| {
+        value
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(|value| value.to_ascii_lowercase())
+    };
+    let region = named(&location.aws_region);
+    let local_zone_group = named(&location.local_zone_group);
+    let coordinates = location.coordinates.as_ref();
+    match (region, local_zone_group, coordinates) {
+        (Some(region), None, None) => Ok(GeoProximityPlace::Region(region)),
+        (None, Some(group), None) => Ok(GeoProximityPlace::LocalZoneGroup(group)),
+        (None, None, Some(point)) => Ok(GeoProximityPlace::Coordinates(
+            coordinate(&point.latitude),
+            coordinate(&point.longitude),
+        )),
+        (None, None, None) => Err("none"),
+        _ => Err("more than one"),
+    }
+}
+
+/// The members a geoproximity location's place is stated against, as the
+/// service states them: fixed text, which spells the coordinates member out as
+/// the pair of coordinates that makes it up.
+const GEO_PROXIMITY_PLACE_MEMBERS: &str =
+    "[AWSRegion, LocalZoneGroup, or at least one of [Coordinates, or all of [Latitude, and \
+     Longitude]]]";
+
+/// Why a geoproximity location does not name one place, if it does not.
+fn geo_proximity_problem(action: &str, record: &ResourceRecordSet) -> Option<String> {
+    let found = geo_proximity_place(record.geo_proximity_location.as_ref()?).err()?;
+    Some(format!(
+        "Invalid request: Expected exactly one of {GEO_PROXIMITY_PLACE_MEMBERS}, but found \
+         {found} in Change with {}",
+        change_descriptor(action, record)
+    ))
+}
+
+/// The record types a MULTIVALUE ANSWER record set may carry.
+///
+/// Source: `ResourceRecordSet$Type`'s own documentation, which publishes one
+/// value set per routing policy — "Valid values for multivalue answer resource
+/// record sets" — and this is that set.
+const MULTIVALUE_ANSWER_RR_TYPES: &[&str] = &[
+    "A", "AAAA", "MX", "NAPTR", "PTR", "SPF", "SRV", "TXT", "CAA", "TLSA", "SSHFP", "SVCB",
+    "HTTPS",
+];
+
+/// The record types a WEIGHTED, LATENCY, GEOLOCATION or FAILOVER record set may
+/// carry.
+///
+/// Source: the same documentation's other published set — "Values for weighted,
+/// latency, geolocation, and failover resource record sets" — which is one set
+/// for those four policies together.
+const GROUPED_ROUTING_RR_TYPES: &[&str] = &[
+    "A", "AAAA", "CAA", "CNAME", "MX", "NAPTR", "PTR", "SPF", "SRV", "TXT", "TLSA", "SSHFP",
+    "SVCB", "HTTPS",
+];
+
+/// What an alias record set marked as a multivalue answer is refused with.
+///
+/// "You can't create multivalue answer alias records"
+/// (`ResourceRecordSet$MultiValueAnswer`'s own documentation): a multivalue
+/// answer record set answers with its own record data, which is what the policy
+/// hands out "approximately randomly to multiple resources", while an alias
+/// takes its answer from the target it routes to. The refusal is about the
+/// COMBINATION rather than about one record set's identity, so it names no
+/// record set.
+const MULTIVALUE_ANSWER_ALIAS: &str =
+    "Multivalue answer rrset should not be an alias rrset. No changes made.";
+
+/// Why a routing policy does not admit the record set it was written on, if it
+/// does not.
+///
+/// A routing policy publishes the record types it supports
+/// ([`MULTIVALUE_ANSWER_RR_TYPES`], [`GROUPED_ROUTING_RR_TYPES`]), so a record
+/// set whose type that policy does not support is not a record set the policy
+/// can answer with. The policies with no published value set — geoproximity,
+/// IP-based and availability-zone affinity routing — constrain no type here: the
+/// service publishes none for them, so there is nothing to hold a record set to.
+fn unsupported_rr_type_problem(record: &ResourceRecordSet) -> Option<String> {
+    let supported = if record.multi_value_answer.is_some() {
+        MULTIVALUE_ANSWER_RR_TYPES
+    } else if record.weight.is_some()
+        || record.region.is_some()
+        || record.geo_location.is_some()
+        || record.failover.is_some()
+    {
+        GROUPED_ROUTING_RR_TYPES
+    } else {
+        return None;
+    };
+    if supported.contains(&record.r#type.as_str()) {
+        return None;
+    }
+    Some(format!(
+        "RRSet with DNS name {}, type {}, SetIdentifier {} cannot be created because this type of \
+         RRSet is not supported.",
+        record.name,
+        record.r#type,
+        set_identifier_of(record).unwrap_or("null")
+    ))
+}
+
+/// Which location a `GeoLocation` names, in the one form the published catalog
+/// resolves — or `None` when the members it carries name no location at all.
+///
+/// A location is a continent, a country, or a subdivision of a country, which is
+/// the split `GetGeoLocation`'s own documentation describes asking for, and the
+/// members that name each are exclusive: "Specifying `ContinentCode` with either
+/// `CountryCode` or `SubdivisionCode`" names no location, and "If you specify
+/// `subdivisioncode`, you must also specify `US` for `CountryCode`" — a
+/// subdivision is named inside its country, never on its own.
+fn named_location(location: &GeoLocation) -> Option<Location<'_>> {
+    fn given(value: &Option<String>) -> Option<&str> {
+        value.as_deref().filter(|code| !code.is_empty())
+    }
+    match (
+        given(&location.continent_code),
+        given(&location.country_code),
+        given(&location.subdivision_code),
+    ) {
+        (Some(continent_code), None, None) => Some(Location::Continent(continent_code)),
+        (None, Some(country_code), None) => Some(Location::Country(country_code)),
+        (None, Some(country_code), Some(subdivision_code)) => Some(Location::Subdivision {
+            country_code,
+            subdivision_code,
+        }),
+        _ => None,
+    }
+}
+
+/// How the service spells the location a change asked to route from: one clause
+/// per code the request carried, each with its own fixed opening, in the order
+/// `GeoLocation` declares its members.
+fn location_asked_for(location: &GeoLocation) -> String {
+    [
+        (" continent = ", location.continent_code.as_deref()),
+        ("country = ", location.country_code.as_deref()),
+        ("subdivision = ", location.subdivision_code.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(clause, code)| {
+        code.filter(|code| !code.is_empty())
+            .map(|code| format!("{clause}{code}"))
+    })
+    .collect()
+}
+
+/// Why a geolocation record set routes from no location the service knows, if
+/// it does not.
+///
+/// A geolocation record set routes queries "based on the geographic origin of
+/// the query", so the location it names has to be one the service places a query
+/// in: one of the published locations `ListGeoLocations` reports and
+/// `GetGeoLocation` resolves. A combination of members that names no location
+/// ([`named_location`]) and a code the catalog holds no location for are the same
+/// failure — the location was not found — and the refusal quotes the location as
+/// it was asked for.
+fn geo_location_problem(
+    catalog: &[GeoLocationDetails],
+    location: &GeoLocation,
+) -> Option<String> {
+    if named_location(location)
+        .is_some_and(|wanted| geo_location::find(catalog, wanted).is_some())
+    {
+        return None;
+    }
+    Some(format!(
+        "Cannot find location: '{}'.  No changes made.",
+        location_asked_for(location)
+    ))
+}
+
+/// Why the routing policy of a record set the batch WRITES cannot be applied to
+/// the zone, if it cannot.
+///
+/// Each rule here is about what the policy itself admits — the place it routes
+/// from, the source of record data it answers with, the record type it supports
+/// — so they are decided per change and reported as change-batch problems.
+fn routing_policy_batch_problem(
+    catalog: &[GeoLocationDetails],
+    record: &ResourceRecordSet,
+) -> Option<String> {
+    if let Some(problem) = record
+        .geo_location
+        .as_ref()
+        .and_then(|location| geo_location_problem(catalog, location))
+    {
+        return Some(problem);
+    }
+    if record.multi_value_answer.is_some() && record.alias_target.is_some() {
+        return Some(MULTIVALUE_ANSWER_ALIAS.to_string());
+    }
+    unsupported_rr_type_problem(record)
+}
+
+/// Why one geoproximity record set may not stand beside its siblings, if it may
+/// not.
+///
+/// The members of one routing group route by proximity to the place each of them
+/// names, so two of them naming the SAME place leave the nearest-place choice
+/// undefined: a group holds at most one record set per place. Judged against the
+/// state the batch would LEAVE, over the group the change wrote into, so the
+/// outcome does not depend on the order the changes were written in; and
+/// reported once per colliding pair, over the record set that JOINS the place —
+/// the one the batch writes beside a sibling that is already there, or the later
+/// of two the batch writes at once.
+///
+/// What makes two places ONE place is identity of the place itself, whatever
+/// spelling it was written with ([`geo_proximity_place`]): a Region or a Local
+/// Zone group by its code, a point by the position its coordinates name. The
+/// distance between two DIFFERENT places is not computed here — the service
+/// publishes no geometry to compute it from — so two nearby but distinct places
+/// stand beside each other.
+///
+/// The refusal names the record set the group ALREADY holds at the place, which
+/// is the one the caller has to look at, by the three members that identify it:
+/// the name and the type, which every member of one group shares, and the
+/// `SetIdentifier` that tells it from its siblings. It is read off that sibling
+/// rather than off the change, so the three members name one record set.
+fn geo_proximity_collision(
+    stored: &BTreeMap<RecordKey, ResourceRecordSet>,
+    staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+    key: &RecordKey,
+    record: &ResourceRecordSet,
+) -> Option<String> {
+    let place = record
+        .geo_proximity_location
+        .as_ref()
+        .and_then(|location| geo_proximity_place(location).ok())?;
+    let (held_by, held) = surviving_group(stored, staged, key).find(|(member, other)| {
+        *member != key
+            && (!staged.contains_key(*member) || *member < key)
+            && other
+                .geo_proximity_location
+                .as_ref()
+                .and_then(|location| geo_proximity_place(location).ok())
+                .as_ref()
+                == Some(&place)
+    })?;
+    Some(format!(
+        "RRSet with DNS name {}, type {}, SetIdentifier {} cannot be created because a \
+         GEO_PROXIMITY RRSet with the same name, type and routing to the same or overlapping \
+         coordinates already exists.",
+        held.name,
+        held.r#type,
+        held_by.set_identifier.as_deref().unwrap_or("null")
+    ))
 }
 
 /// Why one change is not a well-formed change at all, if it is not.
@@ -517,11 +862,14 @@ fn routing_policy_member(record: &ResourceRecordSet) -> Option<&'static str> {
 /// A fault in the REQUEST's shape, not in what the batch would do to a zone: it
 /// is decided from the change alone, without reading the zone, so it is raised
 /// as `InvalidInput` on the first change that carries one rather than collected
-/// per change. Two rules, both read off the model:
+/// per change. Three rules, all read off the model:
 ///
-/// * a record set whose routing policy is not simple is one of several at its
-///   name and type, so it must carry the `SetIdentifier` that tells it from its
-///   siblings ([`routing_policy_member`]);
+/// * a record set is answered by EXACTLY ONE routing policy, and `SetIdentifier`
+///   is what tells one member of that policy's group from its siblings, so the
+///   identifier and a single policy member stand or fall together
+///   ([`routing_policy_problem`]);
+/// * a geoproximity location names EXACTLY ONE place
+///   ([`geo_proximity_problem`]);
 /// * a record set answers a query from EXACTLY ONE source of record data — its
 ///   own `ResourceRecords` with the `TTL` they are cached for, the `AliasTarget`
 ///   it routes to ("If you're creating an alias resource record set, omit
@@ -530,13 +878,12 @@ fn routing_policy_member(record: &ResourceRecordSet) -> Option<&'static str> {
 ///   — so naming more than one source, or naming none, or naming only half of
 ///   the `TTL`-and-`ResourceRecords` pair, all leave it with no one source.
 fn shape_problem(action: &str, record: &ResourceRecordSet) -> Option<String> {
-    if routing_policy_member(record).is_some() && set_identifier_of(record).is_none() {
-        return Some(format!(
-            "Invalid request: Missing field 'SetIdentifier' in Change with {}",
-            change_descriptor(action, record)
-        ));
+    if let Some(problem) = routing_policy_problem(action, record) {
+        return Some(problem);
     }
-
+    if let Some(problem) = geo_proximity_problem(action, record) {
+        return Some(problem);
+    }
     let has_records = record.resource_records.iter().flatten().next().is_some();
     let own_data = record.ttl.is_some() || has_records;
     let sources = usize::from(record.alias_target.is_some())
@@ -1064,6 +1411,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut problems = Problems::default();
         let mut record_count = zone.records.len();
 
+        // The locations the service places a query in, which a geolocation
+        // record set's own location is resolved against: the SAME published
+        // catalog `ListGeoLocations` reports and `GetGeoLocation` resolves, so a
+        // location a client can read is a location it can route from.
+        let geo_catalog = store.geo_locations();
+
         // The NAMES of the hosted zones THIS ACCOUNT holds that the batch's
         // alias targets name, so an alias naming one of them is held against
         // the names that zone actually holds ("An alias resource record set
@@ -1178,6 +1531,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 problems.push(format!("Cannot find region '{region}'. No changes made."));
                 continue;
+            }
+
+            // WHAT THE ROUTING POLICY ADMITS, for a change that WRITES the
+            // record set: the place it routes from has to be one the service
+            // knows, and the policy has to admit the record set's type and the
+            // source its answer comes from. A `DELETE` restates the values of a
+            // record set that already exists in order to remove it, so it names
+            // no new policy to hold to those rules — and a record set is
+            // deletable whatever the catalog holds today.
+            if action != CHANGE_ACTION_DELETE {
+                if let Some(problem) = routing_policy_batch_problem(geo_catalog, &record) {
+                    problems.push(problem);
+                    continue;
+                }
             }
 
             // What this key holds right now: the staged value if the batch has
@@ -1342,6 +1709,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &record.r#type,
                     target_zone_id,
                 ));
+            }
+        }
+
+        // WHERE EACH GEOPROXIMITY SIBLING ROUTES FROM: a group holds at most one
+        // record set per place, so this is per RECORD SET the batch wrote rather
+        // than once per group — each one is held against the siblings it would
+        // stand beside.
+        for (key, record) in staged
+            .iter()
+            .filter_map(|(key, pending)| pending.as_ref().map(|record| (key, record)))
+        {
+            if let Some(problem) = geo_proximity_collision(&zone.records, &staged, key, record) {
+                problems.push(problem);
             }
         }
 
