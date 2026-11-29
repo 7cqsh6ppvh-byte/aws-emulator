@@ -2,13 +2,13 @@
 
 //! `DescribeSourceServers`, end to end over HTTP.
 //!
-//! The rule under test: for an account `InitializeService` has run for,
-//! `DescribeSourceServers` reports exactly that account's stored source servers, in
-//! registration order, narrowed by every filter the request carries, one
-//! `maxResults`-sized page at a time, and reports nothing it computes per read; for an
-//! account it has not run for, it answers the modelled `UninitializedAccountException`
-//! (400). Each test below spans a CLASS of inputs — a filter table, the whole
-//! `LifeCycleState` catalog, every page size — rather than one recorded request.
+//! The rule under test: for an initialized account, `DescribeSourceServers` reports exactly
+//! that account's stored source servers, in registration order, narrowed by every filter the
+//! request carries, one `maxResults`-sized page at a time, and reports nothing it computes
+//! per read; for an account that is not initialized, it answers the modelled
+//! `UninitializedAccountException` (400). Each test below spans a CLASS of inputs — a filter
+//! table, the whole `LifeCycleState` catalog, every page size — rather than one recorded
+//! request.
 //!
 //! Nothing in this service registers a source server yet (in AWS the replication agent
 //! does, and that protocol is not part of this API), so the fleet a read reports is
@@ -464,12 +464,16 @@ async fn an_unresumable_next_token_is_refused() {
     );
 }
 
-/// Until `InitializeService` has run for the account the request acts on,
-/// `DescribeSourceServers` answers the modelled `UninitializedAccountException` (400)
-/// — whether or not the store holds records for it, and for any `accountID`.
+/// Until the account the request acts on is initialized, `DescribeSourceServers` answers
+/// the modelled `UninitializedAccountException` (400) — whether or not the store holds
+/// records for it, and for any `accountID`.
+///
+/// The account this emulator serves is initialized from the start, so the refusal is
+/// reached for it by withdrawing that initialization first.
 #[tokio::test]
 async fn describe_source_servers_refuses_an_uninitialized_account() {
     let mgn = Mgn::new();
+    mgn.withdraw_initialization();
 
     // (case, request) — the uninitialized refusal does not depend on the filters, the
     // page size or the account named.
@@ -487,7 +491,7 @@ async fn describe_source_servers_refuses_an_uninitialized_account() {
         assert_eq!(
             (status, error_code(&body)),
             (400, "UninitializedAccountException"),
-            "case {case:?}: DescribeSourceServers before InitializeService must be 400 UninitializedAccountException, got {status} with {body:?}"
+            "case {case:?}: DescribeSourceServers for an uninitialized account must be 400 UninitializedAccountException, got {status} with {body:?}"
         );
         // One text for one condition: the refusal is about the account the request is
         // signed for, so it names no value taken off the request.

@@ -414,9 +414,13 @@ async fn another_account_s_template_does_not_count_toward_this_account_s_quota()
 
 /// The account gate stays ahead of the quota: an uninitialized account is told it is
 /// uninitialized, even when the store already holds a template of it.
+///
+/// The account this emulator serves is initialized from the start, so its initialization is
+/// withdrawn to reach that refusal.
 #[tokio::test]
 async fn an_uninitialized_account_is_refused_ahead_of_the_quota() {
     let mgn = Mgn::new();
+    mgn.withdraw_initialization();
     let held = "rct-11111111111111111";
     {
         let store = mgn.store();

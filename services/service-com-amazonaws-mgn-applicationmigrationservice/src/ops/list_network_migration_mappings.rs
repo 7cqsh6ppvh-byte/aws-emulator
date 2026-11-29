@@ -195,7 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(
                 token
                     .strip_prefix(PAGE_TOKEN_PREFIX)
-                    .ok_or_else(|| unresumable_token(token))?,
+                    .ok_or_else(unresumable_token)?,
             ),
         };
         let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
@@ -260,9 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .position(|job| job.job_id == last_returned)
                 .map(|index| index.saturating_add(1))
-                .ok_or_else(|| {
-                    unresumable_token(input.next_token.as_deref().unwrap_or_default())
-                })?,
+                .ok_or_else(unresumable_token)?,
         };
         let page: Vec<&crate::state::NetworkMigrationMappingJob> =
             matching.iter().copied().skip(start).take(page_size).collect();
@@ -297,11 +295,10 @@ const PAGE_TOKEN_PREFIX: &str = "mgn-network-migration-mappings-";
 /// The refusal for a `nextToken` this operation cannot resume from: a string it never
 /// issued, or one whose anchor job the current selection no longer holds.
 /// `ListNetworkMigrationMappings` models `ValidationException` for client input, and
-/// this is that 400.
-fn unresumable_token(token: &str) -> ListNetworkMigrationMappingsError {
-    crate::scaffolded::Scaffolded::validation(format!(
-        "nextToken '{token}' cannot be resumed: it is not a token this service issued, or the network migration mapping job it continues from is no longer in this selection"
-    ))
+/// this is that 400, worded in the one sentence this service refuses such a token with
+/// (`crate::state::VALIDATION_FAILED`), which quotes no part of the request.
+fn unresumable_token() -> ListNetworkMigrationMappingsError {
+    crate::scaffolded::Scaffolded::validation(crate::state::VALIDATION_FAILED)
 }
 
 /// Whether `job` satisfies every filter the request set. An absent filter, and a

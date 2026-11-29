@@ -784,11 +784,15 @@ async fn the_results_report_the_latest_run_of_each_action() {
     );
 }
 
-/// Until `InitializeService` has run for the account, every job operation is the modelled
-/// `UninitializedAccountException`.
+/// While the account a request acts on is not initialized, every job operation is the
+/// modelled `UninitializedAccountException`.
+///
+/// The account this emulator serves is initialized from the start, so its initialization is
+/// withdrawn to reach that refusal.
 #[tokio::test]
 async fn an_uninitialized_account_is_refused() {
     let mgn = Mgn::new();
+    mgn.withdraw_initialization();
     let rows: Vec<(&str, Value)> = vec![
         (
             "StartRemoteSourceActionJob",

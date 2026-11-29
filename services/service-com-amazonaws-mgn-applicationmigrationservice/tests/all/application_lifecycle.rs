@@ -172,6 +172,14 @@ impl Mgn {
         (status, headers, raw.to_vec())
     }
 
+    /// Take the emulator account's initialization back out of this emulator's store, so the
+    /// account gate's refusal is reachable for the account the requests here act on — the
+    /// ONE seam every suite of this target uses for it
+    /// ([`withdraw_initialization`]).
+    pub(crate) fn withdraw_initialization(&self) {
+        withdraw_initialization(&self.store());
+    }
+
     /// `InitializeService` for the caller's own account.
     pub(crate) async fn initialize(&self) {
         let (status, body) = self.call("InitializeService", &json!({})).await;
@@ -249,6 +257,25 @@ fn ids_of(list: &Value) -> Vec<String> {
 
 pub(crate) fn error_code(body: &Value) -> &str {
     body["__type"].as_str().unwrap_or("<no __type>")
+}
+
+/// Take the emulator account's initialization back out of `store`, so the account gate's
+/// refusal is reachable for the account this emulator serves.
+///
+/// The store holds that account as initialized from the moment it exists (it is onboarded
+/// for as long as the emulator is up — see the service's `InitializedAccounts`), so an
+/// account that has not been initialized is a precondition no sequence of calls can reach,
+/// seeded straight into the store the way these suites seed the others. The ONE place that
+/// seam lives, so the three harnesses of this test target (`Mgn` here,
+/// `account_initialization::Emulator`, `request_authorization::Emulator`) withdraw an
+/// initialization alike.
+pub(crate) fn withdraw_initialization(store: &engine::ServiceState<MgnState>) {
+    let mut store = store.lock();
+    store.initialized_accounts.remove(EMULATOR_ACCOUNT);
+    assert!(
+        !store.is_initialized(EMULATOR_ACCOUNT),
+        "withdrawing the initialization must leave {EMULATOR_ACCOUNT} uninitialized"
+    );
 }
 
 /// The class a `CreateApplication` request spans: the name's length and shape, the
@@ -762,12 +789,17 @@ async fn modelled_input_constraints_are_refused() {
     }
 }
 
-/// Until `InitializeService` has run for the account a request acts on, every other
-/// application operation answers the modelled `UninitializedAccountException` (400) —
-/// and initializing one account does not initialize another.
+/// Until the account a request acts on is initialized, every other application operation
+/// answers the modelled `UninitializedAccountException` (400) — and initializing one
+/// account does not initialize another.
+///
+/// The account this emulator serves is initialized from the start, so the refusal is
+/// reached for it by withdrawing that initialization first
+/// ([`Mgn::withdraw_initialization`]).
 #[tokio::test]
 async fn application_operations_refuse_an_uninitialized_account() {
     let mgn = Mgn::new();
+    mgn.withdraw_initialization();
 
     // (operation, body) — one row per operation of this slice.
     let operations = |account: Option<&str>| -> Vec<(&'static str, Value)> {
@@ -796,7 +828,7 @@ async fn application_operations_refuse_an_uninitialized_account() {
         assert_eq!(
             (status, error_code(&answer)),
             (400, "UninitializedAccountException"),
-            "{operation} before InitializeService must be 400 UninitializedAccountException, got {status} with {answer:?}"
+            "{operation} before the account is initialized must be 400 UninitializedAccountException, got {status} with {answer:?}"
         );
     }
 
@@ -982,6 +1014,9 @@ async fn create_application_refuses_past_the_store_bound() {
 #[tokio::test]
 async fn initialize_service_refuses_past_the_account_bound() {
     let mgn = Mgn::new();
+    // The bound refuses GROWTH, and an account already in the set is not growth — so the
+    // caller's own account is taken back out first (it is in the set from the start).
+    mgn.withdraw_initialization();
 
     // Fill the account set with accounts other than the caller's own.
     for index in 0..ACCOUNT_QUOTA {

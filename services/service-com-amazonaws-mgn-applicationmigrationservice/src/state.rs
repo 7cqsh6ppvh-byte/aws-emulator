@@ -236,11 +236,81 @@ pub const EXECUTION_ACTIVITY_ANALYZE: &str = "ANALYZE";
 /// which refuses past the bound rather than growing the heap without end.
 pub const NETWORK_MIGRATION_EXECUTION_QUOTA: usize = 1_000;
 
+/// The accounts this service is initialized for — the set the account gate every
+/// account-gated operation reads consults
+/// ([`ComAmazonawsMgnApplicationmigrationserviceState::is_initialized`]).
+///
+/// Its DEFAULT holds the account this emulator SERVES ([`account_key`] with no `accountID`)
+/// and nothing else. That account is onboarded to this service for as long as the emulator
+/// is up: it is the one account the emulator presents, every request it serves comes from
+/// it, and nothing outside the emulator can onboard it — so it is initialized before any
+/// `InitializeService` call is made and the gated operations serve it, exactly as the
+/// emulated account of the sibling migration service is onboarded
+/// (`service-com-amazonaws-drs-elasticdisasterrecoveryservice/src/state.rs`).
+/// `InitializeService` still ESTABLISHES what an initialized account holds
+/// ([`establish_account_initialization`]) and stays idempotent, and recording an account
+/// already in the set changes nothing.
+///
+/// Any OTHER account — the linked-account path an operation's `accountID` member addresses
+/// — is in the set only once something records it, and every account-gated operation
+/// refuses it with the modelled `UninitializedAccountException` until then: initializing
+/// such an account needs that account's own credentials, which this emulator has no way to
+/// present.
+///
+/// A set of account ids and nothing more, with the four operations this crate makes of it:
+/// [`Self::contains`], [`Self::insert`], [`Self::remove`] and [`Self::len`]. It is not a
+/// [`HashSet`] a caller can empty wholesale, so the account this emulator serves cannot be
+/// un-onboarded by a `clear` the invariant above does not allow for.
+#[derive(Debug)]
+pub struct InitializedAccounts(HashSet<String>);
+
+impl Default for InitializedAccounts {
+    fn default() -> Self {
+        Self(HashSet::from([::engine::emulator_account_id().to_string()]))
+    }
+}
+
+impl InitializedAccounts {
+    /// Whether this set holds `account_id`.
+    #[must_use]
+    pub fn contains(&self, account_id: &str) -> bool {
+        self.0.contains(account_id)
+    }
+
+    /// Record `account_id`, and answer whether it was not already there.
+    pub fn insert(&mut self, account_id: impl Into<String>) -> bool {
+        self.0.insert(account_id.into())
+    }
+
+    /// Take `account_id` back out, and answer whether it was there.
+    ///
+    /// Nothing in this service's API removes an account's initialization — AWS publishes no
+    /// such operation — so this serves the one precondition a test seeds: an account nothing
+    /// has initialized, the account this emulator serves included.
+    pub fn remove(&mut self, account_id: &str) -> bool {
+        self.0.remove(account_id)
+    }
+
+    /// How many accounts this set holds, which is what [`ACCOUNT_QUOTA`] bounds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether this set holds no account at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// Per-service state for com-amazonaws-mgn-applicationmigrationservice. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsMgnApplicationmigrationserviceState {
-    /// The accounts `InitializeService` has run for. Bounded by [`ACCOUNT_QUOTA`].
-    pub initialized_accounts: HashSet<String>,
+    /// The accounts this service is initialized for, the account this emulator serves
+    /// among them from the start: see [`InitializedAccounts`]. Bounded by
+    /// [`ACCOUNT_QUOTA`].
+    pub initialized_accounts: InitializedAccounts,
     /// Every application, by `applicationID`.
     pub applications: HashMap<String, Application>,
     /// The `applicationID`s in creation order, so `ListApplications` pages in a
@@ -314,7 +384,13 @@ pub struct ComAmazonawsMgnApplicationmigrationserviceState {
 }
 
 impl ComAmazonawsMgnApplicationmigrationserviceState {
-    /// Whether `InitializeService` has run for `account_id`.
+    /// Whether the account `account_id` names is initialized for this service — the gate
+    /// every operation whose model declares `UninitializedAccountException` reads.
+    ///
+    /// The set it reads starts out holding the account this emulator serves, and nothing
+    /// else: see [`InitializedAccounts`] for why that account is initialized before any
+    /// `InitializeService` call is made, and why every other account is refused until
+    /// something records it.
     pub fn is_initialized(&self, account_id: &str) -> bool {
         self.initialized_accounts.contains(account_id)
     }
@@ -917,8 +993,10 @@ pub struct NetworkMigrationExecution {
 impl NetworkMigrationExecution {
     /// The execution a definition is staged with: minted under `definition_id` in
     /// `account_id`, waiting in [`EXECUTION_STATUS_PENDING`] at the pipeline's first
-    /// stage ([`EXECUTION_STAGE_MAPPING`]) with no activity, because nothing has run
-    /// for it yet.
+    /// stage ([`EXECUTION_STAGE_MAPPING`]), whose activity
+    /// ([`EXECUTION_ACTIVITY_MAPPING`]) it reports: an execution carries the activity of
+    /// the stage it is at, so a read of a staged execution reports the first stage's
+    /// activity rather than a missing member.
     pub fn staged(
         execution_id: String,
         definition_id: &str,
@@ -931,7 +1009,7 @@ impl NetworkMigrationExecution {
             account_id: account_id.to_string(),
             status: Some(EXECUTION_STATUS_PENDING.to_string()),
             stage: Some(EXECUTION_STAGE_MAPPING.to_string()),
-            activity: None,
+            activity: Some(EXECUTION_ACTIVITY_MAPPING.to_string()),
             // One instant for both: nothing has moved the execution on since it was
             // staged.
             created_at: Some(at),
@@ -1715,6 +1793,42 @@ pub fn cidr_mappings_need_existing_vpcs() -> ValidationException {
                 "cidrMappings is allowed only with vpcProvisioningStrategy \
                  {VPC_PROVISIONING_USE_EXISTING}."
             )),
+        }]),
+    }
+}
+
+/// The sentence Application Migration Service words a refusal of a `nextToken` it cannot
+/// resume from with: WHOLLY fixed text, carrying no part of the request.
+///
+/// A refusal's message is part of its contract, so it is the service's sentence rather than
+/// a description of the offending value: the token is not echoed back, which is also what
+/// makes the message the same for every such refusal, so a client, a harness or a
+/// log-based alarm matching on it matches them all.
+pub const VALIDATION_FAILED: &str = "Validation failed";
+
+/// The member such a refusal is about, as every paginated operation of this service names
+/// it: the `nextToken` the request carried.
+const PAGINATION_TOKEN_MEMBER: &str = "nextToken";
+
+/// What the `fieldList` entry of such a refusal says about that member: why the value is
+/// not acceptable, in fixed text that quotes nothing the request carried.
+const PAGINATION_TOKEN_FIELD_MESSAGE: &str = "not a pagination token this service issued";
+
+/// The modelled refusal for a `nextToken` this service cannot resume from — a string it
+/// never issued, or one whose anchor record the current selection no longer holds.
+///
+/// The ONE wording of that refusal, so every paginated operation of this service answers
+/// one sentence ([`VALIDATION_FAILED`]) for it; the operations whose own model declares no
+/// client-input error carry the same sentence through `crate::scaffolded`, which renders
+/// the same 400 `ValidationException`.
+pub fn unresumable_pagination_token() -> ValidationException {
+    ValidationException {
+        message: Some(VALIDATION_FAILED.to_string()),
+        code: None,
+        reason: Some(VALIDATION_FIELD_FAILED.to_string()),
+        field_list: Some(vec![ValidationExceptionField {
+            name: Some(PAGINATION_TOKEN_MEMBER.to_string()),
+            message: Some(PAGINATION_TOKEN_FIELD_MESSAGE.to_string()),
         }]),
     }
 }

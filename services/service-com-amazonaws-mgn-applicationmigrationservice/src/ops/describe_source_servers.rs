@@ -165,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(
                 token
                     .strip_prefix(PAGE_TOKEN_PREFIX)
-                    .ok_or_else(|| unresumable_token(token))?,
+                    .ok_or_else(unresumable_token)?,
             ),
         };
         let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
@@ -199,9 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .position(|server| server.source_server_id == last_returned)
                 .map(|index| index.saturating_add(1))
-                .ok_or_else(|| {
-                    unresumable_token(input.next_token.as_deref().unwrap_or_default())
-                })?,
+                .ok_or_else(unresumable_token)?,
         };
         let page: Vec<&crate::state::SourceServer> = matching
             .iter()
@@ -239,21 +237,13 @@ const PAGE_TOKEN_PREFIX: &str = "mgn-source-servers-";
 /// The refusal for a `nextToken` this operation cannot resume from: a string it never
 /// issued, or one whose anchor source server the current selection no longer holds.
 /// This operation models `ValidationException`, so the refusal is that shape — naming
-/// the member it is about in `fieldList` — rather than the service's generic 400.
-fn unresumable_token(token: &str) -> DescribeSourceServersError {
-    DescribeSourceServersErrorModeled::ValidationException(ValidationException {
-        message: Some(format!(
-            "nextToken '{token}' cannot be resumed: it is not a token this service issued, or the source server it continues from is no longer in this selection"
-        )),
-        code: None,
-        // One of the model's `ValidationExceptionReason` values, from the one place the
-        // service defines it.
-        reason: Some(crate::state::VALIDATION_FIELD_FAILED.to_string()),
-        field_list: Some(vec![ValidationExceptionField {
-            name: Some("nextToken".to_string()),
-            message: Some("not a pagination token this service issued".to_string()),
-        }]),
-    })
+/// the member it is about in `fieldList` — rather than the service's generic 400, worded
+/// in the one sentence this service refuses such a token with
+/// (`crate::state::unresumable_pagination_token`), which quotes no part of the request.
+fn unresumable_token() -> DescribeSourceServersError {
+    DescribeSourceServersErrorModeled::ValidationException(
+        crate::state::unresumable_pagination_token(),
+    )
     .into()
 }
 

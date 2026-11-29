@@ -454,12 +454,14 @@ async fn the_selection_is_paged_in_creation_order() {
     }
 }
 
-/// The operation reads nothing of another account, and nothing at all until
-/// `InitializeService` has run for the caller's account.
+/// The operation reads nothing of another account, and nothing at all while the caller's
+/// account is not initialized.
 #[tokio::test]
 async fn the_account_gate_and_the_account_partition_hold() {
-    // Uninitialized: the modelled refusal, whatever the request selects.
+    // Uninitialized: the modelled refusal, whatever the request selects. The account this
+    // emulator serves is initialized from the start, so its initialization is withdrawn.
     let mgn = Mgn::new();
+    mgn.withdraw_initialization();
     for (case, request) in [
         ("no ids member", json!({})),
         (

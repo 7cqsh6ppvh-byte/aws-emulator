@@ -352,9 +352,9 @@ fn item_id(item: &Value) -> String {
 }
 
 /// Creating a definition stages exactly one execution for it: an id in the modelled
-/// shape, waiting in `PENDING` at the pipeline's first stage (`MAPPING`) with no
-/// activity, timestamped at the definition's own instant — and a read reports the same
-/// execution every time rather than staging another.
+/// shape, waiting in `PENDING` at the pipeline's first stage (`MAPPING`) and reporting
+/// that stage's activity (`MAPPING`), timestamped at the definition's own instant — and a
+/// read reports the same execution every time rather than staging another.
 #[tokio::test]
 async fn creating_a_definition_stages_one_pending_execution() {
     let mgn = Mgn::new();
@@ -386,9 +386,11 @@ async fn creating_a_definition_stages_one_pending_execution() {
             "case {name:?}: a staged execution must wait at the pipeline's first stage {:?}, got {staged:?}",
             EXECUTION_STAGES[0]
         );
-        assert!(
-            staged["activity"].is_null(),
-            "case {name:?}: nothing has run, so activity must be absent, got {staged:?}"
+        assert_eq!(
+            staged["activity"].as_str(),
+            Some(EXECUTION_ACTIVITIES[0]),
+            "case {name:?}: a staged execution must report the first stage's activity {:?}, got {staged:?}",
+            EXECUTION_ACTIVITIES[0]
         );
         assert_eq!(
             staged["createdAt"], staged["updatedAt"],

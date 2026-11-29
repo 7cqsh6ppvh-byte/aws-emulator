@@ -9,10 +9,15 @@
 //! calls other Amazon Web Services under, and the EC2 instance profiles its replication
 //! and conversion servers run under. So `InitializeService` ATTEMPTS that creation and
 //! concludes from what IAM answers: the account is recorded as initialized only once IAM
-//! reports every one of those resources, and an attempt IAM refuses leaves the account
-//! uninitialized and is answered with the modelled `ValidationException` (HTTP 400,
-//! `reason` [`super::VALIDATION_OTHER`]) whose sentence names which of them could not be
-//! created.
+//! reports every one of those resources, and an attempt IAM refuses records nothing and is
+//! answered with the modelled `ValidationException` (HTTP 400, `reason`
+//! [`super::VALIDATION_OTHER`]) whose sentence names which of them could not be created.
+//!
+//! What that record GATES is a different question, answered in
+//! [`super::InitializedAccounts`]: the account this emulator serves is recorded as
+//! initialized from the moment its store exists, so a refused attempt leaves THAT account's
+//! gated operations serving, while every other account stays refused until something records
+//! it.
 //!
 //! IAM is the OWNER of those resources, so this module keeps none of them: it asks IAM
 //! for them the way any emulated service reaches another, over the in-process callback

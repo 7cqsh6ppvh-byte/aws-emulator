@@ -5,13 +5,18 @@
 //! "Initialize Application Migration Service" is the creation of the IAM resources the
 //! service's own machinery runs under — its service-linked role and the instance profiles
 //! its replication and conversion servers run under — so the handler ESTABLISHES those in
-//! the account's IAM (`crate::state::establish_account_initialization`) and only then
-//! flips the account's persisted `initialized` flag, after which that account's other
-//! operations stop answering `UninitializedAccountException`. An attempt IAM refuses
-//! records nothing and is answered with the modelled `ValidationException` (HTTP 400,
-//! `reason` `other`) naming which resources could not be created. Idempotent — the
-//! resources an earlier call established are reported as established and the flag is a set
-//! membership, so a second call changes nothing and still answers 204.
+//! the account's IAM (`crate::state::establish_account_initialization`) and records the
+//! caller's account as initialized. An attempt IAM refuses records nothing and is answered
+//! with the modelled `ValidationException` (HTTP 400, `reason` `other`) naming which
+//! resources could not be created. Idempotent — the resources an earlier call established
+//! are reported as established and the flag is a set membership, so a second call changes
+//! nothing and still answers 204.
+//!
+//! The account this emulator SERVES is already recorded as initialized when its store comes
+//! into existence (`crate::state::InitializedAccounts`): it is onboarded to this service for
+//! as long as the emulator is up, so the account-gated operations serve it whether or not
+//! this call has been made, and this call is the idempotent repeat of a state the account is
+//! already in.
 //!
 //! The operation models NO `accountID` member, so it initializes the caller's own
 //! account and nothing else. A request to another operation that names a different

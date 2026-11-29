@@ -5,12 +5,17 @@
 //! The rule under test: an operation whose model declares
 //! `UninitializedAccountException` refuses every request with it — HTTP 400, error code
 //! `UninitializedAccountException`, message `Account not initialized` — while the
-//! account the request acts on has not completed `InitializeService`, and it does so
+//! account the request acts on is not initialized, and it does so
 //! AHEAD of any per-resource check (a name already in use, an id nothing was created
 //! under) but BEHIND the modelled field constraints the front end refuses before a
 //! handler runs. A client therefore tells a malformed member
 //! (`BadRequestException`) from an uninitialized account (`UninitializedAccountException`)
 //! from a missing resource (`ResourceNotFoundException`) by the code alone.
+//!
+//! The account this emulator SERVES is initialized from the moment its store exists, so the
+//! rows that need an uninitialized account take that initialization back out first
+//! (`Mgn::withdraw_initialization`); that the served account is otherwise served is
+//! `account_gate_serves_the_served_account.rs`.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same
 //! restJson1 deserialize → handle → serialize path a client drives.
@@ -183,8 +188,10 @@ fn gated_calls(account: Option<&str>) -> Vec<(String, &'static str, Value)> {
 /// `message`.
 #[tokio::test]
 async fn every_gated_operation_refuses_an_uninitialized_account() {
-    // Nothing has initialized the caller's own account.
+    // The account this emulator serves is initialized from the start, so its
+    // initialization is withdrawn to reach the refusal for it.
     let mgn = Mgn::new();
+    mgn.withdraw_initialization();
     for (case, operation, body) in gated_calls(None) {
         let (status, error_type, answer) = mgn.call_reporting_error_type(operation, &body).await;
         assert_eq!(
@@ -357,7 +364,10 @@ fn ssm_instance_id_cases() -> Vec<(&'static str, &'static str, bool)> {
 #[tokio::test]
 async fn a_malformed_field_is_refused_before_the_account_gate() {
     let mgn = Mgn::new();
-
+    // The gated answer is the account gate's, so the account this emulator serves has its
+    // initialization withdrawn: a well-formed row then reaches that refusal while a
+    // malformed one is still turned away by the front end ahead of it.
+    mgn.withdraw_initialization();
     for (case, ssm_instance_id, well_formed) in ssm_instance_id_cases() {
         let body = json!({"name": "migration-connector", "ssmInstanceID": ssm_instance_id});
         let (status, answer) = mgn.call("CreateConnector", &body).await;

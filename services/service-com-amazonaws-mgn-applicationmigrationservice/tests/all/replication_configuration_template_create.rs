@@ -324,12 +324,16 @@ async fn every_call_that_serves_mints_a_template_of_its_own() {
     }
 }
 
-/// Until `InitializeService` has run for the account, the create is the modelled
-/// refusal and stores nothing.
+/// While the account is not initialized, the create is the modelled refusal and stores
+/// nothing.
+///
+/// The account this emulator serves is initialized from the start, so its initialization is
+/// withdrawn to reach that refusal.
 #[tokio::test]
 async fn an_uninitialized_account_is_refused_and_stores_nothing() {
     for (case, request) in creation_cases() {
         let mgn = Mgn::new();
+        mgn.withdraw_initialization();
         let (status, answer) = mgn
             .call("CreateReplicationConfigurationTemplate", &request)
             .await;

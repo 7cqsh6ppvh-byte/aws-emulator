@@ -137,9 +137,17 @@ impl Emulator {
     }
 
     /// This service's own store, read directly only to check that a refused call wrote
-    /// nothing.
+    /// nothing, and written only to withdraw an initialization
+    /// ([`Self::withdraw_initialization`]).
     fn store(&self) -> engine::ServiceState<MgnState> {
         service_state(&*self.engine).expect("this service has a store in this engine")
+    }
+
+    /// Take the emulator account's initialization back out of the store, so the account
+    /// gate's refusal is reachable for it — through the one seam this test target holds for
+    /// it ([`crate::application_lifecycle::withdraw_initialization`]).
+    fn withdraw_initialization(&self) {
+        crate::application_lifecycle::withdraw_initialization(&self.store());
     }
 
     /// One call to this service at `method` and `path`, signed with `access_key_id` — what
@@ -868,8 +876,10 @@ async fn authorization_is_decided_ahead_of_the_account_state_and_mints_nothing()
         Refusal::DefaultDeny,
     );
 
-    // 1. The account is NOT initialized: the privileged caller is told so, while the
-    //    unauthorized identity is told it is not authorized instead.
+    // 1. The account is NOT initialized — its initialization is withdrawn, the account this
+    //    emulator serves being initialized from the start: the privileged caller is told so,
+    //    while the unauthorized identity is told it is not authorized instead.
+    emulator.withdraw_initialization();
     let privileged = emulator.create_template(ACCOUNT_KEY_ID).await;
     assert_eq!(
         (privileged.status, error_code(&privileged.body)),

@@ -157,7 +157,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(
                 token
                     .strip_prefix(PAGE_TOKEN_PREFIX)
-                    .ok_or_else(|| unresumable_token(token))?,
+                    .ok_or_else(unresumable_token)?,
             ),
         };
         let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
@@ -189,9 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .position(|app| app.application_id == last_returned)
                 .map(|index| index.saturating_add(1))
-                .ok_or_else(|| {
-                    unresumable_token(input.next_token.as_deref().unwrap_or_default())
-                })?,
+                .ok_or_else(unresumable_token)?,
         };
         let page: Vec<&crate::state::Application> =
             matching.iter().copied().skip(start).take(page_size).collect();
@@ -225,11 +223,10 @@ const PAGE_TOKEN_PREFIX: &str = "mgn-applications-";
 /// The refusal for a `nextToken` this operation cannot resume from: a string it never
 /// issued, or one whose anchor application the current selection no longer holds.
 /// `ListApplications` models no client-input error, so this is the service's own 400
-/// `ValidationException`.
-fn unresumable_token(token: &str) -> ListApplicationsError {
-    crate::scaffolded::Scaffolded::validation(format!(
-        "nextToken '{token}' cannot be resumed: it is not a token this service issued, or the application it continues from is no longer in this selection"
-    ))
+/// `ValidationException`, worded in the one sentence this service refuses such a token
+/// with (`crate::state::VALIDATION_FAILED`), which quotes no part of the request.
+fn unresumable_token() -> ListApplicationsError {
+    crate::scaffolded::Scaffolded::validation(crate::state::VALIDATION_FAILED)
 }
 
 /// Whether `app` satisfies every filter the request set. An absent filter, and a

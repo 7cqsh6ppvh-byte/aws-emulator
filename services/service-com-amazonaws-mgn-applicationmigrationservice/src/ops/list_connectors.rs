@@ -163,7 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(
                 token
                     .strip_prefix(PAGE_TOKEN_PREFIX)
-                    .ok_or_else(|| unresumable_token(token))?,
+                    .ok_or_else(unresumable_token)?,
             ),
         };
         let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
@@ -195,9 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .position(|connector| connector.connector_id == last_returned)
                 .map(|index| index.saturating_add(1))
-                .ok_or_else(|| {
-                    unresumable_token(input.next_token.as_deref().unwrap_or_default())
-                })?,
+                .ok_or_else(unresumable_token)?,
         };
         let page: Vec<&crate::state::Connector> = matching
             .iter()
@@ -235,21 +233,11 @@ const PAGE_TOKEN_PREFIX: &str = "mgn-connectors-";
 /// The refusal for a `nextToken` this operation cannot resume from: a string it never
 /// issued, or one whose anchor connector the current selection no longer holds — the
 /// modelled `ValidationException` (400) this operation declares for a member it cannot
-/// accept.
-fn unresumable_token(token: &str) -> ListConnectorsError {
-    let message = format!(
-        "nextToken '{token}' cannot be resumed: it is not a token this service issued, or the connector it continues from is no longer in this selection"
-    );
-    ListConnectorsErrorModeled::ValidationException(ValidationException {
-        message: Some(message.clone()),
-        code: None,
-        reason: Some(crate::state::VALIDATION_FIELD_FAILED.to_string()),
-        field_list: Some(vec![ValidationExceptionField {
-            name: Some("nextToken".to_string()),
-            message: Some(message),
-        }]),
-    })
-    .into()
+/// accept, worded in the one sentence this service refuses such a token with
+/// (`crate::state::unresumable_pagination_token`), which quotes no part of the request.
+fn unresumable_token() -> ListConnectorsError {
+    ListConnectorsErrorModeled::ValidationException(crate::state::unresumable_pagination_token())
+        .into()
 }
 
 /// Whether `connector` satisfies every filter the request set. An absent filter, and a

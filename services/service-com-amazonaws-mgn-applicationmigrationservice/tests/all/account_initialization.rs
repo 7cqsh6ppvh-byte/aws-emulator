@@ -23,7 +23,10 @@
 //! attempt establishes — the recorded AWS answer, an initialization that established
 //! neither, is one row. The obstructions are preconditions no sequence of calls reaches
 //! cheaply (an IAM store already at one of its own quotas), so they are seeded straight
-//! into IAM's store exactly as this crate's other suites seed a full store of their own.
+//! into IAM's store exactly as this crate's other suites seed a full store of their own —
+//! and so is the one precondition in THIS service's store, an account nothing has recorded
+//! as initialized (`Emulator::withdraw_initialization`), the account this emulator serves
+//! being recorded as initialized from the moment that store exists.
 //!
 //! Every assertion goes through the router's `dispatch`, for both services, so it
 //! exercises the same deserialize → handle → serialize path a client drives and reads the
@@ -37,7 +40,7 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508::ops::types::{
 };
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
 use service_com_amazonaws_mgn_applicationmigrationservice::state::{
-    SERVER_INSTANCE_PROFILES, SERVICE_PRINCIPAL,
+    self as mgn, SERVER_INSTANCE_PROFILES, SERVICE_PRINCIPAL,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -222,6 +225,16 @@ impl Emulator {
         service_com_amazonaws_iam_awsidentitymanagementv20100508::ComAmazonawsIamAwsidentitymanagementv20100508State,
     > {
         iam::service_state(&*self.engine).expect("IAM has a store in this engine")
+    }
+
+    /// Take the emulator account's initialization back out of THIS service's store, so the
+    /// attempt under test is a first initialization and the account gate's refusal is
+    /// reachable for it — through the one seam this test target holds for it
+    /// ([`crate::application_lifecycle::withdraw_initialization`]).
+    pub(crate) fn withdraw_initialization(&self) {
+        crate::application_lifecycle::withdraw_initialization(
+            &mgn::service_state(&*self.engine).expect("this service has a store in this engine"),
+        );
     }
 
     /// Fill the account's IAM roles to [`iam::MAX_ROLES_PER_ACCOUNT`], so IAM refuses
@@ -590,6 +603,9 @@ async fn an_initialization_iam_refuses_answers_the_modelled_validation_exception
 
     for (case, obstruction, expected_message) in cases {
         let emulator = Emulator::new();
+        // A FIRST initialization of an account nothing has initialized yet: the account
+        // this emulator serves is initialized from the moment its store exists.
+        emulator.withdraw_initialization();
         match obstruction {
             Obstruction::RoleQuotaReached => emulator.fill_role_quota(&[]),
             Obstruction::InstanceProfileQuotaReached => emulator.fill_instance_profile_quota(),
@@ -651,6 +667,7 @@ async fn an_initialization_iam_refuses_answers_the_modelled_validation_exception
 #[tokio::test]
 async fn an_initialization_serves_once_iam_can_hold_what_it_could_not() {
     let emulator = Emulator::new();
+    emulator.withdraw_initialization();
     emulator.fill_instance_profile_quota();
 
     let refused = emulator.initialize().await;

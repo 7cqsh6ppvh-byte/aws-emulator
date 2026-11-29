@@ -424,11 +424,15 @@ async fn an_id_the_account_holds_no_template_of_is_refused_and_changes_nothing()
     );
 }
 
-/// Until `InitializeService` has run for the account, the update is the modelled refusal
-/// and changes nothing — even for a template the store holds.
+/// While the account is not initialized, the update is the modelled refusal and changes
+/// nothing — even for a template the store holds.
+///
+/// The account this emulator serves is initialized from the start, so its initialization is
+/// withdrawn to reach that refusal.
 #[tokio::test]
 async fn an_uninitialized_account_is_refused_and_changes_nothing() {
     let mgn = Mgn::new();
+    mgn.withdraw_initialization();
     let template_id = "rct-0000000000000000a";
     {
         let store = mgn.store();

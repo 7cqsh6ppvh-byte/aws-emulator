@@ -436,7 +436,9 @@ async fn an_absent_required_member_keeps_the_modelled_validation_exception() {
 #[tokio::test]
 async fn a_refusal_the_operation_makes_keeps_its_modelled_code() {
     let mgn = Mgn::new();
-
+    // The account gate is reached for the account this emulator serves only once its
+    // initialization is withdrawn: it is initialized from the start.
+    mgn.withdraw_initialization();
     // The account gate, reached only because the body is well formed: the issue's own
     // discriminator between a malformed field and a service-state refusal.
     let (status, answer) = mgn

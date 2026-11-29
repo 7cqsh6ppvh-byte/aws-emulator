@@ -447,13 +447,17 @@ async fn an_id_the_account_holds_no_template_of_is_refused_and_removes_nothing()
     );
 }
 
-/// Until `InitializeService` has run for the account the delete is the modelled
+/// While the account is not initialized the delete is the modelled
 /// `UninitializedAccountException`, ahead of the per-resource lookup: the account gate is
 /// answered both for an id the store does hold and for one it does not, and the refusal
 /// removes nothing.
+///
+/// The account this emulator serves is initialized from the start, so its initialization is
+/// withdrawn to reach that refusal.
 #[tokio::test]
 async fn an_uninitialized_account_is_refused_before_the_lookup() {
     let mgn = Mgn::new();
+    mgn.withdraw_initialization();
     let held = "rct-11111111111111111";
     {
         let store = mgn.store();
