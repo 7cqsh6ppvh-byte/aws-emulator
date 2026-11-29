@@ -54,7 +54,9 @@
 //!
 //! * `entityId` (EntityId, len 1..128, pattern ^[a-zA-Z0-9-_]+$) **required** — Unique
 //!   identifier for the entity
-//! * `entityType` (EntityType, one of: VOCABULARY) **required** — The
+//! * `entityType` (EntityType, one of: VOCABULARY — the service admits RECOGNIZED_PERSON
+//!   beside it, declared in `smithy-model/local-additions.json`; see
+//!   `smithy-model/LOCAL-ADDITIONS.md`) **required** — The
 //!   entity type for which
 //!   the entity is requested
 //! * `libraryArn` (DataAutomationLibraryArn, len ..128, pattern

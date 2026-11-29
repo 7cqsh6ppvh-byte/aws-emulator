@@ -572,7 +572,12 @@ pub const DOCUMENT_OUTPUT_TEXT_FORMAT_TYPE_VALUES: &[&str] = &["CSV", "HTML", "M
 
 
 /// The values `EntityType` accepts on the wire.
-pub const ENTITY_TYPE_VALUES: &[&str] = &["VOCABULARY"];
+///
+/// Source: the `EntityType` declaration in `smithy-model/local-additions.json`, this crate's
+/// overlay model, which carries the value AWS admits beside the one the published snapshot
+/// declares (see `smithy-model/LOCAL-ADDITIONS.md`); `tests/all/entity_type_value_set.rs`
+/// pins this table against it.
+pub const ENTITY_TYPE_VALUES: &[&str] = &["VOCABULARY", "RECOGNIZED_PERSON"];
 
 
 /// The values `ImageExtractionCategoryType` accepts on the wire.

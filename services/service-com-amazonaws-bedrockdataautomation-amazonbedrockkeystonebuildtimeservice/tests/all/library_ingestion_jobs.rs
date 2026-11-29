@@ -408,8 +408,8 @@ async fn paging_walks_every_job_once_whatever_the_page_size() {
 /// reports exactly it and the listing's summary agrees with that read — whatever entity
 /// type, operation type and input source the submission named.
 ///
-/// The rows span the modelled enum sets of both members
-/// (`smithy_query(shape="EntityType")` -> `["VOCABULARY"]`,
+/// The rows span the modelled enum sets of both members (the entity types this service admits,
+/// `crate::ops::types::ENTITY_TYPE_VALUES`;
 /// `smithy_query(shape="LibraryIngestionJobOperationType")` -> `["UPSERT", "DELETE"]`) and
 /// both arms of the input union.
 #[tokio::test]
@@ -418,7 +418,7 @@ async fn a_submitted_job_is_reported_as_it_was_submitted() {
     let library = create_library(&router, "ingestion-roundtrip-library").await;
 
     // (case, entityType, operationType, the inputConfiguration)
-    let rows: [(&str, &str, &str, Value); 4] = [
+    let rows: [(&str, &str, &str, Value); 6] = [
         (
             "a vocabulary upsert from an inline payload",
             "VOCABULARY",
@@ -442,6 +442,18 @@ async fn a_submitted_job_is_reported_as_it_was_submitted() {
             "VOCABULARY",
             "DELETE",
             s3_input("phrases-removed"),
+        ),
+        (
+            "an upsert of the set's other entity type, from an inline payload",
+            "RECOGNIZED_PERSON",
+            "UPSERT",
+            inline_upsert_input("person-entity-1"),
+        ),
+        (
+            "a delete of the set's other entity type, from an S3 object",
+            "RECOGNIZED_PERSON",
+            "DELETE",
+            s3_input("people-removed"),
         ),
     ];
     for (case, entity_type, operation_type, input) in rows {

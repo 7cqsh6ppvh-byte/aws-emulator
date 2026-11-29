@@ -9,8 +9,8 @@
 //! from the jobs this store holds for the pair. A job that takes entities OUT
 //! (`operationType` `DELETE`) gives the library no type.
 //!
-//! The suites are TABLE-driven along what the rule generalises over: the entity type
-//! (`smithy_query(shape="EntityType")` -> `["VOCABULARY"]`), the
+//! The suites are TABLE-driven along what the rule generalises over: the entity type (the set
+//! this service admits, `crate::ops::types::ENTITY_TYPE_VALUES`), the
 //! `operationType` (`smithy_query(shape="LibraryIngestionJobOperationType")` -> `["DELETE",
 //! "UPSERT"]`), the input source the submission names (the modelled `InputConfiguration`'s
 //! `s3Object` and `inlinePayload`), and the number of submissions per type.
@@ -30,8 +30,10 @@ const REGION: &str = "us-east-1";
 
 /// The entity types the model admits, which is the set a library can acquire.
 ///
-/// Source: `smithy_query(query="shape",shape="EntityType")` -> `["VOCABULARY"]`.
-const ENTITY_TYPES: [&str; 1] = ["VOCABULARY"];
+/// Source: the `EntityType` declaration in `smithy-model/local-additions.json`, this crate's
+/// overlay model (see `smithy-model/LOCAL-ADDITIONS.md`), which
+/// `crate::ops::types::ENTITY_TYPE_VALUES` restates.
+const ENTITY_TYPES: [&str; 2] = ["VOCABULARY", "RECOGNIZED_PERSON"];
 
 fn authorization() -> String {
     format!(

@@ -493,7 +493,7 @@ async fn what_resolves_to_nothing_is_refused() {
 
     // (case, the library addressed, the entity type, the entity id, status, error code, the
     // message AWS answers)
-    let rows: [(&str, &str, &str, &str, u16, &str, &str); 5] = [
+    let rows: [(&str, &str, &str, &str, u16, &str, &str); 6] = [
         (
             "a library this store holds nothing under",
             UNKNOWN_LIBRARY_ARN,
@@ -538,6 +538,18 @@ async fn what_resolves_to_nothing_is_refused() {
             &other,
             "VOCABULARY",
             "no_such_entity",
+            404,
+            "ResourceNotFoundException",
+            state::library_entities::ENTITY_NOT_FOUND_MESSAGE,
+        ),
+        (
+            // An entity belongs to ONE (library, entity type) pair, so the id the fixture
+            // upserted under one admitted entity type resolves to nothing under the other
+            // one the set admits (`crate::ops::types::ENTITY_TYPE_VALUES`).
+            "the id of the fixture entity, under the set's other entity type",
+            &other,
+            "RECOGNIZED_PERSON",
+            entity_id,
             404,
             "ResourceNotFoundException",
             state::library_entities::ENTITY_NOT_FOUND_MESSAGE,
@@ -724,15 +736,15 @@ type ListingRow<'a> = (
 ///
 /// The rows differ along how many entities the pair holds (one, a few, the modelled maximum
 /// of one payload, `smithy_query(query="shape",shape="UpsertEntitiesInfo")`:
-/// `@length(min: 1, max: 10)`), the modelled entity type they are ingested under
-/// (`smithy_query(query="shape",shape="EntityType")` -> `["VOCABULARY"]`), whether a
+/// `@length(min: 1, max: 10)`), the entity type they are ingested under (the set this service
+/// admits, `crate::ops::types::ENTITY_TYPE_VALUES`), whether a
 /// description is carried and how many phrases each entity holds.
 #[tokio::test]
 async fn the_listing_enumerates_what_the_completed_ingestions_left() {
     let rows: Vec<ListingRow<'_>> = vec![
         (
-            "one entity",
-            "VOCABULARY",
+            "one entity, under the set's other entity type",
+            "RECOGNIZED_PERSON",
             vec![("vocab-only".to_string(), "EN", None, 1)],
         ),
         (
@@ -1083,8 +1095,8 @@ type RefusedSubmissionRow<'a> = (&'a str, Value, String, &'a str, String);
 ///
 /// The rows differ along HOW the submission was refused (an `entityType` outside the modelled
 /// enum, an `operationType` outside it, a `libraryArn` naming another resource type, and a
-/// submission naming no input source), along the modelled entity type the read then probes
-/// (`smithy_query(query="shape",shape="EntityType")` -> `["VOCABULARY"]`) and along the
+/// submission naming no input source), along the entity type the read then probes (the set
+/// this service admits, `crate::ops::types::ENTITY_TYPE_VALUES`) and along the
 /// `entityId` form it names — hyphens, underscores, digits and the longest id the modelled
 /// `@length(min: 1, max: 128)` admits.
 #[tokio::test]
@@ -1157,7 +1169,7 @@ async fn an_id_only_a_refused_ingestion_named_is_refused_by_the_read() {
                 "outputConfiguration": { "s3Uri": "s3://bda-ingestion/output/" },
             }),
             library.clone(),
-            "VOCABULARY",
+            "RECOGNIZED_PERSON",
             longest_id.clone(),
         ),
     ];

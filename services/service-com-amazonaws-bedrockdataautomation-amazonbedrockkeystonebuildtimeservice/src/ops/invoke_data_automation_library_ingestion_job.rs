@@ -56,7 +56,9 @@
 //!
 //! * `clientToken` (ClientToken, len 33..256, pattern ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$,
 //!   @idempotencyToken) — Idempotency token
-//! * `entityType` (EntityType, one of: VOCABULARY) **required** — The
+//! * `entityType` (EntityType, one of: VOCABULARY — the service admits RECOGNIZED_PERSON
+//!   beside it, declared in `smithy-model/local-additions.json`; see
+//!   `smithy-model/LOCAL-ADDITIONS.md`) **required** — The
 //!   entity type for which
 //!   DataAutomationLibraryIngestionJob is being run
 //! * `inputConfiguration` (InputConfiguration) **required** — Input configuration of

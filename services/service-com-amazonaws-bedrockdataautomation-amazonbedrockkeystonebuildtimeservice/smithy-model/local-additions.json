@@ -1,0 +1,239 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.bedrockdataautomation#EntityType": {
+      "type": "enum",
+      "members": {
+        "VOCABULARY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "VOCABULARY" }
+        },
+        "RECOGNIZED_PERSON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RECOGNIZED_PERSON" }
+        }
+      }
+    },
+    "com.amazonaws.bedrockdataautomation#InvokeDataAutomationLibraryIngestionJobRequest": {
+      "type": "structure",
+      "members": {
+        "libraryArn": {
+          "target": "com.amazonaws.bedrockdataautomation#DataAutomationLibraryArn",
+          "traits": {
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        },
+        "clientToken": {
+          "target": "com.amazonaws.bedrockdataautomation#ClientToken",
+          "traits": { "smithy.api#idempotencyToken": {} }
+        },
+        "inputConfiguration": {
+          "target": "com.amazonaws.bedrockdataautomation#InputConfiguration",
+          "traits": { "smithy.api#required": {} }
+        },
+        "entityType": {
+          "target": "com.amazonaws.bedrockdataautomation#EntityType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "operationType": {
+          "target": "com.amazonaws.bedrockdataautomation#LibraryIngestionJobOperationType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "outputConfiguration": {
+          "target": "com.amazonaws.bedrockdataautomation#OutputConfiguration",
+          "traits": { "smithy.api#required": {} }
+        },
+        "notificationConfiguration": {
+          "target": "com.amazonaws.bedrockdataautomation#NotificationConfiguration"
+        },
+        "tags": {
+          "target": "com.amazonaws.bedrockdataautomation#TagList"
+        }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.bedrockdataautomation#GetDataAutomationLibraryEntityRequest": {
+      "type": "structure",
+      "members": {
+        "libraryArn": {
+          "target": "com.amazonaws.bedrockdataautomation#DataAutomationLibraryArn",
+          "traits": {
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        },
+        "entityType": {
+          "target": "com.amazonaws.bedrockdataautomation#EntityType",
+          "traits": {
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        },
+        "entityId": {
+          "target": "com.amazonaws.bedrockdataautomation#EntityId",
+          "traits": {
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.bedrockdataautomation#ListDataAutomationLibraryEntitiesRequest": {
+      "type": "structure",
+      "members": {
+        "libraryArn": {
+          "target": "com.amazonaws.bedrockdataautomation#DataAutomationLibraryArn",
+          "traits": {
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        },
+        "entityType": {
+          "target": "com.amazonaws.bedrockdataautomation#EntityType",
+          "traits": {
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        },
+        "maxResults": {
+          "target": "com.amazonaws.bedrockdataautomation#MaxResults"
+        },
+        "nextToken": {
+          "target": "com.amazonaws.bedrockdataautomation#NextToken"
+        }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.bedrockdataautomation#EntityTypeInfo": {
+      "type": "structure",
+      "members": {
+        "entityType": {
+          "target": "com.amazonaws.bedrockdataautomation#EntityType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "entityMetadata": {
+          "target": "com.amazonaws.bedrockdataautomation#EntityMetadata"
+        }
+      }
+    },
+    "com.amazonaws.bedrockdataautomation#LibraryIngestionJobOperationType": {
+      "type": "enum",
+      "members": {
+        "UPSERT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UPSERT" }
+        },
+        "DELETE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETE" }
+        }
+      }
+    },
+    "com.amazonaws.bedrockdataautomation#DataAutomationLibraryArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "max": 128 },
+        "smithy.api#pattern": "^arn:aws(|-cn|-iso|-iso-[a-z]|-us-gov):bedrock:[a-zA-Z0-9-]*:[0-9]{12}:data-automation-library/[a-zA-Z0-9-]{12,36}$"
+      }
+    },
+    "com.amazonaws.bedrockdataautomation#ClientToken": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 33, "max": 256 },
+        "smithy.api#pattern": "^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$"
+      }
+    },
+    "com.amazonaws.bedrockdataautomation#EntityId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 },
+        "smithy.api#pattern": "^[a-zA-Z0-9-_]+$"
+      }
+    },
+    "com.amazonaws.bedrockdataautomation#EntityMetadata": {
+      "type": "string"
+    },
+    "com.amazonaws.bedrockdataautomation#MaxResults": {
+      "type": "integer",
+      "traits": {
+        "smithy.api#range": { "min": 1, "max": 1000 }
+      }
+    },
+    "com.amazonaws.bedrockdataautomation#NextToken": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 2048 },
+        "smithy.api#pattern": "^\\S*$"
+      }
+    },
+    "com.amazonaws.bedrockdataautomation#InputConfiguration": {
+      "type": "structure"
+    },
+    "com.amazonaws.bedrockdataautomation#OutputConfiguration": {
+      "type": "structure"
+    },
+    "com.amazonaws.bedrockdataautomation#NotificationConfiguration": {
+      "type": "structure"
+    },
+    "com.amazonaws.bedrockdataautomation#TagList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.bedrockdataautomation#Tag" },
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 200 }
+      }
+    },
+    "com.amazonaws.bedrockdataautomation#Tag": {
+      "type": "structure"
+    },
+    "com.amazonaws.bedrockdataautomation#InvokeDataAutomationLibraryIngestionJob": {
+      "type": "operation",
+      "input": {
+        "target": "com.amazonaws.bedrockdataautomation#InvokeDataAutomationLibraryIngestionJobRequest"
+      },
+      "output": {
+        "target": "com.amazonaws.bedrockdataautomation#InvokeDataAutomationLibraryIngestionJobResponse"
+      },
+      "traits": {
+        "smithy.api#http": {
+          "method": "PUT",
+          "uri": "/data-automation-libraries/{libraryArn}/library-ingestion-jobs/",
+          "code": 201
+        }
+      }
+    },
+    "com.amazonaws.bedrockdataautomation#GetDataAutomationLibraryEntity": {
+      "type": "operation",
+      "input": {
+        "target": "com.amazonaws.bedrockdataautomation#GetDataAutomationLibraryEntityRequest"
+      },
+      "output": {
+        "target": "com.amazonaws.bedrockdataautomation#GetDataAutomationLibraryEntityResponse"
+      },
+      "traits": {
+        "smithy.api#http": {
+          "method": "POST",
+          "uri": "/data-automation-libraries/{libraryArn}/entityType/{entityType}/entities/{entityId}",
+          "code": 200
+        }
+      }
+    },
+    "com.amazonaws.bedrockdataautomation#ListDataAutomationLibraryEntities": {
+      "type": "operation",
+      "input": {
+        "target": "com.amazonaws.bedrockdataautomation#ListDataAutomationLibraryEntitiesRequest"
+      },
+      "output": {
+        "target": "com.amazonaws.bedrockdataautomation#ListDataAutomationLibraryEntitiesResponse"
+      },
+      "traits": {
+        "smithy.api#http": {
+          "method": "POST",
+          "uri": "/data-automation-libraries/{libraryArn}/entityType/{entityType}/entities/",
+          "code": 200
+        }
+      }
+    }
+  }
+}

@@ -87,7 +87,14 @@ bda_schema_and_codec!(
     ),
 );
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockdataautomation#EntityTypeInfo")]
+/// `EntityTypeInfo`, the entity type a library reports holding. Declared from this crate's
+/// overlay model (`smithy-model/LOCAL-ADDITIONS.md`) because its `entityType` targets
+/// `EntityType`, whose value set on the wire is wider than the published snapshot declares:
+/// a library can hold — and so report — any of the types the service admits.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockdataautomation#EntityTypeInfo",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct EntityTypeInfo {
     pub entity_type: String,
