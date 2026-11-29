@@ -2,9 +2,9 @@
 
 //! @op SwapEnvironmentCNAMEs
 //! Implemented: exchanges the stored `CNAME` of the two environments the request names,
-//! releases the CNAME reservation each of them held (the exchange transfers neither), and
-//! answers with this operation's empty result. This is the ONLY file to touch for
-//! this operation.
+//! carrying each side's CNAME reservation across with the name it moves (the hold on a
+//! name travels with the name), and answers with this operation's empty result. This is
+//! the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -214,10 +214,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let source_id = resolve(&store, &source)?;
         let destination_id = resolve(&store, &destination)?;
 
-        // Read both CNAMEs (and refuse an environment that cannot take part)
-        // before writing either, so a refusal leaves the store untouched.
-        let source_cname = swappable_cname(&store, &source, &source_id)?;
-        let destination_cname = swappable_cname(&store, &destination, &destination_id)?;
+        // Read what both sides hold (and refuse an environment that cannot take
+        // part) before writing either, so a refusal leaves the store untouched.
+        let source_hold = swappable_hold(&store, &source, &source_id)?;
+        let destination_hold = swappable_hold(&store, &destination, &destination_id)?;
 
         // The swap itself: each environment takes the other's CNAME. Naming one
         // environment on both sides would exchange a record's CNAME with itself,
@@ -227,23 +227,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(SwapEnvironmentCNAMEsOutput);
         }
         let at = crate::state::now();
-        for (environment_id, cname) in [
-            (&source_id, destination_cname),
-            (&destination_id, source_cname),
+        for (environment_id, hold) in [
+            (&source_id, destination_hold),
+            (&destination_id, source_hold),
         ] {
             let environment = store
                 .environments
                 .get_mut(environment_id)
                 .expect("resolved from the store above");
-            environment.cname = cname;
-            // Only the name each environment ANSWERS at moves. The CNAME
-            // reservation an environment took when it was created
-            // (`Environment::reserved_cname`) is RELEASED rather than carried
-            // across: the exchange transfers no reservation, so each side now
-            // serves a name it reserves nothing on and the name it gave away is
-            // reserved by nobody — which is what `CheckDNSAvailability` reports
-            // a prefix as available for.
-            environment.reserved_cname = None;
+            environment.cname = hold.cname;
+            // The HOLD on a name travels with the name: each side takes over the
+            // other's CNAME reservation (`Environment::reserved_cname`) along
+            // with the address it now answers at, so the exchange leaves each of
+            // the two names held by exactly one of the two environments and
+            // frees neither of them. Nothing but a termination releases a hold.
+            environment.reserved_cname = hold.reserved_cname;
             environment.date_updated = at;
         }
 
@@ -303,8 +301,22 @@ fn resolve(
         })
 }
 
-/// The CNAME of the stored environment `environment_id`, if that environment can
-/// take part in a swap.
+/// What one side of a swap HANDS OVER: the address it answers at, and the CNAME
+/// reservation it holds on a name.
+///
+/// The two move together — a swap exchanges the names, and the hold on a name is
+/// part of the name rather than part of the environment — so they are read and
+/// written as one value and cannot come apart.
+struct SwappableHold {
+    /// The address the environment answers at ([`crate::state::Environment::cname`]).
+    cname: String,
+    /// The CNAME reservation it holds
+    /// ([`crate::state::Environment::reserved_cname`]).
+    reserved_cname: Option<String>,
+}
+
+/// What the stored environment `environment_id` hands over, if that environment
+/// can take part in a swap.
 ///
 /// "Ready: Environment is available to have an action performed on it, such as
 /// update or terminate" — an environment still launching, shutting down or
@@ -312,11 +324,11 @@ fn resolve(
 /// rather than half-applied. The model says this of `EnvironmentStatus` for the
 /// service as a whole rather than of this operation, so the refusal is the
 /// general rule applied here, not a condition quoted for the swap.
-fn swappable_cname(
+fn swappable_hold(
     store: &crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     selector: &Selector<'_>,
     environment_id: &str,
-) -> Result<String, SwapEnvironmentCNAMEsError> {
+) -> Result<SwappableHold, SwapEnvironmentCNAMEsError> {
     // Defensive: `resolve` took this id from the store under the same lock, so
     // the record is there. The branch keeps the lookup honest rather than
     // asserting, and reports the side whose selector produced the id.
@@ -337,5 +349,8 @@ fn swappable_cname(
             ),
         ));
     }
-    Ok(environment.cname.clone())
+    Ok(SwappableHold {
+        cname: environment.cname.clone(),
+        reserved_cname: environment.reserved_cname.clone(),
+    })
 }

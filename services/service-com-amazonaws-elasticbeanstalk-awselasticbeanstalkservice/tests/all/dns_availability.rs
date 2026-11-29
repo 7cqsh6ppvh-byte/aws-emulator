@@ -6,12 +6,12 @@
 //! `<prefix>.<region>.elasticbeanstalk.<zone>`, which is what
 //! `FullyQualifiedCNAME` reports for a prefix that is AVAILABLE — the name that
 //! prefix would reserve — and which is also the name the environment created under
-//! that prefix publishes as its `CNAME`. The name is RESERVED by at most ONE live
-//! environment in its Region — the one that took it when it was created — and it is
-//! available exactly when the prefix can be a host name label at all and no live
-//! environment reserves it; a prefix that is not available reserves nothing, so no
-//! name is reported for it. Checking a prefix is a REPORT: it reserves nothing and
-//! releases nothing. What a swap leaves of those reservations is
+//! that prefix publishes as its `CNAME`. The name is HELD by at most ONE live
+//! environment in its Region — the one that reserved it, or the one answering at it
+//! now — and it is available exactly when the prefix can be a host name label at all
+//! and no live environment holds it; a prefix that is not available reserves nothing,
+//! so no name is reported for it. Checking a prefix is a REPORT: it reserves nothing
+//! and releases nothing. What a swap leaves of those holds is
 //! `cname_reservation.rs`.
 //!
 //! The HTTP harness (the router, the form encoder and the XML element reader) is
