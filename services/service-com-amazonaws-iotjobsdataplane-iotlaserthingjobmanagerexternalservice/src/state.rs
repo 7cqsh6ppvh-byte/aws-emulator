@@ -11,7 +11,9 @@
 //! keeping its own copy keyed by its own state struct.
 //!
 //! What stays here is this crate's projection of a stored record onto the shapes
-//! THIS model declares ([`to_job_execution`], [`to_summary`], [`to_execution_state`])
+//! THIS model declares ([`to_job_execution`], [`to_summary`], [`to_execution_state`]),
+//! the one write a DEVICE's report makes to a stored execution
+//! ([`apply_device_update`], which both device-facing writers of this plane perform)
 //! and the minting of a command execution's id ([`mint_execution_id`]). The store's
 //! own rules — the lookups, the status classification and the quotas — live in the
 //! shared module and are re-exported below, so a handler keeps writing
@@ -99,6 +101,46 @@ pub fn already_finished_message(job_id: &str, thing_name: &str, status: &str) ->
 /// without a separate `DescribeJobExecution`.
 pub fn version_mismatch_message(expected: i64, stored: i64) -> String {
     format!("Expected version {expected} but found version {stored}")
+}
+
+/// Apply ONE device update to a stored execution — the whole write a device's own
+/// report makes, in one place, for every operation of this plane that lets a device
+/// write.
+///
+/// A device update records the status the device reports, REPLACES the execution's
+/// `statusDetails` with the map the request carries (an absent member leaves the
+/// stored map alone, "If not specified, the statusDetails are unchanged"), (re-)arms
+/// the step timer the request asks for, STARTS the execution when the reported status
+/// is `IN_PROGRESS` ([`JobExecutionRecord::start`] stamps `startedAt` and arms the
+/// job's own in-progress timer on the first start), stamps `lastUpdatedAt` at the
+/// instant of the call and advances the version — "Job execution versions are
+/// incremented each time they are updated by a device"
+/// (`JobExecution$versionNumber`).
+///
+/// `Err` names the reason a `statusDetails` map the record cannot hold is refused, for
+/// the caller to report as its own modelled client error (HTTP 400); NOTHING is
+/// written on that refusal, so a refused update leaves the execution exactly as it
+/// was.
+///
+/// The service's own writes are deliberately NOT this: a timer expiring
+/// ([`JobExecutionRecord::time_out_if_due`]) or a job being cancelled
+/// ([`JobExecutionRecord::cancel`]) is not a device update and moves no version.
+pub fn apply_device_update(
+    record: &mut JobExecutionRecord,
+    status: &str,
+    status_details: Option<&std::collections::HashMap<String, String>>,
+    step_timeout_in_minutes: Option<i64>,
+    now: i64,
+) -> Result<(), String> {
+    record.try_replace_status_details(status_details)?;
+    record.status = status.to_string();
+    record.arm_step_timer(step_timeout_in_minutes, now);
+    if record.status == STATUS_IN_PROGRESS {
+        record.start(now);
+    }
+    record.last_updated_at = now;
+    record.version_number += 1;
+    Ok(())
 }
 
 /// A stored record as the modeled `JobExecution`. `include_job_document` carries the

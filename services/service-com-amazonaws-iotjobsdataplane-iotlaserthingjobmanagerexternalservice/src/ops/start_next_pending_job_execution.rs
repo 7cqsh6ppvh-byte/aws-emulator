@@ -273,10 +273,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let carries_a_member =
                 input.status_details.is_some() || input.step_timeout_in_minutes.is_some();
             if starts_the_execution || carries_a_member {
-                // Checked above, so it cannot fail here; a refusal would still
-                // leave the execution untouched.
-                if let Err(reason) = record.try_replace_status_details(input.status_details.as_ref())
-                {
+                // The write itself is the one device update this plane performs,
+                // written once in [`crate::state::apply_device_update`] and shared
+                // with `UpdateJobExecution`: the details the poll carries replace the
+                // stored map, the step timer is (re-)armed, the status the device is
+                // handed the execution in is `IN_PROGRESS` (which stamps `startedAt`
+                // and arms the job's in-progress timer on the FIRST start, so a
+                // resumption keeps both), `lastUpdatedAt` is stamped and the version
+                // moves.
+                //
+                // The map was checked above, so the refusal cannot fire here; it
+                // would still leave the execution untouched.
+                if let Err(reason) = crate::state::apply_device_update(
+                    record,
+                    STATUS_IN_PROGRESS,
+                    input.status_details.as_ref(),
+                    input.step_timeout_in_minutes,
+                    now,
+                ) {
                     return Err(
                         StartNextPendingJobExecutionErrorModeled::InvalidRequestException(
                             InvalidRequestException {
@@ -286,16 +300,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .into(),
                     );
                 }
-                // `start` moves the status to `IN_PROGRESS` and stamps `startedAt`
-                // on the first start, arming the job's in-progress timer with it; an
-                // execution already in progress keeps both, so a resumption is the
-                // same call.
-                record.start(now);
-                record.arm_step_timer(input.step_timeout_in_minutes, now);
-                record.last_updated_at = now;
-                // Starting the execution, and applying a member the device sent, are
-                // both device updates, so the version moves.
-                record.version_number += 1;
             }
             // The device needs the job document to run the job, so it is always
             // part of this response.

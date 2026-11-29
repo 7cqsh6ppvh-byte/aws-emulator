@@ -125,7 +125,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{STATUS_IN_PROGRESS, STATUS_SUCCEEDED};
+use crate::state::STATUS_SUCCEEDED;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -374,15 +374,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The details are checked and applied FIRST, so a map the record cannot
-        // hold leaves the execution untouched, exactly like a mismatched
-        // `expectedVersion`. A map the request CARRIES replaces the stored one; an
-        // absent member leaves it alone ("If not specified, the statusDetails are
-        // unchanged").
-        // A map outside what the record admits is the REQUEST's own fault, decided from
-        // the map it carries and nothing the execution holds, so this refusal reports
-        // no execution state.
-        if let Err(reason) = record.try_replace_status_details(input.status_details.as_ref()) {
+        // The update is applied as ONE device update, written once in
+        // [`crate::state::apply_device_update`] and shared with
+        // `StartNextPendingJobExecution`: the details the request carries replace the
+        // stored map, the status the device reports is recorded, the step timer is
+        // (re-)armed, a device reporting `IN_PROGRESS` STARTS the execution (which
+        // stamps `startedAt` and arms the job's in-progress timer on the first one),
+        // `lastUpdatedAt` is stamped and the version moves — "Job execution versions
+        // are incremented each time they are updated by a device"
+        // (`JobExecution$versionNumber`).
+        //
+        // Nothing is written when the details are refused, exactly like a mismatched
+        // `expectedVersion`. A map outside what the record admits is the REQUEST's own
+        // fault, decided from the map it carries and nothing the execution holds, so
+        // this refusal reports no execution state.
+        if let Err(reason) = crate::state::apply_device_update(
+            record,
+            &input.status,
+            input.status_details.as_ref(),
+            input.step_timeout_in_minutes,
+            now,
+        ) {
             return Err(UpdateJobExecutionErrorModeled::InvalidRequestException(
                 RefusalDocument::message_only(InvalidRequestException {
                     message: Some(reason),
@@ -390,17 +402,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        record.status = input.status.clone();
-        record.arm_step_timer(input.step_timeout_in_minutes, now);
-        if record.status == STATUS_IN_PROGRESS {
-            // The device reporting IN_PROGRESS is a start: it records `startedAt`
-            // and arms the job's in-progress timer on the first one.
-            record.start(now);
-        }
-        record.last_updated_at = now;
-        // "Job execution versions are incremented each time they are updated by a
-        // device" — `JobExecution$versionNumber`.
-        record.version_number += 1;
 
         let output = UpdateJobExecutionOutput {
             // Both members are opt-in: "The default is false" for each. A member
