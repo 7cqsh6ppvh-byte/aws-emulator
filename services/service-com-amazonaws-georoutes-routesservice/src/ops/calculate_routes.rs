@@ -226,7 +226,7 @@ use super::types::*;
 
 use crate::state::{
     self, CachedLeg, Instant, Junction, LegType, PathVertex, Position, RoadClass, RoutingObjective, TravelMode,
-    TravelledRoad,
+    TravelledRoad, Traveller,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -304,6 +304,47 @@ fn permitted_travel_mode_options(
         permitted.push(EV_OPTIONS_BLOCK);
     }
     permitted
+}
+
+/// The traveller a route is costed for: the selected travel mode, at the speed its own
+/// per-mode option block states for it. A vehicle's block states a `MaxSpeed` ("Maximum
+/// speed", km/h), which is the most it travels at; a pedestrian's block states a `Speed`
+/// ("Walking speed in Kilometers per hour"), which is the pace it walks at. A block that
+/// states neither leaves the traveller on the top speed of its mode.
+///
+/// `Err` is the model's own `ValidationException` for a speed outside the range its member
+/// publishes, which is a constraint of the request rather than a cost to compute.
+fn stated_traveller(
+    mode: TravelMode,
+    options: Option<&RouteTravelModeOptions>,
+) -> Result<Traveller, CalculateRoutesError> {
+    if matches!(mode, TravelMode::Pedestrian) {
+        let speed_kph = options.and_then(|options| options.pedestrian.as_ref().and_then(|walker| walker.speed));
+        check_stated_speed(mode, "Speed", state::WALKING_SPEED_BOUNDS_KPH, speed_kph)?;
+        return Ok(Traveller::at_stated_pace(mode, speed_kph));
+    }
+    let max_speed_kph = options.and_then(|options| match mode {
+        TravelMode::Car => options.car.as_ref().and_then(|car| car.max_speed),
+        TravelMode::Scooter => options.scooter.as_ref().and_then(|scooter| scooter.max_speed),
+        TravelMode::Truck => options.truck.as_ref().and_then(|truck| truck.max_speed),
+        _ => None,
+    });
+    check_stated_speed(mode, "MaxSpeed", state::MAX_SPEED_BOUNDS_KPH, max_speed_kph)?;
+    Ok(Traveller::under_stated_limit(mode, max_speed_kph))
+}
+
+/// A speed stated in `mode`'s own option block, against the range `member` publishes.
+fn check_stated_speed(
+    mode: TravelMode,
+    member: &str,
+    bounds: (f64, f64),
+    speed_kph: Option<f64>,
+) -> Result<(), CalculateRoutesError> {
+    let Some(kph) = speed_kph else {
+        return Ok(());
+    };
+    let member = state::travel_mode_option_member(mode, member);
+    state::check_range(&member, bounds, kph).map_err(|message| invalid(&member, message))
 }
 
 /// The electric-vehicle option block a car route may set beside its own.
@@ -786,6 +827,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &declared,
         )
         .map_err(|(member, message)| invalid(&member, message))?;
+        // WHO the route is costed for: the selected mode, at the speed its own option block
+        // states for it ([`stated_traveller`]).
+        let traveller = stated_traveller(travel_mode, input.travel_mode_options.as_ref())?;
         let geometry_format = state::geometry_format("LegGeometryFormat", input.leg_geometry_format.as_ref())
             .map_err(|message| invalid("LegGeometryFormat", message))?;
 
@@ -946,7 +990,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let mut computed: Vec<state::CachedRoute> = Vec::new();
             for variant in 0..=u32::try_from(alternatives).unwrap_or(0) {
-                let route = state.compute_route(&positions, travel_mode, objective, variant);
+                let route = state.compute_route(&positions, traveller, objective, variant);
                 // `MaxAlternatives` is a MAXIMUM ("Maximum number of alternative routes to
                 // be provided"), and an alternative is ANOTHER way through the road graph:
                 // where the graph offers no further way whose own distance differs from the

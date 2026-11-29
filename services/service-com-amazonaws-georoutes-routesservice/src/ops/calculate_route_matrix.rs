@@ -29,10 +29,14 @@
 //! `Avoid.ControlledAccessHighways`: an avoidance is best-effort and a violated one
 //! "produces a notice for the violation", and a matrix entry has nowhere to carry a
 //! notice. The rest of `Avoid` is satisfied trivially (this network has no toll road,
-//! ferry, tunnel, dirt road, car shuttle train or zone), and `Allow`, `Traffic` and
-//! `TravelModeOptions` have nothing to act on for the same reason: the model carries no
-//! HOV/HOT lane, traffic variation or vehicle restriction. `DepartureTime` and `DepartNow`
-//! are validated but change nothing, because no cost here varies with the time of day.
+//! ferry, tunnel, dirt road, car shuttle train or zone), and `Allow` and `Traffic` have
+//! nothing to act on for the same reason: the model carries no HOV/HOT lane or traffic
+//! variation. Of `TravelModeOptions`, the `MaxSpeed` of the selected mode's block is the
+//! one member this network can act on — it is the most the traveller travels at, so it
+//! holds every cell's duration down to it ([`crate::state::Traveller`]) — while the
+//! vehicle dimensions and weights beside it have no road of this model to restrict.
+//! `DepartureTime` and `DepartNow` are validated but change nothing, because no cost here
+//! varies with the time of day.
 //!
 //! ## Authorization
 //!
@@ -166,7 +170,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{self, Position, RoutingObjective, TravelMode};
+use crate::state::{self, Position, RoutingObjective, TravelMode, Traveller};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -310,6 +314,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         state::check_travel_mode_options(travel_mode.as_model(), &permitted, &declared)
             .map_err(|(member, message)| invalid(&member, message))?;
+        // WHO the matrix is costed for: the selected mode, under the maximum speed its own
+        // option block states for it. The cells of a matrix asked for under a stated
+        // maximum are the cells of journeys made at no more than it.
+        let traveller = stated_traveller(travel_mode, input.travel_mode_options.as_ref())?;
         if input.depart_now == Some(true) && input.departure_time.is_some() {
             return Err(invalid(
                 "DepartNow",
@@ -407,7 +415,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         });
                         continue;
                     }
-                    let route = state.compute_route(&[*origin, *destination], travel_mode, objective, 0);
+                    let route = state.compute_route(&[*origin, *destination], traveller, objective, 0);
                     // Both endpoints are on the network, but no road of it carries the
                     // pair the whole way: there is no route, and reporting one would be
                     // metrics for travel that cannot be made.
@@ -507,6 +515,32 @@ fn declared_travel_mode_options(
         ("Scooter", options.is_some_and(|set| set.scooter.is_some())),
         ("Truck", options.is_some_and(|set| set.truck.is_some())),
     ]
+}
+
+/// The traveller a matrix is costed for: the selected travel mode, under the `MaxSpeed`
+/// its own per-mode option block states for it ("Maximum speed. Unit: kilometers per
+/// hour"). Every block of this operation's options structure declares the member, so the
+/// one belonging to the selected mode decides; a mode whose block states no maximum
+/// travels at the mode's own top speed.
+///
+/// `Err` is the model's own `ValidationException` for a speed outside the range the member
+/// publishes, which is a constraint of the request rather than a cost to compute.
+fn stated_traveller(
+    mode: TravelMode,
+    options: Option<&RouteMatrixTravelModeOptions>,
+) -> Result<Traveller, CalculateRouteMatrixError> {
+    let max_speed_kph = options.and_then(|options| match mode {
+        TravelMode::Car => options.car.as_ref().and_then(|car| car.max_speed),
+        TravelMode::Scooter => options.scooter.as_ref().and_then(|scooter| scooter.max_speed),
+        TravelMode::Truck => options.truck.as_ref().and_then(|truck| truck.max_speed),
+        TravelMode::Pedestrian | TravelMode::Transit | TravelMode::Intermodal => None,
+    });
+    if let Some(kph) = max_speed_kph {
+        let member = state::travel_mode_option_member(mode, "MaxSpeed");
+        state::check_range(&member, state::MAX_SPEED_BOUNDS_KPH, kph)
+            .map_err(|message| invalid(&member, message))?;
+    }
+    Ok(Traveller::under_stated_limit(mode, max_speed_kph))
 }
 
 /// Documented upper bound on the radius of a routing boundary circle and on the

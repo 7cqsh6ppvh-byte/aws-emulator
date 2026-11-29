@@ -236,7 +236,7 @@ use super::types::*;
 
 use crate::state::{
     self, CachedRoute, ComAmazonawsGeoroutesRoutesserviceState, Instant, Position, RoutingObjective,
-    TravelMode,
+    TravelMode, Traveller,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -384,6 +384,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         state::check_travel_mode_options(travel_mode.as_model(), &permitted, &declared)
             .map_err(|(member, message)| invalid(&member, message))?;
+        // WHO the reachable area is computed for: the selected mode, under the maximum
+        // speed its own option block states for it ([`stated_traveller`]).
+        let traveller = stated_traveller(travel_mode, input.travel_mode_options.as_ref())?;
 
         let timing = Timing::resolve(&input)?;
         let anchor = Anchor::resolve(&input)?;
@@ -428,10 +431,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     let mut state = state_handle.lock();
                     let search = Search {
                         threshold: *threshold,
-                        mode: travel_mode,
+                        traveller,
                         objective,
                         outward: anchor.outward,
-                        max_radius_m: threshold.max_radius_m(&state, travel_mode),
+                        max_radius_m: threshold.max_radius_m(&state, traveller),
                         steps: precision.steps(),
                     };
                     let vertices = ring_vertices(input.isoline_granularity.as_ref(), search.max_radius_m);
@@ -641,18 +644,19 @@ impl Threshold {
     ///
     /// A route's distance is the length of the path it travels along the roads, which is
     /// never shorter than the straight line between its endpoints, and its duration is that
-    /// path at the speed of the roads it runs on — never above the travel mode's own top
-    /// speed. So a distance threshold reaches at most its own metres, and a time threshold
-    /// at most what the mode covers in its seconds. That makes this the upper bound the
-    /// search starts from, and it is read off the same speeds the cost function uses.
+    /// path at the speed of the roads it runs on — never above the TRAVELLER's own top
+    /// speed, which is the speed its request stated for it where it stated one. So a
+    /// distance threshold reaches at most its own metres, and a time threshold at most what
+    /// the traveller covers in its seconds. That makes this the upper bound the search
+    /// starts from, and it is read off the same speeds the cost function uses.
     fn max_radius_m(
         self,
         state: &ComAmazonawsGeoroutesRoutesserviceState,
-        mode: TravelMode,
+        traveller: Traveller,
     ) -> f64 {
         match self {
             Self::Distance(metres) => metres as f64,
-            Self::Time(seconds) => seconds as f64 * state.speed_mps(mode),
+            Self::Time(seconds) => seconds as f64 * state.travel_speed_mps(traveller),
         }
     }
 
@@ -813,7 +817,7 @@ impl Precision {
 #[derive(Debug, Clone, Copy)]
 struct Search {
     threshold: Threshold,
-    mode: TravelMode,
+    traveller: Traveller,
     objective: RoutingObjective,
     /// Whether travel runs out of the anchor or into it.
     outward: bool,
@@ -907,7 +911,7 @@ fn boundary_radius_m(
         } else {
             [candidate, anchor]
         };
-        let route = state.compute_route(&positions, search.mode, search.objective, 0);
+        let route = state.compute_route(&positions, search.traveller, search.objective, 0);
         route.connected && search.threshold.cost_of(&route) <= search.threshold.limit()
     };
     if within_threshold(search.max_radius_m) {
@@ -962,6 +966,31 @@ fn declared_travel_mode_options(options: Option<&IsolineTravelModeOptions>) -> [
         ("Scooter", options.is_some_and(|set| set.scooter.is_some())),
         ("Truck", options.is_some_and(|set| set.truck.is_some())),
     ]
+}
+
+/// The traveller an isoline is computed for: the selected travel mode, under the `MaxSpeed`
+/// its own per-mode option block states for it ("The maximum speed of the vehicle in
+/// kilometers per hour"). The area reachable inside a time threshold is therefore the area
+/// reachable by THAT traveller, not by the mode's default one.
+///
+/// `Err` is the model's own `ValidationException` for a speed outside the range the member
+/// publishes, which is a constraint of the request rather than an area to compute.
+fn stated_traveller(
+    mode: TravelMode,
+    options: Option<&IsolineTravelModeOptions>,
+) -> Result<Traveller, CalculateIsolinesError> {
+    let max_speed_kph = options.and_then(|options| match mode {
+        TravelMode::Car => options.car.as_ref().and_then(|car| car.max_speed),
+        TravelMode::Scooter => options.scooter.as_ref().and_then(|scooter| scooter.max_speed),
+        TravelMode::Truck => options.truck.as_ref().and_then(|truck| truck.max_speed),
+        TravelMode::Pedestrian | TravelMode::Transit | TravelMode::Intermodal => None,
+    });
+    if let Some(kph) = max_speed_kph {
+        let member = state::travel_mode_option_member(mode, "MaxSpeed");
+        state::check_range(&member, state::MAX_SPEED_BOUNDS_KPH, kph)
+            .map_err(|message| invalid(&member, message))?;
+    }
+    Ok(Traveller::under_stated_limit(mode, max_speed_kph))
 }
 
 /// The model's own `ValidationException` (HTTP 400) for a request member this service

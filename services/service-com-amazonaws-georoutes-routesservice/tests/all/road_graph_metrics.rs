@@ -31,7 +31,7 @@
 //! are read off the same traversal as every other metric of this service.
 use serde_json::{json, Value};
 
-use crate::routing::{great_circle_m, int, post, routes_service, MATRIX, OPTIMIZE, ROUTES};
+use crate::routing::{great_circle_m, int, position, post, routes_service, ISOLINES, MATRIX, OPTIMIZE, ROUTES};
 
 /// The grid's road spacing in degrees, as `src/state.rs` holds it (`ROAD_SPACING_DEG`): a
 /// submitted position is matched onto a road at most half of it away in each axis, which is
@@ -567,6 +567,394 @@ async fn sole_connection(
         "case {case:?}: an origin and one waypoint make one connection, got {connections:?}"
     );
     connections[0].clone()
+}
+
+// ---------------------------------------------------------------------------
+// The speed a request states for its traveller
+// ---------------------------------------------------------------------------
+
+/// Vehicle maximum speeds, in km/h, spanning the published range of the member that states
+/// one (`smithy_query(query="shape",shape="RouteMatrixCarOptions")`: `MaxSpeed`, a
+/// `SpeedKilometersPerHour` with `@range` min 3.6, max 252, "Maximum speed. Unit:
+/// kilometers per hour"): both published bounds and two values between them. The top of
+/// the range is above every road of this network and above every mode's own top speed, so
+/// it is the row that must change nothing.
+const STATED_MAX_SPEEDS_KPH: [f64; 4] = [3.6, 20.0, 60.0, 252.0];
+
+/// Walking speeds, in km/h, spanning the published range of the member that states one
+/// (`smithy_query(query="shape",shape="RoutePedestrianOptions")`: `Speed`, `@range` min
+/// 1.8, max 7.2, "Walking speed in Kilometers per hour"). 5 km/h is the pace this service
+/// walks at when a request states none, so that row must change nothing.
+const STATED_WALKING_SPEEDS_KPH: [f64; 4] = [1.8, 3.0, 5.0, 7.2];
+
+/// A stated maximum speed is the MOST travel is made at: no cell asked for under one
+/// implies a higher pace than it, every cell asked for under one is at least as slow as the
+/// same cell with no maximum stated, a lower maximum is never quicker than a higher one,
+/// and a maximum above every road the mode may travel changes nothing at all.
+///
+/// The rows span the modes whose option block states a maximum, the published range of the
+/// member, and a journey confined to the local streets beside one long enough to travel the
+/// numbered network — where the paces the maximum is held against are different roads.
+#[tokio::test]
+async fn a_stated_maximum_speed_bounds_the_pace_of_every_matrix_cell() {
+    let router = routes_service();
+
+    for mode in ["Car", "Truck", "Scooter"] {
+        for (pair, origin, destination) in [PAIRS[0], PAIRS[3]] {
+            let open_case = format!("{mode}, {pair}, no stated maximum");
+            let open = matrix_cell(&router, origin, destination, mode, None, &open_case).await;
+            let open_distance = int(&open, "Distance", &open_case);
+            let open_duration = int(&open, "Duration", &open_case);
+
+            let mut lower: Option<(f64, i64)> = None;
+            for kph in STATED_MAX_SPEEDS_KPH {
+                let case = format!("{mode}, {pair}, MaxSpeed {kph} km/h");
+                let cell = matrix_cell(&router, origin, destination, mode, Some(kph), &case).await;
+                let distance = int(&cell, "Distance", &case);
+                let duration = int(&cell, "Duration", &case);
+                assert!(
+                    distance > 0 && duration > 0,
+                    "case {case:?}: the pair is routed, so it covers ground and takes time, got {cell:?}"
+                );
+                let implied = distance as f64 / duration as f64;
+                let stated = kph * KPH_TO_MPS;
+                assert!(
+                    implied <= stated + 0.2,
+                    "case {case:?}: a stated maximum is the most travel is made at, so the cell \
+                     cannot imply more than {stated:.2} m/s, got {distance} m in {duration} s, \
+                     i.e. {implied:.2} m/s"
+                );
+                assert!(
+                    duration + 1 >= open_duration,
+                    "case {case:?}: a stated maximum cannot make a journey quicker than the \
+                     {open_duration} s it takes with none stated, got {duration} s"
+                );
+                if let Some((lower_kph, lower_duration)) = lower {
+                    assert!(
+                        duration <= lower_duration + 1,
+                        "case {case:?}: a higher maximum is never slower than {lower_kph} km/h, \
+                         got {duration} s against {lower_duration} s"
+                    );
+                }
+                lower = Some((kph, duration));
+                if kph >= STATED_MAX_SPEEDS_KPH[STATED_MAX_SPEEDS_KPH.len() - 1] {
+                    assert_eq!(
+                        (distance, duration),
+                        (open_distance, open_duration),
+                        "case {case:?}: this maximum is above every road this mode may travel, so \
+                         the road and the mode are still what pace the journey — it must report \
+                         what the same request with no maximum reports"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A stated walking speed is the PACE the walk is made at: the walk takes its distance at
+/// that speed, a higher stated speed is quicker, and stating the pace this service walks at
+/// anyway changes nothing.
+///
+/// Every road a walker may use is posted at or above that default pace, so a stated speed
+/// at or below it is what paces the whole walk; the top of the published range is above
+/// what a footpath is posted at, so there the road can still be the slower of the two and
+/// the assertion is the bound rather than the equality.
+#[tokio::test]
+async fn a_stated_walking_speed_is_the_pace_of_the_walk() {
+    let router = routes_service();
+    let (pair, origin, destination) = PAIRS[0];
+    let open_case = format!("{pair}, no stated speed");
+    let open = route_summary(&router, origin, destination, "Pedestrian", None, &open_case).await;
+    let open_duration = int(&open, "Duration", &open_case);
+
+    let mut slower: Option<(f64, i64)> = None;
+    for kph in STATED_WALKING_SPEEDS_KPH {
+        let case = format!("{pair}, Speed {kph} km/h");
+        let summary = route_summary(&router, origin, destination, "Pedestrian", Some(kph), &case).await;
+        let distance = int(&summary, "Distance", &case);
+        let duration = int(&summary, "Duration", &case);
+        assert!(
+            distance > 0 && duration > 0,
+            "case {case:?}: the pair is walkable, so it covers ground and takes time, got {summary:?}"
+        );
+        let implied = distance as f64 / duration as f64;
+        let stated = kph * KPH_TO_MPS;
+        assert!(
+            implied <= stated + 0.05,
+            "case {case:?}: a walk is made at the speed stated for it, so it cannot imply more \
+             than {stated:.2} m/s, got {distance} m in {duration} s, i.e. {implied:.2} m/s"
+        );
+        if kph <= FOOTPATH_SPEED_KPH {
+            // No road a walker may use is posted below the default walking pace, and a
+            // walker gives up nothing at a junction, so a speed at or under it paces the
+            // whole walk.
+            assert!(
+                (implied - stated).abs() <= 0.02 * stated + 0.01,
+                "case {case:?}: every road carries a walker at this speed, so the walk is made at \
+                 {stated:.2} m/s throughout, got {implied:.2} m/s"
+            );
+        }
+        if (kph - FOOTPATH_SPEED_KPH).abs() < f64::EPSILON {
+            assert_eq!(
+                duration, open_duration,
+                "case {case:?}: this is the pace the service walks at when a request states none, \
+                 so stating it must report what the same request with no speed reports"
+            );
+        }
+        if let Some((slower_kph, slower_duration)) = slower {
+            assert!(
+                duration <= slower_duration,
+                "case {case:?}: a higher stated speed is never slower than {slower_kph} km/h, got \
+                 {duration} s against {slower_duration} s"
+            );
+        }
+        slower = Some((kph, duration));
+    }
+}
+
+/// One cost function serves every operation that reports a route metric, and the speed a
+/// request states for its traveller reaches all of them: a matrix cell and the direct route
+/// for the same pair under the same stated maximum report the same metrics, and a walk
+/// asked for through CalculateRoutes and through OptimizeWaypoints under the same stated
+/// walking speed does too.
+#[tokio::test]
+async fn a_stated_speed_reaches_every_operation_that_reports_a_route_metric() {
+    let router = routes_service();
+
+    for (pair, origin, destination) in [PAIRS[0], PAIRS[3]] {
+        // A vehicle maximum, which the matrix and the route both declare.
+        let case = format!("Car, {pair}, MaxSpeed 45 km/h");
+        let cell = matrix_cell(&router, origin, destination, "Car", Some(45.0), &case).await;
+        let summary = route_summary(&router, origin, destination, "Car", Some(45.0), &case).await;
+        assert_eq!(
+            (int(&summary, "Distance", &case), int(&summary, "Duration", &case)),
+            (int(&cell, "Distance", &case), int(&cell, "Duration", &case)),
+            "case {case:?}: the cell and the direct route are one traversal under one stated \
+             maximum, got {summary:?} against {cell:?}"
+        );
+
+        // A walking speed, which the route and the waypoint optimization both declare.
+        let case = format!("Pedestrian, {pair}, Speed 3 km/h");
+        let walk = route_summary(&router, origin, destination, "Pedestrian", Some(3.0), &case).await;
+        let (status, answer, _) = post(
+            &router,
+            OPTIMIZE,
+            &json!({
+                "Origin": origin,
+                "OriginOptions": { "Id": "depot" },
+                "Waypoints": [{ "Id": "stop", "Position": destination }],
+                "TravelMode": "Pedestrian",
+                "TravelModeOptions": { "Pedestrian": { "Speed": 3.0 } },
+                "OptimizeSequencingFor": "FastestRoute",
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+        let connection = &answer["Connections"][0];
+        assert_eq!(
+            (
+                int(connection, "Distance", &case),
+                int(connection, "TravelDuration", &case)
+            ),
+            (int(&walk, "Distance", &case), int(&walk, "Duration", &case)),
+            "case {case:?}: the connection and the direct route are one traversal under one \
+             stated walking speed, got {connection:?} against {walk:?}"
+        );
+    }
+}
+
+/// The area reachable within a TIME is the area reachable by the traveller the request
+/// describes: a stated maximum speed holds the isoline's reach to what that maximum covers
+/// in the threshold's seconds, and so inside the area reachable with no maximum stated.
+#[tokio::test]
+async fn a_stated_maximum_speed_holds_in_the_area_reachable_within_a_time() {
+    let router = routes_service();
+    let anchor = [-122.3321, 47.6062];
+    let seconds = 900_i64;
+    // An anchor is matched onto a road before anything is reached from it, and a match
+    // moves a position at most half the grid spacing in each axis.
+    let slack_m = 4.0 * ROAD_SPACING_DEG * 111_320.0;
+
+    let open = isoline_reach_m(&router, anchor, seconds, None, "no stated maximum").await;
+    for kph in [3.6, 36.0] {
+        let case = format!("MaxSpeed {kph} km/h");
+        let reach = isoline_reach_m(&router, anchor, seconds, Some(kph), &case).await;
+        let covers = seconds as f64 * kph * KPH_TO_MPS;
+        assert!(
+            reach <= covers + slack_m,
+            "case {case:?}: a traveller held to {kph} km/h covers {covers:.0} m in {seconds} s, \
+             so the area cannot reach further than that, got {reach:.0} m"
+        );
+        assert!(
+            reach < open,
+            "case {case:?}: holding the traveller to {kph} km/h cannot reach as far as the \
+             {open:.0} m reached with no maximum stated, got {reach:.0} m"
+        );
+    }
+}
+
+/// A speed outside the range its own member publishes is refused, not quietly costed: the
+/// bounds are the model's (`MaxSpeed` 3.6..252, `Speed` 1.8..7.2), and a value just past
+/// either end of either member is a `ValidationException` naming that member and the bound
+/// it broke.
+#[tokio::test]
+async fn a_stated_speed_outside_the_published_range_is_refused() {
+    let router = routes_service();
+    let (_, origin, destination) = PAIRS[0];
+
+    // member path, the body that states it, the sentence the bound it broke is stated with.
+    let refusals: [(&str, Value, &str); 4] = [
+        (
+            "TravelModeOptions.Car.MaxSpeed",
+            json!({
+                "Origins": [{ "Position": origin }],
+                "Destinations": [{ "Position": destination }],
+                "TravelMode": "Car",
+                "TravelModeOptions": { "Car": { "MaxSpeed": 3.5 } },
+            }),
+            "'TravelModeOptions.Car.MaxSpeed' must not be less than 3.6",
+        ),
+        (
+            "TravelModeOptions.Car.MaxSpeed",
+            json!({
+                "Origins": [{ "Position": origin }],
+                "Destinations": [{ "Position": destination }],
+                "TravelMode": "Car",
+                "TravelModeOptions": { "Car": { "MaxSpeed": 252.1 } },
+            }),
+            "'TravelModeOptions.Car.MaxSpeed' must not be greater than 252",
+        ),
+        (
+            "TravelModeOptions.Pedestrian.Speed",
+            json!({
+                "Origin": origin,
+                "Destination": destination,
+                "TravelMode": "Pedestrian",
+                "TravelModeOptions": { "Pedestrian": { "Speed": 1.7 } },
+            }),
+            "'TravelModeOptions.Pedestrian.Speed' must not be less than 1.8",
+        ),
+        (
+            "TravelModeOptions.Pedestrian.Speed",
+            json!({
+                "Origin": origin,
+                "Destination": destination,
+                "TravelMode": "Pedestrian",
+                "TravelModeOptions": { "Pedestrian": { "Speed": 7.3 } },
+            }),
+            "'TravelModeOptions.Pedestrian.Speed' must not be greater than 7.2",
+        ),
+    ];
+
+    for (member, body, message) in refusals {
+        let path = if body.get("Origins").is_some() { MATRIX } else { ROUTES };
+        let case = format!("{member} outside its range: {body}");
+        let (status, answer, _) = post(&router, path, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a speed outside the range its member publishes is refused, got \
+             {status} with {answer:?}"
+        );
+        assert_eq!(
+            answer["message"].as_str(),
+            Some(message),
+            "case {case:?}: expected the bound it broke, got {answer:?}"
+        );
+        assert_eq!(
+            answer["fieldList"][0]["name"].as_str(),
+            Some(member),
+            "case {case:?}: the refusal names the member at fault, got {answer:?}"
+        );
+    }
+}
+
+/// The single cell of a 1x1 matrix, asked for with the maximum speed `max_speed_kph` stated
+/// in the option block of `travel_mode` where one is given.
+async fn matrix_cell(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    origin: [f64; 2],
+    destination: [f64; 2],
+    travel_mode: &str,
+    max_speed_kph: Option<f64>,
+    case: &str,
+) -> Value {
+    let mut body = json!({
+        "Origins": [{ "Position": origin }],
+        "Destinations": [{ "Position": destination }],
+        "TravelMode": travel_mode,
+        "OptimizeRoutingFor": "FastestRoute",
+    });
+    if let Some(kph) = max_speed_kph {
+        body["TravelModeOptions"] = json!({ travel_mode: { "MaxSpeed": kph } });
+    }
+    let (status, answer, _) = post(router, MATRIX, &body).await;
+    assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+    let cell = answer["RouteMatrix"][0][0].clone();
+    assert!(
+        cell["Error"].is_null(),
+        "case {case:?}: the pair is on the road network, so it is routed, got {cell:?}"
+    );
+    cell
+}
+
+/// The summary of the direct route between two positions, asked for with the speed
+/// `speed_kph` stated in the option block of `travel_mode` where one is given — a walker's
+/// `Speed`, a vehicle's `MaxSpeed`.
+async fn route_summary(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    origin: [f64; 2],
+    destination: [f64; 2],
+    travel_mode: &str,
+    speed_kph: Option<f64>,
+    case: &str,
+) -> Value {
+    let mut body = json!({
+        "Origin": origin,
+        "Destination": destination,
+        "TravelMode": travel_mode,
+        "OptimizeRoutingFor": "FastestRoute",
+    });
+    if let Some(kph) = speed_kph {
+        let member = if travel_mode == "Pedestrian" { "Speed" } else { "MaxSpeed" };
+        body["TravelModeOptions"] = json!({ travel_mode: { member: kph } });
+    }
+    let (status, answer, _) = post(router, ROUTES, &body).await;
+    assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+    answer["Routes"][0]["Summary"].clone()
+}
+
+/// How far the isoline for a time threshold of `seconds` reaches from `anchor`, in metres,
+/// under the stated maximum speed `max_speed_kph` where one is given.
+async fn isoline_reach_m(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    anchor: [f64; 2],
+    seconds: i64,
+    max_speed_kph: Option<f64>,
+    case: &str,
+) -> f64 {
+    let mut body = json!({
+        "Origin": anchor,
+        "Thresholds": { "Time": [seconds] },
+        "IsolineGeometryFormat": "Simple",
+        "IsolineGranularity": { "MaxPoints": 31 },
+        "TravelMode": "Car",
+    });
+    if let Some(kph) = max_speed_kph {
+        body["TravelModeOptions"] = json!({ "Car": { "MaxSpeed": kph } });
+    }
+    let (status, answer, _) = post(router, ISOLINES, &body).await;
+    assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+    let ring = answer["Isolines"][0]["Geometries"][0]["Polygon"][0]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: a Simple isoline carries a Polygon, got {answer:?}"))
+        .clone();
+    assert!(
+        ring.len() >= 4,
+        "case {case:?}: a linear ring carries at least 4 positions, got {ring:?}"
+    );
+    ring.iter()
+        .map(|value| great_circle_m(anchor, position(value, case)))
+        .fold(0.0_f64, f64::max)
 }
 
 /// The single cell of a 1x1 matrix for `origin` -> `destination`, which must be routed.

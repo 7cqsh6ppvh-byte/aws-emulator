@@ -14,9 +14,13 @@
 //! the stretches it travels along them — which is the length of the geometry the response
 //! carries, and never the straight line between the endpoints, because no road of the grid
 //! runs diagonally — and its DURATION is each stretch's length at the posted speed of the
-//! road THAT stretch runs on, held down to the travel mode's own top speed
-//! ([`ComAmazonawsGeoroutesRoutesserviceState::travel_mode_speeds`]) wherever the mode
-//! cannot keep up with the road. So the road CLASSES are part of the cost: the numbered
+//! road THAT stretch runs on, held down to the TRAVELLER's own top speed wherever the
+//! traveller cannot keep up with the road. That top speed is the one the request stated for
+//! the traveller in its travel-mode options where it stated one — a vehicle's maximum speed
+//! or a pedestrian's walking speed — and otherwise the travel mode's own
+//! ([`Traveller`], [`ComAmazonawsGeoroutesRoutesserviceState::travel_mode_speeds`]), so a
+//! journey asked for under a stated speed is costed for that traveller and not for the
+//! mode's default one. So the road CLASSES are part of the cost: the numbered
 //! classes are the network's through-roads and are joined and left where they meet one
 //! another rather than wherever a street crosses them, so a journey long enough to reach
 //! one of those access points travels most of its length near their posted speed, while a
@@ -339,6 +343,107 @@ impl TravelMode {
     pub fn is_pedestrian(self) -> bool {
         matches!(self, Self::Pedestrian)
     }
+}
+
+/// WHO is travelling, as the cost function needs to know them: the travel mode, and the
+/// speed the request's own travel-mode options stated for that traveller.
+///
+/// A mode carries a top speed of its own
+/// ([`ComAmazonawsGeoroutesRoutesserviceState::speed_mps`]), and the per-mode option block
+/// of a request may state the traveller's speed instead. The two members that do are read
+/// as their own documentation words them, so a stated value reaches the duration the same
+/// way for every operation that declares it:
+///
+/// * a vehicle's `MaxSpeed` ("Maximum speed. Unit: kilometers per hour") is the MOST the
+///   traveller travels at, so it holds travel down where it is the lower of the two and
+///   changes nothing where the vehicle is the slower one;
+/// * a pedestrian's `Speed` ("Walking speed in Kilometers per hour") is the PACE the
+///   traveller walks at, so it replaces the mode's default pace in either direction.
+///
+/// Neither ever raises travel above the posted speed of the road being travelled: that
+/// limit belongs to the road ([`road_graph`]), and this is the traveller's own side of the
+/// same minimum.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Traveller {
+    /// The travel mode the request selected, which decides the roads the traveller may use
+    /// and the top speed it has when the request states none.
+    pub mode: TravelMode,
+    /// The speed the request's own option block for `mode` stated, if it stated one.
+    stated: Option<StatedSpeed>,
+}
+
+/// The speed a request stated for the traveller, and which of the two documented kinds it
+/// is ([`Traveller`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum StatedSpeed {
+    /// `Speed`, in km/h: the pace travel is made at.
+    Pace(f64),
+    /// `MaxSpeed`, in km/h: the most travel is made at.
+    Limit(f64),
+}
+
+impl Traveller {
+    /// A traveller of `mode` whose option block states the PACE it travels at, as a
+    /// pedestrian's `Speed` does, in km/h.
+    pub fn at_stated_pace(mode: TravelMode, speed_kph: Option<f64>) -> Self {
+        Self {
+            mode,
+            stated: usable_speed(speed_kph).map(StatedSpeed::Pace),
+        }
+    }
+
+    /// A traveller of `mode` whose option block states the MOST it travels at, as a
+    /// vehicle's `MaxSpeed` does, in km/h.
+    pub fn under_stated_limit(mode: TravelMode, max_speed_kph: Option<f64>) -> Self {
+        Self {
+            mode,
+            stated: usable_speed(max_speed_kph).map(StatedSpeed::Limit),
+        }
+    }
+
+    /// The traveller's top speed in metres per second, given the top speed `mode` itself
+    /// has: the stated pace where one was stated, the lower of the two where a limit was,
+    /// and the mode's own where the request stated nothing.
+    fn top_speed_mps(self, mode_top_speed_mps: f64) -> f64 {
+        let speed = match self.stated {
+            None => mode_top_speed_mps,
+            Some(StatedSpeed::Pace(kph)) => kph * KPH_TO_MPS,
+            Some(StatedSpeed::Limit(kph)) => mode_top_speed_mps.min(kph * KPH_TO_MPS),
+        };
+        speed.max(f64::MIN_POSITIVE)
+    }
+
+    /// This traveller as part of a memo key: the mode, and the speed stated for it — two
+    /// requests that state different speeds are two different journeys.
+    fn key_fragment(self) -> String {
+        match self.stated {
+            None => self.mode.as_model().to_string(),
+            Some(StatedSpeed::Pace(kph)) => format!("{}@{kph}", self.mode.as_model()),
+            Some(StatedSpeed::Limit(kph)) => format!("{}<={kph}", self.mode.as_model()),
+        }
+    }
+}
+
+/// A speed read off a request member, in km/h, where it is one travel can be made at. The
+/// model pins each speed member to a positive range and the handler reading it holds the
+/// value to that range ([`MAX_SPEED_BOUNDS_KPH`], [`WALKING_SPEED_BOUNDS_KPH`]), so this is
+/// the belt: a value that is no speed at all leaves the traveller on the top speed of its
+/// mode rather than dividing a duration by it.
+fn usable_speed(speed_kph: Option<f64>) -> Option<f64> {
+    speed_kph.filter(|speed| speed.is_finite() && *speed > 0.0)
+}
+
+/// The published range of a vehicle's `MaxSpeed`, in km/h: `SpeedKilometersPerHour`'s
+/// `@range` as every operation's own per-mode option block declares it (min 3.6, max 252).
+pub const MAX_SPEED_BOUNDS_KPH: (f64, f64) = (3.6, 252.0);
+
+/// The published range of a pedestrian's `Speed`, in km/h (`@range` min 1.8, max 7.2).
+pub const WALKING_SPEED_BOUNDS_KPH: (f64, f64) = (1.8, 7.2);
+
+/// The member path a refusal names the speed stated in `mode`'s own option block by:
+/// `TravelModeOptions.<Mode>.<member>`, the model's own spelling.
+pub fn travel_mode_option_member(mode: TravelMode, member: &str) -> String {
+    format!("{TRAVEL_MODE_OPTIONS_MEMBER}.{}.{member}", mode.as_model())
 }
 
 /// `RoutingObjective` / `WaypointOptimizationSequencingObjective`: the trade-off between
@@ -940,6 +1045,14 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
             .max(f64::MIN_POSITIVE)
     }
 
+    /// Top travel speed of `traveller`, in metres per second: the speed its request stated
+    /// for it, held against the top speed of its mode ([`Traveller`]). It is the one place
+    /// a traveller's own speed is resolved, so every operation that declares a speed member
+    /// costs a stretch of road for the same traveller identically.
+    pub fn travel_speed_mps(&self, traveller: Traveller) -> f64 {
+        traveller.top_speed_mps(self.speed_mps(traveller.mode))
+    }
+
     /// Materialise the grid cell holding `pos`, if it is not materialised yet.
     ///
     /// A cell outside every mapped territory carries NO road: the network covers mapped
@@ -1069,11 +1182,11 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
     pub fn compute_route(
         &mut self,
         positions: &[Position],
-        mode: TravelMode,
+        traveller: Traveller,
         objective: RoutingObjective,
         variant: u32,
     ) -> CachedRoute {
-        let key = route_key(positions, mode, objective, variant);
+        let key = route_key(positions, traveller, objective, variant);
         if let Some(hit) = self.calculated_routes.get(&key) {
             return hit.clone();
         }
@@ -1084,7 +1197,7 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
         let mut uses_controlled_access_highway = false;
 
         for pair in positions.windows(2) {
-            let leg = self.leg_between(pair[0], pair[1], mode, objective, variant);
+            let leg = self.leg_between(pair[0], pair[1], traveller, objective, variant);
             // The roads the route travelled, counted per stretch travelled on one: an
             // endpoint that inherited the road of its neighbour is the same travel on that
             // road, not a second traversal of it, and no more is a shape point of the road
@@ -1150,11 +1263,15 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
         &mut self,
         from: Position,
         to: Position,
-        mode: TravelMode,
+        traveller: Traveller,
         objective: RoutingObjective,
         variant: u32,
     ) -> CachedLeg {
-        let top_speed_mps = self.speed_mps(mode);
+        let mode = traveller.mode;
+        // The traveller's own top speed, which is the speed its request stated for it where
+        // it stated one ([`Traveller`]): what holds travel below the posted speed of a road
+        // wherever the traveller is the slower of the two.
+        let top_speed_mps = self.travel_speed_mps(traveller);
         let leg = |path: Vec<PathVertex>, distance_m: i64, duration_s: i64, connected: bool| CachedLeg {
             start: from,
             end: to,
@@ -1807,11 +1924,11 @@ pub fn clamp_cost(value: f64) -> i64 {
     (value.round() as i64).clamp(0, MAX_DISTANCE_OR_DURATION)
 }
 
-/// The memo key of a route: the positions at the geometry's precision, the travel mode,
-/// the objective and the alternative index.
+/// The memo key of a route: the positions at the geometry's precision, the traveller (its
+/// mode and the speed the request stated for it), the objective and the alternative index.
 pub fn route_key(
     positions: &[Position],
-    mode: TravelMode,
+    traveller: Traveller,
     objective: RoutingObjective,
     variant: u32,
 ) -> String {
@@ -1819,7 +1936,7 @@ pub fn route_key(
     for position in positions {
         key.push_str(&format!("{:.6},{:.6};", position[0], position[1]));
     }
-    key.push_str(mode.as_model());
+    key.push_str(&traveller.key_fragment());
     key.push('/');
     key.push_str(match objective {
         RoutingObjective::FastestRoute => "FastestRoute",

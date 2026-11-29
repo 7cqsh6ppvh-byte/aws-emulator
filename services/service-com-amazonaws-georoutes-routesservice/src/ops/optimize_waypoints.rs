@@ -166,7 +166,7 @@ use super::types::*;
 
 use std::collections::HashMap;
 
-use crate::state::{self, Instant, Position, RoadOrientation, RoutingObjective, TravelMode};
+use crate::state::{self, Instant, Position, RoadOrientation, RoutingObjective, TravelMode, Traveller};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -348,6 +348,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         state::check_travel_mode_options(travel_mode.as_model(), &permitted, &declared)
             .map_err(|(member, message)| invalid(&member, message))?;
+        // WHO the journey is costed for: the selected mode, at the speed its own option
+        // block states for it ([`stated_traveller`]).
+        let traveller = stated_traveller(travel_mode, input.travel_mode_options.as_ref())?;
 
         let clustering = match input.clustering.as_ref() {
             None => None,
@@ -556,7 +559,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .chain(destination.iter())
                     .collect();
                 let mut state = state_handle.lock();
-                clustering.assign(&mut state, &stops, travel_mode, objective)
+                clustering.assign(&mut state, &stops, traveller, objective)
             }
         };
 
@@ -595,7 +598,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         continue;
                     }
                     let route =
-                        state.compute_route(&[stops[from].position, stops[to].position], travel_mode, objective, 0);
+                        state.compute_route(&[stops[from].position, stops[to].position], traveller, objective, 0);
                     hops[from][to] = (route.distance_m, route.duration_s);
                 }
             }
@@ -1144,12 +1147,14 @@ impl Clustering {
         self,
         state: &mut state::ComAmazonawsGeoroutesRoutesserviceState,
         stops: &[&Stop],
-        mode: TravelMode,
+        traveller: Traveller,
         objective: RoutingObjective,
     ) -> HashMap<String, i32> {
         let groups: Vec<Option<usize>> = match self {
-            Self::DrivingDistance { distance_m } => driving_distance_groups(state, stops, mode, objective, distance_m),
-            Self::TopologySegment => topology_segment_groups(state, stops, mode),
+            Self::DrivingDistance { distance_m } => {
+                driving_distance_groups(state, stops, traveller, objective, distance_m)
+            }
+            Self::TopologySegment => topology_segment_groups(state, stops, traveller.mode),
         };
         // The group ids above are whichever representative each algorithm settled on, so
         // they are renumbered into the indices the answer reports.
@@ -1197,7 +1202,7 @@ const DEFAULT_DRIVING_DISTANCE_M: i64 = 5;
 fn driving_distance_groups(
     state: &mut state::ComAmazonawsGeoroutesRoutesserviceState,
     stops: &[&Stop],
-    mode: TravelMode,
+    traveller: Traveller,
     objective: RoutingObjective,
     distance_m: i64,
 ) -> Vec<Option<usize>> {
@@ -1207,7 +1212,7 @@ fn driving_distance_groups(
             if state::haversine_m(stops[i].position, stops[j].position) > distance_m as f64 {
                 continue;
             }
-            let route = state.compute_route(&[stops[i].position, stops[j].position], mode, objective, 0);
+            let route = state.compute_route(&[stops[i].position, stops[j].position], traveller, objective, 0);
             if route.connected && route.distance_m <= distance_m {
                 let (a, b) = (find_group(&mut parent, i), find_group(&mut parent, j));
                 parent[a] = b;
@@ -1399,4 +1404,28 @@ fn declared_travel_mode_options(
         ),
         ("Truck", options.is_some_and(|set| set.truck.is_some())),
     ]
+}
+
+/// The traveller a journey is costed for: the selected travel mode, at the `Speed` its own
+/// per-mode option block states for it ("Walking speed in Kilometers per hour", the one
+/// speed member this operation's options structure declares — its truck block states
+/// dimensions and weights, which no road of this model restricts). A request that states no
+/// speed leaves the traveller on the top speed of its mode.
+///
+/// `Err` is the model's own `ValidationException` for a speed outside the range the member
+/// publishes, which is a constraint of the request rather than a cost to compute.
+fn stated_traveller(
+    mode: TravelMode,
+    options: Option<&WaypointOptimizationTravelModeOptions>,
+) -> Result<Traveller, OptimizeWaypointsError> {
+    let speed_kph = options.and_then(|options| match mode {
+        TravelMode::Pedestrian => options.pedestrian.as_ref().and_then(|walker| walker.speed),
+        _ => None,
+    });
+    if let Some(kph) = speed_kph {
+        let member = state::travel_mode_option_member(mode, "Speed");
+        state::check_range(&member, state::WALKING_SPEED_BOUNDS_KPH, kph)
+            .map_err(|message| invalid(&member, message))?;
+    }
+    Ok(Traveller::at_stated_pace(mode, speed_kph))
 }
