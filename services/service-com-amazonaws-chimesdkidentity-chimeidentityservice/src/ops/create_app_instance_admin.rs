@@ -179,8 +179,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // LOCK ORDER: this service's store first, the shared admin directory second — the
         // order every writer in this crate takes them in — and the store guard is held
         // across the promotion below, so the identity this create checked and the record it
-        // writes belong to ONE snapshot: a delete of the app instance cannot land between
-        // the check and the write and leave a promotion over an instance nobody holds.
+        // writes belong to ONE snapshot: neither a delete of the app instance nor a delete
+        // of the identity being promoted can land between the check and the write and leave
+        // a promotion of a resource this service no longer holds.
         let store = state.lock();
 
         // Only the two identity kinds may be promoted, and an administrator is an identity

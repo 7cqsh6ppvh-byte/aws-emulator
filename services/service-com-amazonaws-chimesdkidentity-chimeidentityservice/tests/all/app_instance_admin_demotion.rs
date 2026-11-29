@@ -22,6 +22,12 @@
 //! served from a record a delete left behind, whether the delete ran before the read or
 //! concurrently with it, and deleting the promoted identity drops the promotions held for
 //! it.
+//!
+//! The last test pins the same rule from the WRITER's side: the existence a promotion is
+//! refused on and the record it writes come from one snapshot of this service's store, so a
+//! delete of either side of a promotion is ordered either before the promotion — which is
+//! then refused — or after it — which then takes the promotion with it, leaving the shared
+//! directory with no promotion of a resource this service no longer holds.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -855,4 +861,146 @@ async fn deleting_a_promoted_identity_drops_its_promotion() {
         !listed.contains(&revived),
         "a re-created identity must not be listed as an admin, got {listed:?}"
     );
+}
+
+/// Which delete runs CONCURRENTLY with the `CreateAppInstanceAdmin` promoting the identity
+/// that delete removes — the two deletes whose completion is what the promotion's own
+/// existence checks refuse on.
+#[derive(Debug, Clone, Copy)]
+enum RacingDelete {
+    /// `DeleteAppInstanceUser` of the identity being promoted.
+    ThePromotedIdentity,
+    /// `DeleteAppInstance` of the app instance scoping the promotion.
+    TheScopingAppInstance,
+}
+
+impl RacingDelete {
+    /// Run this delete and answer its `(status, body)`.
+    async fn run(self, emulator: &Emulator, instance: &str, identity: &str) -> (u16, Value) {
+        match self {
+            RacingDelete::ThePromotedIdentity => {
+                delete_identity(emulator, IdentityKind::User, identity).await
+            }
+            RacingDelete::TheScopingAppInstance => delete_app_instance(emulator, instance).await,
+        }
+    }
+}
+
+/// RULE: the existence a promotion is refused on and the record it writes to the shared
+/// directory come from ONE snapshot of this service's store, so a delete of either side of
+/// a promotion is ordered either entirely BEFORE it — and the promotion is then refused
+/// exactly as a promotion naming the resource that delete removed is refused — or entirely
+/// AFTER it — and the delete then takes the promotion with it. Either way the directory the
+/// role is read from, here and in the sibling that honours it, holds no promotion of an
+/// identity or an app instance this service no longer has.
+///
+/// The rows span what the rule generalises over: which delete races the promotion (the
+/// promoted identity's own, the scoping app instance's), and whether the racing promotion is
+/// the identity's first or a repeat of one already recorded — over a run of rounds, so
+/// either order is reached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_racing_a_promotion_leaves_no_promotion_of_the_deleted_resource() {
+    for racing in [
+        RacingDelete::ThePromotedIdentity,
+        RacingDelete::TheScopingAppInstance,
+    ] {
+        for already_promoted in [false, true] {
+            let emulator = Arc::new(Emulator::new());
+            for round in 0..CONCURRENT_ROUNDS {
+                let case =
+                    format!("{racing:?}, already promoted: {already_promoted}, round {round}");
+                let token = format!("promote-race-{racing:?}-{already_promoted}-{round}");
+                let instance = emulator
+                    .app_instance(&format!("promote-race-{round}"), &token)
+                    .await;
+                let subject = emulator
+                    .user(&instance, "subject", &format!("{token}-subject"))
+                    .await;
+                if already_promoted {
+                    let (status, body) = promote(&emulator, &instance, &subject).await;
+                    assert_eq!(
+                        status, 201,
+                        "case {case:?}: the setup promotion must answer 201, got {status} {body:?}"
+                    );
+                }
+
+                let deleter = {
+                    let emulator = Arc::clone(&emulator);
+                    let instance = instance.clone();
+                    let subject = subject.clone();
+                    tokio::spawn(async move { racing.run(&emulator, &instance, &subject).await })
+                };
+                let promoter = {
+                    let emulator = Arc::clone(&emulator);
+                    let instance = instance.clone();
+                    let subject = subject.clone();
+                    tokio::spawn(async move { promote(&emulator, &instance, &subject).await })
+                };
+
+                let (delete_status, delete_body) = deleter.await.expect("the delete task finished");
+                let (promote_status, promote_body) =
+                    promoter.await.expect("the promotion task finished");
+                assert_eq!(
+                    delete_status, 204,
+                    "case {case:?}: the delete must answer 204, got {delete_status} \
+                     {delete_body:?}"
+                );
+
+                // Either order is allowed. Ordered after the delete, the promotion earns the
+                // refusal every call naming that deleted resource earns: an identity its app
+                // instance no longer holds is absent, while an app instance that was deleted
+                // is a request the caller may no longer make.
+                let absent_identity = format!("AppInstanceUser {subject} does not exist");
+                let refusal: (u16, Option<&str>, Option<&str>) = match racing {
+                    RacingDelete::ThePromotedIdentity => {
+                        (400, Some("NotFound"), Some(absent_identity.as_str()))
+                    }
+                    RacingDelete::TheScopingAppInstance => {
+                        (403, Some("Forbidden"), Some(FORBIDDEN_MESSAGE))
+                    }
+                };
+                let answered = (
+                    promote_status,
+                    promote_body["Code"].as_str(),
+                    promote_body["Message"].as_str(),
+                );
+                assert!(
+                    promote_status == 201 || answered == refusal,
+                    "case {case:?}: expected the promotion to answer either 201 or \
+                     {refusal:?}, got {promote_status} {promote_body:?}"
+                );
+
+                // And whichever order the two ran in, the delete has the last word: the
+                // shared directory holds no promotion of the resource it removed, so no
+                // reader of the role — this service's or the sibling's — can be served one.
+                let left_behind = recorded_admins(&emulator, &instance);
+                assert!(
+                    !left_behind.contains(&subject),
+                    "case {case:?}: expected no promotion left for the deleted resource, got \
+                     {left_behind:?} (the promotion answered {promote_status} {promote_body:?})"
+                );
+                let (described, described_body) =
+                    describe_admin(&emulator, &instance, &subject).await;
+                assert_eq!(
+                    (
+                        described,
+                        described_body["Code"].as_str(),
+                        described_body["Message"].as_str()
+                    ),
+                    (403, Some("Forbidden"), Some(FORBIDDEN_MESSAGE)),
+                    "case {case:?}: reading the promotion after the delete must be refused, \
+                     got {described} {described_body:?}"
+                );
+                // The app instance survives the row that deletes only the identity, so its
+                // listing is served and must report no administrator at all.
+                if matches!(racing, RacingDelete::ThePromotedIdentity) {
+                    let listed = listed_admins(&emulator, &instance).await;
+                    assert!(
+                        listed.is_empty(),
+                        "case {case:?}: expected the deleted identity unlisted, got {listed:?}"
+                    );
+                }
+            }
+        }
+    }
 }
