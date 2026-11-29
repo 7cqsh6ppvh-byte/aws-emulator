@@ -3533,21 +3533,26 @@ pub fn conditionally_required_members(application_type: &str) -> &'static [Condi
     type_member_rule(application_type).map_or(&[], |rule| rule.required)
 }
 
-/// The members a registration of `application_type` must NOT carry. Empty when the type
-/// excludes none.
+/// The members an application of `application_type` must NOT carry: what no call may
+/// leave one of that type holding. Empty when the type excludes none.
 pub fn excluded_members(application_type: &str) -> &'static [ConditionalMember] {
     type_member_rule(application_type).map_or(&[], |rule| rule.excluded)
 }
 
-/// Refuse a registration whose members do not describe an application of the
-/// `ApplicationType` it carries ([`CONDITIONALLY_REQUIRED_MEMBERS`]).
+/// Refuse members that do not describe an application of the `ApplicationType` they are
+/// carried by ([`CONDITIONALLY_REQUIRED_MEMBERS`]).
 ///
 /// `Ok(())` when the type's rule is met: every member it requires is carried and none it
-/// excludes is. Otherwise the modelled `ValidationException` (HTTP 400) stating what a
-/// registration of that type has to specify — one condition, so one sentence, whether the
-/// request left a required member out or carried one that belongs to another type. The
-/// caller must apply this BEFORE writing anything, so a refused registration leaves no
-/// application behind.
+/// excludes is. Otherwise the modelled `ValidationException` (HTTP 400) stating what an
+/// application of that type has to specify — one condition, so one sentence, whether a
+/// required member is left out or one that belongs to another type is carried.
+///
+/// The rule is the APPLICATION's, so EVERY call that establishes or changes what an
+/// application carries asks it of the members the application would then hold: the ones a
+/// registration declares (`RegisterApplication`) and the ones an update of its settings
+/// would leave it with (`UpdateApplicationSettings`), which is why one type's wording
+/// answers both paths. The caller must apply this BEFORE writing anything, so a refused
+/// call leaves the application it would have described, or changed, exactly as it was.
 pub fn conditional_requirements_met(
     application_type: &str,
     sid: Option<&str>,
@@ -3579,7 +3584,8 @@ pub fn conditional_requirements_met(
 /// One sentence for one condition, whichever call ran into it: a registration that omits
 /// what its type requires, one that carries a member of another type, and an
 /// `UpdateApplicationSettings` call that would leave an application without a member its
-/// type requires all state the same rule — so a client reads one wording for it.
+/// type requires or holding one its type excludes all state the same rule — so a client
+/// reads one wording for it.
 pub fn conditional_requirement_message(application_type: &str) -> String {
     let requirement = type_member_rule(application_type).map_or("", |rule| rule.requirement);
     format!(

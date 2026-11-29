@@ -245,21 +245,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let credentials = application
             .credentials_after(credentials_to_add_or_update, credentials_to_remove)
             .map_err(UpdateApplicationSettingsErrorModeled::ValidationException)?;
-        // An application of a type that cannot be managed without credentials
-        // (`crate::state::CONDITIONALLY_REQUIRED_MEMBERS`) cannot be left without them by
-        // an update either: the requirement is the application's, not the registering
-        // call's, so it is stated in the same words here.
-        if crate::state::conditionally_required_members(&application.app_type)
-            .contains(&crate::state::ConditionalMember::Credentials)
-            && credentials.is_empty()
-        {
-            return Err(UpdateApplicationSettingsErrorModeled::ValidationException(
-                crate::state::validation(crate::state::conditional_requirement_message(
-                    &application.app_type,
-                )),
-            )
-            .into());
-        }
+        // What the members of an application of this `ApplicationType` may be
+        // (`crate::state::CONDITIONALLY_REQUIRED_MEMBERS`) is the APPLICATION's rule, not
+        // the registering call's, so it holds of what this update would leave behind just
+        // as it holds of a registration: an application of a type that cannot be managed
+        // without credentials cannot be left without them, and one of a type that has
+        // none of its own — its database belongs to the application that manages it, so it
+        // names that database by ARN — cannot be given them. Both halves are asked in the
+        // one place this service decides and words that rule from
+        // (`crate::state::conditional_requirements_met`, which `RegisterApplication`
+        // applies to the members a registration carries), so a client reads the same
+        // sentence whichever of the two write paths it reached it through. Asked against
+        // the members the application WOULD then hold, and before anything is written, so
+        // a refused update leaves them untouched.
+        crate::state::conditional_requirements_met(
+            &application.app_type,
+            application.sid.as_deref(),
+            application.sap_instance_number.as_deref(),
+            &credentials,
+        )
+        .map_err(UpdateApplicationSettingsErrorModeled::ValidationException)?;
 
         // The settings the call asked to change, which is what its `Message` reports it
         // is updating. A `Backint` configuration an application holds none of yet is the

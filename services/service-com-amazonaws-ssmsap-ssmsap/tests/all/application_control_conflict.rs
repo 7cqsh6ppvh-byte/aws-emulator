@@ -31,6 +31,7 @@
 use std::time::Instant;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_ssmsap_ssmsap::ops::types::BACKINT_MODE_VALUES;
 use service_com_amazonaws_ssmsap_ssmsap::state::{
     APPLICATION_STATUS_ACTIVATED, APPLICATION_STATUS_REGISTERING, APPLICATION_STATUS_STARTING,
     APPLICATION_STATUS_STOPPING, TRANSITION_SPAN,
@@ -79,15 +80,21 @@ impl Control {
 
     /// The smallest body this call accepts for `application`: `UpdateApplicationSettings`
     /// needs a setting to change, every other control call names only the application.
+    ///
+    /// The setting it names is the agent configuration, which is the one setting no
+    /// `ApplicationType`'s member rule speaks of
+    /// (`state::CONDITIONALLY_REQUIRED_MEMBERS` says which members an application of a
+    /// type must and must not carry), so one body is accepted for an application of EVERY
+    /// type and what each row runs into is this gate rather than that rule.
     fn request(self, application: &str) -> Value {
         match self {
             Self::SettingsUpdate => json!({
                 "ApplicationId": application,
-                "CredentialsToAddOrUpdate": [{
-                    "DatabaseName": "TNT1",
-                    "CredentialType": "ADMIN",
-                    "SecretId": "sap/tnt1/admin",
-                }],
+                "Backint": {
+                    // The model's single `BackintMode` value.
+                    "BackintMode": BACKINT_MODE_VALUES[0],
+                    "EnsureNoBackupInProcess": true,
+                },
             }),
             _ => json!({"ApplicationId": application}),
         }

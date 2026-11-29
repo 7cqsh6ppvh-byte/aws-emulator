@@ -245,20 +245,26 @@ const CASES: &[Case] = &[
             "SAP HANA database connection",
         ],
     },
-    // The same credential rule on the other application type, whose registration carries
-    // no credentials at all.
+    // The other application type, on the settings its own rule leaves it: an application
+    // of a type that has no credentials of its own names its SAP HANA database by ARN, so
+    // what such an application takes is the connection and the agent configuration — the
+    // credentials half of the same rule is driven as a REFUSAL in
+    // `tests/all/settings_update_type_member_rule.rs`.
     Case {
-        name: "a credential added to an application of the other type",
-        application_id: "abap-credential",
+        name: "every setting an application of the other type can take",
+        application_id: "abap-settings",
         application_type: "SAP_ABAP",
         registered: &[],
-        add_or_update: &[("TNT9", "sap/tnt9/admin")],
+        add_or_update: &[],
         remove: &[],
-        backint: None,
-        connect_database: None,
-        expected_credentials: &[("TNT9", "sap/tnt9/admin")],
+        backint: Some(true),
+        connect_database: Some("TNT9"),
+        expected_credentials: &[],
         expected_databases: &["TNT9"],
-        expected_settings_named: &["credentials"],
+        expected_settings_named: &[
+            "AWS Backint Agent for SAP HANA installation",
+            "SAP HANA database connection",
+        ],
     },
 ];
 
