@@ -26,6 +26,10 @@
 //! * `UpdateBot$challenge` is "the new password for the bot account" and
 //!   `Bot$hasChallenge` "indicates whether the bot has a password set", so a password is
 //!   recorded as the bot HAVING one and is never reported back.
+//! * An accepted update states the security group the bot is assigned to, so every case
+//!   that is not about the group restates the one the bot is already in; a request naming
+//!   no group is the refusal its own suite covers
+//!   (`update_bot_group_required`).
 //! * The security group a bot is assigned to carries "the password complexity
 //!   requirements that users must follow when creating or changing passwords"
 //!   (`SecurityGroupSettings$passwordRequirements`), so a new password is measured
@@ -250,6 +254,17 @@ async fn update_bot(
     .await
 }
 
+/// `patch` with the security group every update has to state filled in from `group_id`,
+/// unless the case states one of its own.
+fn with_group(mut patch: Value, group_id: &str) -> Value {
+    if let Some(members) = patch.as_object_mut() {
+        members
+            .entry("groupId")
+            .or_insert_with(|| json!(group_id));
+    }
+    patch
+}
+
 /// Delete one bot.
 async fn delete_bot(router: &MultiServiceRouter, network_id: &str, bot_id: &str) -> Answer {
     call(
@@ -405,7 +420,7 @@ async fn an_update_writes_the_members_it_carries_and_leaves_the_rest() {
             json!(true),
         ),
         (
-            "an update carrying no property at all",
+            "an update carrying no property besides the group the bot is in",
             json!({}),
             json!(BASELINE_DISPLAY_NAME),
             json!(home),
@@ -421,6 +436,9 @@ async fn an_update_writes_the_members_it_carries_and_leaves_the_rest() {
         let bot_id = create_bot(&router, &network_id, &home, &username).await;
         let before = bot_members(&router, &network_id, &bot_id).await;
 
+        // Every accepted update states the group the bot is assigned to, so a row that is
+        // not about the group restates the one the bot is already in.
+        let patch = with_group(patch, &home);
         let answer = update_bot(&router, &network_id, &bot_id, patch).await;
         assert_eq!(
             answer.status, 200,
@@ -521,7 +539,7 @@ async fn successive_updates_leave_the_bot_holding_the_last_accepted_value() {
     ];
 
     for (case, patch, member, expected) in steps {
-        let answer = update_bot(&router, &network_id, &bot_id, patch).await;
+        let answer = update_bot(&router, &network_id, &bot_id, with_group(patch, &home)).await;
         assert_eq!(
             answer.status, 200,
             "case {case:?}: expected 200, got {} with {}",
@@ -607,7 +625,7 @@ async fn a_delete_removes_the_bot_account_for_every_later_caller() {
                 &router,
                 &network_id,
                 &doomed,
-                json!({ "displayName": "Ghost" }),
+                json!({ "displayName": "Ghost", "groupId": home }),
             )
             .await,
         );
@@ -742,7 +760,7 @@ async fn a_refused_update_leaves_the_bot_as_it_was() {
     ];
 
     for (case, network, bot, patch, status, refusal) in rows {
-        let answer = update_bot(&router, network, bot, patch).await;
+        let answer = update_bot(&router, network, bot, with_group(patch, &home)).await;
         assert_eq!(
             answer.status, status,
             "case {case:?}: expected status {status}, got {} with {}",

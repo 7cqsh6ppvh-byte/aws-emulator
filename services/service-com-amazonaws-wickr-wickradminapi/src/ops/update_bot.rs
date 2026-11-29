@@ -8,6 +8,10 @@
 //! operation that reports a bot answers from — so a read straight after an accepted
 //! update reports what the update set.
 //!
+//! One member is not optional to this service even though the model marks it so: an
+//! update has to state the security group the bot is assigned to, so a request naming
+//! no group at all is refused over that member rather than applied as a partial update.
+//!
 //! Two of those properties are the same facts another operation decides, so they are
 //! decided the same way here: the security group a bot is assigned to has to be a group
 //! of the bot's own network, and a new password has to meet THAT group's password
@@ -187,35 +191,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `botId` this store holds no bot for under the `networkId` the request named —
         // whatever became of the network around it — is refused as the BOT that "doesn't
         // exist or has been deleted", never as its parent network.
-        let current_group_id = store
-            .bot_of(&input.network_id, &input.bot_id)
-            .ok_or_else(|| gone(crate::state::BOT_GONE_MESSAGE))?
-            .group_id
-            .clone();
+        if store.bot_of(&input.network_id, &input.bot_id).is_none() {
+            return Err(gone(crate::state::BOT_GONE_MESSAGE));
+        }
 
-        // A request that assigns the bot to a group assigns it to one of the bot's OWN
-        // network's groups, so a `groupId` naming none of them names no group to assign
-        // it to. A request that assigns none leaves the bot where it is and asks nothing
-        // about any group, so no other member of it can be refused over one.
-        if let Some(group_id) = input.group_id.as_deref() {
-            if !store
-                .security_groups
-                .get(&input.network_id)
-                .is_some_and(|groups| groups.contains_key(group_id))
-            {
-                return Err(gone(crate::state::SECURITY_GROUP_GONE_MESSAGE));
-            }
+        // An update of a bot states the group the bot is assigned to, whether or not it
+        // moves it: a request naming no security group at all — the member absent, or
+        // carrying nothing but padding — is not a partial update this service applies but
+        // a request it refuses over that member, in the fixed words it states for a
+        // security group id it was not given. Decided before anything is written, so the
+        // bot is left exactly as it was.
+        let Some(group_id) = crate::state::named_security_group(input.group_id.as_deref()) else {
+            return Err(refused(
+                crate::state::GROUP_ID_FIELD,
+                crate::state::SECURITY_GROUP_ID_REQUIRED_REASON.to_string(),
+            ));
+        };
+
+        // The group the request names is one of the bot's OWN network's groups, so a
+        // `groupId` naming none of them names no group to assign the bot to.
+        if !store
+            .security_groups
+            .get(&input.network_id)
+            .is_some_and(|groups| groups.contains_key(group_id))
+        {
+            return Err(gone(crate::state::SECURITY_GROUP_GONE_MESSAGE));
         }
 
         // A new password is measured against the policy of the group the bot ends up in —
-        // the one this request assigns it to, or the one it is already a member of —
-        // exactly as the password a bot is created with is. A group whose stored settings
-        // state no policy, and a group this store can no longer resolve, are both held to
-        // the policy every group carries, so no password goes unchecked. The refusal names
-        // the policy and states the group's own numbers, so nothing of the submitted
-        // password is reported back.
+        // the one this request assigns it to — exactly as the password a bot is created
+        // with is. A group whose stored settings state no policy is held to the policy
+        // every group carries, so no password goes unchecked. The refusal names the policy
+        // and states the group's own numbers, so nothing of the submitted password is
+        // reported back.
         if let Some(challenge) = input.challenge.as_deref() {
-            let group_id = input.group_id.as_deref().unwrap_or(&current_group_id);
             let requirements = store
                 .security_groups
                 .get(&input.network_id)
@@ -232,16 +241,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Nothing above wrote, so an update this service turned down left the bot as it
         // was. From here every present member is applied to the stored record, and every
-        // absent one leaves that property alone.
+        // absent one leaves that property alone — the group among the present ones always,
+        // since an update that named none was refused above.
         let record = store
             .bot_of_mut(&input.network_id, &input.bot_id)
             .ok_or_else(store_unavailable)?;
-        if let Some(display_name) = input.display_name {
-            record.display_name = Some(display_name);
+        if let Some(display_name) = input.display_name.as_ref() {
+            record.display_name = Some(display_name.clone());
         }
-        if let Some(group_id) = input.group_id {
-            record.group_id = group_id;
-        }
+        record.group_id = group_id.to_string();
         // The password itself is not kept — no operation reports it back — so what a new
         // password changes about the bot is that it HAS one, which is what
         // `Bot$hasChallenge` reports.

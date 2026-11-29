@@ -82,6 +82,36 @@ pub const USERNAME_FIELD: &str = "username";
 /// about which name the network already holds or which account holds it.
 pub const USERNAME_UNAVAILABLE_REASON: &str = "username is unavailable";
 
+/// The member a refusal of a submitted security group id names in
+/// `ErrorDetail$field`: the `groupId` the request carried.
+///
+/// Shared by every operation that refuses one, so no two operations taking a
+/// security group id can name the member differently.
+pub const GROUP_ID_FIELD: &str = "groupId";
+
+/// Why a `groupId` was refused: the request named no security group at all.
+///
+/// RECORDED behaviour, the model marking the member optional and stating no
+/// reason text: an update of a bot has to restate the group the bot is assigned
+/// to, so a request that names none cannot be applied. Like
+/// [`USERNAME_UNAVAILABLE_REASON`] it is ENTIRELY fixed text — it names neither
+/// the network, nor the account, nor any id — so only the `field` beside it
+/// ([`GROUP_ID_FIELD`]) comes from the request shape.
+pub const SECURITY_GROUP_ID_REQUIRED_REASON: &str = "Security group id is required";
+
+/// The security group id `value` names, or `None` when it names none.
+///
+/// `GenericString`'s `^[\S\s]*$` matches every string, including the empty one,
+/// so the model expresses no part of this and the service owns all of it: a
+/// value naming a group carries at least one non-whitespace character. An absent
+/// member and one carrying nothing but padding name the same thing — no group —
+/// so an operation that has to be given one refuses both the same way. The id
+/// itself is handed back as the request wrote it, since which group it names is
+/// the store's answer and not this function's.
+pub fn named_security_group(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| !value.trim().is_empty())
+}
+
 /// Whether `name` is a name a network may be created with.
 ///
 /// `GenericString`'s `^[\S\s]*$` matches every string, so the model expresses no
