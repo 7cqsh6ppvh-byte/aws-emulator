@@ -21,6 +21,16 @@
 //! bare account id, an account id plus an enum, plus a Region, plus a passcode,
 //! plus an address, plus a list filter). Every case goes through the router, so
 //! it exercises routing, deserialization, the handler and the persisted store.
+//!
+//! The rule is decided WHOLE and FIRST, before any refusal a handler makes of
+//! its own about another input member: so the answer to a request whose
+//! account-id member names the caller's own account does not depend on what
+//! else that request carries, and the identical request without that member —
+//! or on an account the store holds — is the one refused for the member. The
+//! tables at the end of this suite drive that half over the two members a
+//! handler of this service refuses itself (`RegionName` on the Region-opt
+//! calls, `PrimaryEmail` on the email-update calls), with the value of that
+//! member varying over every class its own rule decides by.
 
 use std::sync::Arc;
 
@@ -474,5 +484,266 @@ async fn a_refused_self_naming_call_writes_nothing() {
             answer.status,
             answer.body
         );
+    }
+}
+
+// --- the refusal is decided WHOLE and FIRST ----------------------------------
+
+/// `RegionName`'s modelled `@length(min: 1, max: 50)`, from
+/// `smithy_query(query="shape", shape="RegionName")`: the longest string the
+/// boundary admits is left for the service's own Region rule to refuse.
+const REGION_NAME_MAX: usize = 50;
+
+/// The two operations that decide a `RegionName` refusal of their own, each as
+/// the name this suite reports it by and the URI it is reached at.
+const OPT_OPERATIONS: [(&str, &str); 2] = [
+    ("EnableRegion", "/enableRegion"),
+    ("DisableRegion", "/disableRegion"),
+];
+
+/// The two operations that decide a `PrimaryEmail` refusal of their own, with
+/// the body each takes for one account id and one proposed address.
+const EMAIL_OPERATIONS: [(&str, &str); 2] = [
+    ("StartPrimaryEmailUpdate", "/startPrimaryEmailUpdate"),
+    ("AcceptPrimaryEmailUpdate", "/acceptPrimaryEmailUpdate"),
+];
+
+/// The modelled error code and HTTP status of a refused input member:
+/// `ValidationException` at HTTP 400 (`smithy_query(query="operation",
+/// operation="EnableRegion")`).
+const REFUSED_MEMBER: (u16, &str) = (400, "ValidationException");
+
+/// One `RegionName` the opt-target rule decides: a label, the value, and
+/// whether that rule admits it as an opt target — an admitted value being the
+/// one class for which the standalone call is served rather than refused.
+type RegionNameClass = (String, String, bool);
+
+/// A `RegionName` of every class the opt-target rule decides by, so the
+/// account-target refusal is asserted against each of them in turn: an opt-in
+/// Region (the class the call acts on), two Regions turned on for every account
+/// (one of them `us-east-1`, whose own-account request this suite was written
+/// for), a Region code of another partition, a word that is no Region code and
+/// the longest string the modelled length admits.
+///
+/// SOURCE of the catalog columns: the "Regions that are enabled by default"
+/// table of the Amazon Web Services Account Management Reference Guide, the
+/// guide this API's Region-opt operations document themselves against — spelled
+/// out here rather than imported, so a wrong catalog in the implementation
+/// cannot make this test pass.
+fn region_name_classes() -> Vec<RegionNameClass> {
+    vec![
+        (
+            "an opt-in Region, the one class the opt call acts on".to_string(),
+            "me-south-1".to_string(),
+            true,
+        ),
+        (
+            "a Region turned on for every account".to_string(),
+            "ap-northeast-1".to_string(),
+            false,
+        ),
+        (
+            "a second Region turned on for every account".to_string(),
+            "us-east-1".to_string(),
+            false,
+        ),
+        (
+            "a Region code of another partition".to_string(),
+            "us-gov-west-1".to_string(),
+            false,
+        ),
+        (
+            "a word that is no Region code".to_string(),
+            "not-a-region".to_string(),
+            false,
+        ),
+        (
+            "the longest string the modelled length admits".to_string(),
+            "r".repeat(REGION_NAME_MAX),
+            false,
+        ),
+    ]
+}
+
+/// Addresses inside `PrimaryEmail`'s modelled `@length(min: 5, max: 64)` that
+/// the service's own address rule refuses, one per form a client gets wrong: a
+/// word with no `@`, an address with no local part, a domain with no top-level
+/// label and a space inside the local part.
+const MALFORMED_EMAILS: [(&str, &str); 4] = [
+    ("a word with no @", "not-an-email-address"),
+    ("no local part", "@example.com"),
+    ("a domain with no top-level label", "ada@example"),
+    ("a space inside the local part", "ada lovelace@example.com"),
+];
+
+/// The whole refusal as one comparable value: the status, the wire error code
+/// and the message.
+fn refusal(answer: &Answer) -> (u16, String, String) {
+    (
+        answer.status,
+        answer.error_code().to_string(),
+        answer.message().to_string(),
+    )
+}
+
+/// The members a refusal names in its `fieldList`, in the order it carries
+/// them.
+fn refused_members(answer: &Answer) -> Vec<&str> {
+    answer.body["fieldList"]
+        .as_array()
+        .map(|fields| {
+            fields
+                .iter()
+                .map(|field| field["name"].as_str().unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The refusal naming the caller's own account earns with nothing else in the
+/// request to refuse: the answer every self-naming request must repeat.
+async fn bare_self_target_refusal(router: &MultiServiceRouter, own: &str) -> (u16, String, String) {
+    let bare = call(router, "/getAccountInformation", json!({"AccountId": own})).await;
+    assert_eq!(
+        (bare.status, bare.error_code()),
+        DENIED,
+        "case \"bare\": the bare self-naming request must be the account-target refusal, got {} \
+         with {:?}",
+        bare.status,
+        bare.body
+    );
+    refusal(&bare)
+}
+
+/// Whatever `RegionName` travels with an account-id member naming the caller's
+/// own account, both opt calls answer the SAME account-target refusal: the
+/// classification the request's real fault earns, never the 400 the Region
+/// would earn on its own.
+#[tokio::test]
+async fn the_self_target_refusal_outranks_every_region_the_opt_calls_refuse() {
+    let router = emulator();
+    let own = default_account_id().to_string();
+    let expected = bare_self_target_refusal(&router, &own).await;
+
+    for (operation, uri) in OPT_OPERATIONS {
+        for (label, region_name, _) in region_name_classes() {
+            let case = format!("{operation} for {label} naming the caller's own id");
+            let answer = call(
+                &router,
+                uri,
+                json!({"AccountId": own, "RegionName": region_name}),
+            )
+            .await;
+            let observed = refusal(&answer);
+            assert_eq!(
+                observed, expected,
+                "case {case:?}: expected the account-target refusal {expected:?}, got {observed:?}"
+            );
+        }
+    }
+}
+
+/// The other half of that precedence: the identical request WITHOUT the
+/// account-id member resolves to the caller's own account and is answered by
+/// its `RegionName` alone — refused 400 naming the member for every class the
+/// opt-target rule does not admit, and served for the one it does. So the 403
+/// above is the account-target decision taken first, not a blanket refusal of
+/// the opt calls.
+#[tokio::test]
+async fn the_standalone_opt_call_is_answered_by_its_region_name() {
+    for (operation, uri) in OPT_OPERATIONS {
+        // One emulator per operation: an opt call that is SERVED writes, and
+        // the other operation's row for that Region would then be answered
+        // about the status this one left behind.
+        let router = emulator();
+        for (label, region_name, is_opt_target) in region_name_classes() {
+            let case = format!("{operation} for {label} as the standalone call");
+            let answer = call(&router, uri, json!({"RegionName": region_name})).await;
+            if is_opt_target {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?}: an opt target must be served, got {} with {:?}",
+                    answer.status, answer.body
+                );
+            } else {
+                assert_eq!(
+                    (answer.status, answer.error_code()),
+                    REFUSED_MEMBER,
+                    "case {case:?}: expected {REFUSED_MEMBER:?}, got {} with {:?}",
+                    answer.status,
+                    answer.body
+                );
+                assert_eq!(
+                    refused_members(&answer),
+                    vec!["RegionName"],
+                    "case {case:?}: the refusal must name RegionName, got {:?}",
+                    answer.body
+                );
+            }
+        }
+    }
+}
+
+/// The same precedence on the other member this service refuses itself: an
+/// address the service's own rule refuses, carried by a request whose REQUIRED
+/// account-id member names the caller's own account, answers the account-target
+/// refusal — while the identical request on a member account the store holds is
+/// refused for the address.
+#[tokio::test]
+async fn the_self_target_refusal_outranks_every_address_the_email_calls_refuse() {
+    let router = emulator();
+    let own = default_account_id().to_string();
+    let expected = bare_self_target_refusal(&router, &own).await;
+
+    // A member account of the organization, so the request that is NOT the
+    // self-naming one reaches the member its handler refuses rather than the
+    // "no record of that account" refusal.
+    let member = MEMBER_ACCOUNTS[0];
+    let created = call(
+        &router,
+        "/putAccountName",
+        json!({"AccountName": "Member", "AccountId": member}),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "case {member:?}: the member record must be created, got {} with {:?}",
+        created.status, created.body
+    );
+
+    for (operation, uri) in EMAIL_OPERATIONS {
+        for (label, address) in MALFORMED_EMAILS {
+            let body = |account_id: &str| {
+                json!({
+                    "AccountId": account_id,
+                    "PrimaryEmail": address,
+                    "Otp": WELL_FORMED_OTP,
+                })
+            };
+
+            let case = format!("{operation} for {label} naming the caller's own id");
+            let answer = call(&router, uri, body(&own)).await;
+            let observed = refusal(&answer);
+            assert_eq!(
+                observed, expected,
+                "case {case:?}: expected the account-target refusal {expected:?}, got {observed:?}"
+            );
+
+            let case = format!("{operation} for {label} naming a member account");
+            let answer = call(&router, uri, body(member)).await;
+            assert_eq!(
+                (answer.status, answer.error_code()),
+                REFUSED_MEMBER,
+                "case {case:?}: expected {REFUSED_MEMBER:?}, got {} with {:?}",
+                answer.status,
+                answer.body
+            );
+            assert_eq!(
+                refused_members(&answer),
+                vec!["PrimaryEmail"],
+                "case {case:?}: the refusal must name PrimaryEmail, got {:?}",
+                answer.body
+            );
+        }
     }
 }
