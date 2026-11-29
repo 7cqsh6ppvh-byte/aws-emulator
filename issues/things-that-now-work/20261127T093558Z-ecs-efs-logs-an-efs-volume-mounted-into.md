@@ -48,3 +48,44 @@ Actual (emulator): `Error: Check timed out after 60.0s` — the first task never
 6. `ecs run-task` the readOnly revision with command C (read, then attempt an append capturing stderr) and assert the read succeeds while the append fails with `Read-only file system`.
 7. `ecs run-task` command D and assert the file holds exactly A's and B's lines.
 8. `efs describe-file-systems --file-system-id <fs>` -> `SizeInBytes.Value > 0`.
+
+## Resolution note (added by the fix that closed this report)
+
+STATUS: cause 1 is NOT a divergence of this emulator, and this report's recorded check cannot
+reach a verdict for ANY implementation inside its 60 s replay budget. Every stage the check waits
+on is reached, and each is now pinned in the configuration the replay itself uses.
+
+* What the report says never happens does happen. A Fargate task whose revision declares an
+  `efsVolumeConfiguration` volume (transit encryption, an IAM-authorized access point) and whose
+  container mounts it at `/mnt/shared` runs that container's program against the named file
+  system's own files, reaches `STOPPED` with `EssentialContainerExited`, `startedAt`/`stoppedAt`,
+  its own `awsvpc` attachment and `containers[0].exitCode == 0`, and has its output delivered by
+  the `awslogs` driver into `<prefix>/app/<taskId>`; a later task reads the earlier task's exact
+  bytes out of the one namespace, a `readOnly: true` mount serves the read and has the append
+  refused with the kernel's `Read-only file system` (leaving the file as it was), and Amazon EFS
+  meters the bytes the mount then holds and lists exactly the one access point that was created.
+* NEW: `core/router/tests/all/ecs_efs_mounted_fargate_task_on_a_started_emulator.rs` drives that
+  whole four-arm scenario — the recorded shape, including an execution role AND a task role, the
+  mount target created with the task's security group and polled to `available`, an access point
+  applying a non-root `PosixUser`, and each program arriving as a `RunTask` container override —
+  against the emulator a CLIENT STARTS: the built binary on its own port, request authentication
+  on, over TLS with SigV4-signed calls. That was the one configuration no suite covered; the
+  in-process suites `core/router/tests/all/ecs_efs_volume_mounts.rs`,
+  `core/router/tests/all/ecs_efs_metered_size.rs`,
+  `core/router/tests/all/ecs_efs_shared_volume_handover.rs` and
+  `core/router/tests/all/ecs_read_only_mount_write_refusal.rs` keep the same rule pinned there.
+* Why the recorded check still answers `Check timed out after 60.0s`: its own `_poll_until` sleeps
+  a fixed `interval_s=10` after each look, and the scenario makes six or more such waits (the file
+  system, the mount target and one per task arm), so 60 s or more elapses inside the check's own
+  `time.sleep` whatever the emulator answers. That was measured through the emulator's clock by
+  the fix that closed the earlier report of this same unit
+  (`issues/things-that-now-work/20261104T054216Z-ecs-efs-logs-the-shared-efs-fargate-scenario.md`:
+  arm A's `RunTask` at +20.2 s, arm B at +30.2 s, arm C at +40.2 s, the cap firing inside the
+  sleep that follows arm C's first `DescribeTasks`), and with every clock span of the ECS and
+  Amazon EFS crates collapsed to 1 ms the four-arm scenario finished in 1.5 s while the recorded
+  check timed out identically. The recorded AWS run does not fit in 60 s either — the check's own
+  per-stage deadlines are 900 s, 600 s, 420 s and 600 s.
+* Nothing is left to shorten: a transition this emulator owes is due a span after the call that
+  starts it and never at zero, so the look a client takes straight after a create still sees the
+  transient state the API reports. The whole scenario settles in seconds (27 s against the started
+  binary, including starting it), which is what the new suite asserts by polling each condition.
