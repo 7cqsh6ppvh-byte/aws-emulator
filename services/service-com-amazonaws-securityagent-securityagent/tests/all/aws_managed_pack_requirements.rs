@@ -762,8 +762,8 @@ const PUBLISHED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 5] = [
         &[
             "cardholder data (CHD)",
             "sensitive authentication data (SAD)",
-            "must not be retained after authorization completes, even when it is \
-             encrypted",
+            "SAD is never retained after transaction authorization, even in encrypted \
+             form",
             "rendered unreadable",
         ],
     ),
@@ -778,8 +778,8 @@ const PUBLISHED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 5] = [
         &[
             "east-west",
             "north-south",
-            "mutual TLS (mTLS), IPsec, or request signing with a service identity such \
-             as SigV4",
+            "(TLS with certificate validation, mutual TLS, IPsec)",
+            "(AWS SigV4, IAM role-based authentication)",
         ],
     ),
     (

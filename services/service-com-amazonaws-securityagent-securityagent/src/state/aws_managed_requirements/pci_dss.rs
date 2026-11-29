@@ -10,14 +10,18 @@
 //! scope it never checked.
 //!
 //! WHICH TEXT IS WHICH: the pack's requirement NAMES and the count of them are recorded —
-//! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Of the
-//! statement text, the part the corpus is known to state is written here as it states it
-//! (the classification, post-authorization retention and unreadable-PAN clauses of the
-//! account-data requirement, and the anti-malware clauses), and the rest is written to the
-//! published structure of the requirement group each entry belongs to. The `domain`,
-//! `evaluation` and `remediation` beside each statement are the same: written to that
-//! structure, not recorded. A later recording of the exact wording replaces what is here
-//! rather than being judged equal to it.
+//! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
+//! the corpus states a statement's wording, it is written here VERBATIM, as the whole
+//! string (the account-data classification requirement below). The statements the corpus
+//! has not quoted are written in this pack's published voice — a workload-scoped statement
+//! opening "Workloads that ... should ..." or "Workloads should be designed so that ...",
+//! the enumerated specifics it includes, and the clauses stating what the architecture and
+//! the design should enforce, ensure or show — because that is the form every quoted
+//! statement of this pack is published in, rather than the standard's own control
+//! language. The `domain`, `evaluation` and `remediation` beside each statement are
+//! written to the published structure of the requirement group the entry belongs to, not
+//! recorded. A later recording of the exact wording replaces what is here rather than
+//! being judged equal to it.
 
 use super::AwsManagedRequirement;
 
@@ -26,15 +30,17 @@ use super::AwsManagedRequirement;
 pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     AwsManagedRequirement {
         name: "account-data-classification-and-retention-controls",
-        description: "All stored account data must be identified and classified into \
-                      cardholder data (CHD) and sensitive authentication data (SAD) \
-                      elements, and kept only for as long as a documented business need \
-                      requires. Sensitive authentication data must not be retained after \
-                      authorization completes, even when it is encrypted, and a stored \
-                      primary account number must be rendered unreadable wherever it is \
-                      held. The retention period for each element, the data it covers and \
-                      the process that deletes or renders unrecoverable the data no longer \
-                      needed must be documented and enforced.",
+        description: "Workloads that store, process, or transmit payment account data \
+                      should clearly identify and classify cardholder data (CHD) \
+                      elements—including PAN, cardholder name, expiration date, and \
+                      service code—and sensitive authentication data (SAD) \
+                      elements—including full track data, card verification codes, and \
+                      PINs/PIN blocks. The architecture should enforce that SAD is never \
+                      retained after transaction authorization, even in encrypted form. \
+                      PAN, if stored post-authorization, should be rendered unreadable \
+                      through cryptographic means or equivalent protection. Third-party \
+                      services handling account data on behalf of the workload should be \
+                      subject to documented accountability for data protection.",
         domain: "ProtectAccountData",
         evaluation: "Check that stored account data is classified into CHD and SAD \
                      elements, that no SAD persists after authorization, that stored PANs \
@@ -48,14 +54,15 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "anti-malware-protection-for-workload-components",
-        description: "Workload components must be protected against malicious software by \
-                      a mechanism matched to the risk each component carries. The design \
-                      must identify the components at risk, the anti-malware or equivalent \
-                      mechanism protecting each, how its detection content is kept \
-                      current, how periodic and on-access scanning is performed, and how a \
-                      user or process is prevented from disabling or altering it. A \
-                      component judged not to be at risk must carry a documented \
-                      justification that is reviewed periodically.",
+        description: "Workloads should be designed so that their components are \
+                      protected against malicious software by a mechanism matched to the \
+                      risk each component carries. The architecture should identify the \
+                      components at risk, the anti-malware or equivalent mechanism \
+                      protecting each, how its detection content is kept current, how \
+                      periodic and on-access scanning is performed, and how a user or \
+                      process is prevented from disabling or altering it. A component \
+                      judged not to be at risk should carry a documented justification \
+                      that is reviewed periodically.",
         domain: "MaintainVulnerabilityManagement",
         evaluation: "Check that components at risk run a current anti-malware mechanism \
                      that scans periodically and on access and cannot be disabled, and \
@@ -68,8 +75,9 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "anti-phishing-controls-for-workload-communications",
-        description: "Communications the workload sends and receives must be protected \
-                      against phishing and impersonation. The design must show the \
+        description: "Workloads that send or receive communications on behalf of their \
+                      users and operators should protect those communications against \
+                      phishing and impersonation. The architecture should show the \
                       mechanisms that authenticate the workload's own outbound messages \
                       and domains, the controls that detect and block phishing reaching \
                       its users and operators, and the reporting path a suspected phishing \
@@ -85,12 +93,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "application-and-system-account-security-management",
-        description: "Accounts used by applications and systems rather than by people must \
-                      be managed with the same rigour as user accounts. The design must \
-                      inventory each application or system account, the function it serves, \
-                      the privileges it holds and the interactive use it is prevented \
-                      from, and must state how its credentials are protected, rotated and \
-                      reviewed.",
+        description: "Workloads that use accounts belonging to applications and systems \
+                      rather than to people should manage those accounts with the same \
+                      rigor as user accounts. The architecture should inventory each \
+                      application or system account, the function it serves, the \
+                      privileges it holds, and the interactive use it is prevented from. \
+                      The design should state how its credentials are protected, rotated, \
+                      and reviewed.",
         domain: "ImplementStrongAccessControl",
         evaluation: "Check that every application and system account is inventoried with \
                      its function and privileges, is prevented from interactive use, and \
@@ -102,12 +111,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "audit-log-protection-integrity-and-retention",
-        description: "Audit logs must be protected from alteration and retained for the \
-                      period an investigation needs. The design must show that log records \
-                      are write-protected against the identities whose activity they \
-                      record, that any change to them is detectable, that they are \
-                      forwarded or backed up to a destination outside the system producing \
-                      them, and that both the full retention period and the portion kept \
+        description: "Workloads that produce audit logs should protect them from \
+                      alteration and retain them for the period an investigation needs. \
+                      The architecture should show that log records are write-protected \
+                      against the identities whose activity they record, that any change \
+                      to them is detectable, and that they are forwarded or backed up to a \
+                      destination outside the system producing them. The design should \
+                      demonstrate that both the full retention period and the portion kept \
                       immediately available are met.",
         domain: "MonitorAndTestNetworks",
         evaluation: "Check that audit records cannot be altered by the identities they \
@@ -121,11 +131,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "automated-audit-log-review-and-anomaly-detection",
-        description: "Audit logs must be reviewed by automated mechanisms rather than only \
-                      by hand, so that anomalies and suspicious activity are surfaced \
-                      promptly. The design must state which log sources are reviewed \
-                      automatically, the activity the review looks for, how often it runs, \
-                      and how a finding is escalated to a person for action.",
+        description: "Workloads should be designed so that audit logs are reviewed by \
+                      automated mechanisms rather than only by hand, so that anomalies and \
+                      suspicious activity are surfaced promptly. The architecture should \
+                      state which log sources are reviewed automatically, the activity the \
+                      review looks for, and how often it runs. The design should ensure \
+                      that a finding is escalated to a person for action.",
         domain: "MonitorAndTestNetworks",
         evaluation: "Check that log sources are reviewed by an automated mechanism on a \
                      stated frequency and that its findings are escalated to a person.",
@@ -136,13 +147,14 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "cardholder-data-encryption-scope-isolation",
-        description: "Where cryptography is used to render account data unreadable, the \
-                      design must show that the scope it covers is complete and isolated \
-                      from the keys that would reverse it. The design must identify every \
-                      location account data is stored, the cryptography applied to each, \
-                      and the separation between the stored ciphertext and the key \
-                      management function, so that compromising the data store does not \
-                      also yield the means to decrypt it.",
+        description: "Workloads that render account data unreadable through cryptography \
+                      should demonstrate that the scope the cryptography covers is \
+                      complete and isolated from the keys that would reverse it. The \
+                      architecture should identify every location account data is stored, \
+                      the cryptography applied to each, and the separation between the \
+                      stored ciphertext and the key management function. The design should \
+                      ensure that compromising the data store does not also yield the \
+                      means to decrypt it.",
         domain: "ProtectAccountData",
         evaluation: "Check that every store of account data is covered by cryptography and \
                      that the keys reversing it are held under a separate access path \
@@ -154,12 +166,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "cde-network-segmentation-and-scope-minimization",
-        description: "The cardholder data environment must be segmented from the rest of \
-                      the network so that its assessment scope is as small as it can be. \
-                      The design must document the segmentation controls, the systems \
-                      inside the resulting boundary, the systems that connect to it, and \
-                      the validation that confirms systems outside the boundary cannot \
-                      reach the environment.",
+        description: "Workloads that operate a cardholder data environment should segment \
+                      it from the rest of the network so that its assessment scope is as \
+                      small as it can be. The architecture should document the \
+                      segmentation controls, the systems inside the resulting boundary, \
+                      and the systems that connect to it. The design should ensure that \
+                      validation confirms systems outside the boundary cannot reach the \
+                      environment.",
         domain: "BuildAndMaintainSecureNetworks",
         evaluation: "Check that the segmentation controls and the systems inside and \
                      connected to the boundary are documented, and that the isolation of \
@@ -171,12 +184,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "cde-network-segmentation-and-traffic-control",
-        description: "Traffic crossing the cardholder data environment boundary must be \
-                      controlled explicitly in both directions. The design must document \
-                      the permitted flows with their business justification, show that \
-                      inbound and outbound traffic is restricted to those flows and denied \
-                      by default, and state how the rule sets are reviewed and kept in \
-                      line with the documented flows.",
+        description: "Workloads that operate a cardholder data environment should control \
+                      the traffic crossing its boundary explicitly in both directions. The \
+                      architecture should document the permitted flows with their business \
+                      justification and show that inbound and outbound traffic is \
+                      restricted to those flows and denied by default. The design should \
+                      ensure that the rule sets are reviewed and kept in line with the \
+                      documented flows.",
         domain: "BuildAndMaintainSecureNetworks",
         evaluation: "Check that inbound and outbound traffic at the boundary is limited to \
                      documented, justified flows, that the default is deny, and that the \
@@ -189,11 +203,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "cde-scope-documentation-and-data-flow-validation",
-        description: "The scope of the cardholder data environment must be documented and \
-                      validated against how account data actually flows. The design must \
-                      record the people, processes and technology in scope, the account \
-                      data flows between them, and the periodic validation that confirms \
-                      no undocumented flow or store exists.",
+        description: "Workloads that operate a cardholder data environment should \
+                      document its scope and validate that scope against how account data \
+                      actually flows. The architecture should record the people, \
+                      processes, and technology in scope and the account data flows \
+                      between them. The design should ensure that periodic validation \
+                      confirms no undocumented flow or store exists.",
         domain: "InformationSecurityPolicy",
         evaluation: "Check that the scope record covers people, processes and technology \
                      with their account data flows, and that a periodic validation looks \
@@ -205,11 +220,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "comprehensive-audit-logging-for-sensitive-data-access",
-        description: "All access to system components and to account data must produce an \
-                      audit record sufficient to reconstruct who did what. The design must \
-                      state the events it records, and each record must identify the user \
-                      or process, the type of event, the date and time, whether it \
-                      succeeded, its origin, and the data or component affected.",
+        description: "Workloads that hold payment account data should produce an audit \
+                      record of all access to system components and to that data \
+                      sufficient to reconstruct who did what. The architecture should \
+                      state the events it records. The design should ensure that each \
+                      record identifies the user or process, the type of event, the date \
+                      and time, whether it succeeded, its origin, and the data or \
+                      component affected.",
         domain: "MonitorAndTestNetworks",
         evaluation: "Check that access to components and account data is logged and that \
                      each record carries the identity, event type, timestamp, outcome, \
@@ -221,12 +238,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "continuous-security-control-monitoring-and-failure-response",
-        description: "Critical security controls must be monitored so that their failure \
-                      is detected and answered promptly. The design must list the controls \
-                      under monitoring, how a failure of each is detected, who is alerted, \
-                      and the actions taken while a control is failed — restoring it, \
-                      identifying the cause, and recording what exposure occurred in the \
-                      interim.",
+        description: "Workloads should be designed so that their critical security \
+                      controls are monitored and the failure of one is detected and \
+                      answered promptly. The architecture should list the controls under \
+                      monitoring, how a failure of each is detected, and who is alerted. \
+                      The design should ensure that a failed control is restored, its \
+                      cause identified, and the exposure that occurred in the interim \
+                      recorded.",
         domain: "MonitorAndTestNetworks",
         evaluation: "Check that critical controls are monitored for failure, that failures \
                      alert an owner, and that the response records the cause and the \
@@ -238,12 +256,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "cryptographic-agility-and-technology-lifecycle-risk",
-        description: "The workload must be able to change the cryptography it relies on \
-                      before that cryptography becomes untrusted. The design must inventory \
-                      the algorithms, key sizes, protocols and certificate authorities in \
-                      use, track industry guidance and vendor support for each, and show \
-                      how a primitive can be replaced without redesigning the components \
-                      that depend on it.",
+        description: "Workloads should be designed to change the cryptography they rely \
+                      on before that cryptography becomes untrusted. The architecture \
+                      should inventory the algorithms, key sizes, protocols, and \
+                      certificate authorities in use and track industry guidance and \
+                      vendor support for each. The design should show that a primitive can \
+                      be replaced without redesigning the components that depend on it.",
         domain: "ProtectAccountData",
         evaluation: "Check that the cryptography in use is inventoried and tracked against \
                      current guidance, and that a primitive can be replaced without \
@@ -255,13 +273,14 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "cryptographic-key-management-for-stored-account-data",
-        description: "Keys protecting stored account data must be managed over their whole \
-                      lifecycle with strict access control. The design must state how keys \
-                      are generated, distributed, stored, rotated, retired and destroyed, \
-                      how key-encrypting keys are kept separate from the data keys they \
-                      protect, how access to clear-text keys is limited to the fewest \
-                      custodians necessary, and how each custodian's responsibility is \
-                      acknowledged.",
+        description: "Workloads that protect stored account data with cryptography should \
+                      manage the keys over their whole lifecycle with strict access \
+                      control. The architecture should state how keys are generated, \
+                      distributed, stored, rotated, retired, and destroyed, and how \
+                      key-encrypting keys are kept separate from the data keys they \
+                      protect. The design should ensure that access to clear-text keys is \
+                      limited to the fewest custodians necessary and that each custodian's \
+                      responsibility is acknowledged.",
         domain: "ProtectAccountData",
         evaluation: "Check that the key lifecycle is defined end to end, that \
                      key-encrypting keys are stored apart from the data keys, and that \
@@ -274,11 +293,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "documented-security-control-rationale-and-objectives",
-        description: "Each security control the workload implements must have a recorded \
-                      objective and rationale, so that a reviewer can judge whether it \
-                      meets its intent. The design must state what each control is intended \
-                      to achieve, how its effectiveness is measured, and the evidence it \
-                      produces to show that it is operating as intended.",
+        description: "Workloads should be designed so that each security control they \
+                      implement has a recorded objective and rationale, allowing a \
+                      reviewer to judge whether it meets its intent. The architecture \
+                      should state what each control is intended to achieve and how its \
+                      effectiveness is measured. The design should ensure that each \
+                      control produces the evidence that shows it is operating as \
+                      intended.",
         domain: "InformationSecurityPolicy",
         evaluation: "Check that each control records its objective, its effectiveness \
                      measure and the evidence it produces.",
@@ -289,12 +310,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "incident-response-and-recovery-workflow",
-        description: "The workload must have an incident response and recovery workflow \
-                      that is documented, assigned and exercised. The design must state \
-                      the roles and responsibilities, the notification and escalation \
-                      path, the containment and eradication steps, the recovery and \
-                      verification steps, and the review that feeds the result back into \
-                      the plan.",
+        description: "Workloads that handle payment account data should have an incident \
+                      response and recovery workflow that is documented, assigned, and \
+                      exercised. The architecture should state the roles and \
+                      responsibilities, the notification and escalation path, the \
+                      containment and eradication steps, and the recovery and verification \
+                      steps. The design should ensure that a review feeds the result of \
+                      each response back into the plan.",
         domain: "InformationSecurityPolicy",
         evaluation: "Check that the workflow names roles, notification and escalation, \
                      containment, recovery and verification steps, and that it is \
@@ -306,12 +328,14 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "intrusion-detection-file-integrity-and-page-tamper",
-        description: "The workload must detect intrusion and unauthorized modification of \
-                      the components and the content it serves. The design must show \
-                      network intrusion detection or prevention at the points traffic \
-                      enters, change detection on critical files and configuration, and \
-                      detection of unauthorized modification of the content delivered to a \
-                      user's browser, with each detection routed to an owner for action.",
+        description: "Workloads should be designed to detect intrusion and the \
+                      unauthorized modification of the components and the content they \
+                      serve. The architecture should show network intrusion detection or \
+                      prevention at the points traffic enters, change detection on \
+                      critical files and configuration, and detection of unauthorized \
+                      modification of the content delivered to a user's browser. The \
+                      design should ensure that each detection is routed to an owner for \
+                      action.",
         domain: "MonitorAndTestNetworks",
         evaluation: "Check that intrusion detection covers the entry points, that critical \
                      file and configuration changes are detected, that payment page \
@@ -324,12 +348,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "least-privilege-access-control-with-default-deny",
-        description: "Access to system components and account data must be granted on \
-                      least privilege with a default-deny position. The design must define \
-                      access by role and business need, grant only the privileges that role \
-                      exercises, deny everything not explicitly allowed, and show the \
-                      approval each grant required and the review that confirms it is still \
-                      needed.",
+        description: "Workloads that hold payment account data should grant access to \
+                      system components and to that data on least privilege, from a \
+                      default-deny position. The architecture should define access by role \
+                      and business need, grant only the privileges that role exercises, \
+                      and deny everything not explicitly allowed. The design should show \
+                      the approval each grant required and the review that confirms it is \
+                      still needed.",
         domain: "ImplementStrongAccessControl",
         evaluation: "Check that access is defined per role from business need, that \
                      anything not allowed is denied, and that each grant carries an \
@@ -341,12 +366,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "mfa-for-cardholder-data-environment-access",
-        description: "All access into the cardholder data environment must require more \
-                      than one authentication factor. The design must show multi-factor \
-                      authentication for administrative access, for remote access from \
-                      outside the network and for personnel access into the environment, \
-                      with the factors independent of each other and the mechanism \
-                      resistant to replay.",
+        description: "Workloads that operate a cardholder data environment should require \
+                      more than one authentication factor for all access into it. The \
+                      architecture should show multi-factor authentication for \
+                      administrative access, for remote access from outside the network, \
+                      and for personnel access into the environment. The design should \
+                      ensure that the factors are independent of each other and that the \
+                      mechanism resists replay.",
         domain: "ImplementStrongAccessControl",
         evaluation: "Check that administrative, remote and personnel access into the \
                      environment all require independent factors and that the mechanism \
@@ -358,12 +384,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "multi-tenant-isolation-and-per-tenant-security",
-        description: "Where the workload serves multiple tenants, each tenant's data and \
-                      processes must be isolated from the others and able to be assessed on \
-                      their own. The design must state the isolation boundary, the \
-                      mechanisms enforcing it at the compute, network, storage and identity \
-                      layers, and the means by which a tenant obtains evidence about its \
-                      own environment without reaching another tenant's.",
+        description: "Workloads that serve multiple tenants should isolate each tenant's \
+                      data and processes from the others and allow each to be assessed on \
+                      its own. The architecture should state the isolation boundary and the \
+                      mechanisms enforcing it at the compute, network, storage, and \
+                      identity layers. The design should ensure that a tenant can obtain \
+                      evidence about its own environment without reaching another \
+                      tenant's.",
         domain: "BuildAndMaintainSecureNetworks",
         evaluation: "Check that the tenant isolation boundary is enforced at every layer \
                      and that a tenant can obtain evidence about its own environment \
@@ -375,11 +402,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "network-architecture-and-data-flow-documentation",
-        description: "The workload must maintain current diagrams of its network \
-                      architecture and of every account data flow. The design must show all \
+        description: "Workloads that store, process, or transmit payment account data \
+                      should maintain current diagrams of their network architecture and \
+                      of every account data flow. The architecture should show all \
                       connections between the cardholder data environment and other \
-                      networks, identify each system in scope, and state how the diagrams \
-                      are reviewed and updated when the environment changes.",
+                      networks and identify each system in scope. The design should ensure \
+                      that the diagrams are reviewed and updated when the environment \
+                      changes.",
         domain: "BuildAndMaintainSecureNetworks",
         evaluation: "Check that network and data flow diagrams exist, cover every \
                      connection into the environment, and are updated when it changes.",
@@ -390,11 +419,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "network-config-security-and-internal-address-protection",
-        description: "Network configuration must be secured and internal addressing must \
-                      not be disclosed to untrusted networks. The design must show that \
-                      configuration files and rule sets are protected and change \
-                      controlled, that internal addresses and routing information are not \
-                      published to untrusted parties, and that any disclosure that is \
+        description: "Workloads should be designed so that their network configuration is \
+                      secured and their internal addressing is not disclosed to untrusted \
+                      networks. The architecture should show that configuration files and \
+                      rule sets are protected and change controlled and that internal \
+                      addresses and routing information are not published to untrusted \
+                      parties. The design should ensure that any disclosure that is \
                       authorized is documented.",
         domain: "BuildAndMaintainSecureNetworks",
         evaluation: "Check that network configuration is access controlled and change \
@@ -407,11 +437,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "network-security-controls-for-traffic-segmentation",
-        description: "Network security controls must separate trusted from untrusted \
-                      networks and restrict traffic between segments to what is required. \
-                      The design must document the segments, the controls between them, the \
-                      permitted ports, protocols and directions with their justification, \
-                      and the periodic review of those rules.",
+        description: "Workloads should be designed so that network security controls \
+                      separate trusted from untrusted networks and restrict the traffic \
+                      between segments to what is required. The architecture should \
+                      document the segments, the controls between them, and the permitted \
+                      ports, protocols, and directions with their justification. The design \
+                      should ensure that those rules are reviewed periodically.",
         domain: "BuildAndMaintainSecureNetworks",
         evaluation: "Check that segments are separated by a control whose permitted ports, \
                      protocols and directions are documented, justified and reviewed.",
@@ -422,12 +453,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "pan-display-masking-and-storage-protection",
-        description: "The primary account number must be masked when displayed and \
-                      rendered unreadable wherever it is stored. The design must state the \
-                      maximum digits each role is permitted to see, the legitimate business \
-                      need justifying any broader view, and the mechanism — strong one-way \
-                      hashing with a salt, truncation, tokenization or strong cryptography \
-                      — that protects the stored value.",
+        description: "Workloads that display or store a primary account number should mask \
+                      it when it is displayed and render it unreadable wherever it is \
+                      stored. The architecture should state the maximum digits each role is \
+                      permitted to see and the legitimate business need justifying any \
+                      broader view. The design should specify the mechanism—strong one-way \
+                      hashing with a salt, truncation, tokenization, or strong \
+                      cryptography—that protects the stored value.",
         domain: "ProtectAccountData",
         evaluation: "Check that displayed PANs are masked to the digits each role may see \
                      and that stored PANs are hashed, truncated, tokenized or encrypted.",
@@ -438,12 +470,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "pci-dss-scope-documentation-and-change-impact-assessment",
-        description: "The scope of the environment subject to the standard must be \
-                      documented, confirmed periodically and reassessed whenever it \
-                      changes. The design must record the scoping decision and its basis, \
-                      and must show that a change to systems, data flows or third parties \
-                      triggers an assessment of its impact on the scope and on the \
-                      controls inside it.",
+        description: "Workloads subject to the standard should document the scope of the \
+                      environment it applies to, confirm that scope periodically, and \
+                      reassess it whenever it changes. The architecture should record the \
+                      scoping decision and its basis. The design should ensure that a \
+                      change to systems, data flows, or third parties triggers an \
+                      assessment of its impact on the scope and on the controls inside \
+                      it.",
         domain: "InformationSecurityPolicy",
         evaluation: "Check that the scope and its basis are recorded, confirmed \
                      periodically, and reassessed when systems, flows or third parties \
@@ -455,11 +488,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "penetration-testing-readiness-and-remediation",
-        description: "The workload must be penetration tested on a defined schedule and \
-                      after significant change, and the findings must be remediated and \
-                      retested. The design must state the scope and method of the test, the \
-                      independence of the tester, the correction of exploitable findings, \
-                      and the retest that confirms the correction.",
+        description: "Workloads that handle payment account data should be penetration \
+                      tested on a defined schedule and after significant change, with the \
+                      findings remediated and retested. The architecture should state the \
+                      scope and method of the test and the independence of the tester. The \
+                      design should ensure that exploitable findings are corrected and \
+                      that a retest confirms the correction.",
         domain: "MonitorAndTestNetworks",
         evaluation: "Check that penetration tests run on schedule and after significant \
                      change by an independent tester, and that exploitable findings are \
@@ -471,12 +505,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "poi-device-inventory-and-integrity-management",
-        description: "Devices that capture payment card data through physical interaction \
-                      must be inventoried and protected from tampering and substitution. \
-                      The design must record each device with its location and serial \
-                      number, the periodic inspection that detects tampering, the training \
-                      given to the personnel who perform it, and the response when a device \
-                      fails inspection.",
+        description: "Workloads that capture payment card data through devices people \
+                      interact with physically should inventory those devices and protect \
+                      them from tampering and substitution. The architecture should record \
+                      each device with its location and serial number, the periodic \
+                      inspection that detects tampering, and the training given to the \
+                      personnel who perform it. The design should ensure that a device \
+                      failing inspection triggers a defined response.",
         domain: "ImplementStrongAccessControl",
         evaluation: "Check that interaction devices are inventoried with location and \
                      serial number, inspected periodically by trained personnel, and \
@@ -488,12 +523,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "programmatic-access-control-for-cardholder-data-stores",
-        description: "Programmatic access to stores holding account data must be mediated \
-                      and restricted. The design must show that applications and services \
-                      reach account data through controlled interfaces under their own \
-                      identities, that direct or administrative query access is limited to \
-                      the fewest identities necessary, and that every such access is \
-                      logged.",
+        description: "Workloads that hold account data in a store reached by code should \
+                      mediate and restrict that programmatic access. The architecture \
+                      should show that applications and services reach account data \
+                      through controlled interfaces under their own identities and that \
+                      direct or administrative query access is limited to the fewest \
+                      identities necessary. The design should ensure that every such \
+                      access is logged.",
         domain: "ImplementStrongAccessControl",
         evaluation: "Check that programmatic access to account data goes through \
                      controlled interfaces under per-service identities, that direct query \
@@ -506,11 +542,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "protection-of-security-posture-artifacts",
-        description: "The evidence and artifacts that demonstrate the workload's security \
-                      posture must themselves be protected. The design must state where \
-                      configuration baselines, scan results, logs, test reports and \
-                      attestations are held, who may change them, how their integrity is \
-                      assured, and how long they are retained.",
+        description: "Workloads should be designed so that the evidence and artifacts \
+                      demonstrating their security posture are themselves protected. The \
+                      architecture should state where configuration baselines, scan \
+                      results, logs, test reports, and attestations are held and who may \
+                      change them. The design should ensure that their integrity is \
+                      assured and that each is retained for a stated period.",
         domain: "MonitorAndTestNetworks",
         evaluation: "Check that posture artifacts are held in a controlled location with \
                      restricted write access, integrity assurance and a stated retention.",
@@ -521,12 +558,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "public-facing-web-application-attack-protection",
-        description: "Public-facing web applications must be protected against the attacks \
-                      they are exposed to, continuously and not only at release. The design \
-                      must show either an automated technical solution that detects and \
-                      prevents web-based attacks in front of the application, or a \
-                      documented programme of review and correction, together with how its \
-                      coverage and effectiveness are confirmed.",
+        description: "Workloads that expose a public-facing web application should protect \
+                      it against the attacks it is exposed to continuously, and not only \
+                      at release. The architecture should show either an automated \
+                      technical solution that detects and prevents web-based attacks in \
+                      front of the application or a documented program of review and \
+                      correction. The design should demonstrate how the coverage and \
+                      effectiveness of that protection are confirmed.",
         domain: "MaintainVulnerabilityManagement",
         evaluation: "Check that each public-facing web application is covered \
                      continuously by an automated attack-prevention solution or a \
@@ -539,11 +577,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "regular-vulnerability-scanning-and-remediation",
-        description: "The workload must be scanned for vulnerabilities on a defined \
-                      schedule, internally and externally, and the findings resolved. The \
-                      design must state the scan scope and frequency, the authentication \
-                      the scans use, the risk ranking applied to findings, the remediation \
-                      windows by rank, and the rescans that confirm resolution.",
+        description: "Workloads should be designed to be scanned for vulnerabilities on a \
+                      defined schedule, internally and externally, with the findings \
+                      resolved. The architecture should state the scan scope and frequency, \
+                      the authentication the scans use, and the risk ranking applied to \
+                      findings. The design should ensure that each finding is remediated \
+                      within the window for its rank and that a rescan confirms \
+                      resolution.",
         domain: "MaintainVulnerabilityManagement",
         evaluation: "Check that internal and external scans run on schedule with the \
                      stated authentication, that findings are ranked and remediated in \
@@ -555,12 +595,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "sad-non-retention-after-authorization",
-        description: "Sensitive authentication data must not be retained after \
-                      authorization has completed, whether or not it is encrypted. The \
-                      design must identify every place such data could persist — including \
-                      logs, traces, caches, message queues, debugging output and backups — \
-                      and show the mechanism that removes it or prevents it being written \
-                      at all.",
+        description: "Workloads that process payment transactions should not retain \
+                      sensitive authentication data after authorization has completed, \
+                      whether or not it is encrypted. The architecture should identify \
+                      every place such data could persist—including logs, traces, caches, \
+                      message queues, debugging output, and backups. The design should \
+                      show the mechanism that removes it or prevents it being written at \
+                      all.",
         domain: "ProtectAccountData",
         evaluation: "Check every place sensitive authentication data could persist, \
                      including logs, traces, caches, queues and backups, and that a \
@@ -572,11 +613,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "scheduled-security-activities-and-change-triggered-reviews",
-        description: "Recurring security activities must be performed on their defined \
-                      frequency, and a significant change must trigger the reviews that \
-                      change affects. The design must list each activity with its frequency \
-                      and owner, the evidence that it ran, and the changes that cause an \
-                      activity to be performed ahead of its schedule.",
+        description: "Workloads should be designed so that recurring security activities \
+                      are performed on their defined frequency and a significant change \
+                      triggers the reviews that change affects. The architecture should \
+                      list each activity with its frequency and owner and the evidence \
+                      that it ran. The design should ensure that the changes causing an \
+                      activity to be performed ahead of its schedule are defined.",
         domain: "InformationSecurityPolicy",
         evaluation: "Check that each recurring activity has a frequency, an owner and \
                      evidence that it ran, and that defined changes trigger it early.",
@@ -587,12 +629,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "secure-change-management-and-environment-separation",
-        description: "Changes must move to production through a controlled process, and \
-                      production must be separated from the environments changes are \
-                      developed and tested in. The design must show the approval, testing \
-                      and rollback of each change, the separation of duties between those \
-                      who develop and those who release, and that production account data \
-                      is not used in test environments.",
+        description: "Workloads should be designed so that changes reach production \
+                      through a controlled process and production is separated from the \
+                      environments changes are developed and tested in. The architecture \
+                      should show the approval, testing, and rollback of each change and \
+                      the separation of duties between those who develop and those who \
+                      release. The design should ensure that production account data is \
+                      not used in test environments.",
         domain: "MaintainVulnerabilityManagement",
         evaluation: "Check that changes carry approval, testing and a rollback, that \
                      development and release duties are separated, and that production \
@@ -605,12 +648,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "secure-configuration-and-system-hardening",
-        description: "System components must be configured and hardened to a defined \
-                      standard before they carry traffic or data. The design must state the \
-                      configuration standard applied, the removal or disabling of \
-                      unnecessary services, functions, accounts and default credentials, \
-                      the single primary function per component where that is required, and \
-                      how drift from the standard is detected.",
+        description: "Workloads should be designed so that system components are \
+                      configured and hardened to a defined standard before they carry \
+                      traffic or data. The architecture should state the configuration \
+                      standard applied, the removal or disabling of unnecessary services, \
+                      functions, accounts, and default credentials, and the single primary \
+                      function per component where that is required. The design should \
+                      ensure that drift from the standard is detected.",
         domain: "BuildAndMaintainSecureNetworks",
         evaluation: "Check that components are deployed from a hardening standard with \
                      defaults changed and unnecessary services removed, and that drift \
@@ -623,12 +667,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "secure-data-channel-scoping-and-unintended-data-handling",
-        description: "The channels the workload exchanges data over must be scoped so that \
-                      account data is neither sent nor received where it was not intended. \
-                      The design must identify the interfaces that may carry account data, \
-                      the validation that rejects it on interfaces that must not, and the \
-                      handling of data that nonetheless arrives, so that an unintended flow \
-                      is detected and removed rather than silently stored.",
+        description: "Workloads that exchange data with other parties should scope those \
+                      channels so that account data is neither sent nor received where it \
+                      was not intended. The architecture should identify the interfaces \
+                      that may carry account data and the validation that rejects it on \
+                      interfaces that must not. The design should ensure that data which \
+                      nonetheless arrives is detected and removed rather than silently \
+                      stored.",
         domain: "ProtectAccountData",
         evaluation: "Check which interfaces may carry account data, that the others reject \
                      it, and that data arriving unintentionally is detected and removed.",
@@ -639,11 +684,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "secure-data-lifecycle-and-media-destruction",
-        description: "Data and the media holding it must be secured through to \
-                      destruction. The design must state how media is inventoried and \
-                      classified, how it is protected in storage and in transfer, how data \
-                      is rendered unrecoverable once it is no longer needed, and how the \
-                      destruction of electronic and physical media is performed and \
+        description: "Workloads that store payment account data should secure that data and \
+                      the media holding it through to destruction. The architecture should \
+                      state how media is inventoried and classified and how it is \
+                      protected in storage and in transfer. The design should ensure that \
+                      data is rendered unrecoverable once it is no longer needed and that \
+                      the destruction of electronic and physical media is performed and \
                       evidenced.",
         domain: "ProtectAccountData",
         evaluation: "Check that media is inventoried and classified, protected in storage \
@@ -657,12 +703,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "secure-development-lifecycle-and-vulnerability-prevention",
-        description: "Software the workload is built from must be developed to prevent the \
-                      vulnerability classes it is exposed to. The design must show the \
-                      secure coding standards and the training behind them, the review and \
-                      testing that detect injection, broken access control, insecure data \
-                      handling and the other classes in scope, and that a change cannot be \
-                      released while a known high-risk defect remains.",
+        description: "Workloads should be designed so that the software they are built \
+                      from is developed to prevent the vulnerability classes they are \
+                      exposed to. The architecture should show the secure coding standards \
+                      and the training behind them, and the review and testing that detect \
+                      injection, broken access control, insecure data handling, and the \
+                      other classes in scope. The design should ensure that a change \
+                      cannot be released while a known high-risk defect remains.",
         domain: "MaintainVulnerabilityManagement",
         evaluation: "Check that secure coding standards and training exist, that review \
                      and testing cover the vulnerability classes in scope, and that a \
@@ -674,12 +721,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "secure-payment-software-lifecycle-and-configuration",
-        description: "Payment software the workload uses must be kept at a supported, \
-                      validated version and configured as its vendor's guidance requires. \
-                      The design must record each payment component and its version, the \
-                      vendor guidance it is configured against, the updates applied and \
-                      tested, and how a component that loses validation or support is \
-                      replaced.",
+        description: "Workloads that use payment software should keep it at a supported, \
+                      validated version configured as its vendor's guidance requires. The \
+                      architecture should record each payment component and its version, \
+                      the vendor guidance it is configured against, and the updates \
+                      applied and tested. The design should ensure that a component which \
+                      loses validation or support is replaced.",
         domain: "MaintainVulnerabilityManagement",
         evaluation: "Check that each payment component is at a supported, validated \
                      version configured to vendor guidance, and that losing validation \
@@ -691,12 +738,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "secure-wireless-network-configuration-for-cde",
-        description: "Wireless networks that are connected to, or can reach, the \
-                      cardholder data environment must be secured and inventoried. The \
-                      design must record the authorized wireless access points, replace \
-                      vendor defaults, require strong authentication and encryption, detect \
-                      unauthorized access points, and show that wireless traffic reaching \
-                      the environment is restricted to the flows it needs.",
+        description: "Workloads whose cardholder data environment is connected to or \
+                      reachable from a wireless network should secure and inventory that \
+                      network. The architecture should record the authorized wireless \
+                      access points, replace vendor defaults, and require strong \
+                      authentication and encryption. The design should ensure that \
+                      unauthorized access points are detected and that wireless traffic \
+                      reaching the environment is restricted to the flows it needs.",
         domain: "BuildAndMaintainSecureNetworks",
         evaluation: "Check that authorized wireless access points are inventoried with \
                      defaults replaced and strong authentication and encryption, that \
@@ -710,10 +758,11 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "session-idle-timeout-and-re-authentication",
-        description: "Interactive sessions must not stay usable indefinitely. The design \
-                      must state the idle period after which a session is terminated or \
-                      locked and re-authentication is required, apply it to administrative \
-                      and remote sessions, and show that session identifiers are \
+        description: "Workloads that offer interactive sessions should not leave them \
+                      usable indefinitely. The architecture should state the idle period \
+                      after which a session is terminated or locked and re-authentication \
+                      is required, and should apply it to administrative and remote \
+                      sessions. The design should show that session identifiers are \
                       invalidated server-side rather than only hidden from the user.",
         domain: "ImplementStrongAccessControl",
         evaluation: "Check that an idle timeout forces re-authentication on \
@@ -726,11 +775,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "stored-account-data-protection-and-retention",
-        description: "Account data that is stored must be protected by cryptography or an \
-                      equivalent mechanism and held only while it is needed. The design \
-                      must record each store, the protection applied to it, the retention \
-                      period and the business justification for it, and the deletion \
-                      process that runs when the period ends, including the copies held in \
+        description: "Workloads that store payment account data should protect it with \
+                      cryptography or an equivalent mechanism and hold it only while it is \
+                      needed. The architecture should record each store, the protection \
+                      applied to it, and the retention period with the business \
+                      justification for it. The design should ensure that the deletion \
+                      process runs when the period ends, including on the copies held in \
                       backups and archives.",
         domain: "ProtectAccountData",
         evaluation: "Check that each store of account data records its protection, its \
@@ -743,12 +793,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "strong-authentication-and-credential-management",
-        description: "Users and services must authenticate with strong credentials that \
-                      are managed over their lifecycle. The design must state the \
-                      authentication factors accepted, the strength and change requirements \
-                      for secrets, how credentials are transmitted and stored protected, \
-                      how initial and reset credentials are issued and forced to change, \
-                      and how unused credentials are disabled.",
+        description: "Workloads should be designed so that users and services authenticate \
+                      with strong credentials managed over their lifecycle. The \
+                      architecture should state the authentication factors accepted, the \
+                      strength and change requirements for secrets, and how credentials \
+                      are transmitted and stored protected. The design should ensure that \
+                      initial and reset credentials are issued and forced to change and \
+                      that unused credentials are disabled.",
         domain: "ImplementStrongAccessControl",
         evaluation: "Check that the accepted factors and secret strength are stated, that \
                      credentials are protected in transit and at rest, and that initial, \
@@ -761,12 +812,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "strong-cryptography-for-cardholder-data-in-transit",
-        description: "Account data transmitted over open, public networks must be protected \
-                      with strong cryptography and trusted keys and certificates. The \
-                      design must identify each such transmission, the protocol version and \
-                      cipher suites permitted, the certificate validation performed, and the \
-                      rejection of connections that cannot negotiate the required \
-                      protection.",
+        description: "Workloads that transmit account data over open, public networks \
+                      should protect it with strong cryptography and trusted keys and \
+                      certificates. The architecture should identify each such \
+                      transmission, the protocol version and cipher suites permitted, and \
+                      the certificate validation performed. The design should ensure that \
+                      a connection which cannot negotiate the required protection is \
+                      rejected.",
         domain: "ProtectAccountData",
         evaluation: "Check that every transmission of account data over a public network \
                      negotiates a permitted protocol and cipher with a validated \
@@ -779,12 +831,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "strong-cryptography-for-pos-poi-terminal-connections",
-        description: "Connections to point-of-sale and point-of-interaction terminals must \
-                      be protected with strong cryptography appropriate to the terminal. \
-                      The design must state how each terminal authenticates to the workload \
-                      and the workload to it, the cryptography the channel negotiates, and \
-                      the keys the terminal holds together with how they are injected, \
-                      rotated and retired.",
+        description: "Workloads that connect to point-of-sale and point-of-interaction \
+                      terminals should protect those connections with strong cryptography \
+                      appropriate to the terminal. The architecture should state how each \
+                      terminal authenticates to the workload and the workload to it, and \
+                      the cryptography the channel negotiates. The design should ensure \
+                      that the keys the terminal holds have a defined injection, rotation, \
+                      and retirement path.",
         domain: "ProtectAccountData",
         evaluation: "Check that terminal connections are mutually authenticated with strong \
                      cryptography and that terminal keys have a defined injection, \
@@ -796,11 +849,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "third-party-service-provider-security-accountability",
-        description: "Service providers the workload depends on must be held accountable \
-                      for the security of what they operate. The design must record each \
-                      provider, the account data and access it is given, the requirements \
-                      it has acknowledged in writing, the responsibilities split between it \
-                      and the workload, and the monitoring of its compliance status.",
+        description: "Workloads that depend on service providers should hold each provider \
+                      accountable for the security of what it operates. The architecture \
+                      should record each provider, the account data and access it is \
+                      given, and the requirements it has acknowledged in writing. The \
+                      design should ensure that the responsibilities are split explicitly \
+                      between the provider and the workload and that the provider's \
+                      compliance status is monitored.",
         domain: "InformationSecurityPolicy",
         evaluation: "Check that each service provider is recorded with its access, its \
                      written acknowledgement, the responsibility split and its monitored \
@@ -812,12 +867,13 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "time-synchronization",
-        description: "System clocks across the workload must be synchronized to a common, \
-                      trusted time source so that records can be correlated. The design \
-                      must state the time sources used, the components permitted to change \
-                      time settings, the protection of the time service from tampering, and \
-                      the detection of a component whose clock has drifted outside \
-                      tolerance.",
+        description: "Workloads should be designed so that the system clocks across their \
+                      components are synchronized to a common, trusted time source, \
+                      allowing records to be correlated. The architecture should state the \
+                      time sources used, the components permitted to change time settings, \
+                      and the protection of the time service from tampering. The design \
+                      should ensure that a component whose clock has drifted outside \
+                      tolerance is detected.",
         domain: "MonitorAndTestNetworks",
         evaluation: "Check that components synchronize to a common trusted time source, \
                      that only authorized components may change time settings, and that \
@@ -829,11 +885,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "unauthorized-network-access-path-detection",
-        description: "The workload must detect network access paths that were never \
-                      authorized. The design must show how the actual connectivity of the \
-                      environment is observed and compared with the documented permitted \
-                      flows, how an unauthorized path, device or access point is detected, \
-                      and the response when one is found.",
+        description: "Workloads should be designed to detect the network access paths that \
+                      were never authorized. The architecture should show how the actual \
+                      connectivity of the environment is observed and compared with the \
+                      documented permitted flows. The design should ensure that an \
+                      unauthorized path, device, or access point is detected and that the \
+                      response when one is found is defined.",
         domain: "MonitorAndTestNetworks",
         evaluation: "Check that observed connectivity is compared with the documented \
                      flows, that an unauthorized path or device is detected, and that the \
@@ -845,11 +902,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "unique-user-identification-and-account-lifecycle",
-        description: "Every user must be identified uniquely and their account managed \
-                      from joining to leaving. The design must forbid shared or generic \
-                      accounts for individual activity, state how an account is requested, \
-                      approved, provisioned, reviewed and revoked, and show that access is \
-                      removed promptly when a user's role ends.",
+        description: "Workloads should be designed so that every user is identified \
+                      uniquely and each account is managed from joining to leaving. The \
+                      architecture should forbid shared or generic accounts for individual \
+                      activity and state how an account is requested, approved, \
+                      provisioned, reviewed, and revoked. The design should ensure that \
+                      access is removed promptly when a user's role ends.",
         domain: "ImplementStrongAccessControl",
         evaluation: "Check that each user has a unique account, that shared accounts are \
                      not used for individual activity, and that the account lifecycle ends \
@@ -861,11 +919,12 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "vulnerability-identification-and-patch-management",
-        description: "Vulnerabilities in the workload's components must be identified from \
-                      authoritative sources and patched within a window set by their risk. \
-                      The design must state the sources monitored, how a vulnerability is \
-                      matched to the deployed components, the risk ranking applied, the \
-                      patch window for each rank, and how a component that cannot be \
+        description: "Workloads should be designed so that vulnerabilities in their \
+                      components are identified from authoritative sources and patched \
+                      within a window set by their risk. The architecture should state the \
+                      sources monitored, how a vulnerability is matched to the deployed \
+                      components, the risk ranking applied, and the patch window for each \
+                      rank. The design should ensure that a component which cannot be \
                       patched is otherwise protected.",
         domain: "MaintainVulnerabilityManagement",
         evaluation: "Check that authoritative vulnerability sources are monitored and \

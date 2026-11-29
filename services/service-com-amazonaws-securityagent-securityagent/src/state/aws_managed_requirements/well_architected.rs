@@ -11,12 +11,15 @@
 //! demands.
 //!
 //! WHICH TEXT IS WHICH: the pack's requirement NAMES and the count of them are recorded —
-//! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Of the
-//! statement text, the part the corpus is known to state is written here as it states it
-//! (the east-west / north-south identity clause of the authenticated-network requirement
-//! and the certificate lifecycle clause), and the rest is written to the published
-//! structure of the pillar area each entry belongs to. The `domain`, `evaluation` and
-//! `remediation` beside each statement are the same: written to that structure, not
+//! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
+//! the corpus states a statement's wording, it is written here VERBATIM, as the whole
+//! string (the authenticated-network requirement below). The statements the corpus has not
+//! quoted are written in this pack's published voice — a statement about the architecture
+//! DOCUMENT, opening "Architecture documents must define ...", followed by what the design
+//! must specify, what the architecture must demonstrate (the named mechanisms included) and
+//! what the design must show — because that is the form every quoted statement of this pack
+//! is published in. The `domain`, `evaluation` and `remediation` beside each statement are
+//! written to the published structure of the pillar area the entry belongs to, not
 //! recorded. A later recording of the exact wording replaces what is here rather than
 //! being judged equal to it.
 
@@ -27,14 +30,18 @@ use super::AwsManagedRequirement;
 pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     AwsManagedRequirement {
         name: "authenticated-network-communication-architecture",
-        description: "Network communication within and into the workload must be \
-                      authenticated rather than trusted on the basis of its origin. The \
-                      design must show how east-west traffic between workload components \
-                      and north-south traffic from clients establishes a verified \
-                      identity — mutual TLS (mTLS), IPsec, or request signing with a \
-                      service identity such as SigV4 — how the certificates or credentials \
-                      behind that identity are issued and rotated, and how a connection \
-                      that presents no verified identity is rejected rather than served.",
+        description: "Architecture documents must define how network communications are \
+                      authenticated to verify the identity of communicating parties. The \
+                      design must specify authentication mechanisms for service-to-service \
+                      communications (east-west traffic) and external communications \
+                      (north-south traffic), rejecting the principle that network \
+                      boundaries alone provide sufficient trust. The architecture must \
+                      demonstrate authentication through cryptographic protocols (TLS with \
+                      certificate validation, mutual TLS, IPsec) or identity-based \
+                      authentication mechanisms (AWS SigV4, IAM role-based \
+                      authentication). The design must show that services verify caller \
+                      identity before allowing communications, even when services are \
+                      within the same network boundary.",
         domain: "InfrastructureProtection",
         evaluation: "Check that component-to-component and client traffic each carry a \
                      verified identity, that the credentials behind it are rotated, and \
@@ -47,13 +54,14 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automated-certificate-management-architecture",
-        description: "Certificates the workload relies on must be issued, distributed, \
-                      renewed and revoked automatically. The design must name the \
-                      certificate authority each certificate comes from, show how a \
-                      certificate reaches the component that serves it without a manual \
-                      step, how renewal happens well before expiry, how expiry and \
-                      misissuance are monitored, and how a compromised certificate is \
-                      revoked and replaced.",
+        description: "Architecture documents must define how the certificates the \
+                      workload relies on are issued, distributed, renewed and revoked \
+                      automatically. The design must specify the certificate authority \
+                      each certificate comes from and how a certificate reaches the \
+                      component that serves it without a manual step. The architecture \
+                      must demonstrate renewal well before expiry and the monitoring of \
+                      expiry and misissuance. The design must show how a compromised \
+                      certificate is revoked and replaced.",
         domain: "DataProtection",
         evaluation: "Check that certificates are issued by a managed authority, \
                      distributed and renewed without manual action, monitored for expiry, \
@@ -66,12 +74,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automated-credential-governance-architecture",
-        description: "Credentials must be governed by automation rather than by periodic \
-                      human review. The design must show how credentials are inventoried \
-                      as they are created, how their age, usage and scope are evaluated \
-                      continuously, how an unused or over-aged credential is rotated or \
-                      removed without manual intervention, and how an exception is \
-                      recorded and made to expire.",
+        description: "Architecture documents must define how credentials are governed by \
+                      automation rather than by periodic human review. The design must \
+                      specify how credentials are inventoried as they are created and how \
+                      their age, usage and scope are evaluated continuously. The \
+                      architecture must demonstrate that an unused or over-aged credential \
+                      is rotated or removed without manual intervention. The design must \
+                      show how an exception is recorded and made to expire.",
         domain: "IdentityAndAccessManagement",
         evaluation: "Check that credentials are inventoried on creation, evaluated \
                      continuously for age, use and scope, and rotated or removed \
@@ -83,12 +92,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automated-data-classification-architecture",
-        description: "Data must be classified automatically as it enters and moves through \
-                      the workload. The design must show the mechanism that inspects or \
-                      infers the sensitivity of incoming data, the classification metadata \
-                      it records, how that classification follows the data into downstream \
-                      stores, and how a store holding data above its permitted \
-                      classification is detected.",
+        description: "Architecture documents must define how data is classified \
+                      automatically as it enters and moves through the workload. The design \
+                      must specify the mechanism that inspects or infers the sensitivity of \
+                      incoming data and the classification metadata it records. The \
+                      architecture must demonstrate that the classification follows the \
+                      data into downstream stores. The design must show how a store \
+                      holding data above its permitted classification is detected.",
         domain: "DataProtection",
         evaluation: "Check that incoming data is classified automatically, that the \
                      classification follows it downstream, and that a store holding data \
@@ -100,12 +110,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automated-remediation-with-oversight-architecture",
-        description: "Remediation of security findings should be automated, with human \
-                      oversight where the action carries risk. The design must state which \
-                      findings are remediated automatically, the action each one triggers, \
-                      the guardrails that prevent an automated action from causing harm, \
-                      the findings that require approval before acting, and the record each \
-                      automated action leaves.",
+        description: "Architecture documents must define how security findings are \
+                      remediated automatically and where human oversight is required. The \
+                      design must specify which findings are remediated automatically and \
+                      the action each one triggers. The architecture must demonstrate the \
+                      guardrails that prevent an automated action from causing harm and \
+                      the findings that require approval before acting. The design must \
+                      show the record each automated action leaves.",
         domain: "IncidentResponse",
         evaluation: "Check that automated remediations are enumerated with their actions \
                      and guardrails, that risky actions require approval, and that each \
@@ -117,11 +128,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automated-security-testing-architecture",
-        description: "Security testing must be automated and run as part of the workload's \
-                      delivery process. The design must show the static, dependency, \
-                      secret, configuration and dynamic tests it runs, where in the \
-                      pipeline each runs, the findings that stop a release, and how the \
-                      test suite is kept current with the threats the workload faces.",
+        description: "Architecture documents must define how security testing is automated \
+                      and run as part of the workload's delivery process. The design must \
+                      specify the static, dependency, secret, configuration and dynamic \
+                      tests that run and where in the pipeline each runs. The architecture \
+                      must demonstrate which findings stop a release. The design must show \
+                      how the test suite is kept current with the threats the workload \
+                      faces.",
         domain: "ApplicationSecurity",
         evaluation: "Check that static, dependency, secret, configuration and dynamic \
                      tests run in the pipeline, that defined findings block the release, \
@@ -133,11 +146,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automated-threat-intelligence-integration",
-        description: "Threat intelligence must be integrated into the workload's detection \
-                      and response automatically. The design must name the intelligence \
-                      sources consumed, how indicators are matched against the workload's \
-                      telemetry and configuration, how a match raises a finding or triggers \
-                      a protective action, and how stale intelligence is retired.",
+        description: "Architecture documents must define how threat intelligence is \
+                      integrated into the workload's detection and response automatically. \
+                      The design must specify the intelligence sources consumed and how \
+                      indicators are matched against the workload's telemetry and \
+                      configuration. The architecture must demonstrate how a match raises \
+                      a finding or triggers a protective action. The design must show how \
+                      stale intelligence is retired.",
         domain: "Detection",
         evaluation: "Check that threat intelligence sources are consumed automatically, \
                      matched against telemetry and configuration, acted on, and retired \
@@ -149,12 +164,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automated-vulnerability-management-architecture",
-        description: "Vulnerability management must be continuous and automated across the \
-                      workload's compute, images, dependencies and infrastructure. The \
-                      design must show how components are discovered and scanned without \
-                      being enrolled by hand, how findings are deduplicated and assigned, \
-                      the remediation windows by severity, and how patching or \
-                      redeployment is driven automatically.",
+        description: "Architecture documents must define how vulnerability management is \
+                      made continuous and automated across the workload's compute, images, \
+                      dependencies and infrastructure. The design must specify how \
+                      components are discovered and scanned without being enrolled by hand \
+                      and how findings are deduplicated and assigned. The architecture \
+                      must demonstrate the remediation windows by severity. The design \
+                      must show how patching or redeployment is driven automatically.",
         domain: "InfrastructureProtection",
         evaluation: "Check that components are discovered and scanned automatically, that \
                      findings are deduplicated and assigned, and that patching or \
@@ -166,12 +182,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automation-first-operational-access-architecture",
-        description: "Operational tasks must be performed through automation rather than \
-                      interactive access to running components. The design must show the \
-                      automated paths operators use, demonstrate that interactive access is \
-                      not required for routine work, and state the break-glass path that \
-                      remains, the approval it needs, the time it is limited to, and the \
-                      record it produces.",
+        description: "Architecture documents must define how operational tasks are \
+                      performed through automation rather than through interactive access \
+                      to running components. The design must specify the automated paths \
+                      operators use. The architecture must demonstrate that interactive \
+                      access is not required for routine work. The design must show the \
+                      break-glass path that remains, the approval it needs, the time it is \
+                      limited to, and the record it produces.",
         domain: "IdentityAndAccessManagement",
         evaluation: "Check that routine operations run through automation, that interactive \
                      access is not needed for them, and that the break-glass path is \
@@ -183,12 +200,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "code-review-process-architecture",
-        description: "Changes to the workload's code must be reviewed before they are \
-                      merged, with security in the scope of the review. The design must \
-                      state who may review, what the review must consider, the automated \
-                      checks that run alongside it, the changes that require more than one \
-                      reviewer, and how a change is prevented from reaching a protected \
-                      branch without review.",
+        description: "Architecture documents must define how changes to the workload's code \
+                      are reviewed before they are merged, with security in the scope of \
+                      the review. The design must specify who may review, what the review \
+                      must consider, and the automated checks that run alongside it. The \
+                      architecture must demonstrate which changes require more than one \
+                      reviewer. The design must show how a change is prevented from \
+                      reaching a protected branch without review.",
         domain: "ApplicationSecurity",
         evaluation: "Check that merges require review by a permitted reviewer with \
                      security in scope, that automated checks run with it, and that an \
@@ -200,11 +218,12 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "compliance-framework-control-mapping",
-        description: "The workload's controls must be mapped to the compliance frameworks \
-                      it is held to, so that an obligation can be traced to the mechanism \
-                      that satisfies it. The design must record the mapping, name the \
-                      evidence each control produces, keep the mapping current as the \
-                      architecture changes, and identify the obligations no control yet \
+        description: "Architecture documents must define how the workload's controls map to \
+                      the compliance frameworks it is held to, so that an obligation can \
+                      be traced to the mechanism that satisfies it. The design must specify \
+                      the mapping and the evidence each control produces. The architecture \
+                      must demonstrate that the mapping is kept current as the architecture \
+                      changes. The design must show the obligations no control yet \
                       satisfies.",
         domain: "SecurityFoundations",
         evaluation: "Check that a current mapping from obligations to controls and their \
@@ -216,12 +235,14 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "comprehensive-security-logging-architecture",
-        description: "The workload must log security-relevant activity from every layer \
-                      into a place it can be analysed from. The design must enumerate the \
-                      sources — API activity, identity, network flow, application and data \
-                      access — and show how the records are centralized, protected from the \
-                      accounts that produce them, retained for their stated period, and \
-                      queryable with the fields an investigation needs.",
+        description: "Architecture documents must define how security-relevant activity is \
+                      logged from every layer into a place it can be analyzed from. The \
+                      design must specify the sources — API activity, identity, network \
+                      flow, application and data access — and how the records are \
+                      centralized. The architecture must demonstrate that the records are \
+                      protected from the accounts that produce them and retained for their \
+                      stated period. The design must show that they are queryable with the \
+                      fields an investigation needs.",
         domain: "Detection",
         evaluation: "Check that each layer's log sources are centralized, protected from \
                      the producing accounts, retained as stated, and queryable on the \
@@ -234,11 +255,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "controlled-cross-account-access-architecture",
-        description: "Access that crosses an account boundary must be explicit, scoped and \
-                      observable. The design must state each cross-account path, the role \
-                      assumed and the trust policy that permits it, the conditions \
-                      constraining it, the external identifiers or confused-deputy \
-                      protections applied, and the logging that shows each use.",
+        description: "Architecture documents must define how access that crosses an account \
+                      boundary is made explicit, scoped and observable. The design must \
+                      specify each cross-account path, the role assumed and the trust \
+                      policy that permits it. The architecture must demonstrate the \
+                      conditions constraining it and the external identifiers or \
+                      confused-deputy protections applied. The design must show the logging \
+                      that records each use.",
         domain: "IdentityAndAccessManagement",
         evaluation: "Check that each cross-account path names its role, trust policy and \
                      conditions, carries confused-deputy protection, and is logged on \
@@ -250,12 +273,14 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "data-at-rest-access-control-architecture",
-        description: "Access to data at rest must be controlled by the identity reaching it \
-                      as well as by the encryption protecting it. The design must show the \
-                      resource and identity policies governing each store, the conditions \
-                      they enforce, the separation between the principals that may read the \
-                      data and those that may administer the store, and the detection of a \
-                      grant that widens access unexpectedly.",
+        description: "Architecture documents must define how access to data at rest is \
+                      controlled by the identity reaching it as well as by the encryption \
+                      protecting it. The design must specify the resource and identity \
+                      policies governing each store and the conditions they enforce. The \
+                      architecture must demonstrate the separation between the principals \
+                      that may read the data and those that may administer the store. The \
+                      design must show how a grant that widens access unexpectedly is \
+                      detected.",
         domain: "DataProtection",
         evaluation: "Check that each store's resource and identity policies scope access by \
                      condition, that reading and administering are separated, and that a \
@@ -267,11 +292,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "data-classification-and-tagging-architecture",
-        description: "Data and the resources holding it must carry a classification that \
-                      automation can act on. The design must define the classification \
-                      levels, the tags or metadata that express them, the requirement that \
-                      every data-bearing resource carries one, and the controls — access, \
-                      encryption, retention, monitoring — that are selected from the tag.",
+        description: "Architecture documents must define how data and the resources \
+                      holding it carry a classification that automation can act on. The \
+                      design must specify the classification levels and the tags or \
+                      metadata that express them. The architecture must demonstrate that \
+                      every data-bearing resource carries one. The design must show the \
+                      controls — access, encryption, retention, monitoring — that are \
+                      selected from the tag.",
         domain: "DataProtection",
         evaluation: "Check that the classification levels are defined, that every \
                      data-bearing resource is tagged with one, and that the tag selects \
@@ -283,12 +310,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "data-lifecycle-management-architecture",
-        description: "Data must be managed through a defined lifecycle from creation to \
-                      deletion. The design must state the stages data passes through, the \
-                      storage class and protection applied at each, the retention and \
-                      expiry rules by classification, and the mechanism that moves or \
-                      deletes data when a rule is met rather than relying on a manual \
-                      task.",
+        description: "Architecture documents must define how data is managed through a \
+                      defined lifecycle from creation to deletion. The design must specify \
+                      the stages data passes through and the storage class and protection \
+                      applied at each. The architecture must demonstrate the retention and \
+                      expiry rules by classification. The design must show the mechanism \
+                      that moves or deletes data when a rule is met rather than relying on \
+                      a manual task.",
         domain: "DataProtection",
         evaluation: "Check that the lifecycle stages, their protection and the retention \
                      rules by classification are defined, and that transitions and \
@@ -300,12 +328,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "encryption-at-rest-enforcement-architecture",
-        description: "Encryption at rest must be enforced by the architecture, not left to \
-                      each resource's default. The design must show the keys used for each \
-                      store, the policies or guardrails that prevent an unencrypted store \
-                      being created, the detection of one that already exists, and the \
-                      separation between the principals using the key and those \
-                      administering it.",
+        description: "Architecture documents must define how encryption at rest is \
+                      enforced by the architecture rather than left to each resource's \
+                      default. The design must specify the keys used for each store and \
+                      the policies or guardrails that prevent an unencrypted store being \
+                      created. The architecture must demonstrate the detection of one that \
+                      already exists. The design must show the separation between the \
+                      principals using a key and those administering it.",
         domain: "DataProtection",
         evaluation: "Check that a guardrail prevents an unencrypted store being created, \
                      that existing ones are detected, and that key use and key \
@@ -318,12 +347,14 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "encryption-in-transit-enforcement-architecture",
-        description: "Encryption in transit must be enforced everywhere data moves, \
-                      including between internal components. The design must state the \
-                      protocol versions and cipher suites permitted, how plaintext paths \
-                      are prevented rather than merely discouraged, how certificates are \
-                      validated by both ends where that applies, and how a non-conforming \
-                      connection is detected and refused.",
+        description: "Architecture documents must define how encryption in transit is \
+                      enforced everywhere data moves, including between internal \
+                      components. The design must specify the protocol versions and cipher \
+                      suites permitted and how plaintext paths are prevented rather than \
+                      merely discouraged. The architecture must demonstrate how \
+                      certificates are validated by both ends where that applies. The \
+                      design must show how a non-conforming connection is detected and \
+                      refused.",
         domain: "DataProtection",
         evaluation: "Check that internal and external traffic negotiates a permitted \
                      protocol and cipher, that plaintext paths are refused rather than \
@@ -335,12 +366,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "fine-grained-traffic-flow-control-architecture",
-        description: "Traffic between the workload's components must be controlled at the \
-                      granularity of the flows they actually need. The design must document \
-                      each permitted flow with its port, protocol and direction, show the \
-                      mechanism enforcing it close to the component rather than only at the \
-                      perimeter, default the rest to deny, and state how the rules are \
-                      derived and kept current.",
+        description: "Architecture documents must define how traffic between the \
+                      workload's components is controlled at the granularity of the flows \
+                      they actually need. The design must specify each permitted flow with \
+                      its port, protocol and direction. The architecture must demonstrate \
+                      the mechanism enforcing it close to the component rather than only \
+                      at the perimeter, with the rest defaulting to deny. The design must \
+                      show how the rules are derived and kept current.",
         domain: "InfrastructureProtection",
         evaluation: "Check that each permitted flow is documented by port, protocol and \
                      direction, enforced close to the component, and that everything else \
@@ -352,10 +384,11 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "incident-management-plan-architecture",
-        description: "The workload must have an incident management plan that its \
-                      architecture supports. The design must state the incident types \
-                      anticipated, the roles and escalation path, the tooling and access \
-                      responders use, the communication plan, and the architectural \
+        description: "Architecture documents must define the incident management plan the \
+                      workload's architecture supports. The design must specify the \
+                      incident types anticipated, the roles and escalation path, and the \
+                      tooling and access responders use. The architecture must demonstrate \
+                      the communication plan. The design must show the architectural \
                       features — isolation points, forensic copies, deployable fixes — that \
                       each response step relies on.",
         domain: "IncidentResponse",
@@ -369,12 +402,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "layered-network-segmentation-architecture",
-        description: "The network must be segmented into layers so that reaching one \
-                      component does not grant reach to the rest. The design must show the \
-                      segments and their trust relationships, the controls between them, \
-                      the placement of each component in a segment appropriate to its \
-                      exposure, and the absence of a path from the most exposed layer to \
-                      the most sensitive one.",
+        description: "Architecture documents must define how the network is segmented into \
+                      layers so that reaching one component does not grant reach to the \
+                      rest. The design must specify the segments and their trust \
+                      relationships and the controls between them. The architecture must \
+                      demonstrate the placement of each component in a segment appropriate \
+                      to its exposure. The design must show the absence of a path from the \
+                      most exposed layer to the most sensitive one.",
         domain: "InfrastructureProtection",
         evaluation: "Check that components sit in segments matching their exposure, that \
                      controls sit between segments, and that no path runs from the most \
@@ -386,12 +420,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "least-privilege-permission-architecture",
-        description: "Permissions must be designed to the least privilege each identity \
-                      needs, and the design must make that reviewable. The design must show \
-                      how policies are scoped to actions, resources and conditions, how \
-                      they are generated or validated from observed usage, how unused \
-                      permissions are found and removed, and how a guardrail caps what any \
-                      grant can reach.",
+        description: "Architecture documents must define how permissions are designed to \
+                      the least privilege each identity needs, in a form a reviewer can \
+                      judge. The design must specify how policies are scoped to actions, \
+                      resources and conditions and how they are generated or validated \
+                      from observed usage. The architecture must demonstrate how unused \
+                      permissions are found and removed. The design must show the \
+                      guardrail that caps what any grant can reach.",
         domain: "IdentityAndAccessManagement",
         evaluation: "Check that policies are scoped by action, resource and condition, \
                      validated against observed usage, pruned of unused permissions, and \
@@ -403,11 +438,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "secrets-management-architecture",
-        description: "Secrets the workload needs must be held in a managed secret store and \
-                      never in source, images or configuration. The design must show how a \
-                      secret is created, who and what may read it, how it is retrieved at \
-                      run time, how it is rotated without an outage, how its use is logged, \
-                      and how a committed or leaked secret is detected and revoked.",
+        description: "Architecture documents must define how the secrets the workload \
+                      needs are held in a managed secret store and never in source, images \
+                      or configuration. The design must specify how a secret is created, \
+                      who and what may read it, and how it is retrieved at run time. The \
+                      architecture must demonstrate rotation without an outage and the \
+                      logging of each use. The design must show how a committed or leaked \
+                      secret is detected and revoked.",
         domain: "IdentityAndAccessManagement",
         evaluation: "Check that secrets live in a managed store, are read at run time by \
                      scoped identities, are rotated without an outage, are logged on use, \
@@ -419,12 +456,14 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "secure-key-management-architecture",
-        description: "Cryptographic keys must be managed by a dedicated key management \
-                      service with policies that constrain their use. The design must state \
-                      the keys the workload holds and the purpose and scope of each, the \
-                      policy limiting which principals may use and which may administer it, \
-                      the rotation applied, and the separation that prevents one identity \
-                      both using a key and changing its policy.",
+        description: "Architecture documents must define how cryptographic keys are \
+                      managed by a dedicated key management service under policies that \
+                      constrain their use. The design must specify the keys the workload \
+                      holds and the purpose and scope of each. The architecture must \
+                      demonstrate the policy limiting which principals may use and which \
+                      may administer a key, and the rotation applied. The design must show \
+                      the separation that prevents one identity both using a key and \
+                      changing its policy.",
         domain: "DataProtection",
         evaluation: "Check that each key has a stated purpose, a policy scoping its users \
                      and administrators separately, and a rotation schedule.",
@@ -435,11 +474,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "secure-third-party-access-architecture",
-        description: "Access granted to third parties must be scoped, time-bound and \
-                      observable. The design must state each third party, the resources it \
-                      reaches, the identity and credentials it uses, the conditions and the \
-                      duration applied, the approval behind the grant, and the logging and \
-                      review that show how the access is used and when it should end.",
+        description: "Architecture documents must define how access granted to third \
+                      parties is scoped, time-bound and observable. The design must specify \
+                      each third party, the resources it reaches, and the identity and \
+                      credentials it uses. The architecture must demonstrate the conditions \
+                      and the duration applied and the approval behind the grant. The \
+                      design must show the logging and review that record how the access is \
+                      used and when it should end.",
         domain: "IdentityAndAccessManagement",
         evaluation: "Check that each third-party grant names its resources, identity, \
                      conditions, duration and approval, and that its use is logged and \
@@ -451,14 +492,16 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "security-design-principles-integration",
-        description: "The workload's architecture must demonstrably apply the security \
-                      design principles the framework sets out — a strong identity \
-                      foundation, traceability, security at every layer, automation of \
-                      security best practice, protection of data in transit and at rest, \
-                      keeping people away from data, and preparation for security events. \
-                      The design must show, principle by principle, the mechanisms that \
-                      implement it and the decisions where it was traded off, with the \
-                      reason for each trade-off.",
+        description: "Architecture documents must define how the architecture applies the \
+                      security design principles the framework sets out — a strong \
+                      identity foundation, traceability, security at every layer, \
+                      automation of security best practice, protection of data in transit \
+                      and at rest, keeping people away from data, and preparation for \
+                      security events. The design must specify, principle by principle, the \
+                      mechanisms that implement it. The architecture must demonstrate the \
+                      decisions where a principle was traded off, with the reason for each \
+                      trade-off. The design must show that no principle is left without a \
+                      mechanism or a recorded exception.",
         domain: "SecurityFoundations",
         evaluation: "Check that the design names the mechanisms implementing each security \
                      design principle and records the reason for every trade-off against \
@@ -470,12 +513,14 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "sensitivity-based-data-protection-architecture",
-        description: "The protection applied to data must follow its sensitivity. The \
-                      design must state the sensitivity levels in use, the encryption, \
-                      access control, masking or tokenization, logging and retention \
-                      required at each, and the mechanism that applies the right set to a \
-                      store or a flow from its recorded classification rather than by \
-                      convention.",
+        description: "Architecture documents must define how the protection applied to \
+                      data follows its sensitivity. The design must specify the sensitivity \
+                      levels in use and the encryption, access control, masking or \
+                      tokenization, logging and retention required at each. The \
+                      architecture must demonstrate the mechanism that applies the right \
+                      set to a store or a flow from its recorded classification rather \
+                      than by convention. The design must show how a store protected below \
+                      its classification is detected.",
         domain: "DataProtection",
         evaluation: "Check that each sensitivity level names the protection it requires and \
                      that a store or flow receives that set from its recorded \
@@ -487,12 +532,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "shared-responsibility-model-documentation",
-        description: "The split of security responsibility between the cloud provider, the \
-                      platform teams and the workload team must be documented and agreed. \
-                      The design must state, for each layer the workload is built on, which \
-                      party operates the control, which party configures it and which party \
-                      verifies it, and must identify the responsibilities no party has yet \
-                      accepted.",
+        description: "Architecture documents must define the split of security \
+                      responsibility between the cloud provider, the platform teams and \
+                      the workload team. The design must specify, for each layer the \
+                      workload is built on, which party operates the control, which party \
+                      configures it and which party verifies it. The architecture must \
+                      demonstrate that the split is agreed by the parties it names. The \
+                      design must show the responsibilities no party has yet accepted.",
         domain: "SecurityFoundations",
         evaluation: "Check that each layer records who operates, configures and verifies \
                      its controls, and that unaccepted responsibilities are listed.",
@@ -503,12 +549,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "software-integrity-validation-architecture",
-        description: "The integrity of the software the workload runs must be validated \
-                      before it is executed and verifiable afterwards. The design must show \
-                      how artifacts are signed, how signatures and provenance are verified \
-                      at deployment, how an unsigned or unverified artifact is refused, and \
-                      how the inventory of what is running can be checked against what was \
-                      built.",
+        description: "Architecture documents must define how the integrity of the software \
+                      the workload runs is validated before it is executed and verifiable \
+                      afterwards. The design must specify how artifacts are signed and how \
+                      signatures and provenance are verified at deployment. The \
+                      architecture must demonstrate how an unsigned or unverified artifact \
+                      is refused. The design must show how the inventory of what is running \
+                      can be checked against what was built.",
         domain: "ApplicationSecurity",
         evaluation: "Check that artifacts are signed, that deployment verifies signature \
                      and provenance and refuses what fails, and that running software can \
@@ -520,11 +567,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "systematic-threat-modeling-in-design",
-        description: "Threat modelling must be a systematic part of designing and changing \
-                      the workload. The design must state the method used, who takes part, \
-                      the assets, entry points and trust boundaries considered, the threats \
-                      identified with the mitigation chosen for each, and the trigger that \
-                      causes the model to be revisited when the workload changes.",
+        description: "Architecture documents must define how threat modeling is made a \
+                      systematic part of designing and changing the workload. The design \
+                      must specify the method used, who takes part, and the assets, entry \
+                      points and trust boundaries considered. The architecture must \
+                      demonstrate the threats identified with the mitigation chosen for \
+                      each. The design must show the trigger that causes the model to be \
+                      revisited when the workload changes.",
         domain: "SecurityFoundations",
         evaluation: "Check that a threat model exists with its method, participants, \
                      assets, entry points and trust boundaries, that each threat carries a \
@@ -536,11 +585,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "temporary-credentials-architecture",
-        description: "Identities should use temporary credentials rather than long-lived \
-                      ones. The design must show how human and workload identities obtain \
-                      short-lived credentials, the lifetime and scope each is issued with, \
-                      the elimination of static keys wherever it is possible, and the \
-                      controls and monitoring over any long-lived credential that remains.",
+        description: "Architecture documents must define how identities use temporary \
+                      credentials rather than long-lived ones. The design must specify how \
+                      human and workload identities obtain short-lived credentials and the \
+                      lifetime and scope each is issued with. The architecture must \
+                      demonstrate the elimination of static keys wherever it is possible. \
+                      The design must show the controls and monitoring over any long-lived \
+                      credential that remains.",
         domain: "IdentityAndAccessManagement",
         evaluation: "Check that human and workload identities obtain short-lived \
                      credentials with a stated lifetime and scope, and that any remaining \
@@ -552,12 +603,13 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "traffic-inspection-architecture",
-        description: "Traffic entering, leaving and crossing the workload must be \
-                      inspectable. The design must state where inspection occurs, the \
-                      protocols and content it can see, how encrypted traffic is handled \
-                      where inspection is required, the detections the inspection feeds, \
-                      and the controls protecting the inspection points and the data they \
-                      hold.",
+        description: "Architecture documents must define how traffic entering, leaving and \
+                      crossing the workload is made inspectable. The design must specify \
+                      where inspection occurs and the protocols and content it can see. The \
+                      architecture must demonstrate how encrypted traffic is handled where \
+                      inspection is required and the detections the inspection feeds. The \
+                      design must show the controls protecting the inspection points and \
+                      the data they hold.",
         domain: "InfrastructureProtection",
         evaluation: "Check that inspection points cover ingress, egress and internal \
                      traffic, that encrypted traffic is handled deliberately, and that the \
