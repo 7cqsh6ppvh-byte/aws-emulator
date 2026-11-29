@@ -613,8 +613,17 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
                 descending,
                 |(order, domain)| (domain.total_requests.unwrap_or_default(), *order),
             ),
+            // `TIME_ADDED` orders by the INSTANT each `AddedTime` names, read
+            // through the one parse this service reads a stored timestamp with
+            // ([`super::rfc3339_epoch_nanos`]): the rendered text carries only
+            // as many fractional digits as the instant needs, so two timestamps
+            // of unequal precision compare by their instants here and not by
+            // the characters that spell them.
             _ => sort_domains(&mut domains, descending, |(order, domain)| {
-                (domain.added_time.clone(), *order)
+                (
+                    super::rfc3339_epoch_nanos(domain.added_time.as_deref().unwrap_or_default()),
+                    *order,
+                )
             }),
         }
         Ok(domains.into_iter().map(|(_, domain)| domain).collect())
