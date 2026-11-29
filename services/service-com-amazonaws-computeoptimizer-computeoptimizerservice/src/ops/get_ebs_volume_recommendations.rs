@@ -333,35 +333,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|recommendation| filters.iter().all(|filter| filter.matches(recommendation)))
             .collect();
 
-        // Where this page starts: the position the volume a `nextToken` named holds in the
-        // sequence this request selected. A token whose volume that sequence no longer holds
-        // — the analysis moved on — names no boundary of THIS result set, so it is refused
-        // rather than answered with an empty final page a caller would read as "no more
-        // recommendations", the rule every paginated reader of this service resumes by
-        // ([`crate::state::resume_index`]).
-        let start = match crate::state::resume_index(
+        // One page, resuming at the volume a `nextToken` named, plus the volume the next page
+        // starts at when recommendations remain — the tail every boundary-paged reader of
+        // this service shares ([`crate::state::boundary_page`]). A token whose volume the
+        // selected sequence no longer holds — the analysis moved on — names no boundary of
+        // THIS result set, so it is refused rather than answered with an empty final page a
+        // caller would read as "no more recommendations".
+        let Some((volume_recommendations, next_token)) = crate::state::boundary_page(
+            matching,
             resume_at.as_deref(),
-            matching
-                .iter()
-                .map(|recommendation| recommendation.volume_arn.as_deref().unwrap_or_default()),
-        ) {
-            Some(index) => index,
-            None => {
-                return Err(invalid_parameter(
-                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-                ))
-            }
+            page_size,
+            |recommendation: &VolumeRecommendation| {
+                recommendation.volume_arn.as_deref().unwrap_or_default()
+            },
+            |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
+        ) else {
+            return Err(invalid_parameter(
+                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+            ));
         };
-
-        // One page, plus the volume the next page starts at when recommendations remain.
-        let next_token = matching
-            .get(start.saturating_add(page_size))
-            .and_then(|recommendation| {
-                recommendation.volume_arn.as_deref().map(|arn| {
-                    crate::state::encode_resource_page_token(&selection_fingerprint, arn)
-                })
-            });
-        let volume_recommendations = matching.into_iter().skip(start).take(page_size).collect();
 
         Ok(GetEBSVolumeRecommendationsOutput {
             next_token,

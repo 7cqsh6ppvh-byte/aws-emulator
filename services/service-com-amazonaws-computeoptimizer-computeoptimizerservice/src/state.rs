@@ -11,7 +11,10 @@
 //! from each other's view of the same record. The two rules EVERY paginated reader of this
 //! service applies live here for the same reason: how large a page a request asks for
 //! ([`page_size`]) and which items that page carries, with the token that resumes the walk
-//! after it ([`offset_page`]). The ORGANIZATION's member accounts live here
+//! after it — stated once for a reader that walks its selection by offset ([`offset_page`])
+//! and once for one that walks it by a boundary identifier ([`boundary_page`], and
+//! [`boundary_page_tail`] for a reader whose page reports only some of the items it reaches).
+//! The ORGANIZATION's member accounts live here
 //! too ([`OrganizationMemberStore`]): AWS Organizations records which accounts an
 //! organization holds, so no operation of this API creates one, while an
 //! `UpdateEnrollmentStatus` call that includes them writes their enrollment — which
@@ -1385,26 +1388,6 @@ pub fn decode_resource_page_token(selection_fingerprint: &str, token: &str) -> O
         .map(::std::string::ToString::to_string)
 }
 
-/// Where a page of a boundary-named walk resumes in the sequence this request selected: the
-/// position the boundary a `nextToken` named holds in `boundaries` (the identities of the
-/// selected sequence, in the order the reader reports them), the start for a request carrying
-/// no token, and `None` when the selected sequence no longer holds that boundary — which
-/// cannot name a boundary of THIS result set, so the reader refuses the request rather than
-/// answer an empty final page a caller would read as "no more recommendations".
-///
-/// The identity is whatever a reader's boundary is: a resource ARN for the recommendation
-/// readers, a stored record's key for the preference reader.
-pub fn resume_index<'a, T, I>(resume_at: Option<&T>, boundaries: I) -> Option<usize>
-where
-    T: PartialEq + ?Sized + 'a,
-    I: IntoIterator<Item = &'a T>,
-{
-    match resume_at {
-        None => Some(0),
-        Some(wanted) => boundaries.into_iter().position(|held| held == wanted),
-    }
-}
-
 // ===========================================================================
 // The Auto Scaling group analysis the recommendation readers report
 // ===========================================================================
@@ -2368,6 +2351,89 @@ pub fn offset_page<T>(
         })
     });
     (page, next_token)
+}
+
+/// Where a walk paged by a BOUNDARY identifier resumes, how far it reaches, and the token
+/// that resumes it after this page.
+///
+/// The tail every reader of this service that pages by a boundary ends with, stated once, as
+/// [`offset_page`] states it for the readers that page by offset. The walk visits `selected`
+/// — the sequence this request selected, in the order the reader reports it — from the
+/// position the boundary a `nextToken` named holds in it, which is the start for a request
+/// carrying no token. The answer is `None` for a token whose boundary the selected sequence
+/// no longer holds: it names no boundary of THIS result set — the request selected something
+/// else, or the analysis moved on — so the reader refuses the request rather than answer an
+/// empty final page a caller would read as "no more recommendations". The identity `boundary`
+/// reads is whatever a reader's boundary is: a resource ARN for the recommendation readers, a
+/// stored record's key for the preference reader.
+///
+/// `report` is handed each item the walk reaches and answers how many PLACES on the page that
+/// item took, so a reader that reports every item it reaches answers 1 ([`boundary_page`]),
+/// while one that drops an item — a filter excluded it, the analysis has nothing for it —
+/// answers 0 and leaves the page its room. The walk stops at the first item it reaches with
+/// the page already full, and the token it hands out names exactly that item, minted by
+/// `mint_token` over the SAME boundary the walk resumes by. So the last page of a walk carries
+/// no token, and no two readers can disagree about when a walk has ended or where it resumes.
+pub fn boundary_page_tail<T, K>(
+    selected: impl IntoIterator<Item = T>,
+    resume_at: Option<&K>,
+    page_size: usize,
+    boundary: impl Fn(&T) -> &K,
+    mint_token: impl Fn(&K) -> String,
+    mut report: impl FnMut(T) -> usize,
+) -> Option<Option<String>>
+where
+    K: PartialEq + ?Sized,
+{
+    let mut resumed = resume_at.is_none();
+    let mut reported: usize = 0;
+    for item in selected {
+        if !resumed {
+            // Everything ahead of the boundary the token named was reported on an earlier
+            // page; only an equal boundary starts this one.
+            match resume_at {
+                Some(wanted) if boundary(&item) == wanted => resumed = true,
+                _ => continue,
+            }
+        }
+        if reported >= page_size {
+            return Some(Some(mint_token(boundary(&item))));
+        }
+        reported = reported.saturating_add(report(item));
+    }
+    resumed.then_some(None)
+}
+
+/// One page of a boundary-named walk and the `nextToken` that resumes the walk after it, for a
+/// reader whose page reports every item of the selected sequence it reaches.
+///
+/// [`boundary_page_tail`] with each item taking one place on the page: the page is the
+/// `page_size` items of the selected sequence that follow the resume position, and a token is
+/// handed out only when the sequence CONTINUES past the page, naming the item the page stopped
+/// before. `None` for a token this walk cannot resume, which the reader refuses.
+pub fn boundary_page<T, K>(
+    selected: impl IntoIterator<Item = T>,
+    resume_at: Option<&K>,
+    page_size: usize,
+    boundary: impl Fn(&T) -> &K,
+    mint_token: impl Fn(&K) -> String,
+) -> Option<(Vec<T>, Option<String>)>
+where
+    K: PartialEq + ?Sized,
+{
+    let mut page: Vec<T> = Vec::new();
+    let next_token = boundary_page_tail(
+        selected,
+        resume_at,
+        page_size,
+        boundary,
+        mint_token,
+        |item| {
+            page.push(item);
+            1
+        },
+    )?;
+    Some((page, next_token))
 }
 
 // ---------------------------------------------------------------------------

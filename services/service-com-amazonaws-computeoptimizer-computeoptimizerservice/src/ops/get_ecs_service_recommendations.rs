@@ -410,44 +410,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = cloudwatch::state::now_secs();
-        // Where this page starts: the position the service a `nextToken` named holds in the
-        // sequence this request selected. A token whose service that sequence no longer holds
-        // — it was deleted, or the analysis moved on — names no boundary of THIS result set,
-        // so it is refused rather than answered with an empty final page a caller would read
-        // as "no more recommendations" ([`crate::state::resume_index`]).
-        let start = match crate::state::resume_index(
-            resume_at.as_deref(),
-            candidates
-                .iter()
-                .map(|candidate| candidate.reference.arn.as_str()),
-        ) {
-            Some(index) => index,
-            None => return Err(invalid(crate::state::INVALID_NEXT_TOKEN_MESSAGE)),
-        };
         let mut recommendations: Vec<ECSServiceRecommendation> = Vec::new();
         let mut errors: Vec<GetRecommendationError> = Vec::new();
-        let mut next_token = None;
         let observations = observations.lock();
-        for candidate in candidates.get(start..).unwrap_or_default() {
-            // `maxResults` bounds the RESPONSE: a service reported as an error of the
-            // request takes a place on the page as a reported recommendation does, so no
-            // number of requested ARNs can grow one response past the page size. A
-            // candidate whose computed recommendation a FILTER excludes takes no place on
-            // it, so a filtered page can be short and still carry a `nextToken`: the page
-            // size bounds what is reported, not how far the walk looked.
-            if recommendations.len() + errors.len() >= page_size {
-                // The page is full and this service is the next page's first.
-                next_token = Some(crate::state::encode_resource_page_token(
-                    &selection_fingerprint,
-                    &candidate.reference.arn,
-                ));
-                break;
-            }
-            match crate::state::ecs_service_recommendation(candidate, &observations, now) {
+        // One page, resuming at the service a `nextToken` named, plus the service the next
+        // page starts at when services remain — the tail every boundary-paged reader of this
+        // service shares ([`crate::state::boundary_page_tail`]). A token whose service the
+        // selected sequence no longer holds — it was deleted, or the analysis moved on —
+        // names no boundary of THIS result set, so it is refused rather than answered with an
+        // empty final page a caller would read as "no more recommendations".
+        //
+        // `maxResults` bounds the RESPONSE: a service reported as an error of the request
+        // takes a place on the page as a reported recommendation does, so no number of
+        // requested ARNs can grow one response past the page size. A candidate whose computed
+        // recommendation a FILTER excludes takes no place on it, so a filtered page can be
+        // short and still carry a `nextToken`: the page size bounds what is reported, not how
+        // far the walk looked.
+        let walked = crate::state::boundary_page_tail(
+            candidates.iter(),
+            resume_at.as_deref(),
+            page_size,
+            |candidate: &&crate::state::EcsServiceCandidate| candidate.reference.arn.as_str(),
+            |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
+            |candidate| match crate::state::ecs_service_recommendation(
+                candidate,
+                &observations,
+                now,
+            ) {
                 Ok(recommendation) => {
-                    if filters.matches(&recommendation) {
+                    let reported = filters.matches(&recommendation);
+                    if reported {
                         recommendations.push(recommendation);
                     }
+                    usize::from(reported)
                 }
                 // A service Compute Optimizer does not support is reported as an error of
                 // the REQUEST only when the request named it; when the request named no
@@ -455,19 +450,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // analysis has merely not reached — nothing is recorded for it, or no
                 // observation of it falls in the look-back period — is no failure of the
                 // request at all, so it is absent from the answer either way.
-                Err(crate::state::EcsNoAnalysis::Unsupported(reason)) => {
-                    if explicit {
-                        errors.push(recommendation_error(
-                            &candidate.reference.arn,
-                            ERROR_CODE_UNSUPPORTED_RESOURCE,
-                            reason,
-                        ));
-                    }
+                Err(crate::state::EcsNoAnalysis::Unsupported(reason)) if explicit => {
+                    errors.push(recommendation_error(
+                        &candidate.reference.arn,
+                        ERROR_CODE_UNSUPPORTED_RESOURCE,
+                        reason,
+                    ));
+                    1
                 }
-                Err(crate::state::EcsNoAnalysis::NotAnalysed) => {}
-            }
-        }
-
+                Err(crate::state::EcsNoAnalysis::Unsupported(_)) => 0,
+                Err(crate::state::EcsNoAnalysis::NotAnalysed) => 0,
+            },
+        );
+        let Some(next_token) = walked else {
+            return Err(invalid(crate::state::INVALID_NEXT_TOKEN_MESSAGE));
+        };
         Ok(GetECSServiceRecommendationsOutput {
             next_token,
             ecs_service_recommendations: Some(recommendations),

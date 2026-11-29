@@ -329,30 +329,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         // One page of the selected recommendations, resuming at the instance a `nextToken`
-        // names, plus a token naming the instance the page after this one starts at. A token
-        // this service issued whose instance the current selection does not hold cannot name
-        // a boundary of THIS result set — the request changed its selection, or the analysis
-        // moved on — so it is refused rather than answered with an empty final page a caller
-        // would read as "no more recommendations".
-        let start = match crate::state::resume_index(
+        // names, plus a token naming the instance the page after this one starts at — the
+        // tail every boundary-paged reader of this service shares
+        // ([`crate::state::boundary_page`]). A token this service issued whose instance the
+        // current selection does not hold cannot name a boundary of THIS result set — the
+        // request changed its selection, or the analysis moved on — so it is refused rather
+        // than answered with an empty final page a caller would read as "no more
+        // recommendations".
+        let Some((page, next_token)) = crate::state::boundary_page(
+            resolved,
             resume_at.as_deref(),
-            resolved.iter().map(|(_, held, _)| held.as_str()),
-        ) {
-            Some(index) => index,
-            None => {
-                return Err(invalid_parameter(
-                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-                ))
-            }
+            page_size,
+            |(_, arn, _)| arn.as_str(),
+            |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
+        ) else {
+            return Err(invalid_parameter(
+                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+            ));
         };
-        let page = resolved.get(start..).unwrap_or_default();
-        let next_token = page.get(page_size).map(|(_, arn, _)| {
-            crate::state::encode_resource_page_token(&selection_fingerprint, arn)
-        });
 
         let instance_recommendations: Vec<InstanceRecommendation> = page
             .iter()
-            .take(page_size)
             .map(|(instance, arn, preferences)| {
                 // "Describes if an Amazon EC2 instance is idle": it is exactly when this
                 // service also holds an IDLE recommendation for it, which is the record

@@ -261,26 +261,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|(key, _)| key.resource_type == input.resource_type)
             .filter(|(key, _)| only_scope.as_ref().is_none_or(|wanted| *key == wanted))
             .collect();
-        // Where this page starts: the position the record a `nextToken` named holds in that
-        // sequence. A token whose record the sequence no longer holds — it was deleted — names
-        // no boundary of THIS result set, so it is refused rather than answered with an empty
-        // final page a caller would read as "no more preferences"
-        // ([`crate::state::resume_index`]).
-        let start = match crate::state::resume_index(
+        // One page, resuming at the record a `nextToken` named, plus the record the next page
+        // starts at when records remain — the tail every boundary-paged reader of this service
+        // shares ([`crate::state::boundary_page`]). A token whose record the sequence no
+        // longer holds — it was deleted — names no boundary of THIS result set, so it is
+        // refused rather than answered with an empty final page a caller would read as "no
+        // more preferences".
+        let Some((page, next_token)) = crate::state::boundary_page(
+            selected,
             resume_at.as_ref(),
-            selected.iter().map(|(key, _)| *key),
-        ) {
-            Some(index) => index,
-            None => return Err(invalid_next_token()),
+            page_size,
+            |(key, _): &(&crate::state::PreferenceKey, _)| *key,
+            |key| crate::state::encode_page_token(&selection_fingerprint, key),
+        ) else {
+            return Err(invalid_next_token());
         };
-        let page = selected.get(start..).unwrap_or_default();
-        // The page is full and the record after it is the next page's first.
-        let next_token = page
-            .get(page_size)
-            .map(|(key, _)| crate::state::encode_page_token(&selection_fingerprint, key));
         let details: Vec<RecommendationPreferencesDetail> = page
             .iter()
-            .take(page_size)
             .map(|(_, record)| record.to_detail())
             .collect();
 

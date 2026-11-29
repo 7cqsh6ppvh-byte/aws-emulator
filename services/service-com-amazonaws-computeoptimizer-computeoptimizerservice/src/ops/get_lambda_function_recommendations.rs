@@ -350,35 +350,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        // Where this page starts: the position the function a `nextToken` named holds in the
-        // sequence this request selected. A token whose function that sequence no longer
-        // holds — the analysis moved on — names no boundary of THIS result set, so it is
-        // refused rather than answered with an empty final page a caller would read as "no
-        // more recommendations" ([`crate::state::resume_index`]).
-        let start = match crate::state::resume_index(
+        // One page, resuming at the function a `nextToken` named, plus the function the next
+        // page starts at when recommendations remain — the tail every boundary-paged reader of
+        // this service shares ([`crate::state::boundary_page`]). A token whose function the
+        // selected sequence no longer holds — the analysis moved on — names no boundary of
+        // THIS result set, so it is refused rather than answered with an empty final page a
+        // caller would read as "no more recommendations".
+        let Some((lambda_function_recommendations, next_token)) = crate::state::boundary_page(
+            matching,
             resume_at.as_deref(),
-            matching
-                .iter()
-                .map(|recommendation| recommendation.function_arn.as_deref().unwrap_or_default()),
-        ) {
-            Some(index) => index,
-            None => {
-                return Err(invalid_parameter(
-                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-                ))
-            }
+            page_size,
+            |recommendation: &LambdaFunctionRecommendation| {
+                recommendation.function_arn.as_deref().unwrap_or_default()
+            },
+            |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
+        ) else {
+            return Err(invalid_parameter(
+                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+            ));
         };
-
-        // One page, plus the function the next page starts at when recommendations remain.
-        let next_token = matching
-            .get(start.saturating_add(page_size))
-            .and_then(|recommendation| {
-                recommendation.function_arn.as_deref().map(|arn| {
-                    crate::state::encode_resource_page_token(&selection_fingerprint, arn)
-                })
-            });
-        let lambda_function_recommendations =
-            matching.into_iter().skip(start).take(page_size).collect();
 
         Ok(GetLambdaFunctionRecommendationsOutput {
             next_token,
