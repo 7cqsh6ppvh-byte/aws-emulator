@@ -33,6 +33,8 @@
 //! A Region AWS publishes none of them in carries no entry, and a reference into such a Region
 //! is left to the only registry this emulator serves there: the caller's own.
 
+use ::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state as ecr_store;
+
 /// Every Amazon ECR registry account AWS publishes SageMaker containers from, by the Region it
 /// publishes them in.
 ///
@@ -152,4 +154,21 @@ pub fn aws_publishes_from(region: &str, registry_id: &str) -> bool {
         .iter()
         .find(|(published_in, _)| *published_in == region)
         .is_some_and(|(_, accounts)| accounts.contains(&registry_id))
+}
+
+/// The pull reference `image` makes INTO a registry AWS publishes SageMaker's containers from,
+/// and `None` for a path addressing any other registry — the caller's own, another Region's host
+/// for an AWS registry account, or no Amazon ECR registry at all.
+///
+/// The ONE reading of such a path, so every catalogue of a fact about AWS's own containers reads
+/// it the same way: which image a published reference names decides the digest that image carries
+/// ([`super::published_image_digest`]), whether it is a built-in algorithm's image
+/// ([`super::built_in_algorithm_image`]) and the metric set that algorithm publishes
+/// ([`super::builtin_algorithm_metrics`]). The path itself is read by Amazon ECR's OWN reading of
+/// a pull reference, so a path this service resolves and a path that registry serves are the same
+/// paths.
+#[must_use]
+pub fn aws_published_reference(image: &str) -> Option<ecr_store::registry_pull::RegistryReference> {
+    let (registry_id, reference) = ecr_store::registry_pull::parse_registry_reference(image)?;
+    aws_publishes_from(&reference.region, &registry_id).then_some(reference)
 }

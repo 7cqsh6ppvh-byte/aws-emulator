@@ -15,9 +15,9 @@
 //!   and stating no metrics of its own is reported with that set, while a job running a
 //!   container of the caller's own is reported with none and a job stating its own keeps
 //!   exactly those;
-//! * the image a job runs is reported as the create RESOLVED it — the path as given, that
-//!   path at the digest it resolves to, and the instant of the resolution — the same on every
-//!   read;
+//! * the image a job runs is reported as the create READ the reference — the path as given and
+//!   the classification of the image that path names — the same on every read (which KIND of
+//!   image a path names is the `training_job_built_in_algorithm_image.rs` suite's own table);
 //! * the channel list is the authoritative echo of what the create was given, whatever form
 //!   its channels take.
 
@@ -57,15 +57,24 @@ const PUBLISHED_METRICS: &[&str] = &[
 const PINNED_DIGEST: &str =
     "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 
+/// The `ImageType` an image AWS publishes as one of its built-in algorithms is classified with
+/// (recorded behaviour), written out here rather than read from the implementation so this
+/// suite states the expectation independently. Shared with the suite that tables the
+/// classification rule (`tests/all/training_job_built_in_algorithm_image.rs`).
+pub(crate) const FIRST_PARTY_ALGORITHM: &str = "SageMaker1PAlgorithm";
+
 /// An image path into the Amazon ECR registry `registry` of `region`, which is the form
 /// `AlgorithmSpecification$TrainingImage` documents ("SageMaker supports both
 /// `registry/repository[:tag]` and `registry/repository[@digest]` image path formats").
-fn image_path(registry: &str, region: &str, repository: &str) -> String {
+///
+/// Shared with `tests/all/training_job_built_in_algorithm_image.rs`, which tables the same
+/// paths for the classification and metric rules.
+pub(crate) fn image_path(registry: &str, region: &str, repository: &str) -> String {
     format!("{registry}.dkr.ecr.{region}.amazonaws.com/{repository}")
 }
 
 /// An `AlgorithmSpecification` naming the algorithm by the image path `image`.
-fn specification(image: &str) -> Value {
+pub(crate) fn specification(image: &str) -> Value {
     json!({ "TrainingImage": image, "TrainingInputMode": "File" })
 }
 
@@ -88,12 +97,20 @@ async fn a_job_from_a_published_algorithm_image_reports_that_algorithms_metric_s
             true,
         ),
         (
-            "the published framework image of another Region",
+            "the same algorithm published in another Region",
+            format!(
+                "{}:1",
+                image_path("811284229777", "us-east-1", "xgboost")
+            ),
+            true,
+        ),
+        (
+            "the framework image published beside that algorithm",
             format!(
                 "{}:1.7-1",
                 image_path("683313688378", "us-east-1", "sagemaker-xgboost")
             ),
-            true,
+            false,
         ),
         (
             "the same repository with no tag",
@@ -109,10 +126,10 @@ async fn a_job_from_a_published_algorithm_image_reports_that_algorithms_metric_s
             true,
         ),
         (
-            "a published algorithm whose metric set this service does not carry",
+            "a built-in algorithm's repository in the caller's own registry",
             format!(
                 "{}:1",
-                image_path("433757028032", "us-west-2", "linear-learner")
+                image_path(ACCOUNT, "us-east-1", "linear-learner")
             ),
             false,
         ),
@@ -235,15 +252,17 @@ async fn a_job_that_states_its_own_metric_definitions_keeps_exactly_those() {
     }
 }
 
-/// RULE: a training job's read reports the container image it RUNS as the create resolved the
-/// reference — the path as given, the same path at the digest it resolved to, and the instant
-/// of that resolution — and reports the same resolution on every read.
+/// RULE: a training job's read reports the container image it RUNS as the create READ the
+/// reference — the path as given, and the classification of the image that path names — and
+/// reports the same reading on every read, with nothing it resolved locally: this service pulls
+/// no image, so a job is reported with no digest path for one.
 #[tokio::test]
-async fn a_training_jobs_read_reports_the_image_it_runs_as_resolved() {
+async fn a_training_jobs_read_reports_the_image_it_runs() {
     // Rows differ along what the rule generalises over: whether the reference carries a tag,
-    // a digest or neither, whose registry it names, and whether the job names the image
-    // itself or the registered algorithm that trains with it.
-    let rows: Vec<(&str, bool, String)> = vec![
+    // a digest or neither, whose registry it names, whether that image is one AWS publishes as
+    // a built-in algorithm, and whether the job names the image itself or the registered
+    // algorithm that trains with it.
+    let rows: Vec<(&str, bool, String, Option<&str>)> = vec![
         (
             "a published algorithm image with a tag",
             false,
@@ -251,6 +270,7 @@ async fn a_training_jobs_read_reports_the_image_it_runs_as_resolved() {
                 "{}:1",
                 image_path("433757028032", "us-west-2", "xgboost")
             ),
+            Some(FIRST_PARTY_ALGORITHM),
         ),
         (
             "a reference that pins the image by digest",
@@ -259,20 +279,23 @@ async fn a_training_jobs_read_reports_the_image_it_runs_as_resolved() {
                 "{}@{PINNED_DIGEST}",
                 image_path("433757028032", "us-west-2", "xgboost")
             ),
+            Some(FIRST_PARTY_ALGORITHM),
         ),
         (
             "a container of the caller's own with no tag",
             false,
             image_path(ACCOUNT, "us-east-1", "trainer"),
+            None,
         ),
         (
             "the image a registered algorithm trains with",
             true,
             format!("{}:3", image_path(ACCOUNT, "us-east-1", "registered-trainer")),
+            None,
         ),
     ];
 
-    for (index, (case, by_algorithm, image)) in rows.into_iter().enumerate() {
+    for (index, (case, by_algorithm, image, classification)) in rows.into_iter().enumerate() {
         let emulator = Emulator::new();
         let name = format!("image-detail-{index}");
         let algorithm = if by_algorithm {
@@ -296,58 +319,31 @@ async fn a_training_jobs_read_reports_the_image_it_runs_as_resolved() {
             Some(image.as_str()),
             "case {case:?}: the image the job runs is reported as specified, got {reported:?}"
         );
-        // "the path resolves to a path of the form registry/repository[@digest]"
-        // (`DeployedImage`), so the resolved path is the repository the reference names, with
-        // its tag or digest suffix replaced by the digest it resolved to.
-        let repository = image
-            .rsplit_once('/')
-            .map(|(registry, component)| {
-                let component = component
-                    .find(['@', ':'])
-                    .map_or(component, |suffix| &component[..suffix]);
-                format!("{registry}/{component}")
-            })
-            .unwrap_or_else(|| image.clone());
-        let resolved = reported
-            .get("ResolvedImage")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("case {case:?}: expected a ResolvedImage in {reported}"));
-        let (path, digest) = resolved
-            .rsplit_once('@')
-            .unwrap_or_else(|| panic!("case {case:?}: expected a digest path, got {resolved:?}"));
+        // Which KIND of image the path names — a classification of the image itself, so it
+        // follows from the path and from nothing about this run.
         assert_eq!(
-            path, repository,
-            "case {case:?}: the resolved path is the repository the reference names, \
-             got {resolved:?}"
+            reported.get("ImageType").and_then(Value::as_str),
+            classification,
+            "case {case:?}: expected the classification {classification:?}, got {reported:?}"
         );
-        assert!(
-            digest.strip_prefix("sha256:").is_some_and(|hex| {
-                hex.len() == 64 && hex.chars().all(|digit| digit.is_ascii_hexdigit())
-            }),
-            "case {case:?}: ImageDigest is ^sha256:[0-9a-fA-F]{{64}}$, got {digest:?}"
-        );
-        // A reference that PINS the image names its digest, so nothing has to be resolved to
-        // know it: the reported digest is the pinned one.
-        if let Some(pinned) = image.rsplit_once('@').map(|(_, digest)| digest) {
-            assert_eq!(
-                digest, pinned,
-                "case {case:?}: a pinned reference reports the digest it pins, \
-                 got {resolved:?}"
+        // Nothing is announced that this service resolved for itself: it pulls no image, so
+        // no digest path of the image and no instant of resolving one is reported.
+        for absent in ["ResolvedImage", "ResolutionTime"] {
+            assert!(
+                reported.get(absent).is_none(),
+                "case {case:?}: {absent} names a resolution this service did not make, got \
+                 {reported:?}"
             );
         }
-        assert!(
-            reported.get("ResolutionTime").is_some(),
-            "case {case:?}: the instant the image resolved, got {reported:?}"
-        );
-        // One resolution per job: a second read reports exactly what the first did, so no
-        // read re-resolves the image.
+        // One reading per job: a second read reports exactly what the first did, so no read
+        // re-reads the image.
         let again = emulator
             .ok("DescribeTrainingJob", &json!({ "TrainingJobName": name }))
             .await;
         assert_eq!(
             again.get("ImageMetadata"),
             Some(reported),
-            "case {case:?}: every read reports the one resolution, got {again:?}"
+            "case {case:?}: every read reports the one reading, got {again:?}"
         );
     }
 }

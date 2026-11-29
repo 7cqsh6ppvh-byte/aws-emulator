@@ -677,18 +677,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // The image detail every read of the job reports, resolved ONCE here: the digest
-        // comes from Amazon ECR's own store on the same engine, so it is asked for with no
-        // guard of this service's store held, and it is recorded onto the job rather than
-        // re-resolved per read — an image pushed to the same tag afterwards does not change
-        // what an already-accepted job reports.
+        // The image detail every read of the job reports, read ONCE here: the reference the
+        // request named and the classification of the image it names, recorded onto the job
+        // rather than re-read per read — an image pushed to the same tag afterwards does not
+        // change what an already-accepted job reports.
         crate::state::record_training_job_image(
-            &*self.engine,
-            ctx,
             &state,
             &input.training_job_name,
             job_image.as_deref(),
-            now,
         );
 
         // The component the configuration brought into being is a resource of its own, so

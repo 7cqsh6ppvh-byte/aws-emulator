@@ -225,13 +225,23 @@ pub use image_digest::{
 /// SageMaker's algorithm, framework and deep-learning containers from, by Region. Re-exported
 /// below, so a handler names them as `crate::state::…` like every other slice.
 pub mod aws_container_registry;
-pub use aws_container_registry::aws_publishes_from;
+pub use aws_container_registry::{aws_publishes_from, aws_published_reference};
 
 /// The PUBLISHED IMAGE DIGEST slice: the digest the container images AWS itself publishes
 /// carry, which is a property of the published image rather than of the reference naming it.
 /// Re-exported below, so a handler names them as `crate::state::…` like every other slice.
 pub mod published_image_digest;
 pub use published_image_digest::published_image_digest;
+
+/// The BUILT-IN ALGORITHM IMAGE slice: which KIND of container image a path names — one AWS
+/// publishes as a built-in algorithm, or one of the caller's own — and the classification such
+/// an image is reported with. Re-exported below, so a handler names them as `crate::state::…`
+/// like every other slice.
+pub mod built_in_algorithm_image;
+pub use built_in_algorithm_image::{
+    built_in_algorithm_repository, training_image_type, FIRST_PARTY_ALGORITHM_IMAGE_TYPE,
+    LINEAR_MODELS_REPOSITORY,
+};
 
 /// The IMAGE PULL slice: whether SageMaker can pull the container image a registration
 /// references out of Amazon ECR, and the sentence a reference it cannot pull is refused with.

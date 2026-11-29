@@ -465,10 +465,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // way `ModelArtifacts` is).
         output.training_job_output = Some(RecordedTrainingJobOutput::new(job_output_path));
         // "ImageMetadata": the detail of the container image the job RUNS, as the create that
-        // launched it resolved the reference ([`crate::state::record_training_job_image`]) —
-        // the path it was given, the same path at the digest it resolved to and the instant of
-        // that resolution. Replayed from the stored record, so every read of the job reports
-        // one resolution; a job whose algorithm names no image reference reports none.
+        // launched it read the reference ([`crate::state::record_training_job_image`]) — the
+        // path it was given, and the classification of the image that path names
+        // ([`crate::state::training_image_type`]). Replayed from the stored record, so every
+        // read of the job reports one reading of the reference; a job whose algorithm names no
+        // image reference reports none.
         output.image_metadata = image_metadata;
         // The channel list is a member the recorded service carries on EVERY describe of a
         // job: for a job created with no channel at all it answers it as an EMPTY list, not

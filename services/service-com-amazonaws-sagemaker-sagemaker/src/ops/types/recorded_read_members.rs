@@ -40,8 +40,8 @@ use ::aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer
 use ::aws_smithy_schema::{Schema, ShapeId, ShapeType};
 
 use crate::ops::types::{
-    Channel, DeployedImage, DescribeDomainOutput, DescribeFeatureGroupOutput,
-    DescribeTrainingJobOutput, OutputDataConfig, ResourceConfig,
+    Channel, DescribeDomainOutput, DescribeFeatureGroupOutput, DescribeTrainingJobOutput,
+    OutputDataConfig, ResourceConfig,
 };
 
 /// The namespace the members the on-disk model does not declare sit in: NOT this service's
@@ -339,6 +339,51 @@ impl SerializableStruct for RecordedTrainingJobOutput {
     }
 }
 
+/// The detail of the CONTAINER IMAGE a training job runs, as the recorded service reports it
+/// on every read of the job: the image path the job was created with, and the classification
+/// of the image that path names ([`crate::state::training_image_type`]).
+///
+/// A shape of its own, because the on-disk model declares neither the member carrying it nor a
+/// shape for it: what it carries is recorded behaviour. The classification is absent for an
+/// image whose family nothing here states — a container of the caller's own — and no digest
+/// path is reported, because this service pulls no image and a digest it derived for a
+/// reference no registry it serves holds would be a version of the image that matches nothing
+/// published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedImageMetadata {
+    /// "The image path you specified" (`DeployedImage$SpecifiedImage`, the modelled member of
+    /// the same fact): the reference as the create was given it.
+    pub specified_image: String,
+    /// Which KIND of image that path names, when it names one this service classifies.
+    pub image_type: Option<&'static str>,
+}
+
+impl RecordedImageMetadata {
+    const M_SPECIFIED_IMAGE: Schema =
+        recorded_member!("ImageMetadata", "SpecifiedImage", ShapeType::String, 0);
+    const M_IMAGE_TYPE: Schema =
+        recorded_member!("ImageMetadata", "ImageType", ShapeType::String, 1);
+
+    /// The detail of the image `specified_image`, classified as `image_type` says.
+    #[must_use]
+    pub fn new(specified_image: String, image_type: Option<&'static str>) -> Self {
+        Self {
+            specified_image,
+            image_type,
+        }
+    }
+}
+
+impl SerializableStruct for RecordedImageMetadata {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&Self::M_SPECIFIED_IMAGE, self.specified_image.as_str())?;
+        if let Some(image_type) = self.image_type {
+            s.write_string(&Self::M_IMAGE_TYPE, image_type)?;
+        }
+        Ok(())
+    }
+}
+
 /// `DescribeTrainingJob`'s answer: the modelled response, plus the members the recorded
 /// service carries — the job's own `DisableEFA`, the output its run left behind, the detail of
 /// the image it runs, and the channels and configurations whose recorded members live inside
@@ -363,11 +408,9 @@ pub struct DescribeTrainingJobRecordedOutput {
     pub disable_efa: Option<bool>,
     /// What the job's run left behind in Amazon S3.
     pub training_job_output: Option<RecordedTrainingJobOutput>,
-    /// The CONTAINER IMAGE the job runs, as the create that launched it resolved the
-    /// reference: reported through the shape the model declares for exactly that fact — an
-    /// image as specified, the same image at the digest it resolved to, and when it was
-    /// resolved (`DeployedImage`).
-    pub image_metadata: Option<DeployedImage>,
+    /// The CONTAINER IMAGE the job runs, as the create that launched it read the reference:
+    /// the path it was given and the classification of the image that path names.
+    pub image_metadata: Option<RecordedImageMetadata>,
 }
 
 impl DescribeTrainingJobRecordedOutput {

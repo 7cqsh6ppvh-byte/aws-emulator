@@ -49,8 +49,6 @@
 //! repository of the same name in the caller's own registry holds a different image, and is
 //! reported with what that registry holds for it.
 
-use ::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state as ecr_store;
-
 use super::BOOSTED_TREES_REPOSITORY;
 
 /// The tag AWS publishes its built-in gradient-boosted tree algorithm's image under.
@@ -87,19 +85,14 @@ const PUBLISHED_IMAGE_DIGESTS: &[(&str, &str, &str)] = &[(
 /// held for — and `None` for every other reference, which states nothing about the image and
 /// leaves its digest to the other steps [`super::image_digest`] documents.
 ///
-/// The path is read by Amazon ECR's OWN reading of a pull reference
-/// (`state::registry_pull::parse_registry_reference`), so a path this service resolves and a
-/// path that registry serves are the same paths, and a path naming no tag asks that registry
-/// for its default tag rather than for a published version. The registry account and the Region
-/// both come out of the host, so an AWS registry account written into the host of another
-/// Region — addressing a registry AWS publishes nothing from — is not answered for, and neither
-/// is a path that addresses no Amazon ECR registry at all.
+/// The path is read by the ONE reading of a reference into a registry AWS publishes from
+/// ([`super::aws_published_reference`], which reads the path through Amazon ECR's own reading of a
+/// pull reference), so a path naming no tag asks that registry for its default tag rather than for
+/// a published version, and an AWS registry account written into another Region's host — addressing
+/// a registry AWS publishes nothing from — is not answered for.
 #[must_use]
 pub fn published_image_digest(image: &str) -> Option<&'static str> {
-    let (registry_id, reference) = ecr_store::registry_pull::parse_registry_reference(image)?;
-    if !super::aws_publishes_from(&reference.region, &registry_id) {
-        return None;
-    }
+    let reference = super::aws_published_reference(image)?;
     let tag = reference.tag.as_deref()?;
     PUBLISHED_IMAGE_DIGESTS
         .iter()

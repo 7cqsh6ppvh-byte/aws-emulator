@@ -383,9 +383,17 @@ impl TrainingAlgorithm {
 /// `sagemaker-<algorithm>`, so the segment is matched on the algorithm's own name inside it
 /// rather than on the whole segment.
 ///
-/// The ONE reading of which algorithm an image path names, so the metric set that algorithm
-/// publishes ([`super::builtin_algorithm_metrics`]) is resolved off the same reading as the
-/// file its container writes the model into.
+/// This is the reading of which algorithm's CONTAINER BEHAVIOUR a job runs — the file its
+/// container writes the model into and the metric its run emits per channel — which is why it is
+/// deliberately loose about the registry and the segment: a job on a copy of that algorithm's
+/// image, wherever it was pushed from and whatever the repository was named, still runs that
+/// algorithm's container and leaves that container's outputs behind.
+///
+/// It is NOT the reading of which algorithm AWS PUBLISHES an image as: what a published image is
+/// classified as, and the metric set its algorithm publishes, are facts about AWS's own
+/// catalogue, so they are resolved off the strict reading of a published reference
+/// ([`super::built_in_algorithm_repository`], which matches the whole repository in a registry AWS
+/// publishes from) and a container of the caller's own gets neither.
 pub(super) fn names_repository(value: &str, repository: &str) -> bool {
     let segment = value.rsplit('/').next().unwrap_or(value);
     let segment = segment.split_once('@').map_or(segment, |(name, _)| name);

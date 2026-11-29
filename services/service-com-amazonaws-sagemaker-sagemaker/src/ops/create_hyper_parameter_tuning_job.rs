@@ -833,17 +833,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         children
         };
 
-        // The image detail every read of a launched job reports, resolved ONCE here through
-        // the one writer of it: the digest comes from Amazon ECR's own store on the same
-        // engine, so it is asked for with no guard of this service's store held.
+        // The image detail every read of a launched job reports, read ONCE here through the
+        // one writer of it, so a child job reports the image it runs exactly as a job a
+        // caller's own create admits does.
         for ((child, _), image) in children.iter().zip(&child_images) {
             crate::state::record_training_job_image(
-                &*self.engine,
-                ctx,
                 &state,
                 &child.request.training_job_name,
                 image.as_deref(),
-                now,
             );
         }
 
