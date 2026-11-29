@@ -47,6 +47,9 @@ pub(super) struct DeferredStores {
     pub(super) cloudwatch: Option<::engine::ServiceState<crate::state::CloudWatchState>>,
     pub(super) kms:
         Option<::engine::ServiceState<crate::state::target_encryption::KmsState>>,
+    /// The Amazon SQS store the dead-letter queue of a deferred invocation reads
+    /// its own documents from, for the reason [`super::Stores::sqs`] gives.
+    pub(super) sqs: Option<::engine::ServiceState<crate::state::SqsState>>,
 }
 
 /// Start the task that makes `invocation` when its slot comes: `false` when there is no
@@ -117,6 +120,7 @@ async fn perform(
         &mut clients,
         &invocation.region,
         stores.kms.as_ref(),
+        stores.sqs.as_ref(),
         &handover,
         &invocation.body,
         &outcome,

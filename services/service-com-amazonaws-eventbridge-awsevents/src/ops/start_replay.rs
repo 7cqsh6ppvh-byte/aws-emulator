@@ -387,6 +387,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The KMS store the key an encrypted topic target holds lives in,
         // resolved once for the whole replay as the other stores are.
         let kms = crate::state::target_encryption::kms_state(&*self.engine);
+        // The Amazon SQS store a queue target's own documents are read from,
+        // resolved once for the whole replay as the other stores are.
+        let sqs = crate::state::sqs_state(&*self.engine);
         // The base URL this emulator is reached at, which is where a delivery to an
         // HTTP endpoint of it is addressed.
         let endpoint = ctx.endpoint();
@@ -396,6 +399,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             glue: glue.as_ref(),
             appsync: appsync.as_ref(),
             kms: kms.as_ref(),
+            sqs: sqs.as_ref(),
             events: Some(&state),
             endpoint: endpoint.as_str(),
         };

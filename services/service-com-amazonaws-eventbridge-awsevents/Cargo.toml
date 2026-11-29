@@ -56,6 +56,13 @@ service-common = { path = "../common" }
 # client is needed — the emulator supplies the transport, so the SDK's own HTTPS
 # stack and runtime are left out.
 aws-sdk-sqs = { version = "1", default-features = false }
+# The Amazon SQS store a queue target's OWN documents are read from: the `Policy`
+# that decides whether this service may send to it, and the customer managed key
+# its messages are encrypted under, are that service's own records, so the
+# delivery decision reads them in its store over the shared engine
+# (`state::sqs_state`) instead of asking its API for them on the publisher's
+# thread.
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # The clients for the other target kinds a rule's matched event is delivered to,
 # over the same in-process callback: a Lambda function (`Invoke`), an SNS topic
 # (`Publish`) and a Step Functions state machine (`StartExecution`).
@@ -158,7 +165,6 @@ tokio = { workspace = true, features = ["time"] }
 # it: on the queue, on the topic, on the state machine's executions — and the role
 # a target names, plus the metric a failed delivery counts, live in IAM and
 # CloudWatch.
-service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 service-com-amazonaws-sfn-awsstepfunctions = { workspace = true }
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }

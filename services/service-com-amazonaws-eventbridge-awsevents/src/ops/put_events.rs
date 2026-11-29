@@ -633,6 +633,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let glue = crate::state::glue_state(&*self.engine);
         let appsync = crate::state::appsync_state(&*self.engine);
         let kms = crate::state::target_encryption::kms_state(&*self.engine);
+        let sqs = crate::state::sqs_state(&*self.engine);
         // The base URL this emulator is reached at, which is where a delivery to
         // an HTTP endpoint of it is addressed.
         let endpoint = ctx.endpoint();
@@ -642,6 +643,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             glue: glue.as_ref(),
             appsync: appsync.as_ref(),
             kms: kms.as_ref(),
+            sqs: sqs.as_ref(),
             events: Some(&state),
             endpoint: endpoint.as_str(),
         };
@@ -793,6 +795,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             &mut clients,
                             &dispatch.region,
                             stores.kms,
+                            stores.sqs,
                             &handover,
                             &dispatch.rendered,
                             &outcome,
@@ -2345,6 +2348,7 @@ pub(crate) async fn deliver(
         clients,
         region,
         stores.kms,
+        stores.sqs,
         handover,
         body,
         &outcome,
@@ -2481,6 +2485,7 @@ async fn pace_api_destination(
         events: ::engine::ServiceState::clone(events),
         cloudwatch: stores.cloudwatch.cloned(),
         kms: stores.kms.cloned(),
+        sqs: stores.sqs.cloned(),
     };
     if deferred::defer(callback, owned, invocation) {
         return Paced::Deferred;
@@ -2514,6 +2519,13 @@ pub(crate) struct Stores<'a> {
     /// generated under it
     /// ([`crate::state::target_encryption::generate_data_key_denied`]).
     pub(crate) kms: Option<&'a ::engine::ServiceState<crate::state::target_encryption::KmsState>>,
+    /// The Amazon SQS store a queue target's own documents are read from: the
+    /// `Policy` that decides whether this service may send to it, and the
+    /// customer managed key its messages are encrypted under
+    /// ([`read_queue_attributes`]). `None` is an engine with no Amazon SQS
+    /// mounted, so nothing is known about a queue and the send itself reports
+    /// what that queue answers.
+    pub(crate) sqs: Option<&'a ::engine::ServiceState<crate::state::SqsState>>,
     /// The AppSync store the API an `appsync` target names is served from: the
     /// GraphQL operation such a delivery executes is handed to that API's own
     /// `GRAPHQL` endpoint through it ([`app_sync`]). `None` is an engine with no
@@ -2633,6 +2645,7 @@ async fn dead_letter_refusal(
     clients: &mut Clients,
     region: &str,
     kms: Option<&::engine::ServiceState<crate::state::target_encryption::KmsState>>,
+    sqs: Option<&::engine::ServiceState<crate::state::SqsState>>,
     handover: &Handover<'_>,
     body: &str,
     outcome: &crate::state::InvocationOutcome,
@@ -2659,7 +2672,7 @@ async fn dead_letter_refusal(
     let dlq_region =
         ::service_common::arn::region_of(dead_letter_arn, SQS_ARN_NAMESPACE).unwrap_or(region);
     dead_letter(
-        callback, clients, dlq_region, kms, &queue, dead_letter_arn, handover, body, code,
+        callback, clients, dlq_region, kms, sqs, &queue, dead_letter_arn, handover, body, code,
         message, retries,
     )
     .await
@@ -3757,53 +3770,46 @@ struct QueueAttributes {
     kms_master_key_id: Option<String>,
 }
 
-/// What the queue at `queue_url` answered when the attributes that decide a
-/// delivery to it were read, or `None` for a queue that did not answer the read
-/// at all.
+/// What the queue at `queue_url` carries in the attributes that decide a delivery
+/// to it, or `None` when there is no such queue to read them from.
 ///
-/// The last case is told apart from a queue that answered and carries neither
+/// They are read in the Amazon SQS store of this same shared engine — the records
+/// that queue's own `SetQueueAttributes` wrote, which is what its
+/// `GetQueueAttributes` reports — rather than over that service's API: the
+/// decision is EventBridge's own and is taken on the publisher's thread, so what
+/// it reads is a property of the queue and not a call made on the account's
+/// behalf (nothing of it appears in the account's event history, as nothing of
+/// AWS's own delivery decision does).
+///
+/// The absent case is told apart from a queue that is there and carries neither
 /// attribute because they mean different things for a delivery: a queue that
-/// answered and carries no policy has granted this service nothing, while a
-/// queue that did not answer is one nothing is known about (see
-/// [`queue_delivery_refusal`]).
+/// carries no policy has granted this service nothing, while a queue nothing
+/// holds is one nothing is known about (see [`queue_delivery_refusal`]).
 ///
 /// Called through [`Clients::queue_attributes`], which is what makes one request
 /// read one queue once.
-async fn read_queue_attributes(
-    client: &::aws_sdk_sqs::Client,
+fn read_queue_attributes(
+    sqs: Option<&::engine::ServiceState<crate::state::SqsState>>,
+    region: &str,
     queue_url: &str,
 ) -> Option<QueueAttributes> {
-    let answered = client
-        .get_queue_attributes()
-        .queue_url(queue_url)
-        .attribute_names(::aws_sdk_sqs::types::QueueAttributeName::Policy)
-        .attribute_names(::aws_sdk_sqs::types::QueueAttributeName::KmsMasterKeyId)
-        .send()
-        .await;
-    match answered {
-        Ok(answer) => {
-            let read = |name: &::aws_sdk_sqs::types::QueueAttributeName| {
-                answer
-                    .attributes()
-                    .and_then(|attributes| attributes.get(name))
-                    .cloned()
-            };
-            Some(QueueAttributes {
-                policy: read(&::aws_sdk_sqs::types::QueueAttributeName::Policy),
-                kms_master_key_id: read(
-                    &::aws_sdk_sqs::types::QueueAttributeName::KmsMasterKeyId,
-                ),
-            })
-        }
-        Err(error) => {
-            ::tracing::warn!(
-                queue = %queue_url,
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "an EventBridge target queue's attributes could not be read"
-            );
-            None
-        }
-    }
+    let Some(sqs) = sqs else {
+        ::tracing::warn!(
+            queue = %queue_url,
+            "an EventBridge target queue's attributes could not be read: this engine carries no \
+             Amazon SQS store"
+        );
+        return None;
+    };
+    let store = sqs.lock();
+    let queue = store.queue_by_url(region, queue_url)?;
+    Some(QueueAttributes {
+        policy: queue.policy().map(str::to_string),
+        kms_master_key_id: queue
+            .attributes
+            .get(::service_com_amazonaws_sqs_amazonsqs::state::encryption::KMS_MASTER_KEY_ID)
+            .cloned(),
+    })
 }
 
 /// Why the topic `topic_arn` names does not accept this delivery, as the
@@ -4229,6 +4235,7 @@ async fn dead_letter(
     clients: &mut Clients,
     region: &str,
     kms: Option<&::engine::ServiceState<crate::state::target_encryption::KmsState>>,
+    sqs: Option<&::engine::ServiceState<crate::state::SqsState>>,
     queue: &str,
     dead_letter_arn: &str,
     handover: &Handover<'_>,
@@ -4259,7 +4266,7 @@ async fn dead_letter(
         }
     }
     let client = clients.sqs(callback, region).clone();
-    let documents = clients.queue_attributes(&client, queue).await;
+    let documents = clients.queue_attributes(sqs, region, queue);
     if queue_delivery_refusal(
         documents.as_ref(),
         kms,
@@ -4516,28 +4523,28 @@ impl Clients {
     callback_client!(ecs, aws_sdk_ecs, "ecs");
 
     /// The attributes that decide a delivery to the queue at `queue_url`, read
-    /// through that queue's own `GetQueueAttributes` on first use and then
-    /// remembered for the rest of this request
-    /// ([`read_queue_attributes`]).
+    /// from the Amazon SQS store on first use and then remembered for the rest of
+    /// this request ([`read_queue_attributes`]).
     ///
     /// ONE read per queue per request, because what it reads is a property of the
     /// QUEUE rather than of the event: a rule's fan-out hands one queue every
-    /// event of the request its pattern matched, and asking that queue for its
-    /// own documents once per event would make the calls a request makes the
+    /// event of the request its pattern matched, and reading that queue's own
+    /// documents once per event would make the reads a request makes the
     /// (events x targets) product instead of the targets it reaches. A write a
     /// client makes to those documents still decides the deliveries of every
     /// request after it — which is the grain AWS states for a resource policy
     /// taking effect — and this request's own dead-letter write to the same queue
     /// reads what the delivery did.
-    async fn queue_attributes(
+    fn queue_attributes(
         &mut self,
-        client: &::aws_sdk_sqs::Client,
+        sqs: Option<&::engine::ServiceState<crate::state::SqsState>>,
+        region: &str,
         queue_url: &str,
     ) -> Option<QueueAttributes> {
         if let Some(held) = self.queue_attributes.get(queue_url) {
             return held.clone();
         }
-        let read = read_queue_attributes(client, queue_url).await;
+        let read = read_queue_attributes(sqs, region, queue_url);
         self.queue_attributes
             .insert(queue_url.to_string(), read.clone());
         read

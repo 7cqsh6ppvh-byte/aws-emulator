@@ -537,12 +537,14 @@ async fn fire<Eng: Send + Sync + 'static>(
     let glue = super::glue_state(engine);
     let appsync = super::appsync_state(engine);
     let kms = super::target_encryption::kms_state(engine);
+    let sqs = super::sqs_state(engine);
     let stores = crate::ops::put_events::Stores {
         iam: iam.as_ref(),
         cloudwatch: cloudwatch.as_ref(),
         glue: glue.as_ref(),
         appsync: appsync.as_ref(),
         kms: kms.as_ref(),
+        sqs: sqs.as_ref(),
         events: Some(state),
         endpoint,
     };

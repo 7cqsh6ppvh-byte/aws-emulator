@@ -238,7 +238,6 @@ impl TargetKind {
             // what that batch answered, not one that was skipped.
             Self::Queue => {
                 match queue_sends::hand_over(
-                    callback,
                     clients,
                     stores,
                     region,
@@ -246,9 +245,7 @@ impl TargetKind {
                     body,
                     sends,
                     role_grants,
-                )
-                .await
-                {
+                ) {
                     queue_sends::Handled::Held => return None,
                     queue_sends::Handled::Outcome(outcome) => outcome,
                 }

@@ -48,3 +48,56 @@ The bus/rule/queue names, the 1,000-event workload size and the tenant strings a
 3. Publish a couple of warm-up events (one with tenant t-000, one with tenant t-001) and ReceiveMessage on each of the four queues. Expected: each queue yields at least one message. Observed: the barrier never completes.
 4. Publish 1,000 events in batches of 10 with Detail {"tenant":"t-0NN","n":i,"id":...}; each PutEvents must report FailedEntryCount 0.
 5. Drain each queue. Expected: r3 receives all 1,000 ids, r1 receives exactly the 50 t-000 ids, r2 the 500 ids with n >= 500, r4 the 950 non-t-000 ids, with r1 and r4 disjoint and their union equal to r3's set. Observed: no verdict — the check exhausts its budget with the queues not filling.
+
+## Resolution
+
+Cause 1 is FIXED, and what the pattern operators do was never the defect: the four
+families this check exercises — `prefix`, a `numeric` range, a `detail-type` value list
+and `anything-but` — already selected exactly 50 / 500 / 1,000 / 950 of the workload,
+disjointly and completely, and every batch was accepted and delivered. What the check
+never reached was a VERDICT, because the publication half of the fan-out cost the
+publisher more than the budget left it.
+
+(a) The observable difference: publishing 1,000 events in batches of ten onto a custom
+bus with four rules, each with an SQS target, left the client's drain unable to finish
+inside its budget — against AWS the same client reaches its assertions. Measured on the
+emulator the check ran against, the 100 accepted publications cost 4.27 s and the whole
+check 60.1 s against a 60 s cap; the fan-out's own deliveries were all made and all
+drained in 0.9 s.
+
+(b) The rule: the fan-out of one accepted publication to the Amazon SQS queue targets of
+the rules that matched it costs one batched send per queue, and those sends are
+independent — EventBridge delivers to the targets of a matched rule in no guaranteed
+order — so a publication waits for ONE delivery rather than for the sum over its targets;
+and whether a queue admits the delivery is read from that queue's own current `Policy`
+(and the key its messages are encrypted under), which is a property of the queue the
+service reads for itself, not a call made on the account's behalf — so it costs the
+publisher no round trip and appears in no event history.
+
+(c) The root cause, in `ops/put_events`: each publication read every target queue's
+`Policy` and `KmsMasterKeyId` through that queue's own `GetQueueAttributes` over the
+in-process callback — a whole signed request per (publication, queue), recorded in the
+account's management-event log as a read AWS never records — and then sent each queue's
+batch one after another, awaiting each. One publication to four queue targets therefore
+paid eight in-process requests in series.
+
+What it does now: the two documents are read in the Amazon SQS store of the same shared
+engine (`state::sqs_state`, the records `SetQueueAttributes` wrote and
+`GetQueueAttributes` reports), still once per queue per request and still as fresh as the
+client's last write; and the batches of DIFFERENT queues go out at once, each on a task of
+its own, while the batches of one queue keep their order. A 10-entry publication to the
+four rules fell from 8 in-process requests and ~42 ms to 3 and ~22 ms; the 1,000-event
+workload's publications fell from 4.27 s to 2.25 s and the check now reaches its verdict
+and passes. Nothing about the deliveries changed: each is still the `sqs:SendMessage`
+batch Amazon SQS's own handler serves, and every refusal, dead letter, invocation record
+and metric is what that answer says.
+
+Pinned by `tests/all/queue_delivery_decision_from_the_queues_own_documents.rs` (one
+publication, seven rules on one bus, the rows differing in what each queue's document says
+at the instant of the publication — absent, unconditional, scoped to this rule, scoped to
+another's, granted beside a deny, written only after the target, and narrowed before the
+publication — asserting the exact id set each queue received and that the publication added
+no Amazon SQS management event to the account's history), beside the existing
+`tests/all/bulk_fan_out.rs`, `tests/all/queue_target_policy_authorization.rs` and
+`core/router/tests/all/zz_bulk_profile.rs`.
+

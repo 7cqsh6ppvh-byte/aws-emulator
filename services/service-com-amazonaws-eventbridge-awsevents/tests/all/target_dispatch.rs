@@ -767,6 +767,30 @@ pub(crate) fn invocations(emulator: &Emulator) -> Vec<(String, String, Invocatio
         .collect()
 }
 
+/// Every management event of the account this emulator has recorded, as
+/// `(eventSource, eventName)` pairs in the order they were recorded.
+///
+/// It is the SHARED log CloudTrail's `LookupEvents` reports from
+/// (`service_common::management_events::ManagementEventLog`), so a suite reads
+/// which calls SERVING a request recorded — and, as importantly, which it did
+/// not: a decision a service takes about its own delivery is no call of the
+/// account's, so it leaves no record here.
+pub(crate) fn management_events(emulator: &Emulator) -> Vec<(String, String)> {
+    ::service_common::on_behalf_of_calls::management_event_log(&*emulator.engine)
+        .map(|log| {
+            log.lock()
+                .iter()
+                .map(|event| {
+                    (
+                        event.call.event_source.clone(),
+                        event.call.event_name.clone(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The envelope the published event is delivered as, with the values this
 /// publication fixes. Source: the EventBridge event-structure reference (and the
 /// `PutEvents` entry members the event is built from).

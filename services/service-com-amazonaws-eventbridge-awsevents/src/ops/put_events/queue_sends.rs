@@ -20,7 +20,12 @@
 //! the PRODUCT — and a bulk publication does not converge. Batching makes the
 //! calls proportional to the batches a queue receives, with the per-event work
 //! (which document decides the delivery, what the target is handed, what became
-//! of it) unchanged and still per event.
+//! of it) unchanged and still per event. For the same reason the calls a
+//! publication makes are only the DELIVERIES: whether a queue admits one is read
+//! in that queue's own store ([`super::read_queue_attributes`]) rather than asked
+//! of its API, and the batches of different queues go out at once rather than one
+//! after another ([`flush`]), so a publication costs one send per queue it
+//! reaches and waits for one of them rather than for their sum.
 //!
 //! Nothing is reported before it happened: a message held here is NOT recorded as
 //! delivered, and the outcome of every held message — the entry in the invocation
@@ -87,6 +92,25 @@ impl Held {
             .map_or(0, |header| trace_attribute_name().len() + header.len());
         self.body.len().saturating_add(trace)
     }
+
+    /// What this message HANDS the queue, in the owned form the send holds: the
+    /// send is made on a task of its own ([`flush`]), so it carries what it sends
+    /// rather than borrowing the pass that decided it.
+    fn outgoing(&self) -> Outgoing {
+        Outgoing {
+            body: self.body.clone(),
+            trace_header: self.trace_header.clone(),
+            message_group_id: self.target.message_group_id.clone(),
+        }
+    }
+}
+
+/// One message as the batched send carries it: the body, the trace header that
+/// travels with it, and the message group a fair or FIFO queue takes it under.
+struct Outgoing {
+    body: String,
+    trace_header: Option<String>,
+    message_group_id: Option<String>,
 }
 
 /// The messages one request's queue targets are waiting for, in the order the
@@ -163,8 +187,7 @@ pub(super) enum Handled {
 /// messages are encrypted under is a document about the ENCRYPTION rather than
 /// about the send.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn hand_over(
-    callback: &smithy_server_runtime::EmbeddedEmulator,
+pub(super) fn hand_over(
     clients: &mut Clients,
     stores: &Stores<'_>,
     region: &str,
@@ -179,17 +202,13 @@ pub(super) async fn hand_over(
             "the target ARN names no queue".to_string(),
         ));
     };
-    // One client for every call this request makes on a queue of this Region: the
-    // handle is a copy over the shared in-process transport, so it addresses the
-    // same endpoint the cached one does.
-    let client = clients.sqs(callback, region).clone();
     // The QUEUE's own documents decide this delivery before anything is enqueued:
     // its `Policy`, and — for an encrypted queue — the policy of the key its
     // messages are encrypted under ([`queue_delivery_refusal`]). They are read
     // ONCE per request per queue ([`Clients::queue_attributes`]), so a fan-out
     // handing one queue many of a request's events reads that queue's documents
     // once rather than once per event.
-    let attributes = clients.queue_attributes(&client, &queue).await;
+    let attributes = clients.queue_attributes(stores.sqs, region, &queue);
     if let Some(refusal) = queue_delivery_refusal(
         attributes.as_ref(),
         stores.kms,
@@ -227,6 +246,17 @@ pub(super) async fn hand_over(
 /// of one that failed, the rule's invocation metrics, and the entry in the
 /// invocation log, which is appended to `invocations` for the caller to record
 /// with the rest.
+///
+/// The batches of DIFFERENT queues go out AT ONCE, each on a task of its own:
+/// they are deliveries to different targets, which EventBridge makes
+/// independently and in no guaranteed order, so one queue's send does not wait
+/// for another's — while the batches of ONE queue still go out in sequence, in
+/// the order the routing pass held them, because they are messages of the same
+/// queue. There is one task per queue this request reached, which its own
+/// delivery budget bounds ([`max_deliveries_in_all`]), and every send is finished
+/// before this returns; what came of each is recorded afterwards in that same
+/// order, so the invocation log reads exactly as it did when the sends were made
+/// one after another.
 pub(crate) async fn flush(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
@@ -250,7 +280,10 @@ pub(crate) async fn flush(
             .or_default()
             .push(index);
     }
+    // Each queue's own batches, split the way one batched send carries them.
+    let mut queues: Vec<(&str, &str, Vec<Vec<&Held>>)> = Vec::new();
     for ((region, queue_url), indices) in grouped {
+        let mut batches: Vec<Vec<&Held>> = Vec::new();
         let mut start = 0usize;
         while start < indices.len() {
             // One batch: the next messages of this queue, as many as one batched
@@ -265,11 +298,86 @@ pub(crate) async fn flush(
                 bytes += held[indices[end]].charged_bytes();
                 end += 1;
             }
-            let batch: Vec<&Held> = indices[start..end]
-                .iter()
-                .map(|index| &held[*index])
-                .collect();
-            let outcomes = send_batch(callback, clients, region, queue_url, &batch).await;
+            batches.push(
+                indices[start..end]
+                    .iter()
+                    .map(|index| &held[*index])
+                    .collect(),
+            );
+            start = end;
+        }
+        queues.push((region, queue_url, batches));
+    }
+    // One client per Region these queues are reached in, taken before any send is
+    // started: the handle is a copy over the shared in-process transport, so it
+    // addresses the same endpoint the cached one does.
+    let mut client_of: ::std::collections::BTreeMap<&str, ::aws_sdk_sqs::Client> =
+        ::std::collections::BTreeMap::new();
+    for (region, _, _) in &queues {
+        if !client_of.contains_key(region) {
+            client_of.insert(region, clients.sqs(callback, region).clone());
+        }
+    }
+    // The runtime the per-queue sends are started on. A caller with none — nothing
+    // in this service, since every delivery is made from a served request — sends
+    // the queues one after another instead, which delivers the same messages.
+    let runtime = ::tokio::runtime::Handle::try_current().ok();
+    let mut sending: Vec<Sending> = Vec::with_capacity(queues.len());
+    for (region, queue_url, batches) in &queues {
+        let client = client_of.get(region).cloned();
+        let url = (*queue_url).to_string();
+        // What the task sends, owned: the task outlives the borrow of the pass
+        // that decided it.
+        let outgoing: Vec<Vec<Outgoing>> = batches
+            .iter()
+            .map(|batch| batch.iter().map(|message| message.outgoing()).collect())
+            .collect();
+        let send = async move {
+            let mut answered: Vec<Vec<crate::state::InvocationOutcome>> =
+                Vec::with_capacity(outgoing.len());
+            for batch in &outgoing {
+                answered.push(match &client {
+                    Some(client) => send_batch(client, &url, batch).await,
+                    // Unreachable: a client was taken for every Region above.
+                    // Nothing is claimed for a message no send was made for.
+                    None => unreached_region(batch.len()),
+                });
+            }
+            answered
+        };
+        sending.push(match &runtime {
+            Some(runtime) => Sending::Started(runtime.spawn(send)),
+            None => Sending::Answered(send.await),
+        });
+    }
+    // Every send finished, in the order the queues were grouped in.
+    let mut sent: Vec<Vec<Vec<crate::state::InvocationOutcome>>> =
+        Vec::with_capacity(sending.len());
+    for (started, (_, queue_url, batches)) in sending.into_iter().zip(&queues) {
+        sent.push(match started {
+            Sending::Answered(answered) => answered,
+            Sending::Started(task) => match task.await {
+                Ok(answered) => answered,
+                // The task that was sending this queue's batches did not finish:
+                // nothing is claimed for its messages, and the gap is named as
+                // this emulator's own rather than blamed on the queue.
+                Err(error) => {
+                    ::tracing::error!(
+                        queue = %queue_url,
+                        error = %error,
+                        "the task sending an EventBridge delivery to a queue target did not \
+                         finish"
+                    );
+                    batches
+                        .iter()
+                        .map(|batch| unsent_batch(batch.len()))
+                        .collect()
+                }
+            },
+        });
+    }
+    for ((region, _, batches), batch_outcomes) in queues.iter().zip(sent) {
+        for (batch, outcomes) in batches.iter().zip(batch_outcomes) {
             for (message, outcome) in batch.iter().zip(outcomes) {
                 let handover = Handover {
                     event_id: &message.event_id,
@@ -291,6 +399,7 @@ pub(crate) async fn flush(
                     clients,
                     region,
                     stores.kms,
+                    stores.sqs,
                     &handover,
                     &message.body,
                     &outcome,
@@ -310,9 +419,38 @@ pub(crate) async fn flush(
                     outcome,
                 });
             }
-            start = end;
         }
     }
+}
+
+/// One queue's batched sends: the task they were started on, or what they
+/// answered where there was no runtime to start one.
+enum Sending {
+    Started(::tokio::task::JoinHandle<Vec<Vec<crate::state::InvocationOutcome>>>),
+    Answered(Vec<Vec<crate::state::InvocationOutcome>>),
+}
+
+/// What is recorded for the messages of a batch no send was made for because
+/// this emulator could not reach the queue's Region at all.
+fn unreached_region(messages: usize) -> Vec<crate::state::InvocationOutcome> {
+    ::std::vec![
+        crate::state::InvocationOutcome::NotAttempted(
+            "this emulator could not reach the queue's own Region".to_string(),
+        );
+        messages
+    ]
+}
+
+/// What is recorded for the messages of a batch whose send did not finish: a gap
+/// of this emulator's own, named as one rather than reported as something the
+/// queue answered.
+fn unsent_batch(messages: usize) -> Vec<crate::state::InvocationOutcome> {
+    ::std::vec![
+        crate::state::InvocationOutcome::NotAttempted(
+            "this emulator did not finish sending this batch to the queue".to_string(),
+        );
+        messages
+    ]
 }
 
 /// Send ONE batch of messages to the queue at `queue_url`, and answer what came
@@ -324,13 +462,10 @@ pub(crate) async fn flush(
 /// naming an entry among its failures is that ONE message failing, which is how
 /// Amazon SQS reports a message it would not take beside ones it took.
 async fn send_batch(
-    callback: &smithy_server_runtime::EmbeddedEmulator,
-    clients: &mut Clients,
-    region: &str,
+    client: &::aws_sdk_sqs::Client,
     queue_url: &str,
-    batch: &[&Held],
+    batch: &[Outgoing],
 ) -> Vec<crate::state::InvocationOutcome> {
-    let client = clients.sqs(callback, region).clone();
     let mut request = client.send_message_batch().queue_url(queue_url);
     // The positions this emulator could not build an entry for, so what is
     // reported for them names THAT rather than blaming the queue for a message
@@ -350,7 +485,7 @@ async fn send_batch(
         // delivery. No deduplication id goes with it — "if you specify a fair or
         // FIFO queue as a target, the queue must have content-based deduplication
         // enabled", so the queue derives one from the body.
-        if let Some(message_group_id) = &message.target.message_group_id {
+        if let Some(message_group_id) = &message.message_group_id {
             entry = entry.message_group_id(message_group_id);
         }
         // "An X-Ray trace header … that contains the trace-id associated with the
