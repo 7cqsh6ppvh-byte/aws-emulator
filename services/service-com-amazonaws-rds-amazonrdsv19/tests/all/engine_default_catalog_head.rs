@@ -185,17 +185,19 @@ fn after_head(line: Line) -> &'static str {
     }
 }
 
-/// The parameters of the first page the engine introduced INSIDE the releases these families
-/// run, each with the release that introduced it: the only rows of the page that report a
-/// `MinimumEngineVersion` at all, since "the earliest engine version to which the parameter
-/// can apply" is only a fact worth reporting where the engine did not always carry the
-/// parameter. The 8.0-line rows are in [`INTRODUCED_IN_8_0`], which a 5.7-line family does
-/// not carry at all.
+/// The parameters of the first page whose published record names the release the managed
+/// service publishes them as applicable from, each with that release: the only rows of the
+/// page that report a `MinimumEngineVersion` at all, since "the earliest engine version to
+/// which the parameter can apply" is only a fact worth reporting where the parameter has not
+/// applied to every release this service serves. The 8.0-line rows are in
+/// [`INTRODUCED_IN_8_0`], which a 5.7-line family does not carry at all.
 const INTRODUCED_IN: [(&str, &str); 4] = [
     ("auto_generate_certs", "5.7.5"),
     ("binlog_group_commit_sync_delay", "5.7.5"),
     ("binlog_group_commit_sync_no_delay_count", "5.7.5"),
-    ("binlog_gtid_simple_recovery", "5.7.6"),
+    // Later than the engine's own introduction of the variable (5.7.6): the release the
+    // managed service publishes it as applicable from is the one reported.
+    ("binlog_gtid_simple_recovery", "5.7.23"),
 ];
 
 /// One named row of the published record table: the parameter, its apply type, data type,

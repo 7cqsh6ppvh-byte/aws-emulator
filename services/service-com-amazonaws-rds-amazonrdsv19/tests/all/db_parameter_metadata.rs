@@ -26,7 +26,7 @@
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     family_parameters, published_db_parameters, ClusterParameterSpec, APPLY_METHOD_PENDING_REBOOT,
-    APPLY_TYPE_DYNAMIC, APPLY_TYPE_STATIC, PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_USER,
+    APPLY_TYPE_DYNAMIC, APPLY_TYPE_STATIC, PARAMETER_SOURCE_USER,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -431,7 +431,10 @@ async fn a_named_parameter_of_each_engine_reports_its_published_domain() {
                 Some(allowed_values.to_string()),
                 Some(default_value.to_string()),
                 Some(modifiable.to_string()),
-                Some(PARAMETER_SOURCE_ENGINE_DEFAULT.to_string()),
+                // `Source` names where the reported value comes from, which is the catalog's
+                // own fact per entry (`published_source`): the managed service for an entry
+                // whose value its own defaults supply, the engine's build otherwise.
+                Some(published_source(name).to_string()),
             ),
             "case {case:?}: {name} of {family} reported {entry:?}"
         );

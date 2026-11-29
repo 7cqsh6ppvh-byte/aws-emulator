@@ -690,11 +690,20 @@ pub(crate) fn parameter_published_from(engine: &str, name: &str) -> Option<&'sta
 /// reported under `system` with that value; every other entry is reported under
 /// `engine-default`.
 ///
+/// The rows are about the DB-PARAMETER list of a family: which values the managed service
+/// supplies is a fact about one published list, and the CLUSTER-parameter list of these same
+/// engines names none of them — a cluster group's report selects nothing under `system`
+/// (`crate::state::parameter_source_filter`), so the cluster-level projection answers the
+/// engine's source throughout (`crate::state::cluster_engine_default_parameter_to_wire`).
+///
 /// Source: recorded behaviour of the MySQL-compatible engine defaults, which report the
-/// server's installation directory and the binary-log cache size under `system`.
+/// server's installation directory, the binary-log cache size and the binary-log format the
+/// service's own default parameter group pins (`MIXED`, where the engine's own build settles on
+/// row-based logging) under `system`.
 const SERVICE_SUPPLIED_PARAMETERS: &[(ParameterVocabulary, &str)] = &[
     (ParameterVocabulary::MysqlCompatible, "basedir"),
     (ParameterVocabulary::MysqlCompatible, "binlog_cache_size"),
+    (ParameterVocabulary::MysqlCompatible, "binlog_format"),
 ];
 
 /// Where the value a report carries for the parameter `name` of `engine`'s catalog comes from,
@@ -844,9 +853,13 @@ const MYSQL_BINLOG_CACHE_SIZES: &str = "4096-18446744073709547520";
 /// one family is not the published list of another: an entry the lists of the earlier release
 /// lines do not carry is no parameter of those families ([`CATALOG_PUBLISHED_FROM`]).
 ///
-/// A parameter the managed engine PROTECTS is published like any other, with
+/// A parameter the managed engine RESERVES is published like any other, with
 /// `is_modifiable` false: `basedir` is one, and a request that tries to set one is refused
 /// (`service_common::rds_cluster_parameters::validate_known_setting`) rather than stored.
+/// Reserving it is the ONLY reason a column here is false: a parameter the engine reads at
+/// STARTUP is still one a caller may set — `Parameter$ApplyType` static is what reports that
+/// the change waits for the engine to come up again — so a static entry carries `true` unless
+/// the managed service keeps the setting to itself.
 ///
 /// An entry whose domain runs up to the largest value the engine's 64-bit build admits
 /// publishes that bound as the engine does, and these engines count a size in bytes or a
@@ -865,11 +878,14 @@ const MYSQL_BINLOG_CACHE_SIZES: &str = "4096-18446744073709547520";
 /// which is what AWS reports for it. MySQL's `back_log` is the one such entry here
 /// ("Default Value: -1 (autosized)", computed from the permitted connection count).
 ///
-/// `minimum_engine_version` is the release of the engine's own version line that
-/// INTRODUCED the parameter, as the MySQL manual's "Server System Variables" states it per
-/// variable, published only where that release is the same for every engine that shares
-/// this catalog. It is reported as `Parameter$MinimumEngineVersion`, "the earliest engine
-/// version to which the parameter can apply", and it is also what decides which FAMILIES
+/// `minimum_engine_version` is the release the MANAGED SERVICE publishes the parameter as
+/// applicable from, as its own parameter list for these families states it per entry,
+/// published only where that release is the same for every engine that shares this catalog.
+/// It is reported as `Parameter$MinimumEngineVersion`, "the earliest engine version to which
+/// the parameter can apply", and a service that exposed a parameter later than the engine
+/// introduced the variable publishes the LATER release, so the column is read off the
+/// service's list and never computed from the engine manual's introduction release. It is
+/// also what decides which FAMILIES
 /// publish the entry at all: a family naming an earlier release line than the one the
 /// parameter arrived in does not carry it
 /// ([`crate::state::family_carries_parameter`]), so this one table holds the 5.7-era and
@@ -1044,7 +1060,8 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "CRC32",
         true,
         "",
-        "Whether the server writes a checksum for each event in the binary log.",
+        "When enabled, this variable causes the master to write a checksum for each event \
+         in the binary log.",
     ),
     parameter(
         "binlog_error_action",
@@ -1054,7 +1071,7 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "ABORT_SERVER",
         true,
         "",
-        "What the server does when it cannot write to the binary log.",
+        "Controls what happens when the server cannot write to the binary log.",
     ),
     parameter(
         // Introduced in the 8.0 release line; the seconds-based expiry replaced the
@@ -1073,10 +1090,16 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         crate::state::APPLY_TYPE_DYNAMIC,
         "string",
         "ROW,STATEMENT,MIXED",
+        // The format the managed service's own default parameter group pins, which is why
+        // this entry is reported under `system`
+        // ([`SERVICE_SUPPLIED_PARAMETERS`]); the engine's own build settles on row-based
+        // logging.
         "MIXED",
         true,
         "",
-        "The format the server writes to the binary log in.",
+        // The published text names the three logging formats and ends without a period, as
+        // the list writes it.
+        "Row-based, Statement-based or Mixed replication",
     ),
     parameter(
         "binlog_group_commit_sync_delay",
@@ -1097,22 +1120,25 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "0",
         true,
         "5.7.5",
-        "The maximum number of transactions to wait for before aborting the current \
-         binary log commit delay.",
+        "The maximum number of transactions to wait for before aborting the current delay \
+         as specified by binlog-group-commit-sync-delay.",
     ),
     parameter(
-        // Introduced in the engine's 5.7 line, which replaced the earlier
+        // Published from the engine's 5.7 line on, which replaced the earlier
         // simplified-recovery variable with it.
         "binlog_gtid_simple_recovery",
         crate::state::APPLY_TYPE_STATIC,
         "boolean",
         "0,1",
         "1",
-        // The server reads it at startup and does not let a session change it.
-        false,
-        "5.7.6",
-        "Controls how binary log files are iterated during the search for GTIDs when the \
-         server starts or restarts.",
+        // The server reads it at startup, which is what the STATIC apply type above reports;
+        // the managed service still lets a caller set it, and the change takes effect on the
+        // reboot that apply type asks for.
+        true,
+        // The release the managed service publishes the parameter as applicable from, which
+        // is later than the engine's own introduction of the variable (5.7.6).
+        "5.7.23",
+        "Controls how binary logs are iterated during GTID recovery",
     ),
     parameter(
         "binlog_max_flush_queue_time",

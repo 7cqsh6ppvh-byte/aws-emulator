@@ -68,14 +68,16 @@ const AUTOSIZED: [&str; 2] = ["back_log", "host_cache_size"];
 /// The published parameters whose reported value the managed SERVICE supplies rather than the
 /// engine's own build, and which a report therefore sources `system` with that value: the
 /// MySQL-compatible families' installation directory (`basedir`, whose value is the path the
-/// service installed the server in) and the binary-log cache size its own default parameter
-/// group pins. Every other published parameter runs at the engine's own default and is sourced
-/// `engine-default`.
+/// service installed the server in), the binary-log cache size its own default parameter
+/// group pins, and the binary-log format that group pins (`MIXED`, where the engine's own
+/// build settles on row-based logging). Every other published parameter runs at the engine's
+/// own default and is sourced `engine-default`.
 ///
 /// Source: recorded behaviour of those families' published defaults. `pub(crate)` because the
-/// sibling parameter suites assert the same `Source` on the same two entries, wherever a
+/// sibling parameter suites assert the same `Source` on the same entries, wherever a
 /// published parameter is reported.
-pub(crate) const SERVICE_SUPPLIED_PARAMETERS: [&str; 2] = ["basedir", "binlog_cache_size"];
+pub(crate) const SERVICE_SUPPLIED_PARAMETERS: [&str; 3] =
+    ["basedir", "binlog_cache_size", "binlog_format"];
 
 /// The `Source` a report carries for the published parameter `name`
 /// ([`SERVICE_SUPPLIED_PARAMETERS`]).

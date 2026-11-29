@@ -966,6 +966,13 @@ fn published_column(value: &str) -> Option<String> {
 /// (`service_common::rds_cluster_parameters::minimum_engine_version_in_family`). A family
 /// whose first release this front door does not publish keeps the introduction version
 /// unchanged.
+///
+/// `Source` is answered about the CLUSTER-parameter list, which names no value the managed
+/// service supplies: the entries it does supply belong to the DB-parameter list of a family
+/// (`crate::ops::describe_engine_default_parameters::parameter_value_source`), and a cluster
+/// group's report selects nothing at all under [`PARAMETER_SOURCE_SYSTEM`]
+/// ([`parameter_source_filter`]), so every cluster-level entry is the engine's own default
+/// until a caller sets it.
 pub fn cluster_engine_default_parameter_to_wire(
     family: &str,
     spec: &ClusterParameterSpec,
@@ -974,6 +981,7 @@ pub fn cluster_engine_default_parameter_to_wire(
         supported_engine_modes: Some(
             crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_engine_modes(),
         ),
+        source: Some(PARAMETER_SOURCE_ENGINE_DEFAULT.to_string()),
         minimum_engine_version: (!spec.minimum_engine_version.is_empty())
             .then(|| minimum_engine_version_in_family(family, spec)),
         ..engine_default_parameter_to_wire(family, spec)
