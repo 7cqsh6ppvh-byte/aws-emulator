@@ -175,6 +175,32 @@ pub const MAX_CLIENT_TOKENS: usize = 10_000;
 /// constraint walk does not validate map KEYS, so the handler enforces it.
 pub const AGENT_SPACE_PREFERENCE_KEYS: &[&str] = &["elevatedActionsEnabled"];
 
+/// The keys of `preferences` this service does not recognise, in a stable order.
+///
+/// `AgentSpacePreferences` documents that "each key must be a recognized preference
+/// key; unrecognized keys are rejected", and the framework's constraint walk does not
+/// validate map KEYS, so every operation that accepts a preference map refuses the
+/// unrecognised ones itself — through this one reading of what is recognised, so a
+/// create and an update cannot disagree about it.
+pub fn unknown_preference_keys(preferences: &HashMap<String, bool>) -> Vec<&str> {
+    let mut unknown: Vec<&str> = preferences
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !AGENT_SPACE_PREFERENCE_KEYS.contains(key))
+        .collect();
+    unknown.sort_unstable();
+    unknown
+}
+
+/// The `AwsSourceMode` value an AgentSpace takes when its create names none: the mode
+/// whose source configuration targets one account, rather than an Organization.
+///
+/// Source: the value set of the model's `AwsSourceMode` enum —
+/// `smithy_query(query="shape", shape="AwsSourceMode")` reports `standalone` and
+/// `organization` — and AWS's own behaviour, which reports the single-account mode for a
+/// space created without one.
+pub const AWS_SOURCE_MODE_STANDALONE: &str = "standalone";
+
 /// The `AuthFlow` value set: the authentication flows an Operator App can have
 /// enabled, each configured and reported independently of the others.
 ///
@@ -701,7 +727,11 @@ pub fn idc_application_arn(
 /// Convert a stored instant into the modelled `Timestamp` representation.
 ///
 /// Every timestamp a response carries is derived from the stored instant, so two
-/// reads of one resource render byte-identical values.
+/// reads of one resource render byte-identical values. The FORM it crosses the wire in
+/// belongs to the member: one whose model declares `@timestampFormat("date-time")` is
+/// written as that string at the protocol seam `crate::service` owns, and one that
+/// declares no format keeps the protocol's epoch-seconds default (see
+/// [`to_epoch_seconds`] for the resolution the asset plane reports it at).
 pub fn to_date_time(at: SystemTime) -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from(at)
 }
@@ -791,9 +821,10 @@ pub struct AgentSpaceRecord {
     /// authentication flow is enabled for it.
     pub operator_app: Option<OperatorAppRecord>,
     /// Whether this AgentSpace's AWS source configuration targets one account or
-    /// an Organization, when the caller configured it. Absent until they do:
-    /// `AgentSpace$awsSourceMode` carries no default.
-    pub aws_source_mode: Option<String>,
+    /// an Organization. Always held: a create that names no mode configures the
+    /// single-account one ([`AWS_SOURCE_MODE_STANDALONE`]), which is what the
+    /// service reports for such a space.
+    pub aws_source_mode: String,
 }
 
 impl AgentSpaceRecord {
@@ -808,13 +839,23 @@ impl AgentSpaceRecord {
             kms_key_arn: self.kms_key_arn.clone(),
             agent_space_id: self.agent_space_id.clone(),
             preferences: (!self.preferences.is_empty()).then(|| self.preferences.clone()),
-            aws_source_mode: self.aws_source_mode.clone(),
+            aws_source_mode: Some(self.aws_source_mode.clone()),
         }
     }
 
     /// The stored tags, omitted entirely when the resource carries none.
     pub fn tags_to_api(&self) -> Option<HashMap<String, String>> {
         (!self.tags.is_empty()).then(|| self.tags.clone())
+    }
+
+    /// Record that this AgentSpace changed at `now`.
+    ///
+    /// `AgentSpace$updatedAt` is "the timestamp when the resource was last updated",
+    /// so every path that changes a stored space stamps it here rather than each
+    /// writing its own — which is what keeps a read's `updatedAt` later than its
+    /// `createdAt` exactly when something has changed the space.
+    pub fn touch(&mut self, now: SystemTime) {
+        self.updated_at = now;
     }
 }
 
@@ -1734,18 +1775,18 @@ pub struct ComAmazonawsDevopsagentDevopsagentState {
     /// never counts another's. Monotonic within a kind, so no id is handed out
     /// twice.
     pub next_ids: BTreeMap<String, u64>,
-    /// Source of this store's asset identifiers; see [`AssetIdentifierMint`].
-    pub asset_ids: AssetIdentifierMint,
+    /// Source of this store's opaque resource identifiers; see
+    /// [`OpaqueIdentifierMint`].
+    pub identifiers: OpaqueIdentifierMint,
 }
 
-/// Where an `assetId` comes from.
+/// Where an opaque resource identifier comes from.
 ///
-/// The asset plane names an asset by an opaque identifier of its own, so an asset
-/// identifier is drawn HERE rather than from the store's cross-resource sequence:
-/// what names one resource must not carry how many resources of other kinds were
-/// created before it, or the whole store's creation order can be read off any one
-/// identifier.
-pub struct AssetIdentifierMint {
+/// A resource whose identifier AWS mints as a bare UUID — an asset, an AgentSpace —
+/// draws it HERE rather than from the store's per-kind sequences: what names one
+/// resource must not carry how many resources were created before it, or the store's
+/// creation order can be read off any one identifier.
+pub struct OpaqueIdentifierMint {
     /// Tells the identifiers of one store from another's, so an identifier is not
     /// the ordinal of the call that asked for it. Drawn once per mint from entropy
     /// this process did not choose.
@@ -1756,15 +1797,15 @@ pub struct AssetIdentifierMint {
 }
 
 /// Renders nothing of the mint's draw: what it holds is of no interest to a reader
-/// of the store, and an identifier is reported through the asset that carries it.
-impl ::std::fmt::Debug for AssetIdentifierMint {
+/// of the store, and an identifier is reported through the resource that carries it.
+impl ::std::fmt::Debug for OpaqueIdentifierMint {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.debug_struct("AssetIdentifierMint").finish_non_exhaustive()
+        f.debug_struct("OpaqueIdentifierMint").finish_non_exhaustive()
     }
 }
 
 /// A mint with a fresh namespace and nothing handed out yet.
-impl Default for AssetIdentifierMint {
+impl Default for OpaqueIdentifierMint {
     fn default() -> Self {
         Self {
             namespace: system_entropy(),
@@ -1773,52 +1814,50 @@ impl Default for AssetIdentifierMint {
     }
 }
 
-impl AssetIdentifierMint {
-    /// The next asset identifier: the canonical hyphenated lowercase UUID text, over
-    /// 16 bytes of this mint's own.
+impl OpaqueIdentifierMint {
+    /// The next identifier of `context`: the canonical hyphenated lowercase UUID
+    /// text, over 16 bytes of this mint's own.
     ///
-    /// The model pins no form for `Asset$assetId` beyond `ResourceId`
-    /// (`^[a-zA-Z0-9_.-]+$`, 1..128), and what it promises is "the unique identifier
-    /// for this asset", so what is minted here is an OPAQUE identifier in the one
-    /// form this service already names its other per-resource identifiers in (a
-    /// goal's and a recommendation's, behind their plane's prefix) — and nothing
-    /// else: no prefix of this emulator's own invention, and no counter.
-    ///
-    /// The bytes are the SHA-256 of a context of its own, this mint's namespace and
-    /// this draw's never-reused number, so the identifier is unique per draw (the
-    /// number), is not the ordinal of the call that asked for it nor a function of
-    /// anything else the store holds (the namespace, inside the digest), and carries
-    /// nothing the request supplied. The UUID LAYOUT — its version and variant bits
-    /// and its `8-4-4-4-12` groups — comes from
-    /// [`::service_common::uuid_from_random_bytes`], this tree's one rendering of 16
-    /// opaque bytes, so it is not spelled out here.
-    fn next(&mut self) -> String {
+    /// The bytes are the SHA-256 of `context`, this mint's namespace and this draw's
+    /// never-reused number, so the identifier is unique per draw (the number), is not
+    /// the ordinal of the call that asked for it nor a function of anything else the
+    /// store holds (the namespace, inside the digest), carries nothing the request
+    /// supplied, and cannot coincide with an identifier minted for another kind of
+    /// resource (the context). The UUID LAYOUT — its version and variant bits and its
+    /// `8-4-4-4-12` groups — comes from [`::service_common::uuid_from_random_bytes`],
+    /// this tree's one rendering of 16 opaque bytes, so it is not spelled out here.
+    fn next(&mut self, context: &str) -> String {
         self.minted += 1;
         let mut digest = Sha256::new();
-        digest.update(ASSET_IDENTIFIER_CONTEXT.as_bytes());
+        digest.update(context.as_bytes());
         digest.update(self.namespace.to_be_bytes());
         digest.update(self.minted.to_be_bytes());
         let digest = digest.finalize();
-        let mut bytes = [0u8; ASSET_ID_BYTES];
-        bytes.copy_from_slice(&digest[..ASSET_ID_BYTES]);
+        let mut bytes = [0u8; OPAQUE_ID_BYTES];
+        bytes.copy_from_slice(&digest[..OPAQUE_ID_BYTES]);
         ::service_common::uuid_from_random_bytes(bytes)
     }
 }
 
-/// What an asset identifier's digest is taken over, so a draw of this mint cannot
-/// coincide with a value some other digest of the same namespace and number produces.
+/// What an asset identifier's digest is taken over, so a draw for an asset cannot
+/// coincide with a draw of the same namespace and number for anything else.
 const ASSET_IDENTIFIER_CONTEXT: &str = "devopsagent/asset-identifier";
 
-/// The bytes an asset identifier is rendered from: a UUID's own width.
-const ASSET_ID_BYTES: usize = 16;
+/// What an AgentSpace identifier's digest is taken over; see
+/// [`ASSET_IDENTIFIER_CONTEXT`].
+const AGENT_SPACE_IDENTIFIER_CONTEXT: &str = "devopsagent/agent-space-identifier";
+
+/// The bytes an opaque identifier is rendered from: a UUID's own width.
+const OPAQUE_ID_BYTES: usize = 16;
 
 /// The characters a minted `assetId` carries: the canonical UUID text's
 /// `8-4-4-4-12` hexadecimal digits and its four hyphens. Inside `ResourceId`'s
-/// published 1..128 bound, and its `^[a-zA-Z0-9_.-]+$` charset, by construction.
+/// published 1..128 bound, and its `^[a-zA-Z0-9_.-]+$` charset, by construction — as
+/// is a minted `agentSpaceId` inside `AgentSpaceId`'s `^[a-zA-Z0-9-]{1,64}$`.
 pub const ASSET_ID_LEN: usize = 36;
 
 /// 64 bits of entropy this process did not choose, telling one
-/// [`AssetIdentifierMint`] apart from another.
+/// [`OpaqueIdentifierMint`] apart from another.
 ///
 /// `std::collections::hash_map::RandomState::new` "is initialized with random keys"
 /// (its own documentation) — the system seeds them — and a fresh one per call carries
@@ -1856,10 +1895,25 @@ impl ComAmazonawsDevopsagentDevopsagentState {
     }
 
     /// Mint a fresh `assetId`: the opaque per-asset identifier the asset plane
-    /// issues, from this store's own [`AssetIdentifierMint`] rather than from the
+    /// issues, from this store's own [`OpaqueIdentifierMint`] rather than from the
     /// sequences that number the control plane's resources.
+    ///
+    /// The model pins no form for `Asset$assetId` beyond `ResourceId`
+    /// (`^[a-zA-Z0-9_.-]+$`, 1..128), and what it promises is "the unique identifier
+    /// for this asset", so what is minted is an opaque UUID: no prefix of this
+    /// emulator's own invention, and no counter.
     pub fn mint_asset_id(&mut self) -> String {
-        self.asset_ids.next()
+        self.identifiers.next(ASSET_IDENTIFIER_CONTEXT)
+    }
+
+    /// Mint a fresh `agentSpaceId`.
+    ///
+    /// AWS names an AgentSpace by a bare lowercase UUID — `AgentSpaceId` itself is
+    /// permissive (`^[a-zA-Z0-9-]{1,64}$`), so the form comes from the service's own
+    /// behaviour — so one is drawn from this store's [`OpaqueIdentifierMint`], which
+    /// renders exactly that and hands no value out twice.
+    pub fn mint_agent_space_id(&mut self) -> String {
+        self.identifiers.next(AGENT_SPACE_IDENTIFIER_CONTEXT)
     }
 
     /// Mint a fresh Trigger identifier.
@@ -1940,10 +1994,11 @@ impl ComAmazonawsDevopsagentDevopsagentState {
 
     /// The stored AgentSpaces in a stable order: by `agentSpaceId`.
     ///
-    /// Ids come from the monotonic [`mint_id`](Self::mint_id) sequence and are
-    /// fixed-width, so ordering by id IS creation order, and an opaque pagination
-    /// token can resume at a position in this sequence by naming the id it stopped
-    /// after.
+    /// An identifier is opaque (a minted UUID), so this order is not creation order
+    /// — the model promises none for `ListAgentSpaces` — but it IS a total order over
+    /// the stored spaces that no later create or delete reshuffles, which is what
+    /// lets an opaque pagination token resume at a position in it by naming the
+    /// identifier it stopped after.
     pub fn agent_spaces_ordered(&self) -> Vec<&AgentSpaceRecord> {
         let mut ordered: Vec<&AgentSpaceRecord> = self.agent_spaces.values().collect();
         ordered.sort_by(|a, b| a.agent_space_id.cmp(&b.agent_space_id));
@@ -1960,11 +2015,6 @@ fn token_key(scope: &str, client_token: &str) -> String {
 /// The prefix every pagination token this service issues carries, so a token it
 /// did not issue is rejected instead of being read as a resume point.
 const PAGE_TOKEN_PREFIX: &str = "v1:";
-
-/// The kind of resource a minted `agentSpaceId` is drawn for, which is also the
-/// prefix [`mint_id`](ComAmazonawsDevopsagentDevopsagentState::mint_id) puts in
-/// front of its sequence.
-const AGENT_SPACE_ID_KIND: &str = "as";
 
 /// The hex width of the sequence a minted id carries, which is what tells a
 /// minted id from a value that merely starts with the same prefix.
@@ -2021,8 +2071,14 @@ fn decode_minted_token(token: &str, kind: &str) -> Option<String> {
 
 /// The agent space a pagination token this service issued over the account's
 /// spaces resumes after, or `None` when the token is not one it issued.
+///
+/// A cursor in that listing names a space by its minted `agentSpaceId`, which is a
+/// UUID, so a token that decodes to anything else is rejected rather than read as a
+/// resume point past every stored space.
 pub fn decode_next_token(token: &str) -> Option<String> {
-    decode_minted_token(token, AGENT_SPACE_ID_KIND)
+    let body = token.strip_prefix(PAGE_TOKEN_PREFIX)?;
+    let cursor = String::from_utf8(hex::decode(body).ok()?).ok()?;
+    is_uuid(&cursor).then_some(cursor)
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

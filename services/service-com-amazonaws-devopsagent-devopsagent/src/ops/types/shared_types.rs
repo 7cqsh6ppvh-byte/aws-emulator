@@ -48,32 +48,10 @@ pub struct AssetSourceUrlContent {
     pub url: String,
 }
 
-/// One identity this service attributes an asset to: the `uid` that names the
-/// principal and the `displayName` of the KIND of identity it is.
-///
-/// The checked-in model declares no such structure — the asset responses the service
-/// records carry `creator` and `editor` objects of this shape — so its schema and codec
-/// come from [`devops_schema_and_codec!`]; see `types/attribution_wire.rs`.
-#[derive(Debug, Clone, Default)]
-pub struct AssetIdentity {
-    pub uid: String,
-    pub display_name: String,
-}
-
-devops_schema_and_codec!(
-    AssetIdentity,
-    ASSET_IDENTITY_SCHEMA,
-    "com.amazonaws.devopsagent#AssetIdentity",
-    "com.amazonaws.devopsagent",
-    "AssetIdentity",
-    (M_UID, uid, "uid", 0, req, string),
-    (M_DISPLAY_NAME, display_name, "displayName", 1, req, string),
-);
-
 /// `Asset`. Its schema and codec come from [`devops_schema_and_codec!`] rather than
 /// `#[smithy_macros::smithy(shape = ...)]` because it carries the `creator`/`editor`
 /// attribution the checked-in model does not declare, which the vendored codegen cannot
-/// generate — see `types/attribution_wire.rs`. The wire FORM of its instants is not a
+/// generate — see `types/wire_schema.rs`. The wire FORM of its instants is not a
 /// reason: that belongs to the value (`types/date_time_wire.rs`), not to the schema.
 ///
 /// The modelled members below are the model's, member for member: same shape ids, same

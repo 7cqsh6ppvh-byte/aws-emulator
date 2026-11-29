@@ -66,6 +66,20 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// operations — the operation that serves a request is still the one the generated
     /// table built from the shared engine.
     refusals: ::std::collections::HashMap<&'static str, Box<dyn ErasedOperation>>,
+    /// This service's wire protocol: the model's own `restJson1`, with the timestamp
+    /// members this model declares `@timestampFormat("date-time")` on
+    /// ([`crate::ops::types::timestamp_format_wire::DATE_TIME_MEMBERS`]) carried in that
+    /// declared form.
+    ///
+    /// The JSON codec resolves a timestamp's wire form from the member schema alone and
+    /// the generated schemas carry no member-level format, so the declared one is supplied
+    /// at this seam — the workspace's one place that correction lives
+    /// (`service_common::date_time_json`). Named per member because this model declares
+    /// both forms: every timestamp member outside that list declares no format and keeps
+    /// the protocol's epoch-seconds default. Held here because
+    /// [`Service::override_protocol`] hands back a borrow, so the protocol is built once,
+    /// at construction, and never per request.
+    protocol: ::service_common::date_time_json::DateTimeRestJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -76,6 +90,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             refusals: validation::modelled_validation_table::<Eng>(),
+            protocol: ::service_common::date_time_json::DateTimeRestJson::for_members(
+                crate::ops::types::timestamp_format_wire::DATE_TIME_MEMBERS,
+            ),
         }
     }
 }
@@ -96,6 +113,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             Some(key) => key == self.entry.identity().signing_name(),
             None => false,
         }
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // The model's own `restJson1`, with one correction: a timestamp member this model
+        // declares `@timestampFormat("date-time")` on reaches the wire as the RFC 3339
+        // STRING that format names, rather than as the protocol's default epoch-seconds
+        // number, and is read back the same way. Every other timestamp member keeps the
+        // protocol's own form, which is what this model's format-less members want. See
+        // [`crate::ops::types::timestamp_format_wire::DATE_TIME_MEMBERS`] and the field
+        // this borrows.
+        Some(&self.protocol)
     }
 
     fn override_operation(

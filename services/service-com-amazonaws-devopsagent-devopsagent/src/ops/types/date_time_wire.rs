@@ -7,7 +7,8 @@
 //! `@timestampFormat` (`smithy_query(query="shape", shape="Asset,AssetFile,
 //! AssetFileSummary,AssetVersionMetadata")`), so they cross the restJson1 wire in the
 //! protocol's default form: epoch seconds, as a JSON NUMBER. The model pins the
-//! `date-time` string form only where it says so, which in this service is `AgentSpace`.
+//! `date-time` string form only where it says so — see `types/timestamp_format_wire.rs`
+//! for the members that declare it.
 //!
 //! What this module owns is the RESOLUTION of that number. A stored instant is a
 //! `SystemTime`, which carries sub-second precision the recorded responses of this service
@@ -25,8 +26,9 @@
 //! same resource — cannot disagree about it.
 //!
 //! Nothing here chooses a rendering per MEMBER: a member's wire form belongs to its schema,
-//! and the vendored codegen builds that from the model (see `types/attribution_wire.rs` for
-//! the one thing it cannot build).
+//! and the vendored codegen builds that from the model (see `types/wire_schema.rs` for the
+//! two things it cannot build, and `types/timestamp_format_wire.rs` for the other form an
+//! instant of this service can take).
 
 use std::time::SystemTime;
 

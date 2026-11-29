@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateAgentSpace
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateAgentSpace`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateAgentSpace::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: patches a stored AgentSpace in [`crate::state`] and reports it.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +147,94 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateAgentSpace` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateAgentSpaceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateAgentSpaceErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // The model's `AgentSpacePreferences` map rejects unrecognized keys and the
+        // framework's constraint walk does not validate map KEYS, so they are refused
+        // here with the modelled client error — the same reading of what is recognised
+        // that `CreateAgentSpace` refuses by.
+        if let Some(preferences) = input.preferences.as_ref() {
+            let unknown = crate::state::unknown_preference_keys(preferences);
+            if !unknown.is_empty() {
+                return Err(UpdateAgentSpaceErrorModeled::ValidationException(
+                    ValidationException {
+                        message: format!(
+                            "preferences contains unrecognized preference key(s): {}",
+                            unknown.join(", ")
+                        ),
+                        field_list: Some(
+                            unknown
+                                .iter()
+                                .map(|key| ValidationExceptionField {
+                                    path: format!("preferences.{key}"),
+                                    message: "unrecognized preference key".to_string(),
+                                })
+                                .collect(),
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+
+        let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
+
+        // The AgentSpace is this operation's target resource, so an identifier naming
+        // none is refused with the wording of that resource.
+        let space = store
+            .agent_spaces
+            .get_mut(&input.agent_space_id)
+            .ok_or_else(|| {
+                UpdateAgentSpaceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::agent_space_not_found_message(&input.agent_space_id),
+                })
+            })?;
+
+        // Each member is a patch: what the request names is stored, and what it leaves
+        // out stays as it was — except `preferences`, which "replaces the full set of
+        // configured preferences; preferences not included revert to their default
+        // values" when it is provided. A request that names nothing changes nothing, so
+        // it does not move `updatedAt` either.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateAgentSpace"))
+        // PRESENCE, not difference, is what stamps the space: a request that names a
+        // member asked for that value to be written, and `updatedAt` is "the timestamp
+        // when the resource was last updated" — the write happened whether or not the
+        // value it wrote differs from the one already there. Only a request that names
+        // no member at all asks for nothing and leaves the instant alone.
+        let changed = input.name.is_some()
+            || input.description.is_some()
+            || input.locale.is_some()
+            || input.preferences.is_some()
+            || input.aws_source_mode.is_some();
+        if let Some(name) = input.name {
+            space.name = name;
+        }
+        if let Some(description) = input.description {
+            space.description = Some(description);
+        }
+        if let Some(locale) = input.locale {
+            space.locale = Some(locale);
+        }
+        if let Some(preferences) = input.preferences {
+            space.preferences = preferences;
+        }
+        if let Some(aws_source_mode) = input.aws_source_mode {
+            space.aws_source_mode = aws_source_mode;
+        }
+        if changed {
+            space.touch(now);
+        }
+
+        // Read the response back off the stored record, so what the caller sees is what
+        // was persisted.
+        Ok(UpdateAgentSpaceOutput {
+            agent_space: space.to_api(),
+        })
     }
 }

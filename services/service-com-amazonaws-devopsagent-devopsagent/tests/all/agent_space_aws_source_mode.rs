@@ -4,8 +4,8 @@
 //! Web Services source configuration targets one account or an Organization.
 //!
 //! The rule under test: the mode a create configures is persisted and reported
-//! unchanged by every later read, and a space created without one carries none —
-//! `AgentSpace$awsSourceMode` has no default.
+//! unchanged by every later read, and a space created without one carries the
+//! single-account mode (`standalone`), which AWS reports for such a space.
 //!
 //! Every case drives the service through the same router the emulator serves, so
 //! the routes, status codes, protocol envelope and state are all exercised.
@@ -78,8 +78,12 @@ async fn call(
     (status, parsed)
 }
 
+/// The mode an AgentSpace carries when the create names none: the single-account
+/// one, which is what AWS reports for such a space.
+const DEFAULT_AWS_SOURCE_MODE: &str = "standalone";
+
 /// The mode a create configures is what every read of the space reports; a create
-/// that configures none leaves the member absent.
+/// that configures none leaves the space in the single-account mode.
 #[tokio::test]
 async fn aws_source_mode_round_trips_through_create_and_get() {
     let router = new_router();
@@ -102,7 +106,7 @@ async fn aws_source_mode_round_trips_through_create_and_get() {
             status, 201,
             "case {case:?}: expected 201 from CreateAgentSpace, got {status}: {created}"
         );
-        let expected = mode.map_or(Value::Null, |mode| json!(mode));
+        let expected = json!(mode.unwrap_or(DEFAULT_AWS_SOURCE_MODE));
         assert_eq!(
             created["agentSpace"]["awsSourceMode"], expected,
             "case {case:?}: the create reports awsSourceMode {:?}, not {expected:?}",

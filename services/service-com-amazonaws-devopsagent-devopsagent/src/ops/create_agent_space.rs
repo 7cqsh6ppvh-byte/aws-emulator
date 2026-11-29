@@ -169,13 +169,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with the modelled client error rather than storing a key the service does
         // not know.
         let preferences = input.preferences.unwrap_or_default();
-        let mut unknown: Vec<&str> = preferences
-            .keys()
-            .map(String::as_str)
-            .filter(|key| !crate::state::AGENT_SPACE_PREFERENCE_KEYS.contains(key))
-            .collect();
+        let unknown = crate::state::unknown_preference_keys(&preferences);
         if !unknown.is_empty() {
-            unknown.sort_unstable();
             return Err(CreateAgentSpaceErrorModeled::ValidationException(
                 ValidationException {
                     message: format!(
@@ -229,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let agent_space_id = store.mint_id("as");
+        let agent_space_id = store.mint_agent_space_id();
         let record = crate::state::AgentSpaceRecord {
             agent_space_id: agent_space_id.clone(),
             name: input.name,
@@ -246,7 +241,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             recommendations: ::std::collections::HashMap::new(),
             chats: ::std::collections::BTreeMap::new(),
             operator_app: None,
-            aws_source_mode: input.aws_source_mode,
+            // A create that names no source mode configures the single-account one,
+            // which is what every later read of the space reports.
+            aws_source_mode: input
+                .aws_source_mode
+                .unwrap_or_else(|| crate::state::AWS_SOURCE_MODE_STANDALONE.to_string()),
         };
         if let Some(token) = input.client_token.as_deref() {
             store.record_client_token(Self::NAME, token, &agent_space_id, now);

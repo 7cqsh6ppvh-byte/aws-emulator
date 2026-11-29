@@ -14,17 +14,24 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
-// The schema/codec macros a structure of this service uses when it carries a member the
-// checked-in model does not declare, because the vendored codegen builds a schema from the
-// model alone and cannot. Hand-added, not generated; see the module's own note.
-// `#[macro_use]`, and declared FIRST, so the macros are in the textual scope of every
-// `*_types` module below.
+// The schema/codec macros a structure of this service uses when the vendored codegen
+// cannot build them from the model — because the structure carries a member the model does
+// not declare, or a member whose declared timestamp format the codegen does not read.
+// Hand-added, not generated; see the module's own note. `#[macro_use]`, and declared FIRST,
+// so the macros are in the textual scope of every module below.
 #[macro_use]
+pub mod wire_schema;
+
+// The attribution an asset carries, which the checked-in model declares no member for.
 pub mod attribution_wire;
 
 // The form an instant of the asset plane takes on the wire, and the one place that
 // resolution lives.
 pub mod date_time_wire;
+
+// The form an instant whose member declares `@timestampFormat("date-time")` takes on the
+// wire, and the one place that conversion lives.
+pub mod timestamp_format_wire;
 
 pub mod associate_service_types;
 pub mod create_agent_space_types;
@@ -92,6 +99,8 @@ pub mod update_recommendation_types;
 pub mod update_trigger_types;
 pub mod validate_aws_associations_types;
 
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use attribution_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_service_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
