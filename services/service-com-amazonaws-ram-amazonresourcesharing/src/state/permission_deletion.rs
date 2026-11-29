@@ -146,8 +146,10 @@ impl ComAmazonawsRamAmazonresourcesharingState {
     /// Like [`Self::settle_due_associations`], this only materialises what was already
     /// due: a permission `DeletePermission` accepted in `DELETING` is `DELETED`
     /// [`PERMISSION_DELETED_AFTER_MILLIS`] after the call that deleted it, whether or
-    /// not anybody asks. The delete of ONE version is the same owed move, so it is
-    /// settled from here too
+    /// not anybody asks. The delete of ONE version owes a move of the same kind, on a
+    /// span of its own
+    /// ([`super::PERMISSION_VERSION_DELETED_AFTER_MILLIS`]), so it is settled from here
+    /// too
     /// ([`ComAmazonawsRamAmazonresourcesharingState::settle_due_permission_versions`]):
     /// every call that settles a permission settles its versions. So is the background
     /// task `ReplacePermissionAssociations` starts

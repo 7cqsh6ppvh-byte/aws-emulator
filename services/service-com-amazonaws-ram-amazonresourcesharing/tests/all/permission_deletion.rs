@@ -35,11 +35,11 @@
 //! The second rule, which the version rows at the end of this file pin: ONE version of a
 //! customer managed permission may be deleted only when that version is neither the
 //! permission's default version nor one a live resource share is governed by; such a
-//! delete is performed asynchronously, so that version leaves the attachable statuses
-//! for `DELETING` when the call is answered and reports `DELETED` once that move falls
-//! due, every other version is left exactly as it was, and the deleted version no longer
-//! counts against the versions one permission may carry. Every other version delete is
-//! refused with the modelled error that words that refusal and writes nothing.
+//! delete waits for nothing, so that version leaves the attachable statuses when the
+//! call is answered and every read from the next request on reports it `DELETED`, every
+//! other version is left exactly as it was, and the deleted version no longer counts
+//! against the versions one permission may carry. Every other version delete is refused
+//! with the modelled error that words that refusal and writes nothing.
 //!
 //! So those rows vary along HOW MANY versions the permission carries, WHICH of them is
 //! deleted, WHICH resource type it is for, WHAT a `clientToken` answers for, and WHICH
@@ -870,38 +870,6 @@ async fn version_statuses(
         .collect()
 }
 
-/// Look at one version of the permission until it reports `PERMISSION_STATUS_DELETED`,
-/// or the deadline passes, and answer the detail that reported it.
-///
-/// Waits for the CONDITION rather than for a span, exactly as [`poll_until_deleted`]
-/// does for a whole permission.
-async fn poll_until_version_deleted(
-    router: &MultiServiceRouter,
-    case: &str,
-    permission_arn: &str,
-    version: i32,
-) -> Value {
-    let give_up_at = Instant::now() + DELETE_POLL_DEADLINE;
-    loop {
-        let detail = read(router, case, permission_arn, Some(version)).await;
-        let status = field(case, &detail, "status");
-        if status == PERMISSION_STATUS_DELETED {
-            return detail;
-        }
-        assert_eq!(
-            status, PERMISSION_STATUS_DELETING,
-            "case {case:?}: a version being deleted reports DELETING until it is DELETED, got \
-             {detail:?}"
-        );
-        assert!(
-            Instant::now() < give_up_at,
-            "case {case:?}: expected version {version} of {permission_arn} to report \
-             {PERMISSION_STATUS_DELETED}, still {status:?} after {DELETE_POLL_DEADLINE:?}"
-        );
-        std::thread::sleep(DELETE_POLL_INTERVAL);
-    }
-}
-
 /// The version numbers a list of `(version, status)` pairs reported, in the order they
 /// were reported.
 fn numbers_of(listed: &[(String, String)]) -> Vec<String> {
@@ -946,7 +914,7 @@ struct VersionDeleteRow {
 }
 
 #[tokio::test]
-async fn a_deleted_permission_version_reports_deleting_then_deleted_and_frees_room() {
+async fn a_deleted_permission_version_reports_deleted_at_once_and_frees_room() {
     // Each resource type below is one `ListResourceTypes` reports as taking a customer
     // managed permission (`RESOURCE_TYPES`), and each row's actions are of that type's
     // own service namespace.
@@ -1039,40 +1007,32 @@ async fn a_deleted_permission_version_reports_deleting_then_deleted_and_frees_ro
             );
         }
 
-        // The delete is answered with that version in the non-terminal status.
+        // The delete is answered with the status it put that version in.
         let answered = delete_version_ok(&router, case, &arn, row.delete, row.client_token).await;
         assert_eq!(
             answered, PERMISSION_STATUS_DELETING,
             "case {case:?}: the version delete reports the status that version has reached, got \
              {answered:?}"
         );
-        let deleting = read(&router, case, &arn, Some(row.delete)).await;
-        assert_eq!(
-            (
-                field(case, &deleting, "status"),
-                field(case, &deleting, "version"),
-                field(case, &deleting, "permission")
-            ),
-            (
-                PERMISSION_STATUS_DELETING.to_string(),
-                row.delete.to_string(),
-                template_of(row.delete)
-            ),
-            "case {case:?}: a read straight after the version delete reports DELETING at the \
-             version that was stored, got {deleting:?}"
-        );
 
-        // The move to DELETED is the clock's.
-        let deleted = poll_until_version_deleted(&router, case, &arn, row.delete).await;
+        // And it waited for nothing: a read issued straight after it, with no poll in
+        // between, already reports the terminal status at the version that was stored.
+        let deleted = read(&router, case, &arn, Some(row.delete)).await;
         assert_eq!(
             (
+                field(case, &deleted, "status"),
                 field(case, &deleted, "version"),
                 field(case, &deleted, "permission"),
                 flag(case, &deleted, "defaultVersion")
             ),
-            (row.delete.to_string(), template_of(row.delete), false),
-            "case {case:?}: the deleted version still reports the policy that was stored and is \
-             not the default version, got {deleted:?}"
+            (
+                PERMISSION_STATUS_DELETED.to_string(),
+                row.delete.to_string(),
+                template_of(row.delete),
+                false
+            ),
+            "case {case:?}: the read after the version delete reports DELETED at the version and \
+             policy that were stored, got {deleted:?}"
         );
 
         // Every OTHER version is exactly as it was: the delete takes away one version,
@@ -1445,17 +1405,18 @@ async fn repeating_a_version_delete_deletes_nothing_further() {
         "case {case:?}: the version delete starts the move"
     );
     // The same request under the same token: the first call's delete is the answer, and
-    // the status is the one that version has reached since.
+    // the status is the one that version has reached since — the delete that call started
+    // is already complete.
     assert_eq!(
         delete_version_ok(&router, case, &arn, FIRST_PERMISSION_VERSION, Some(token)).await,
-        PERMISSION_STATUS_DELETING,
+        PERMISSION_STATUS_DELETED,
         "case {case:?}: a retry under the same token reports the same delete"
     );
     // And without a token: deleting a version is idempotent for as long as its record
     // exists.
     assert_eq!(
         delete_version_ok(&router, case, &arn, FIRST_PERMISSION_VERSION, None).await,
-        PERMISSION_STATUS_DELETING,
+        PERMISSION_STATUS_DELETED,
         "case {case:?}: a second delete of the same version deletes nothing further"
     );
 
@@ -1471,7 +1432,6 @@ async fn repeating_a_version_delete_deletes_nothing_further() {
 
     // Once the delete has completed, repeating it still reports the delete that happened
     // rather than a client error.
-    poll_until_version_deleted(&router, case, &arn, FIRST_PERMISSION_VERSION).await;
     assert_eq!(
         delete_version_ok(&router, case, &arn, FIRST_PERMISSION_VERSION, None).await,
         PERMISSION_STATUS_DELETED,
@@ -1863,9 +1823,9 @@ async fn the_attached_version_refusal_lifts_once_no_live_share_is_governed_by_it
                 .iter()
                 .find(|(version, _)| version == &FIRST_PERMISSION_VERSION.to_string())
                 .map(|(_, status)| status.clone()),
-            Some(PERMISSION_STATUS_DELETING.to_string()),
-            "case {case:?}: the deleted version reports the stage its delete starts in, got \
-             {listed:?}"
+            Some(PERMISSION_STATUS_DELETED.to_string()),
+            "case {case:?}: the version whose delete was served reports it complete on the next \
+             read, got {listed:?}"
         );
     }
 }

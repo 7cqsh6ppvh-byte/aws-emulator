@@ -7,7 +7,10 @@
 //! The delete is performed asynchronously, so the version leaves the attachable
 //! statuses for `DELETING` when the call is answered and reaches `DELETED` once the
 //! move the clock owes falls due
-//! ([`crate::state::ComAmazonawsRamAmazonresourcesharingState::delete_permission_version`]).
+//! ([`crate::state::ComAmazonawsRamAmazonresourcesharingState::delete_permission_version`]),
+//! which for one version is the instant the call returns: a delete this operation
+//! accepted waits for nothing, so the version is reported `DELETED` from the next
+//! request on.
 //! A version a caller may not delete — one of a permission Amazon Web Services manages,
 //! the permission's default version, or one a live resource share is governed by — is
 //! refused and nothing is written.

@@ -10,7 +10,10 @@
 //! asynchronously" and reports a `PermissionStatus`, so the version leaves the
 //! attachable statuses for [`super::PERMISSION_STATUS_DELETING`] when the call is
 //! answered and reaches [`super::PERMISSION_STATUS_DELETED`] once the move the clock
-//! owes falls due.
+//! owes falls due. Unlike the delete of a whole permission, that move is due the
+//! instant the call is answered ([`PERMISSION_VERSION_DELETED_AFTER_MILLIS`]): a
+//! version delete the operation accepted has already completed by the time the next
+//! request is answered, so every read from then on reports the terminal status.
 //!
 //! The version's record SURVIVES in that terminal status, exactly as a deleted
 //! permission's does, so a caller polling `GetPermission` at that version number sees
@@ -21,9 +24,26 @@
 
 use super::{
     ComAmazonawsRamAmazonresourcesharingState, OwedMove, PermissionDeletion, PermissionRecord,
-    PermissionVersionRecord, FIRST_PERMISSION_VERSION, PERMISSION_DELETED_AFTER_MILLIS,
-    PERMISSION_STATUS_DELETED, PERMISSION_STATUS_DELETING,
+    PermissionVersionRecord, FIRST_PERMISSION_VERSION, PERMISSION_STATUS_DELETED,
+    PERMISSION_STATUS_DELETING,
 };
+
+/// How long after the call that deletes ONE version of a managed permission that version
+/// takes to move from [`PERMISSION_STATUS_DELETING`] to [`PERMISSION_STATUS_DELETED`].
+///
+/// No time at all: a version delete is accepted only for a version that is neither the
+/// permission's default nor attached to any resource share — the two preconditions
+/// `DeletePermissionVersion` documents — and nothing is then left for the delete to wait
+/// for, so it is complete by the time the next request is answered and every read from
+/// then on reports the terminal status. This is NOT the span the delete of a WHOLE
+/// permission takes ([`super::PERMISSION_DELETED_AFTER_MILLIS`]), which takes every
+/// version of the permission with it and keeps it in the non-terminal status for a
+/// while: a version delete borrows neither that span nor its dwell. The move is still
+/// the clock's and not this call's, because the call answers with the status the delete
+/// put the version in, as "this operation is performed asynchronously"
+/// (`DeletePermissionVersionResponse$permissionStatus`) describes; it is simply already
+/// due when the call returns.
+pub const PERMISSION_VERSION_DELETED_AFTER_MILLIS: i64 = 0;
 
 impl PermissionVersionRecord {
     /// Whether `DeletePermissionVersion` has been called on this version — it is either
@@ -60,9 +80,10 @@ impl ComAmazonawsRamAmazonresourcesharingState {
     /// no such permission or no such version of it.
     ///
     /// The version goes to [`PERMISSION_STATUS_DELETING`] at once and the clock owes
-    /// [`PERMISSION_STATUS_DELETED`] [`PERMISSION_DELETED_AFTER_MILLIS`] later — the
-    /// same span the delete of a whole permission takes, because it is the same owed
-    /// move. A version already on the delete path is left exactly as it is: the call
+    /// [`PERMISSION_STATUS_DELETED`] [`PERMISSION_VERSION_DELETED_AFTER_MILLIS`] later,
+    /// which is to say the move is already due when this call is answered: the delete of
+    /// a version the operation accepted is complete by the time the next request is
+    /// answered. A version already on the delete path is left exactly as it is: the call
     /// that started the delete is the one that decided when it completes, so a repeat
     /// neither restarts the move nor moves the stamps.
     pub fn delete_permission_version(
@@ -80,7 +101,7 @@ impl ComAmazonawsRamAmazonresourcesharingState {
             status: PERMISSION_STATUS_DELETING.to_string(),
             owed_move: Some(OwedMove {
                 status: PERMISSION_STATUS_DELETED.to_string(),
-                due_at: now + PERMISSION_DELETED_AFTER_MILLIS,
+                due_at: now + PERMISSION_VERSION_DELETED_AFTER_MILLIS,
             }),
         });
         record.last_updated_time = now;
