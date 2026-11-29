@@ -95,6 +95,8 @@ pub struct ClusterAutoPatchConfigDetails {
     pub current_patch_schedule: Option<ClusterPatchScheduleDetails>,
     pub desired_patch_schedule: Option<ClusterPatchScheduleDetails>,
     pub deployment_config: Option<DeploymentConfiguration>,
+    pub idle_wait_window_in_seconds: Option<i32>,
+    pub drain_policy: Option<ClusterDrainPolicy>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ClusterPatchScheduleDetails")]

@@ -23,6 +23,26 @@ pub struct ResourceNotFound {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#GlobalInferenceGatewayMember")]
+#[derive(Debug, Clone, Default)]
+pub struct GlobalInferenceGatewayMember {
+    pub name: String,
+    pub namespace: String,
+    pub cluster_arn: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ConflictException")]
+#[derive(Debug, Clone, Default)]
+pub struct ConflictException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ResourceInUse")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceInUse {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#Tag")]
 #[derive(Debug, Clone, Default)]
 pub struct Tag {
@@ -179,12 +199,6 @@ pub struct AIBenchmarkNetworkConfig {
 pub struct VpcConfig {
     pub security_group_ids: Vec<String>,
     pub subnets: Vec<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ResourceInUse")]
-#[derive(Debug, Clone, Default)]
-pub struct ResourceInUse {
-    pub message: Option<String>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.sagemaker#AIModelSource")]
@@ -951,12 +965,21 @@ pub struct ClusterAutoPatchConfig {
     pub patching_strategy: String,
     pub patch_schedule: Option<ClusterPatchSchedule>,
     pub deployment_config: Option<DeploymentConfiguration>,
+    pub idle_wait_window_in_seconds: Option<i32>,
+    pub drain_policy: Option<ClusterDrainPolicy>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ClusterPatchSchedule")]
 #[derive(Debug, Clone, Default)]
 pub struct ClusterPatchSchedule {
     pub next_patch_date: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ClusterDrainPolicy")]
+#[derive(Debug, Clone, Default)]
+pub struct ClusterDrainPolicy {
+    pub drain_timeout_in_seconds: Option<i32>,
+    pub on_drain_timeout: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ClusterKubernetesConfig")]
@@ -1102,12 +1125,6 @@ pub struct SchedulerConfig {
 pub struct PriorityClass {
     pub name: String,
     pub weight: i32,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ConflictException")]
-#[derive(Debug, Clone, Default)]
-pub struct ConflictException {
-    pub message: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#GitConfig")]
@@ -1788,6 +1805,7 @@ pub struct ProductionVariant {
     pub routing_config: Option<ProductionVariantRoutingConfig>,
     pub inference_ami_version: Option<String>,
     pub capacity_reservation_config: Option<ProductionVariantCapacityReservationConfig>,
+    pub accelerator_partition_layouts: Option<Vec<AcceleratorPartitionLayout>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#InstancePool")]
@@ -1849,6 +1867,12 @@ pub struct PrefixAwareRoutingConfig {
 pub struct ProductionVariantCapacityReservationConfig {
     pub capacity_reservation_preference: Option<String>,
     pub ml_reservation_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AcceleratorPartitionLayout")]
+#[derive(Debug, Clone, Default)]
+pub struct AcceleratorPartitionLayout {
+    pub accelerator_partition_types: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#DataCaptureConfig")]
@@ -1966,6 +1990,13 @@ pub struct MetricsConfig {
     pub enable_enhanced_metrics: Option<bool>,
     pub enable_detailed_observability: Option<bool>,
     pub metric_publish_frequency_in_seconds: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#CrossRegionTrafficConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct CrossRegionTrafficConfig {
+    pub max_invocations_per_second_per_instance: i32,
+    pub max_cross_region_percent_per_endpoint: i32,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#FeatureDefinition")]
@@ -2088,6 +2119,21 @@ pub struct USD {
 pub struct FlowDefinitionOutputConfig {
     pub s3_output_path: String,
     pub kms_key_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#GlobalInferenceGatewayRouting")]
+#[derive(Debug, Clone, Default)]
+pub struct GlobalInferenceGatewayRouting {
+    pub weights: GlobalInferenceGatewayRoutingWeights,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#GlobalInferenceGatewayRoutingWeights")]
+#[derive(Debug, Clone, Default)]
+pub struct GlobalInferenceGatewayRoutingWeights {
+    pub kv_headroom: Option<f32>,
+    pub queue_depth: Option<f32>,
+    pub region_proximity: Option<f32>,
+    pub error_rate: Option<f32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#HubS3StorageConfig")]
@@ -2329,6 +2375,7 @@ pub struct InferenceComponentComputeResourceRequirements {
     pub number_of_accelerator_devices_required: Option<f32>,
     pub min_memory_required_in_mb: i32,
     pub max_memory_required_in_mb: Option<i32>,
+    pub accelerator_partition_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#InferenceComponentDataCacheConfig")]
@@ -2524,6 +2571,51 @@ pub struct RecommendationJobStoppingConditions {
 pub struct ModelLatencyThreshold {
     pub percentile: Option<String>,
     pub value_in_milliseconds: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#RoutingTarget")]
+#[derive(Debug, Clone, Default)]
+pub struct RoutingTarget {
+    pub name: String,
+    pub destinations: Vec<Destination>,
+    pub async_inference_config: Option<RoutingTargetAsyncInferenceConfig>,
+    pub routing_preference: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#Destination")]
+#[derive(Debug, Clone, Default)]
+pub struct Destination {
+    pub resource_arn: String,
+    pub routing_status: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#RoutingTargetAsyncInferenceConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct RoutingTargetAsyncInferenceConfig {
+    pub output_config: RoutingTargetAsyncInferenceOutputConfig,
+    pub client_config: Option<RoutingTargetAsyncInferenceClientConfig>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#RoutingTargetAsyncInferenceOutputConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct RoutingTargetAsyncInferenceOutputConfig {
+    pub s3_output_path: String,
+    pub s3_failure_path: String,
+    pub kms_key_id: Option<String>,
+    pub notification_config: Option<RoutingTargetAsyncInferenceNotificationConfig>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#RoutingTargetAsyncInferenceNotificationConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct RoutingTargetAsyncInferenceNotificationConfig {
+    pub success_topic: Option<String>,
+    pub error_topic: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#RoutingTargetAsyncInferenceClientConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct RoutingTargetAsyncInferenceClientConfig {
+    pub max_time_in_backlog_seconds: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#LabelingJobInputConfig")]
@@ -3754,6 +3846,14 @@ pub struct UltraServerInfo {
     pub r#type: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#InstanceGroupHealthCheckConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct InstanceGroupHealthCheckConfiguration {
+    pub instance_group_name: String,
+    pub instance_ids: Option<Vec<String>>,
+    pub deep_health_checks: Vec<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ModelArtifacts")]
 #[derive(Debug, Clone, Default)]
 pub struct ModelArtifacts {
@@ -3776,6 +3876,7 @@ pub struct ProductionVariantSummary {
     pub managed_instance_scaling: Option<ProductionVariantManagedInstanceScaling>,
     pub routing_config: Option<ProductionVariantRoutingConfig>,
     pub capacity_reservation_config: Option<ProductionVariantCapacityReservationSummary>,
+    pub accelerator_partition_layouts: Option<Vec<AcceleratorPartitionLayout>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#DeployedImage")]
@@ -4575,8 +4676,32 @@ pub const CANDIDATE_STATUS_VALUES: &[&str] = &["Completed", "Failed", "InProgres
 pub const CANDIDATE_STEP_TYPE_VALUES: &[&str] = &["AWS::SageMaker::ProcessingJob", "AWS::SageMaker::TrainingJob", "AWS::SageMaker::TransformJob"];
 
 
+/// The values `CapacityReservationEndpointSharing` accepts on the wire.
+pub const CAPACITY_RESERVATION_ENDPOINT_SHARING_VALUES: &[&str] = &["MultipleEndpoints", "SingleEndpoint"];
+
+
+/// The values `CapacityReservationFilterName` accepts on the wire.
+pub const CAPACITY_RESERVATION_FILTER_NAME_VALUES: &[&str] = &["Status"];
+
+
+/// The values `CapacityReservationMatchCriteria` accepts on the wire.
+pub const CAPACITY_RESERVATION_MATCH_CRITERIA_VALUES: &[&str] = &["Open", "Targeted"];
+
+
+/// The values `CapacityReservationOptInStatus` accepts on the wire.
+pub const CAPACITY_RESERVATION_OPT_IN_STATUS_VALUES: &[&str] = &["Active", "Inactive", "Pending"];
+
+
 /// The values `CapacityReservationPreference` accepts on the wire.
 pub const CAPACITY_RESERVATION_PREFERENCE_VALUES: &[&str] = &["capacity-reservations-only"];
+
+
+/// The values `CapacityReservationResourceType` accepts on the wire.
+pub const CAPACITY_RESERVATION_RESOURCE_TYPE_VALUES: &[&str] = &["Endpoints", "HyperPodClusters"];
+
+
+/// The values `CapacityReservationStatus` accepts on the wire.
+pub const CAPACITY_RESERVATION_STATUS_VALUES: &[&str] = &["Active", "Expired", "Scheduled"];
 
 
 /// The values `CapacityReservationType` accepts on the wire.
@@ -4648,7 +4773,7 @@ pub const CLUSTER_IMAGE_VERSION_STATUS_VALUES: &[&str] = &["EndOfLife", "Securit
 
 
 /// The values `ClusterInstanceStatus` accepts on the wire.
-pub const CLUSTER_INSTANCE_STATUS_VALUES: &[&str] = &["DeepHealthCheckInProgress", "Failure", "NotFound", "Pending", "Running", "ShuttingDown", "SystemUpdating"];
+pub const CLUSTER_INSTANCE_STATUS_VALUES: &[&str] = &["AttachInProgress", "DeepHealthCheckInProgress", "DetachInProgress", "Failure", "NotFound", "Pending", "Running", "ShuttingDown", "SystemUpdating"];
 
 
 /// The values `ClusterInstanceType` accepts on the wire.
@@ -4671,8 +4796,24 @@ pub const CLUSTER_NODE_PROVISIONING_MODE_VALUES: &[&str] = &["Continuous"];
 pub const CLUSTER_NODE_RECOVERY_VALUES: &[&str] = &["Automatic", "None"];
 
 
+/// The values `ClusterOnDrainTimeout` accepts on the wire.
+pub const CLUSTER_ON_DRAIN_TIMEOUT_VALUES: &[&str] = &["Force", "Skip"];
+
+
+/// The values `ClusterOperationSortBy` accepts on the wire.
+pub const CLUSTER_OPERATION_SORT_BY_VALUES: &[&str] = &["CreationTime"];
+
+
+/// The values `ClusterOperationStatus` accepts on the wire.
+pub const CLUSTER_OPERATION_STATUS_VALUES: &[&str] = &["Done", "InProgress", "Superseded"];
+
+
+/// The values `ClusterOperationType` accepts on the wire.
+pub const CLUSTER_OPERATION_TYPE_VALUES: &[&str] = &["DeepHealthCheck", "Scaling"];
+
+
 /// The values `ClusterPatchingStrategy` accepts on the wire.
-pub const CLUSTER_PATCHING_STRATEGY_VALUES: &[&str] = &["WhenAllIdle", "WhenIdle"];
+pub const CLUSTER_PATCHING_STRATEGY_VALUES: &[&str] = &["DrainFirst", "WhenAllIdle", "WhenIdle"];
 
 
 /// The values `ClusterSlurmConfigStrategy` accepts on the wire.
@@ -4748,7 +4889,7 @@ pub const DATABASE_CONFIGURATION_ROLLBACK_STATUS_VALUES: &[&str] = &["NotApplica
 
 
 /// The values `DeepHealthCheckType` accepts on the wire.
-pub const DEEP_HEALTH_CHECK_TYPE_VALUES: &[&str] = &["InstanceConnectivity", "InstanceStress"];
+pub const DEEP_HEALTH_CHECK_TYPE_VALUES: &[&str] = &["InstanceConnectivity", "InstanceStress", "MultiNodeTrainingValidation"];
 
 
 /// The values `DetailedAlgorithmStatus` accepts on the wire.
@@ -4827,6 +4968,14 @@ pub const EXECUTION_ROLE_SESSION_NAME_MODE_VALUES: &[&str] = &["STATIC", "USER_I
 pub const EXECUTION_STATUS_VALUES: &[&str] = &["Completed", "CompletedWithViolations", "Failed", "InProgress", "Pending", "Stopped", "Stopping"];
 
 
+/// The values `ExtensionHealthIssueCode` accepts on the wire.
+pub const EXTENSION_HEALTH_ISSUE_CODE_VALUES: &[&str] = &["AccessDenied", "ConfigurationConflict", "DependencyUnreachable", "ExtensionUnhealthy", "InternalFailure", "InvalidConfiguration", "Other", "ResourceNotFound"];
+
+
+/// The values `ExtensionStatus` accepts on the wire.
+pub const EXTENSION_STATUS_VALUES: &[&str] = &["Active", "CreateFailed", "Creating", "Degraded", "DeleteFailed", "Deleting", "UpdateFailed", "Updating"];
+
+
 /// The values `FailureHandlingPolicy` accepts on the wire.
 pub const FAILURE_HANDLING_POLICY_VALUES: &[&str] = &["DO_NOTHING", "ROLLBACK_ON_FAILURE"];
 
@@ -4881,6 +5030,22 @@ pub const FOR_EACH_STATUS_VALUES: &[&str] = &["Failed", "Stopped", "Succeeded"];
 
 /// The values `Framework` accepts on the wire.
 pub const FRAMEWORK_VALUES: &[&str] = &["DARKNET", "KERAS", "MXNET", "ONNX", "PYTORCH", "SKLEARN", "TENSORFLOW", "TFLITE", "XGBOOST"];
+
+
+/// The values `GlobalInferenceGatewayFilterName` accepts on the wire.
+pub const GLOBAL_INFERENCE_GATEWAY_FILTER_NAME_VALUES: &[&str] = &["Status"];
+
+
+/// The values `GlobalInferenceGatewayMemberFilterName` accepts on the wire.
+pub const GLOBAL_INFERENCE_GATEWAY_MEMBER_FILTER_NAME_VALUES: &[&str] = &["ClusterArn", "Status"];
+
+
+/// The values `GlobalInferenceGatewayMemberStatus` accepts on the wire.
+pub const GLOBAL_INFERENCE_GATEWAY_MEMBER_STATUS_VALUES: &[&str] = &["ACTIVE", "ADDING", "FAILED", "REMOVING"];
+
+
+/// The values `GlobalInferenceGatewayStatus` accepts on the wire.
+pub const GLOBAL_INFERENCE_GATEWAY_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATING", "DELETING", "FAILED", "UPDATING"];
 
 
 /// The values `HomeEfsFileSystemCreation` accepts on the wire.
@@ -5011,6 +5176,14 @@ pub const INFERENCE_EXPERIMENT_STOP_DESIRED_STATE_VALUES: &[&str] = &["Cancelled
 pub const INFERENCE_EXPERIMENT_TYPE_VALUES: &[&str] = &["ShadowMode"];
 
 
+/// The values `InferenceRouterRoutingPreference` accepts on the wire.
+pub const INFERENCE_ROUTER_ROUTING_PREFERENCE_VALUES: &[&str] = &["InstancePoolOrder", "LocalRegionFirst"];
+
+
+/// The values `InferenceRouterStatus` accepts on the wire.
+pub const INFERENCE_ROUTER_STATUS_VALUES: &[&str] = &["Creating", "Deleting", "Failed", "InService", "Updating"];
+
+
 /// The values `InputMode` accepts on the wire.
 pub const INPUT_MODE_VALUES: &[&str] = &["File", "Pipe"];
 
@@ -5028,11 +5201,11 @@ pub const IS_TRACKING_SERVER_ACTIVE_VALUES: &[&str] = &["Active", "Inactive"];
 
 
 /// The values `JobCategory` accepts on the wire.
-pub const JOB_CATEGORY_VALUES: &[&str] = &["AgentRFT", "AgentRFTEvaluation"];
+pub const JOB_CATEGORY_VALUES: &[&str] = &["AgentRFT", "AgentRFTEvaluation", "DataQualityEvaluation", "DataTransformation", "SyntheticDataGeneration"];
 
 
 /// The values `JobSecondaryStatus` accepts on the wire.
-pub const JOB_SECONDARY_STATUS_VALUES: &[&str] = &["Completed", "DeleteFailed", "Deleting", "Downloading", "Evaluating", "Failed", "Interrupted", "MaxRuntimeExceeded", "Pending", "Restarting", "Starting", "Stopped", "Stopping", "Training", "Uploading"];
+pub const JOB_SECONDARY_STATUS_VALUES: &[&str] = &["Completed", "DeleteFailed", "Deleting", "Downloading", "Evaluating", "Executing", "Failed", "Finalizing", "Generating", "Interrupted", "MaxRuntimeExceeded", "PartialGeneration", "Pending", "Preparing", "Publishing", "Restarting", "Starting", "Stopped", "Stopping", "Training", "Transforming", "Uploading", "Validating"];
 
 
 /// The values `JobStatus` accepts on the wire.
@@ -5271,6 +5444,10 @@ pub const MONITORING_SCHEDULE_SORT_KEY_VALUES: &[&str] = &["CreationTime", "Name
 pub const MONITORING_TYPE_VALUES: &[&str] = &["DataQuality", "ModelBias", "ModelExplainability", "ModelQuality"];
 
 
+/// The values `MoveClusterNodesErrorCode` accepts on the wire.
+pub const MOVE_CLUSTER_NODES_ERROR_CODE_VALUES: &[&str] = &["InvalidNodeStatus", "NodeIdInUse", "NodeIdNotFound", "NodeInstanceTypeMismatch"];
+
+
 /// The values `NodeUnavailabilityType` accepts on the wire.
 pub const NODE_UNAVAILABILITY_TYPE_VALUES: &[&str] = &["CAPACITY_PERCENTAGE", "INSTANCE_COUNT"];
 
@@ -5353,6 +5530,10 @@ pub const PEFT_VALUES: &[&str] = &["LORA"];
 
 /// The values `PipelineExecutionStatus` accepts on the wire.
 pub const PIPELINE_EXECUTION_STATUS_VALUES: &[&str] = &["CompletedWithFailures", "Executing", "Failed", "Stopped", "Stopping", "Succeeded"];
+
+
+/// The values `PipelineManagedBy` accepts on the wire.
+pub const PIPELINE_MANAGED_BY_VALUES: &[&str] = &["AWS", "CUSTOMER"];
 
 
 /// The values `PipelineStatus` accepts on the wire.
@@ -5511,8 +5692,12 @@ pub const RETENTION_TYPE_VALUES: &[&str] = &["Delete", "Retain"];
 pub const ROOT_ACCESS_VALUES: &[&str] = &["Disabled", "Enabled"];
 
 
+/// The values `RoutingStatus` accepts on the wire.
+pub const ROUTING_STATUS_VALUES: &[&str] = &["Routable", "Unknown", "Unroutable"];
+
+
 /// The values `RoutingStrategy` accepts on the wire.
-pub const ROUTING_STRATEGY_VALUES: &[&str] = &["LEAST_OUTSTANDING_REQUESTS", "PREFIX_AWARE", "RANDOM"];
+pub const ROUTING_STRATEGY_VALUES: &[&str] = &["KV_AWARE", "LEAST_OUTSTANDING_REQUESTS", "PREFIX_AWARE", "RANDOM"];
 
 
 /// The values `RuleEvaluationStatus` accepts on the wire.
@@ -5588,7 +5773,7 @@ pub const SLURM_HEALTH_STATUS_VALUES: &[&str] = &["Healthy", "Unhealthy"];
 
 
 /// The values `SoftwareUpdateStatus` accepts on the wire.
-pub const SOFTWARE_UPDATE_STATUS_VALUES: &[&str] = &["Failed", "InProgress", "Pending", "RollbackComplete", "RollbackInProgress", "Succeeded"];
+pub const SOFTWARE_UPDATE_STATUS_VALUES: &[&str] = &["Failed", "InProgress", "PartiallySucceeded", "Pending", "RollbackComplete", "RollbackInProgress", "Succeeded"];
 
 
 /// The values `SortActionsBy` accepts on the wire.

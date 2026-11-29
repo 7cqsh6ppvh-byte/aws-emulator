@@ -21,7 +21,7 @@
 //! that this service's on-disk model does not declare — the job's `DisableEFA`,
 //! `TrainingJobOutput` and `ImageMetadata`, each input channel's `EnableFFM`, its output
 //! configuration's `DisableModelUpload` and `RemoveJobNameFromS3OutputPath`, and its resource
-//! configuration's `UseReservedCapacity`. See `super::types::recorded_read_members` for how
+//! configuration's `UseReservedCapacity`. See `crate::state::types_local::recorded_read_members` for how
 //! such a member reaches the wire, and the block at the end of `handle` for what each one is
 //! read off.
 //!
@@ -238,6 +238,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The members this read answers with that the on-disk model does not declare, declared in
+// the module the generator does not write (`crate::state::types_local`), so a model
+// update's rewrite of `types/mod.rs` cannot drop them.
+#[allow(unused_imports)]
+use crate::state::types_local::*;
 
 /// The `TrainingInputMode` whose data is streamed from Amazon S3 with file system access to
 /// it, as that modelled enum spells it
@@ -445,7 +450,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         drop(store);
 
         // The members the recorded service carries beside the modelled ones
-        // (`super::types::recorded_read_members` for how a member the on-disk model does
+        // (`crate::state::types_local::recorded_read_members` for how a member the on-disk model does
         // not declare reaches the wire). None of them is echoed from a request member —
         // the model declares none — so each is read off the job's own stored configuration
         // and the run this emulator performs for it.
@@ -470,7 +475,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // as an absent member, so a client reading a job's inputs always reads a list and
         // never has to tell "no channels" from "not reported". Recorded behaviour, like the
         // members beside it here — and written through the same recorded-member schema
-        // (`super::types::recorded_read_members`), not through the modelled member, whose
+        // (`crate::state::types_local::recorded_read_members`), not through the modelled member, whose
         // `@length 1..20` is what the validating walk holds a REQUEST's channel list to.
         if output.input_data_config.is_none() {
             output.input_data_config = Some(Vec::new());

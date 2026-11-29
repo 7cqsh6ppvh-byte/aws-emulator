@@ -35,6 +35,8 @@ pub struct DescribePipelineExecutionOutput {
     pub selective_execution_config: Option<SelectiveExecutionConfig>,
     pub pipeline_version_id: Option<i64>,
     pub m_lflow_config: Option<MLflowConfiguration>,
+    pub pipeline_version_aliases: Option<Vec<String>>,
+    pub role_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#MLflowConfiguration")]

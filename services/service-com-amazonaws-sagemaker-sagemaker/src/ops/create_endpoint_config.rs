@@ -71,6 +71,10 @@
 //! * `AsyncInferenceConfig` (AsyncInferenceConfig) — Specifies configuration for how an
 //!   endpoint performs asynchronous inference. This is a required field in order for your
 //!   Endpoint to be invoked using InvokeEndpointAsync.
+//! * `CrossRegionTrafficConfig` (CrossRegionTrafficConfig) — The cross-Region traffic cap for
+//!   the endpoint. The cap limits the requests per second that the endpoint accepts from
+//!   inference routers in other Amazon Web Services Regions. If you don't specify it, these
+//!   requests aren't limited.
 //! * `DataCaptureConfig` (DataCaptureConfig) — Configuration to control how SageMaker AI
 //!   captures inference data.
 //! * `EnableNetworkIsolation` (Boolean) — Sets whether all model containers deployed to the
@@ -285,6 +289,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // the detailed-observability flag a new configuration carries, and no
                 // isolation unless the request asked for it.
                 metrics_config: Some(materialise_metrics_config(input.metrics_config)),
+                // The cross-Region traffic cap the configuration sets, as sent: a
+                // configuration that names none caps nothing, so nothing is reported for it.
+                cross_region_traffic_config: input.cross_region_traffic_config,
                 kms_key_id: input.kms_key_id,
                 execution_role_arn: input.execution_role_arn,
                 vpc_config: input.vpc_config,

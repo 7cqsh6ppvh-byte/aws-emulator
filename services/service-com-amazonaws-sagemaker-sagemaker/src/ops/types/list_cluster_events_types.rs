@@ -22,6 +22,7 @@ pub struct ListClusterEventsInput {
     pub sort_by: Option<String>,
     pub sort_order: Option<String>,
     pub resource_type: Option<String>,
+    pub operation_id: Option<String>,
     pub max_results: Option<i32>,
     pub next_token: Option<String>,
 }
@@ -45,5 +46,6 @@ pub struct ClusterEventSummary {
     pub event_time: ::aws_smithy_types::DateTime,
     pub description: Option<String>,
     pub event_level: Option<String>,
+    pub operation_id: Option<String>,
 }
 

@@ -80,6 +80,7 @@ pub struct PipelineExecutionStepMetadata {
     pub athena: Option<AthenaStepMetadata>,
     pub cleanup: Option<CleanupStepMetadata>,
     pub for_each: Option<ForEachStepMetadata>,
+    pub hub_content: Option<HubContentStepMetadata>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#TrainingJobStepMetadata")]
@@ -301,6 +302,13 @@ pub struct ForEachStepMetadata {
 pub struct ForEachSelectorResult {
     pub step_name: Option<String>,
     pub index: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#HubContentStepMetadata")]
+#[derive(Debug, Clone, Default)]
+pub struct HubContentStepMetadata {
+    pub hub_arn: Option<String>,
+    pub hub_content_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#SelectiveExecutionResult")]

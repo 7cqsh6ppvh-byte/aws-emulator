@@ -18,6 +18,14 @@ pub struct UpdatePipelineVersionInput {
     pub pipeline_version_id: i64,
     pub pipeline_version_display_name: Option<String>,
     pub pipeline_version_description: Option<String>,
+    pub pipeline_version_alias_operations: Option<AliasOperations>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AliasOperations")]
+#[derive(Debug, Clone, Default)]
+pub struct AliasOperations {
+    pub add: Option<Vec<String>>,
+    pub remove: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#UpdatePipelineVersionResponse")]

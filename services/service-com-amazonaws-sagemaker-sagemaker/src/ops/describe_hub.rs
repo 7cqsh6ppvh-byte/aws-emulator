@@ -71,11 +71,8 @@
 //!   modified.
 //! * `S3StorageConfig` (HubS3StorageConfig) — The Amazon S3 storage configuration for the
 //!   hub.
-//!
-//! Beside those, the recorded service answers `CreatedBy` and `LastModifiedBy`
-//! (`UserContext`) — the identity that created the hub and the identity of the last call
-//! that modified it — which the on-disk model does not declare for this response; they
-//! reach the wire through `super::types::recorded_read_members`.
+//! * `CreatedBy` (UserContext) — Information about the user who created the hub.
+//! * `LastModifiedBy` (UserContext) — Information about the user who last modified the hub.
 //!
 //! ## Errors
 //!
@@ -139,7 +136,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DescribeHub<Eng>
 {
     type Input = DescribeHubInput;
-    type Output = DescribeHubRecordedOutput;
+    type Output = DescribeHubOutput;
     type Error = DescribeHubError;
 
     const NAME: &'static str = "DescribeHub";
@@ -189,14 +186,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             failure_reason: hub.failure_reason.clone(),
             creation_time: crate::state::timestamp(hub.creation_time),
             last_modified_time: crate::state::timestamp(hub.last_modified_time),
+            created_by: Some(created_by),
+            last_modified_by: Some(last_modified_by),
         };
-        let output = DescribeHubRecordedOutput::new(output, created_by, last_modified_by);
         drop(store);
 
         if settled {
             // The transition is a state change, so it leaves the same record a create
             // does rather than happening unobservably on a read path.
-            crate::state::record_state_change(Self::NAME, &output.modelled.hub_arn, ctx);
+            crate::state::record_state_change(Self::NAME, &output.hub_arn, ctx);
         }
         Ok(output)
     }

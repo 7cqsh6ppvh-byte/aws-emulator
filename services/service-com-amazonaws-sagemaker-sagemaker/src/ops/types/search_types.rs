@@ -405,6 +405,7 @@ pub struct PipelineVersion {
     pub last_executed_pipeline_execution_arn: Option<String>,
     pub last_executed_pipeline_execution_display_name: Option<String>,
     pub last_executed_pipeline_execution_status: Option<String>,
+    pub pipeline_version_aliases: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#FeatureGroup")]
@@ -613,6 +614,8 @@ pub struct HubContent {
     pub failure_reason: Option<String>,
     pub creation_time: ::aws_smithy_types::DateTime,
     pub last_modified_time: Option<::aws_smithy_types::DateTime>,
+    pub created_by: Option<UserContext>,
+    pub last_modified_by: Option<UserContext>,
     pub tags: Option<Vec<Tag>>,
 }
 

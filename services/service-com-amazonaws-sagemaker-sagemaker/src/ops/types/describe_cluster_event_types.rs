@@ -37,6 +37,7 @@ pub struct ClusterEventDetail {
     pub event_details: Option<EventDetails>,
     pub description: Option<String>,
     pub event_level: Option<String>,
+    pub operation_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#EventDetails")]

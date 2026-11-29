@@ -43,5 +43,7 @@ pub struct DescribeHubContentOutput {
     pub failure_reason: Option<String>,
     pub creation_time: ::aws_smithy_types::DateTime,
     pub last_modified_time: Option<::aws_smithy_types::DateTime>,
+    pub created_by: Option<UserContext>,
+    pub last_modified_by: Option<UserContext>,
 }
 

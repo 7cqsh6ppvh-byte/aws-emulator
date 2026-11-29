@@ -18,14 +18,6 @@ pub struct StartClusterHealthCheckInput {
     pub deep_health_check_configurations: Vec<InstanceGroupHealthCheckConfiguration>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#InstanceGroupHealthCheckConfiguration")]
-#[derive(Debug, Clone, Default)]
-pub struct InstanceGroupHealthCheckConfiguration {
-    pub instance_group_name: String,
-    pub instance_ids: Option<Vec<String>>,
-    pub deep_health_checks: Vec<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#StartClusterHealthCheckResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct StartClusterHealthCheckOutput {

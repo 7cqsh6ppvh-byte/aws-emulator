@@ -26,6 +26,7 @@ pub struct CreateEndpointConfigInput {
     pub vpc_config: Option<VpcConfig>,
     pub enable_network_isolation: Option<bool>,
     pub metrics_config: Option<MetricsConfig>,
+    pub cross_region_traffic_config: Option<CrossRegionTrafficConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#CreateEndpointConfigOutput")]

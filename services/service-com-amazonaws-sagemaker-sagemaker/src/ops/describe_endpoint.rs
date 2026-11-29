@@ -56,6 +56,8 @@
 //!   configuration created using the CreateEndpointConfig API.
 //! * `CreationTime` (Timestamp) **required** — A timestamp that shows when the endpoint was
 //!   created.
+//! * `CrossRegionTrafficConfig` (CrossRegionTrafficConfig) — The cross-Region traffic cap, if
+//!   the endpoint configuration sets one.
 //! * `DataCaptureConfig` (DataCaptureConfigSummary) — The currently active data capture
 //!   configuration used by your Endpoint.
 //! * `EndpointArn` (EndpointArn, len 20..2048, pattern
@@ -201,6 +203,10 @@ fn pending_variant_summaries(
             desired_serverless_config: variant.serverless_config.clone(),
             managed_instance_scaling: variant.managed_instance_scaling.clone(),
             routing_config: variant.routing_config.clone(),
+            // The layout the variant being deployed declared, replayed as provided: the
+            // same member the serving fleet's summaries report
+            // (`crate::state::variant_summaries`).
+            accelerator_partition_layouts: variant.accelerator_partition_layouts.clone(),
         })
         .collect()
 }
@@ -297,6 +303,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             shadow_production_variants: (!endpoint.shadow_production_variants.is_empty())
                 .then(|| endpoint.shadow_production_variants.clone()),
             metrics_config: endpoint.metrics_config.clone(),
+            // "The cross-Region traffic cap, if the endpoint configuration sets one": the
+            // cap of the configuration this endpoint is serving, as the create or the last
+            // settled deployment snapshotted it.
+            cross_region_traffic_config: endpoint.cross_region_traffic_config.clone(),
         };
         drop(store);
 

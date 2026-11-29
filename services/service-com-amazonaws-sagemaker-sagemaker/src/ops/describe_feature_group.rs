@@ -9,7 +9,7 @@
 //! `FeatureDefinition` a group can hold, so the only token this operation issues — and
 //! the only one it accepts — is the empty one. A group that keeps an online store also
 //! reports the three online-store members the recorded service carries beside the modelled
-//! ones (`super::types::recorded_read_members`). This is the ONLY file to touch for this
+//! ones (`crate::state::types_local::recorded_read_members`). This is the ONLY file to touch for this
 //! operation.
 //!
 //! ## Shape of an operation
@@ -124,6 +124,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The members this read answers with that the on-disk model does not declare, declared in
+// the module the generator does not write (`crate::state::types_local`), so a model
+// update's rewrite of `types/mod.rs` cannot drop them.
+#[allow(unused_imports)]
+use crate::state::types_local::*;
 
 /// The mode an online store this account both reads and WRITES records to through the
 /// Feature Store runtime plane is in, as `OnlineStoreReadWriteType` spells it.
@@ -310,7 +315,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
 
         // The three online-store members the recorded service carries beside the modelled
-        // ones (`super::types::recorded_read_members` for how a member the on-disk model
+        // ones (`crate::state::types_local::recorded_read_members` for how a member the on-disk model
         // does not declare reaches the wire). Each is a fact about the store the group
         // KEEPS, so a group that keeps none reports none of them — the same split the
         // modelled `OnlineStoreTotalSizeBytes` above is reported on.

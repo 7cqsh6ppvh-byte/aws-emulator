@@ -273,6 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 async_inference_config: config.async_inference_config.clone(),
                 explainer_config: config.explainer_config.clone(),
                 metrics_config: config.metrics_config.clone(),
+                cross_region_traffic_config: config.cross_region_traffic_config.clone(),
                 demand,
                 artifacts,
             }
@@ -314,6 +315,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 async_inference_config: planned.async_inference_config,
                 explainer_config: planned.explainer_config,
                 metrics_config: planned.metrics_config,
+                cross_region_traffic_config: planned.cross_region_traffic_config,
                 tags: input.tags.unwrap_or_default(),
                 creation_time: now,
                 last_modified_time: now,
@@ -343,6 +345,8 @@ struct PlannedEndpoint {
     async_inference_config: Option<AsyncInferenceConfig>,
     explainer_config: Option<ExplainerConfig>,
     metrics_config: Option<MetricsConfig>,
+    /// The cross-Region traffic cap the configuration this fleet is stood up from sets.
+    cross_region_traffic_config: Option<CrossRegionTrafficConfig>,
     /// How many instances of each ML instance type the fleet holds.
     demand: ::std::collections::BTreeMap<String, i64>,
     /// The model artifacts the fleet has to download to come up.

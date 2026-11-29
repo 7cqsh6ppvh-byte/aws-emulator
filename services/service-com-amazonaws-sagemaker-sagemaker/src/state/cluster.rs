@@ -26,7 +26,8 @@ use super::*;
 use crate::state::{ComAmazonawsSagemakerSagemakerState, STATUS_IN_SERVICE};
 use std::time::SystemTime;
 use crate::ops::types::{
-    ClusterAutoPatchConfigDetails, ClusterAutoScalingConfigOutput, ClusterInstanceGroupDetails,
+    ClusterAutoPatchConfig, ClusterAutoPatchConfigDetails, ClusterAutoScalingConfigOutput,
+    ClusterDrainPolicy, ClusterInstanceGroupDetails,
     ClusterInstanceRequirementDetails, ClusterKubernetesConfigDetails,
     ClusterNetworkInterfaceDetails, ClusterPatchScheduleDetails,
     ClusterRestrictedInstanceGroupDetails, ClusterRestrictedInstanceGroupsConfigOutput,
@@ -43,6 +44,62 @@ use crate::ops::types::{
 /// ([`Cluster::has_realised_instances`]).
 fn realised<T>(realised_instances: bool, value: Option<T>) -> Option<T> {
     if realised_instances { value } else { None }
+}
+
+/// A `ClusterPatchingStrategy` member: the strategies automatic patching waits for an
+/// instance to become idle under, and the one it drains an instance under instead.
+const PATCHING_STRATEGY_WHEN_IDLE: &str = "WhenIdle";
+const PATCHING_STRATEGY_WHEN_ALL_IDLE: &str = "WhenAllIdle";
+const PATCHING_STRATEGY_DRAIN_FIRST: &str = "DrainFirst";
+
+/// How long automatic patching waits for an instance to become idle when the group
+/// declared no window: "The default is 86400 (24 hours)"
+/// (`ClusterAutoPatchConfig$IdleWaitWindowInSeconds`).
+const IDLE_WAIT_WINDOW_DEFAULT_SECONDS: i32 = 86_400;
+
+/// How long a drain waits for an instance's pods when the policy declared no timeout:
+/// "The default is 3600 (1 hour)" (`ClusterDrainPolicy$DrainTimeoutInSeconds`).
+const DRAIN_TIMEOUT_DEFAULT_SECONDS: i32 = 3_600;
+
+/// What a drain that timed out does when the policy declared no action: "The default is
+/// `Skip`" (`ClusterDrainPolicy$OnDrainTimeout`).
+const ON_DRAIN_TIMEOUT_DEFAULT: &str = "Skip";
+
+/// The window automatic patching waits for an instance group's instances to become idle,
+/// as the group's configuration resolves it: the window it declared, else the documented
+/// default — and nothing at all under the strategy the window does not govern, which
+/// drains an instance rather than waiting for it.
+fn idle_wait_window(config: &ClusterAutoPatchConfig) -> Option<i32> {
+    match config.patching_strategy.as_str() {
+        PATCHING_STRATEGY_WHEN_IDLE | PATCHING_STRATEGY_WHEN_ALL_IDLE => Some(
+            config
+                .idle_wait_window_in_seconds
+                .unwrap_or(IDLE_WAIT_WINDOW_DEFAULT_SECONDS),
+        ),
+        _ => None,
+    }
+}
+
+/// The policy an instance's pods are evicted under before it is patched, as the group's
+/// configuration resolves it: each member it declared, else that member's documented
+/// default — and nothing at all under a strategy that evicts no pod.
+fn drain_policy(config: &ClusterAutoPatchConfig) -> Option<ClusterDrainPolicy> {
+    if config.patching_strategy != PATCHING_STRATEGY_DRAIN_FIRST {
+        return None;
+    }
+    let declared = config.drain_policy.as_ref();
+    Some(ClusterDrainPolicy {
+        drain_timeout_in_seconds: Some(
+            declared
+                .and_then(|policy| policy.drain_timeout_in_seconds)
+                .unwrap_or(DRAIN_TIMEOUT_DEFAULT_SECONDS),
+        ),
+        on_drain_timeout: Some(
+            declared
+                .and_then(|policy| policy.on_drain_timeout.clone())
+                .unwrap_or_else(|| ON_DRAIN_TIMEOUT_DEFAULT.to_string()),
+        ),
+    })
 }
 
 impl ComAmazonawsSagemakerSagemakerState {
@@ -155,6 +212,16 @@ impl Cluster {
                         current_patch_schedule: realised(realised_instances, schedule.clone()),
                         desired_patch_schedule: schedule,
                         deployment_config: config.deployment_config.clone(),
+                        // "The default is 86400 (24 hours). This setting applies only to
+                        // the `WhenIdle` and `WhenAllIdle` strategies"
+                        // (`ClusterAutoPatchConfig$IdleWaitWindowInSeconds`), so the window
+                        // the group waits is resolved from what it holds and reported for
+                        // the strategies it governs alone.
+                        idle_wait_window_in_seconds: idle_wait_window(config),
+                        // "Applies only when `PatchingStrategy` is `DrainFirst`"
+                        // (`ClusterAutoPatchConfigDetails$DrainPolicy`), whose own members
+                        // document the policy that governs a group that declared none.
+                        drain_policy: drain_policy(config),
                     }
                 }),
                 current_image_id: realised(realised_instances, spec.image_id.clone()),

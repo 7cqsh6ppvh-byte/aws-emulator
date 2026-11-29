@@ -38,5 +38,6 @@ pub struct PipelineVersionSummary {
     pub pipeline_version_description: Option<String>,
     pub pipeline_version_display_name: Option<String>,
     pub last_execution_pipeline_execution_arn: Option<String>,
+    pub pipeline_version_aliases: Option<Vec<String>>,
 }
 

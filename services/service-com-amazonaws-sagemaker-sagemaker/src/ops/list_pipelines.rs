@@ -47,6 +47,10 @@
 //!   before a specified time.
 //! * `MaxResults` (MaxResults, range 1..100) — The maximum number of pipelines to return in
 //!   the response.
+//! * `ManagedBy` (PipelineManagedBy, one of: AWS | CUSTOMER) — Filters the pipelines by who
+//!   manages them. Specify AWS to return pipelines that Amazon Web Services manages, or
+//!   CUSTOMER to return pipelines that you created. If you don't specify a value, the
+//!   response includes only pipelines that you created.
 //! * `NextToken` (NextToken, len 0..8192, pattern .*) — If the result of the previous
 //!   ListPipelines request was truncated, the response includes a NextToken. To retrieve the
 //!   next set of pipelines, use the token in the next request.
@@ -128,6 +132,13 @@ impl<Eng> ListPipelines<Eng> {
 /// transcription of it.
 const SORT_BY_NAME: &str = "Name";
 
+/// The `PipelineManagedBy` member that names the pipelines a CALLER created, as
+/// `ListPipelines$ManagedBy` filters by them — and the one the response is filtered by when
+/// the request named no value ("if you don't specify a value, the response includes only
+/// pipelines that you created"). Every pipeline this store holds is one `CreatePipeline`
+/// wrote, so the other member of the enum (`AWS`) selects none of them.
+const MANAGED_BY_CUSTOMER: &str = "CUSTOMER";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListPipelines<Eng>
 {
@@ -176,6 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let after = input.created_after.map(crate::state::timestamp_key);
         let before = input.created_before.map(crate::state::timestamp_key);
 
+        // "Filters the pipelines by who manages them": every pipeline this store holds was
+        // created by a caller of this emulator, so a request filtering for the ones Amazon
+        // Web Services manages selects none — and one that named no value is answered with
+        // the caller's own, which is this member's documented default.
+        let managed_by_caller = input
+            .managed_by
+            .as_deref()
+            .is_none_or(|managed_by| managed_by == MANAGED_BY_CUSTOMER);
+
         // A read: the guard is taken, the selected records are projected into summaries
         // and NOTHING is written back.
         let store = state.lock();
@@ -185,6 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut matching: Vec<((i64, u32), &crate::state::Pipeline)> = store
             .pipelines
             .values()
+            .filter(|_| managed_by_caller)
             .filter(|pipeline| {
                 // "The prefix of the pipeline name": a prefix selects the names that
                 // START with it, which is not the substring match the crate's

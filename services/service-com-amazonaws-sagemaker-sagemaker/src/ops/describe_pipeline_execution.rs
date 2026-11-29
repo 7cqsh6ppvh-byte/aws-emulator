@@ -87,6 +87,12 @@
 //! * `PipelineExperimentConfig` (PipelineExperimentConfig) — Specifies the names of the
 //!   experiment and trial created by a pipeline.
 //! * `PipelineVersionId` (PipelineVersionId, range 1..) — The ID of the pipeline version.
+//! * `PipelineVersionAliases` (PipelineVersionAliasList, len 0..10) — The aliases currently
+//!   assigned to the pipeline version that the execution ran.
+//! * `RoleArn` (RoleArn, len 20..2048, pattern
+//!   ^arn:aws[a-z\-]*:iam::\d{12}:role/?[a-zA-Z_0-9+=,.@\-_/]+$) — The Amazon Resource Name
+//!   (ARN) of the IAM role that the execution uses. SageMaker returns this value only for
+//!   executions of pipelines that Amazon Web Services manages.
 //! * `SelectiveExecutionConfig` (SelectiveExecutionConfig) — The selective execution
 //!   configuration applied to the pipeline run.
 //!
@@ -195,6 +201,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let settled = execution.settle_status(now);
         let reported = execution.clone();
+        // "The aliases currently assigned to the pipeline version that the execution ran" —
+        // read off the PIPELINE now rather than snapshotted by the start, because an alias
+        // is assigned to a version and may be moved after a run of it has ended.
+        let version_aliases = store
+            .pipelines
+            .get(&reported.pipeline_name)
+            .and_then(|pipeline| pipeline.version_aliases_of(reported.pipeline_version_id));
         drop(store);
 
         if settled {
@@ -232,6 +245,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // This emulator creates neither, so reporting names would name resources
             // nothing holds.
             pipeline_experiment_config: None,
+            pipeline_version_aliases: version_aliases,
+            // "SageMaker returns this value only for executions of pipelines that Amazon
+            // Web Services manages": every pipeline here is one the caller created, whose
+            // executions use the pipeline's own role, so no execution role is reported
+            // beside it.
+            role_arn: None,
         })
     }
 }

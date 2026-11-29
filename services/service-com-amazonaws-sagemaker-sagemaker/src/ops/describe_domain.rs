@@ -4,7 +4,7 @@
 //! IMPLEMENTED: replays the Studio domain `CreateDomain` stored in `crate::state`,
 //! materialising the status transition the clock already owed. The answer carries the
 //! members `DescribeDomainResponse` declares plus the one the service serves beside them,
-//! `AppNetworkAccess` (see `super::types::DescribeDomainRecordedOutput`). This is the ONLY
+//! `AppNetworkAccess` (see `crate::state::types_local::DescribeDomainRecordedOutput`). This is the ONLY
 //! file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -112,6 +112,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The members this read answers with that the on-disk model does not declare, declared in
+// the module the generator does not write (`crate::state::types_local`), so a model
+// update's rewrite of `types/mod.rs` cannot drop them.
+#[allow(unused_imports)]
+use crate::state::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the

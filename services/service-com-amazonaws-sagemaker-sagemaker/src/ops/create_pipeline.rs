@@ -77,6 +77,10 @@
 //!   ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,255}$) — The display name of the pipeline.
 //! * `PipelineName` (PipelineName, len 1..256, pattern ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,255}$)
 //!   **required** — The name of the pipeline.
+//! * `PipelineVersionAliases` (PipelineVersionAliasList, len 0..10) — The aliases to assign
+//!   to the first version of the pipeline. You can use an alias instead of a pipeline version
+//!   ID to start an execution, describe the pipeline, or list its executions. An alias must
+//!   be unique within the pipeline, and a version can have up to 10 aliases.
 //! * `RoleArn` (RoleArn, len 20..2048, pattern
 //!   ^arn:aws[a-z\-]*:iam::\d{12}:role/?[a-zA-Z_0-9+=,.@\-_/]+$) **required** — The Amazon
 //!   Resource Name (ARN) of the role used by the pipeline to access and create resources.
@@ -293,6 +297,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 creation_time: now,
                 last_modified_time: now,
                 last_run_time: None,
+                // "The aliases to assign to the first version of the pipeline": the one
+                // version this create mints carries exactly what the request assigned it.
+                version_aliases: input.pipeline_version_aliases.unwrap_or_default(),
             },
         );
         drop(store);

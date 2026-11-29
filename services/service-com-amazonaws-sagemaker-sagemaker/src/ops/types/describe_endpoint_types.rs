@@ -35,6 +35,7 @@ pub struct DescribeEndpointOutput {
     pub explainer_config: Option<ExplainerConfig>,
     pub shadow_production_variants: Option<Vec<ProductionVariantSummary>>,
     pub metrics_config: Option<MetricsConfig>,
+    pub cross_region_traffic_config: Option<CrossRegionTrafficConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#PendingDeploymentSummary")]
@@ -63,5 +64,6 @@ pub struct PendingProductionVariantSummary {
     pub desired_serverless_config: Option<ProductionVariantServerlessConfig>,
     pub managed_instance_scaling: Option<ProductionVariantManagedInstanceScaling>,
     pub routing_config: Option<ProductionVariantRoutingConfig>,
+    pub accelerator_partition_layouts: Option<Vec<AcceleratorPartitionLayout>>,
 }
 

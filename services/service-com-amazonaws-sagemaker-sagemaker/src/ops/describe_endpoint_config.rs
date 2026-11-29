@@ -58,6 +58,8 @@
 //!   configuration created using the CreateEndpointConfig API.
 //! * `CreationTime` (Timestamp) **required** — A timestamp that shows when the endpoint
 //!   configuration was created.
+//! * `CrossRegionTrafficConfig` (CrossRegionTrafficConfig) — The cross-Region traffic cap, if
+//!   the endpoint configuration sets one.
 //! * `DataCaptureConfig` (DataCaptureConfig) — Configuration to control how SageMaker AI
 //!   captures inference data.
 //! * `EnableNetworkIsolation` (Boolean) — Indicates whether all model containers deployed to
@@ -185,6 +187,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             vpc_config: config.vpc_config.clone(),
             enable_network_isolation: config.enable_network_isolation,
             metrics_config: config.metrics_config.clone(),
+            // The cap the configuration sets, replayed as it was stored; a configuration
+            // that sets none reports none, which is what "if the endpoint configuration
+            // sets one" says.
+            cross_region_traffic_config: config.cross_region_traffic_config.clone(),
         })
     }
 }

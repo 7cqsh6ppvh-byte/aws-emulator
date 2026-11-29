@@ -15,6 +15,7 @@
 //! ambiguous inside `ops` (`E0659`).
 
 pub mod add_association_types;
+pub mod add_inference_gateway_types;
 pub mod add_tags_types;
 pub mod associate_trial_component_types;
 pub mod attach_cluster_node_network_interface_types;
@@ -34,6 +35,7 @@ pub mod create_app_types;
 pub mod create_artifact_types;
 pub mod create_auto_ml_job_types;
 pub mod create_auto_ml_job_v2_types;
+pub mod create_cluster_extension_types;
 pub mod create_cluster_scheduler_config_types;
 pub mod create_cluster_types;
 pub mod create_code_repository_types;
@@ -51,6 +53,7 @@ pub mod create_endpoint_types;
 pub mod create_experiment_types;
 pub mod create_feature_group_types;
 pub mod create_flow_definition_types;
+pub mod create_global_inference_gateway_types;
 pub mod create_hub_content_presigned_urls_types;
 pub mod create_hub_content_reference_types;
 pub mod create_hub_types;
@@ -61,6 +64,7 @@ pub mod create_image_version_types;
 pub mod create_inference_component_types;
 pub mod create_inference_experiment_types;
 pub mod create_inference_recommendations_job_types;
+pub mod create_inference_router_types;
 pub mod create_job_types;
 pub mod create_labeling_job_types;
 pub mod create_mlflow_app_types;
@@ -106,6 +110,7 @@ pub mod delete_app_image_config_types;
 pub mod delete_app_types;
 pub mod delete_artifact_types;
 pub mod delete_association_types;
+pub mod delete_cluster_extension_types;
 pub mod delete_cluster_scheduler_config_types;
 pub mod delete_cluster_types;
 pub mod delete_code_repository_types;
@@ -118,10 +123,12 @@ pub mod delete_domain_types;
 pub mod delete_edge_deployment_plan_types;
 pub mod delete_edge_deployment_stage_types;
 pub mod delete_endpoint_config_types;
+pub mod delete_endpoint_policy_types;
 pub mod delete_endpoint_types;
 pub mod delete_experiment_types;
 pub mod delete_feature_group_types;
 pub mod delete_flow_definition_types;
+pub mod delete_global_inference_gateway_types;
 pub mod delete_hub_content_reference_types;
 pub mod delete_hub_content_types;
 pub mod delete_hub_types;
@@ -131,6 +138,7 @@ pub mod delete_image_types;
 pub mod delete_image_version_types;
 pub mod delete_inference_component_types;
 pub mod delete_inference_experiment_types;
+pub mod delete_inference_router_types;
 pub mod delete_job_types;
 pub mod delete_mlflow_app_types;
 pub mod delete_mlflow_tracking_server_types;
@@ -171,8 +179,11 @@ pub mod describe_app_types;
 pub mod describe_artifact_types;
 pub mod describe_auto_ml_job_types;
 pub mod describe_auto_ml_job_v2_types;
+pub mod describe_capacity_reservation_types;
 pub mod describe_cluster_event_types;
+pub mod describe_cluster_extension_types;
 pub mod describe_cluster_node_types;
+pub mod describe_cluster_operation_types;
 pub mod describe_cluster_scheduler_config_types;
 pub mod describe_cluster_types;
 pub mod describe_code_repository_types;
@@ -191,6 +202,7 @@ pub mod describe_experiment_types;
 pub mod describe_feature_group_types;
 pub mod describe_feature_metadata_types;
 pub mod describe_flow_definition_types;
+pub mod describe_global_inference_gateway_types;
 pub mod describe_hub_content_types;
 pub mod describe_hub_types;
 pub mod describe_human_task_ui_types;
@@ -200,6 +212,7 @@ pub mod describe_image_version_types;
 pub mod describe_inference_component_types;
 pub mod describe_inference_experiment_types;
 pub mod describe_inference_recommendations_job_types;
+pub mod describe_inference_router_types;
 pub mod describe_job_schema_version_types;
 pub mod describe_job_types;
 pub mod describe_labeling_job_types;
@@ -225,6 +238,7 @@ pub mod describe_pipeline_types;
 pub mod describe_processing_job_types;
 pub mod describe_project_types;
 pub mod describe_reserved_capacity_types;
+pub mod describe_resource_associations_types;
 pub mod describe_space_types;
 pub mod describe_studio_lifecycle_config_types;
 pub mod describe_subscribed_workteam_types;
@@ -243,7 +257,9 @@ pub mod disable_sagemaker_servicecatalog_portfolio_types;
 pub mod disassociate_trial_component_types;
 pub mod enable_sagemaker_servicecatalog_portfolio_types;
 pub mod extend_training_plan_types;
+pub mod get_capacity_reservation_usage_types;
 pub mod get_device_fleet_report_types;
+pub mod get_endpoint_policy_types;
 pub mod get_lineage_group_policy_types;
 pub mod get_model_package_group_policy_types;
 pub mod get_sagemaker_servicecatalog_portfolio_status_types;
@@ -262,8 +278,12 @@ pub mod list_artifacts_types;
 pub mod list_associations_types;
 pub mod list_auto_ml_jobs_types;
 pub mod list_candidates_for_auto_ml_job_types;
+pub mod list_capacity_reservations_types;
 pub mod list_cluster_events_types;
+pub mod list_cluster_extension_versions_types;
+pub mod list_cluster_extensions_types;
 pub mod list_cluster_nodes_types;
+pub mod list_cluster_operations_types;
 pub mod list_cluster_scheduler_configs_types;
 pub mod list_clusters_types;
 pub mod list_code_repositories_types;
@@ -281,6 +301,7 @@ pub mod list_endpoints_types;
 pub mod list_experiments_types;
 pub mod list_feature_groups_types;
 pub mod list_flow_definitions_types;
+pub mod list_global_inference_gateways_types;
 pub mod list_hub_content_versions_types;
 pub mod list_hub_contents_types;
 pub mod list_hubs_types;
@@ -290,8 +311,10 @@ pub mod list_image_versions_types;
 pub mod list_images_types;
 pub mod list_inference_components_types;
 pub mod list_inference_experiments_types;
+pub mod list_inference_gateways_types;
 pub mod list_inference_recommendations_job_steps_types;
 pub mod list_inference_recommendations_jobs_types;
+pub mod list_inference_routers_types;
 pub mod list_job_schema_versions_types;
 pub mod list_jobs_types;
 pub mod list_labeling_jobs_for_workteam_types;
@@ -341,11 +364,12 @@ pub mod list_ultra_servers_by_reserved_capacity_types;
 pub mod list_user_profiles_types;
 pub mod list_workforces_types;
 pub mod list_workteams_types;
+pub mod move_cluster_nodes_types;
+pub mod put_endpoint_policy_types;
 pub mod put_model_package_group_policy_types;
 pub mod query_lineage_types;
-/// The members a read answers with that the on-disk model does not declare.
-pub mod recorded_read_members;
 pub mod register_devices_types;
+pub mod remove_inference_gateway_types;
 pub mod render_ui_template_types;
 pub mod retry_pipeline_execution_types;
 pub mod search_training_plan_offerings_types;
@@ -384,6 +408,7 @@ pub mod stop_transform_job_types;
 pub mod update_action_types;
 pub mod update_app_image_config_types;
 pub mod update_artifact_types;
+pub mod update_cluster_extension_types;
 pub mod update_cluster_scheduler_config_types;
 pub mod update_cluster_software_types;
 pub mod update_cluster_types;
@@ -398,6 +423,7 @@ pub mod update_endpoint_weights_and_capacities_types;
 pub mod update_experiment_types;
 pub mod update_feature_group_types;
 pub mod update_feature_metadata_types;
+pub mod update_global_inference_gateway_types;
 pub mod update_hub_content_reference_types;
 pub mod update_hub_content_types;
 pub mod update_hub_types;
@@ -406,6 +432,7 @@ pub mod update_image_version_types;
 pub mod update_inference_component_runtime_config_types;
 pub mod update_inference_component_types;
 pub mod update_inference_experiment_types;
+pub mod update_inference_router_types;
 pub mod update_mlflow_app_types;
 pub mod update_mlflow_tracking_server_types;
 pub mod update_model_card_types;
@@ -429,6 +456,8 @@ pub mod update_workteam_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_association_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use add_inference_gateway_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_tags_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -468,6 +497,8 @@ pub use create_auto_ml_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_auto_ml_job_v2_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_cluster_extension_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_cluster_scheduler_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_cluster_types::*;
@@ -502,6 +533,8 @@ pub use create_feature_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_flow_definition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_global_inference_gateway_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_hub_content_presigned_urls_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_hub_content_reference_types::*;
@@ -521,6 +554,8 @@ pub use create_inference_component_types::*;
 pub use create_inference_experiment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_inference_recommendations_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_inference_router_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -612,6 +647,8 @@ pub use delete_artifact_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_association_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_cluster_extension_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_cluster_scheduler_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_cluster_types::*;
@@ -636,6 +673,8 @@ pub use delete_edge_deployment_stage_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_endpoint_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_endpoint_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_endpoint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_experiment_types::*;
@@ -643,6 +682,8 @@ pub use delete_experiment_types::*;
 pub use delete_feature_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_flow_definition_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_global_inference_gateway_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_hub_content_reference_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -661,6 +702,8 @@ pub use delete_image_version_types::*;
 pub use delete_inference_component_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_inference_experiment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_inference_router_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -742,9 +785,15 @@ pub use describe_auto_ml_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_auto_ml_job_v2_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_capacity_reservation_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_cluster_event_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_cluster_extension_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_cluster_node_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_cluster_operation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_cluster_scheduler_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -782,6 +831,8 @@ pub use describe_feature_metadata_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_flow_definition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_global_inference_gateway_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_hub_content_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_hub_types::*;
@@ -799,6 +850,8 @@ pub use describe_inference_component_types::*;
 pub use describe_inference_experiment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_inference_recommendations_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_inference_router_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_job_schema_version_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -850,6 +903,8 @@ pub use describe_project_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_reserved_capacity_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_resource_associations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_space_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_studio_lifecycle_config_types::*;
@@ -886,7 +941,11 @@ pub use enable_sagemaker_servicecatalog_portfolio_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use extend_training_plan_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_capacity_reservation_usage_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_device_fleet_report_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_endpoint_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_lineage_group_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -924,9 +983,17 @@ pub use list_auto_ml_jobs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_candidates_for_auto_ml_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_capacity_reservations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_cluster_events_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_cluster_extension_versions_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_cluster_extensions_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_cluster_nodes_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_cluster_operations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_cluster_scheduler_configs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -962,6 +1029,8 @@ pub use list_feature_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_flow_definitions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_global_inference_gateways_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_hub_content_versions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_hub_contents_types::*;
@@ -980,9 +1049,13 @@ pub use list_inference_components_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_inference_experiments_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_inference_gateways_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_inference_recommendations_job_steps_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_inference_recommendations_jobs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_inference_routers_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_job_schema_versions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1082,13 +1155,17 @@ pub use list_workforces_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_workteams_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use move_cluster_nodes_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_endpoint_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_model_package_group_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use query_lineage_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use recorded_read_members::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use register_devices_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use remove_inference_gateway_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use render_ui_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1166,6 +1243,8 @@ pub use update_app_image_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_artifact_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_cluster_extension_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_cluster_scheduler_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_cluster_software_types::*;
@@ -1194,6 +1273,8 @@ pub use update_feature_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_feature_metadata_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_global_inference_gateway_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_hub_content_reference_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_hub_content_types::*;
@@ -1209,6 +1290,8 @@ pub use update_inference_component_runtime_config_types::*;
 pub use update_inference_component_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_inference_experiment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_inference_router_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_mlflow_app_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

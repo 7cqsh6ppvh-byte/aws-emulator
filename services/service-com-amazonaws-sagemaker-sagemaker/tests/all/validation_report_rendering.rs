@@ -260,7 +260,7 @@ async fn a_broken_element_constraint_is_stated_at_the_list_member() {
                     "bad name!",
                     "clusterName",
                     &pattern(
-                        r"(arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:cluster/[a-z0-9]{12})|([a-zA-Z0-9](-*[a-zA-Z0-9]){0,62})",
+                        r"((arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:cluster/[a-z0-9]{12})|([a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}))",
                     ),
                 ),
             ]),

@@ -109,6 +109,7 @@ use crate::ops::types::{
     AsyncInferenceConfig, AutoMLComputeConfig, AutoMLDataSplitConfig, AutoMLJobChannel,
     AutoMLJobObjective, AutoMLOutputDataConfig, AutoMLProblemTypeConfig, AutoMLSecurityConfig,
     Autotune, BatchDataCaptureConfig, CodeEditorAppImageConfig, ContainerDefinition,
+    CrossRegionTrafficConfig,
     DataCaptureConfig, DataProcessing, DeploymentConfig, DriftCheckBaselines, ExperimentConfig,
     ExplainerConfig,
     GitConfig, HyperParameterTrainingJobDefinition, HyperParameterTuningJobConfig,
@@ -1421,6 +1422,19 @@ pub use pipeline_definition::*;
 /// The resource-lookup slice: see `state/resource_lookups.rs`.
 pub mod resource_lookups;
 
+/// The DECLARATION of this service's hand-authored type module — the members a READ answers
+/// with that the on-disk model does not declare, each written from what the reading
+/// operation reads off a stored record.
+///
+/// It is declared here, and not in `src/ops/types/mod.rs` beside the file it points at,
+/// because that file carries `@generated`: a model update rewrites it from the model and
+/// lists exactly the modules the generator rendered, so a declaration added there is
+/// dropped by the next refresh and the crate stops building. This module root is emitted
+/// once and never regenerated, and is where every other hand-authored module of this crate
+/// is declared. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 // ---------------------------------------------------------------------------
 // The resource-tagging slice: the ONE `ResourceArn` -> tag-list resolution that
 // `AddTags`, `ListTags` and `DeleteTags` share. A tag belongs to the resource it was
@@ -1639,6 +1653,13 @@ pub struct HubContent {
     /// The tags attached to this content version — `CreateHubContentReference$Tags` as
     /// sent, then whatever the tag operations added or removed. See [`tag_accessors`].
     pub tags: Vec<Tag>,
+    /// The identity that created this content version, and the identity of the last call
+    /// that modified it — recorded when each call happens, as [`caller_user_context`]
+    /// builds it, and replayed unchanged, exactly as the hub holding it records its own
+    /// creator. Nothing a caller can send modifies a stored content version yet, so the
+    /// modifying identity is the creating one until a modifying call records its own.
+    pub created_by: UserContext,
+    pub last_modified_by: UserContext,
 }
 
 /// A dotted `<major>.<minor>.<patch>` version (`HubContentVersion`,
@@ -1780,6 +1801,28 @@ pub struct Pipeline {
     /// When an execution of this pipeline last started, which is what
     /// `StartPipelineExecution` stamps; `None` until one has.
     pub last_run_time: Option<SystemTime>,
+    /// The aliases assigned to the pipeline's one version — "you can use an alias instead
+    /// of a pipeline version ID to start an execution, describe the pipeline, or list its
+    /// executions" — as the create assigned them to the first version. Empty for a
+    /// pipeline whose create assigned none, which has no alias to report or resolve.
+    pub version_aliases: Vec<String>,
+}
+
+impl Pipeline {
+    /// The aliases assigned to the version `version` of this pipeline, as a read reports
+    /// them: the pipeline carries exactly one version, so its aliases are that version's,
+    /// and no other version id has any. A version with no alias reports none rather than
+    /// an empty list.
+    pub fn version_aliases_of(&self, version: i64) -> Option<Vec<String>> {
+        (version == PIPELINE_INITIAL_VERSION && !self.version_aliases.is_empty())
+            .then(|| self.version_aliases.clone())
+    }
+
+    /// Whether `alias` is assigned to a version of this pipeline, which is what resolving
+    /// an alias to a version id comes down to while the pipeline carries one version.
+    pub fn has_version_alias(&self, alias: &str) -> bool {
+        self.version_aliases.iter().any(|held| held == alias)
+    }
 }
 
 /// One execution of a pipeline, started by `StartPipelineExecution` and replayed by
@@ -3635,6 +3678,24 @@ pub const LINEAGE_GROUP_ENTITY: &str = "LineageGroup";
 
 /// The entity label [`does_not_exist`] names a pipeline by.
 pub const PIPELINE_ENTITY: &str = "Pipeline";
+
+/// How this service states a pipeline version a request named by ID that the pipeline it
+/// names has no version for: the pipeline's ARN, then the id nothing answers to.
+///
+/// Stated once here because three operations resolve a version of a pipeline the same way
+/// — the describe of a pipeline, the start of an execution and the listing of a pipeline's
+/// executions — so none of them can word the one fact differently.
+pub fn pipeline_version_id_not_found(pipeline_arn: &str, version: i64) -> String {
+    format!("Pipeline {pipeline_arn} does not have a version with id {version}.")
+}
+
+/// How this service states a pipeline version a request named by ALIAS that no version of
+/// that pipeline holds — the refusal each of those members documents ("if no version of the
+/// pipeline has this alias, the request fails with a `ResourceNotFound` error"), worded like
+/// its id counterpart above.
+pub fn pipeline_version_alias_not_found(pipeline_arn: &str, alias: &str) -> String {
+    format!("Pipeline {pipeline_arn} does not have a version with alias {alias}.")
+}
 
 /// The ARN resource kind a pipeline carries, i.e. the `<kind>` in [`resource_arn`], as
 /// the modelled `PipelineArn` pattern spells it

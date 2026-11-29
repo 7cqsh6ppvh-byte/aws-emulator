@@ -53,6 +53,11 @@
 //!   **required** — The name or Amazon Resource Name (ARN) of the pipeline to describe.
 //! * `PipelineVersionId` (PipelineVersionId, range 1..) — The ID of the pipeline version to
 //!   describe.
+//! * `PipelineVersionAlias` (PipelineVersionAlias, len 1..128, pattern
+//!   ^[a-zA-Z0-9._\-]{1,128}$) — The alias of the pipeline version to describe. You can't
+//!   specify this with `PipelineVersionId`. If no version of the pipeline has this alias, the
+//!   request fails with a `ResourceNotFound` error. If you specify neither, SageMaker
+//!   describes the latest version of the pipeline.
 //!
 //! ## Output
 //!
@@ -82,6 +87,8 @@
 //!   description of the pipeline version.
 //! * `PipelineVersionDisplayName` (PipelineVersionName, len 1..82, pattern
 //!   ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,81}$) — The display name of the pipeline version.
+//! * `PipelineVersionAliases` (PipelineVersionAliasList, len 0..10) — The aliases assigned to
+//!   the pipeline version.
 //! * `RoleArn` (RoleArn, len 20..2048, pattern
 //!   ^arn:aws[a-z\-]*:iam::\d{12}:role/?[a-zA-Z_0-9+=,.@\-_/]+$) — The Amazon Resource Name
 //!   (ARN) that the pipeline uses to execute.
@@ -195,9 +202,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|version| *version != crate::state::PIPELINE_INITIAL_VERSION)
         {
             return Err(DescribePipelineErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(format!(
-                    "Pipeline {} does not have a version with id {version}.",
-                    pipeline.arn
+                message: Some(crate::state::pipeline_version_id_not_found(
+                    &pipeline.arn,
+                    version,
+                )),
+            })
+            .into());
+        }
+        // A version may be named by ALIAS instead: "if no version of the pipeline has this
+        // alias, the request fails with a `ResourceNotFound` error". Resolved against the
+        // aliases the pipeline's versions HOLD, so an alias the create assigned resolves and
+        // any other name does not.
+        if let Some(alias) = input
+            .pipeline_version_alias
+            .as_deref()
+            .filter(|alias| !pipeline.has_version_alias(alias))
+        {
+            return Err(DescribePipelineErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::pipeline_version_alias_not_found(
+                    &pipeline.arn,
+                    alias,
                 )),
             })
             .into());
@@ -223,6 +247,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Set by the pipeline-version operations, none of which runs yet.
             pipeline_version_display_name: None,
             pipeline_version_description: None,
+            // The aliases the version this call describes holds, as the create assigned
+            // them; a version with no alias reports none.
+            pipeline_version_aliases: pipeline
+                .version_aliases_of(crate::state::PIPELINE_INITIAL_VERSION),
         })
     }
 }

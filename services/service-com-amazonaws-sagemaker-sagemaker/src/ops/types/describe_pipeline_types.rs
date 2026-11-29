@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-sagemaker-sagemaker.jso
 pub struct DescribePipelineInput {
     pub pipeline_name: String,
     pub pipeline_version_id: Option<i64>,
+    pub pipeline_version_alias: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#DescribePipelineResponse")]
@@ -36,5 +37,6 @@ pub struct DescribePipelineOutput {
     pub parallelism_configuration: Option<ParallelismConfiguration>,
     pub pipeline_version_display_name: Option<String>,
     pub pipeline_version_description: Option<String>,
+    pub pipeline_version_aliases: Option<Vec<String>>,
 }
 

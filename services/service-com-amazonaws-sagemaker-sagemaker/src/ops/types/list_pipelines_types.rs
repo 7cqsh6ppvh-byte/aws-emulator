@@ -21,6 +21,7 @@ pub struct ListPipelinesInput {
     pub sort_order: Option<String>,
     pub next_token: Option<String>,
     pub max_results: Option<i32>,
+    pub managed_by: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ListPipelinesResponse")]

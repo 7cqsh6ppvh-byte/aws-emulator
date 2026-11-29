@@ -233,6 +233,10 @@ pub(crate) fn seed(emulator: &Emulator, hub: &str, contents: &[Seeded<'_>]) {
                 // writers that are still scaffold stubs.
                 reference_min_version: None,
                 tags: Vec::new(),
+                // A seeded content stands in for one this emulator's own published
+                // credential created, the same identity the seeded hub above carries.
+                created_by: state::ambient_user_context(),
+                last_modified_by: state::ambient_user_context(),
             },
         );
     }

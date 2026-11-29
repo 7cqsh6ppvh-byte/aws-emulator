@@ -23,6 +23,7 @@ pub struct CreatePipelineInput {
     pub role_arn: String,
     pub tags: Option<Vec<Tag>>,
     pub parallelism_configuration: Option<ParallelismConfiguration>,
+    pub pipeline_version_aliases: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#CreatePipelineResponse")]

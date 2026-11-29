@@ -209,6 +209,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `HubName` is a `HubNameOrArn`, so either form addresses the same stored hub.
         let hub_name = crate::state::name_from_arn_or_name(&input.hub_name).to_string();
         let region = crate::state::request_region(ctx);
+        // The identity this request signed with, which the stored content records as its
+        // creator the way every other resource of this service records one.
+        let created_by = crate::state::caller_user_context(&*self.engine, ctx);
 
         let mut store = state.lock();
 
@@ -331,6 +334,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
                 reference_min_version: input.min_version.clone(),
                 tags: input.tags.unwrap_or_default(),
+                // The identity this call signed with created the reference and — nothing
+                // having modified it since — is also the last identity to have changed it.
+                created_by: created_by.clone(),
+                last_modified_by: created_by,
             },
         );
         drop(store);

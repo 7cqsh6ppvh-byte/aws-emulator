@@ -1213,6 +1213,10 @@ fn hub_content_entity(
         hub_content_dependencies: None,
         failure_reason: None,
         tags: tag_list(&content.tags),
+        // The identity that created this content version and the identity of the last call
+        // that modified it, as the record holds them.
+        created_by: Some(content.created_by.clone()),
+        last_modified_by: Some(content.last_modified_by.clone()),
     })
 }
 

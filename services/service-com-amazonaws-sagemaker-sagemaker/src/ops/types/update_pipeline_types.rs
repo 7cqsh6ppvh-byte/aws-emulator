@@ -21,6 +21,7 @@ pub struct UpdatePipelineInput {
     pub pipeline_description: Option<String>,
     pub role_arn: Option<String>,
     pub parallelism_configuration: Option<ParallelismConfiguration>,
+    pub pipeline_version_aliases: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#UpdatePipelineResponse")]

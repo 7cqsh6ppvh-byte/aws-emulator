@@ -21,6 +21,7 @@ pub struct ListPipelineExecutionsInput {
     pub sort_order: Option<String>,
     pub next_token: Option<String>,
     pub max_results: Option<i32>,
+    pub pipeline_version_alias: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ListPipelineExecutionsResponse")]
@@ -39,5 +40,6 @@ pub struct PipelineExecutionSummary {
     pub pipeline_execution_description: Option<String>,
     pub pipeline_execution_display_name: Option<String>,
     pub pipeline_execution_failure_reason: Option<String>,
+    pub pipeline_version_aliases: Option<Vec<String>>,
 }
 

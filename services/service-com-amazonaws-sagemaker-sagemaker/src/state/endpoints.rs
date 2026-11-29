@@ -22,6 +22,10 @@ pub struct EndpointConfig {
     pub async_inference_config: Option<AsyncInferenceConfig>,
     pub explainer_config: Option<ExplainerConfig>,
     pub metrics_config: Option<MetricsConfig>,
+    /// The cross-Region traffic cap this configuration sets, as `CreateEndpointConfig`
+    /// declared it, or `None` for a configuration that caps nothing: "If you don't specify
+    /// it, these requests aren't limited" (`CreateEndpointConfigInput`'s own member).
+    pub cross_region_traffic_config: Option<CrossRegionTrafficConfig>,
     pub kms_key_id: Option<String>,
     pub execution_role_arn: Option<String>,
     pub vpc_config: Option<VpcConfig>,
@@ -71,6 +75,10 @@ pub struct Endpoint {
     pub async_inference_config: Option<AsyncInferenceConfig>,
     pub explainer_config: Option<ExplainerConfig>,
     pub metrics_config: Option<MetricsConfig>,
+    /// The cross-Region traffic cap the configuration this endpoint is serving sets,
+    /// snapshotted by the create like every other property of the fleet it stands up — so
+    /// a later edit of that configuration does not change what the endpoint reports.
+    pub cross_region_traffic_config: Option<CrossRegionTrafficConfig>,
     pub tags: Vec<Tag>,
     pub creation_time: SystemTime,
     pub last_modified_time: SystemTime,
@@ -107,6 +115,9 @@ pub struct EndpointUpdate {
     pub async_inference_config: Option<AsyncInferenceConfig>,
     pub explainer_config: Option<ExplainerConfig>,
     pub metrics_config: Option<MetricsConfig>,
+    /// The cross-Region traffic cap of the configuration being deployed, snapshotted with
+    /// the variants for the same reason.
+    pub cross_region_traffic_config: Option<CrossRegionTrafficConfig>,
     pub started_at: SystemTime,
     pub in_service_at: SystemTime,
 }
@@ -240,6 +251,10 @@ pub fn variant_summaries(
             managed_instance_scaling: variant.managed_instance_scaling.clone(),
             routing_config: variant.routing_config.clone(),
             capacity_reservation_config: None,
+            // "SageMaker returns the accelerator partition layout as you provided it when
+            // you created the variant, without normalization": the layout the variant
+            // declared, replayed exactly as the configuration carried it.
+            accelerator_partition_layouts: variant.accelerator_partition_layouts.clone(),
         })
         .collect()
 }
@@ -626,6 +641,7 @@ impl Endpoint {
             async_inference_config: config.async_inference_config.clone(),
             explainer_config: config.explainer_config.clone(),
             metrics_config: config.metrics_config.clone(),
+            cross_region_traffic_config: config.cross_region_traffic_config.clone(),
             started_at: now,
             in_service_at: now + ENDPOINT_UPDATED_AFTER,
         }
@@ -667,6 +683,7 @@ impl Endpoint {
         self.async_inference_config = update.async_inference_config;
         self.explainer_config = update.explainer_config;
         self.metrics_config = update.metrics_config;
+        self.cross_region_traffic_config = update.cross_region_traffic_config;
         self.status = STATUS_IN_SERVICE.to_string();
         self.last_modified_time = update.in_service_at;
         true

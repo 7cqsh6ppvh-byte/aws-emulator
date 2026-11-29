@@ -57,6 +57,11 @@
 //! * `PipelineName` (PipelineNameOrArn, len 1..2048, pattern
 //!   ^(arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:([0-9]{12}|aws):pipeline/.*)?([a-zA-Z0-9](-*[a-zA-Z0-9]){0,255})$)
 //!   **required** — The name or Amazon Resource Name (ARN) of the pipeline.
+//! * `PipelineVersionAlias` (PipelineVersionAlias, len 1..128, pattern
+//!   ^[a-zA-Z0-9._\-]{1,128}$) — The alias of a pipeline version. The response includes only
+//!   the executions of the version that has this alias when you make the request. If no
+//!   version of the pipeline has this alias, the request fails with a `ResourceNotFound`
+//!   error.
 //! * `SortBy` (SortPipelineExecutionsBy, one of: CreationTime | PipelineExecutionArn) — The
 //!   field by which to sort results. The default is CreatedTime.
 //! * `SortOrder` (SortOrder, one of: Ascending | Descending) — The sort order for results.
@@ -187,7 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
-        if !store.pipelines.contains_key(&name) {
+        let Some(pipeline) = store.pipelines.get(&name) else {
             // Never a 200 with an empty list for a pipeline nothing holds: a caller cannot
             // tell that from a pipeline that exists and has never run. A deleted pipeline
             // is exactly as unresolvable as one nobody created — `DeletePipeline` removes
@@ -206,7 +211,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        }
+        };
+        // "The response includes only the executions of the version that has this alias when
+        // you make the request. If no version of the pipeline has this alias, the request
+        // fails with a `ResourceNotFound` error": the alias is resolved to the version it is
+        // assigned to, and that version is what the page is then filtered by.
+        let selected_version = match input.pipeline_version_alias.as_deref() {
+            None => None,
+            Some(alias) if pipeline.has_version_alias(alias) => {
+                Some(crate::state::PIPELINE_INITIAL_VERSION)
+            }
+            Some(alias) => {
+                return Err(ListPipelineExecutionsErrorModeled::ResourceNotFound(
+                    ResourceNotFound {
+                        message: Some(crate::state::pipeline_version_alias_not_found(
+                            &pipeline.arn,
+                            alias,
+                        )),
+                    },
+                )
+                .into());
+            }
+        };
+        // The aliases that version holds, reported on every summary of a run of it.
+        let version_aliases = pipeline.version_aliases_of(crate::state::PIPELINE_INITIAL_VERSION);
 
         // The one write this report may make: each run's own due terminal status, owed at
         // the stored instant whether or not anybody called — the same move
@@ -229,7 +257,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let created =
                 crate::state::timestamp_key(crate::state::timestamp(execution.creation_time));
             let selected = after.is_none_or(|bound| created >= bound)
-                && before.is_none_or(|bound| created <= bound);
+                && before.is_none_or(|bound| created <= bound)
+                // A request that named a version by alias asks for the runs OF that
+                // version alone.
+                && selected_version.is_none_or(|version| execution.pipeline_version_id == version);
             if selected {
                 matching.push((created, execution.clone()));
             }
@@ -315,6 +346,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // pipeline execution failed", so a run that has not failed carries
                         // none.
                         pipeline_execution_failure_reason: execution.failure_reason.clone(),
+                        // "The aliases currently assigned to the pipeline version that the
+                        // execution ran", read off the pipeline now, the same way the
+                        // execution's own reader reports them.
+                        pipeline_version_aliases: version_aliases.clone(),
                     })
                     .collect(),
             ),

@@ -98,6 +98,15 @@
 //!   parameters. This list can be empty.
 //! * `PipelineVersionId` (PipelineVersionId, range 1..) — The ID of the pipeline version to
 //!   start execution from.
+//! * `PipelineVersionAlias` (PipelineVersionAlias, len 1..128, pattern
+//!   ^[a-zA-Z0-9._\-]{1,128}$) — The alias of the pipeline version to start the execution
+//!   from. You can't specify this with `PipelineVersionId`. If no version of the pipeline has
+//!   this alias, the request fails with a `ResourceNotFound` error.
+//! * `RoleArn` (RoleArn, len 20..2048, pattern
+//!   ^arn:aws[a-z\-]*:iam::\d{12}:role/?[a-zA-Z_0-9+=,.@\-_/]+$) — The Amazon Resource Name
+//!   (ARN) of the IAM role that the execution uses. You must specify this parameter when you
+//!   start an execution of a pipeline that Amazon Web Services manages. You can't specify it
+//!   for a pipeline that you create, because its executions use the pipeline's role.
 //! * `SelectiveExecutionConfig` (SelectiveExecutionConfig) — The selective execution
 //!   configuration applied to the pipeline run.
 //!
@@ -411,9 +420,25 @@ fn start_run(
         .unwrap_or(crate::state::PIPELINE_INITIAL_VERSION);
     if version != crate::state::PIPELINE_INITIAL_VERSION {
         return Err(StartPipelineExecutionErrorModeled::ResourceNotFound(ResourceNotFound {
-            message: Some(format!(
-                "Pipeline {} does not have a version with id {version}.",
-                pipeline.arn
+            message: Some(crate::state::pipeline_version_id_not_found(
+                &pipeline.arn,
+                version,
+            )),
+        })
+        .into());
+    }
+    // The version to run may be named by ALIAS instead: "if no version of the pipeline has
+    // this alias, the request fails with a `ResourceNotFound` error". Resolved against the
+    // aliases the pipeline's versions hold, the way its describe resolves the same member.
+    if let Some(alias) = input
+        .pipeline_version_alias
+        .as_deref()
+        .filter(|alias| !pipeline.has_version_alias(alias))
+    {
+        return Err(StartPipelineExecutionErrorModeled::ResourceNotFound(ResourceNotFound {
+            message: Some(crate::state::pipeline_version_alias_not_found(
+                &pipeline.arn,
+                alias,
             )),
         })
         .into());

@@ -23,6 +23,8 @@ pub struct StartPipelineExecutionInput {
     pub selective_execution_config: Option<SelectiveExecutionConfig>,
     pub pipeline_version_id: Option<i64>,
     pub mlflow_experiment_name: Option<String>,
+    pub pipeline_version_alias: Option<String>,
+    pub role_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#StartPipelineExecutionResponse")]
