@@ -513,11 +513,12 @@ impl Interpreter<'_> {
             iterations: None,
             tolerated_count: tolerated_count.unwrap_or(0.0),
             tolerated_percentage: tolerated_percentage.unwrap_or(0.0),
-            // A state that declares no threshold tolerates no failed iteration, so
-            // there is no threshold for one to exceed; a DISTRIBUTED Map runs under one
-            // either way — the rule its items are judged by ([`super::map_items`]).
-            tolerant: declares_tolerance(state)
-                || map_processor(test.name, state).is_ok_and(|(_, distributed)| distributed),
+            // A tolerated-failure threshold is a MAP RUN's failure budget, which only a
+            // DISTRIBUTED `Map` starts one of: an inline state has no threshold for its
+            // failed iterations to exceed however its definition writes those members, so
+            // the iteration's own error stands — the rule its items are judged by where
+            // they really run ([`super::map_items`]).
+            tolerant: map_processor(test.name, state).is_ok_and(|(_, distributed)| distributed),
         };
         // "ItemReader — specifies a dataset and its location": a state that declares
         // one iterates THAT dataset rather than anything its own input carries, and

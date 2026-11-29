@@ -218,7 +218,7 @@ pub async fn invoke(
             cause: format!(
                 "the connection '{}' this task authenticates with is {}, which is not a state \
                  in which it holds authorization, so no request was made to '{}'",
-                super::asl::echoed(&connection.arn),
+                super::asl::echoed_arn(&connection.arn),
                 super::asl::echoed(&connection.state),
                 super::asl::echoed(&asked.endpoint)
             ),
@@ -758,7 +758,7 @@ fn resolved_connection(
                 "this task's '{CONNECTION_ARN_MEMBER}' is '{}', which is not the ARN of an \
                  EventBridge connection, so there is no connection to authorize its request \
                  through and nothing was run for it",
-                super::asl::echoed(arn)
+                super::asl::echoed_arn(arn)
             ),
         });
     }
@@ -766,7 +766,7 @@ fn resolved_connection(
         return Err(unsent(format!(
             "the connection '{}' this task authenticates with cannot be read, because this \
              emulator carries no EventBridge for it to belong to, so nothing was run for it",
-            super::asl::echoed(arn)
+            super::asl::echoed_arn(arn)
         )));
     };
     connections(arn).ok_or_else(|| Failed {
@@ -774,7 +774,7 @@ fn resolved_connection(
         cause: format!(
             "the connection '{}' this task authenticates with does not exist, so no request \
              was made for it",
-            super::asl::echoed(arn)
+            super::asl::echoed_arn(arn)
         ),
     })
 }

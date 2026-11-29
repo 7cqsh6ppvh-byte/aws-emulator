@@ -6,8 +6,8 @@
 //! The rules under test:
 //!
 //! 1. an update writes the settings its request NAMES onto the in-progress Map Run
-//!    its ARN resolves to, and leaves every setting the request does not name at what
-//!    the `Map` state declared;
+//!    its ARN resolves to, as the request names them, and leaves every setting the
+//!    request does not name at what the `Map` state declared;
 //! 2. an update changes the SETTINGS and not what the iterations produced: the status
 //!    the Map Run reaches is the one the thresholds its `Map` state ran its items
 //!    under decided — they are tolerated while the items that failed are inside the
@@ -36,13 +36,16 @@ use crate::state_machine_lifecycle::{
     PAST_THE_EXECUTION_DELAY, REGION,
 };
 
-/// The `maxConcurrency` a Map Run reports when it is running under NO limit.
+/// The `maxConcurrency` a Map Run reports when the `Map` state that started it declares
+/// NO limit.
 ///
 /// RECORDED value, written out rather than taken from the implementation:
 /// `DescribeMapRun` on a `Map` state that declares no `MaxConcurrency` answers
 /// `2147483647` (`sfn.describe-map-run-default-fields-and-execution-counts`), which is
 /// the largest value the modelled `integer` carries — `MaxConcurrency`'s own default
-/// of `0` is what the Amazon States Language defines as no limit.
+/// of `0` is what the Amazon States Language defines as no limit. A limit an
+/// `UpdateMapRun` NAMES is a different thing: the record reports the figure the request
+/// carried, `0` included.
 const UNLIMITED_CONCURRENCY: i64 = 2_147_483_647;
 
 /// The largest `toleratedFailureCount` the modelled `long` carries (range 0..), so a
@@ -205,9 +208,9 @@ async fn update_map_run_writes_the_settings_it_names_and_leaves_the_rest() {
             expected: (1, declared.1, declared.2),
         },
         SettingsCase {
-            case: "maxConcurrency at the published minimum of its range is no limit",
+            case: "maxConcurrency at the published minimum of its range is reported as sent",
             update: json!({ "maxConcurrency": 0 }),
-            expected: (UNLIMITED_CONCURRENCY, declared.1, declared.2),
+            expected: (0, declared.1, declared.2),
         },
         SettingsCase {
             case: "maxConcurrency at the largest value the modelled integer carries",

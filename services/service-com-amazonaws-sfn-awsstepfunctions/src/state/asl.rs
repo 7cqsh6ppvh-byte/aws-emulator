@@ -309,27 +309,6 @@ pub const TOLERATED_FAILURE_ERROR: &str = "States.ExceedToleratedFailureThreshol
 /// ([`trial`]) — so a client told about the same breach twice is told the same bytes.
 pub const TOLERATED_FAILURE_CAUSE: &str = "The specified tolerated failure threshold was exceeded";
 
-/// The members a `Map` state declares a tolerated-failure threshold through, in both
-/// the member and the reference-path form of each.
-const TOLERANCE_MEMBERS: &[&str] = &[
-    "ToleratedFailureCount",
-    "ToleratedFailureCountPath",
-    "ToleratedFailurePercentage",
-    "ToleratedFailurePercentagePath",
-];
-
-/// Whether `state` declares a tolerated-failure threshold at all.
-///
-/// A `Map` state that declares none tolerates no failed iteration, so there is no
-/// threshold for one to exceed: the iteration's OWN failure is the state's
-/// ([`map_items`]), and only a state that declares a threshold fails with
-/// [`TOLERATED_FAILURE_ERROR`] for going past it.
-pub(super) fn declares_tolerance(state: &Map<String, Value>) -> bool {
-    TOLERANCE_MEMBERS
-        .iter()
-        .any(|member| state.contains_key(*member))
-}
-
 /// The ASL predefined error name for an execution that ran longer than the
 /// `TimeoutSeconds` its definition declares ("States.Timeout").
 pub const TIMEOUT_ERROR: &str = "States.Timeout";
@@ -1103,9 +1082,10 @@ pub const MAX_STATE_NAME_CHARS: usize = 80;
 /// a worker that can never be handed the task. The state names itself around it
 /// ([`executing_state`], through [`names_its_state`]), because a definition may schedule
 /// tasks for several activities. The ARN is the caller's own, so it is clipped by
-/// [`echoed`].
+/// [`echoed_arn`] — through the bound the model states for an ARN, since naming WHICH
+/// activity is missing is the whole of what this cause carries.
 pub(super) fn activity_does_not_exist(arn: &str) -> String {
-    format!("{ACTIVITY_MISSING_OPENING}{} {ACTIVITY_MISSING_CLOSING}", echoed(arn))
+    format!("{ACTIVITY_MISSING_OPENING}{} {ACTIVITY_MISSING_CLOSING}", echoed_arn(arn))
 }
 
 /// How [`activity_does_not_exist`] opens and closes, which is what tells that diagnosis
@@ -1395,6 +1375,14 @@ pub struct MapItemOutcome {
     pub finished_at: Duration,
     /// Whether the iteration FAILED, which is what a Map Run's failure budget counts.
     pub failed: bool,
+    /// How many of the state's ITEMS this iteration processed: one, or every item of the
+    /// batch an `ItemBatcher` grouped them into, which one iteration is handed whole.
+    ///
+    /// A Map Run's `itemCounts` count the ITEMS the run processed rather than the
+    /// iterations that processed them, so a batch that failed counts every item in it as
+    /// failed and one that succeeded counts every item in it as succeeded
+    /// ([`super::item_batcher::item_count`]).
+    pub count: u64,
 }
 
 /// One Distributed Map state the walk ran, as the Map Run it started.
@@ -1431,6 +1419,9 @@ pub struct StartedMapRun {
     pub tolerated_failure_percentage: f32,
     /// How many items the state iterated.
     pub total_items: i64,
+    /// How many ITERATIONS it ran — so how many child workflow executions it started —
+    /// which a state that batches its items has fewer of than it has items.
+    pub total_executions: i64,
     /// How each item the state iterated turned out, in the order the iterations
     /// finished: what the Map Run counts an item under, and from which offset.
     pub items: Vec<MapItemOutcome>,
@@ -2235,8 +2226,6 @@ struct MapPlan<'a> {
     concurrency: usize,
     tolerated_count: u64,
     tolerated_percentage: f64,
-    /// Whether the state declares any tolerated-failure member at all.
-    tolerance_declared: bool,
     /// What the attempt being CONTINUED ran each item as, by item index, for a walk
     /// that continues one ([`super::integration::ResumedMapRun::items`]): the items
     /// whose child workflow execution already succeeded are not run again. `None` for
@@ -3422,6 +3411,13 @@ fn interpret(
                 None,
             )
             .with_map_runs(kept_map_runs);
+            // The EVENT the execution ends on names the bound that ended it, though:
+            // "executionTimedOutEventDetails" carries the error of the closure, which is
+            // the name the language gives an execution that ran past its own allowance
+            // ([`TIMEOUT_ERROR`]) — the one a `Catch` or a `Retry` of that closure names.
+            if let Some(ended) = timed_out.steps.last_mut() {
+                ended.details.error = Some(TIMEOUT_ERROR.to_string());
+            }
             // The execution ended at the timeout, so a job it had started is waited
             // for by nothing: it is the caller's to stop, like a job a failed state
             // abandoned.

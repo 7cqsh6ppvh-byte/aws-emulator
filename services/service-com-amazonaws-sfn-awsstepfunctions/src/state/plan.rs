@@ -218,6 +218,7 @@ pub struct PlannedMapRun {
     pub tolerated_failure_count: i64,
     pub tolerated_failure_percentage: f32,
     pub total_items: i64,
+    pub total_executions: i64,
     /// Each item the `Map` state iterated, with the instant its iteration finished:
     /// what the stored record counts its items from.
     pub items: Vec<MapRunItem>,
@@ -809,7 +810,15 @@ fn plan_from_run(
             },
             state_name: step.state_name,
             details: if step.terminal {
-                outcome.clone()
+                // The terminal event reports what the attempt ENDED with. A bound that
+                // cut the run off names its own error on the event alone — the execution
+                // record carries none for it — so an error the walk wrote on the terminal
+                // STEP stands where the outcome names none.
+                EventDetails {
+                    error: outcome.error.clone().or(step.details.error),
+                    cause: outcome.cause.clone().or(step.details.cause),
+                    ..outcome.clone()
+                }
             } else {
                 step.details
             },
@@ -835,6 +844,7 @@ fn plan_from_run(
             tolerated_failure_count: map_run.tolerated_failure_count,
             tolerated_failure_percentage: map_run.tolerated_failure_percentage,
             total_items: map_run.total_items,
+            total_executions: map_run.total_executions,
             // Each ITEM is owed the same way the Map Run around it is: its iteration
             // finished at its own offset into the walk, and is counted one `settle`
             // after that instant, under the same floor — so the last item to finish
@@ -847,6 +857,7 @@ fn plan_from_run(
                     due_at: after(start, settle.saturating_add(item.finished_at))
                         .max(no_sooner_than),
                     failed: item.failed,
+                    count: i64::try_from(item.count).unwrap_or(i64::MAX),
                 })
                 .collect(),
             // And each CHILD execution: it started when its own iteration did, and the

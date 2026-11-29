@@ -744,6 +744,10 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         if self.retry_activity_task(
             token,
             asl::task_closure_errors(heartbeat),
+            // A bound that ran out is reported by its ERROR NAME alone: nobody
+            // answered it, so there is no diagnostic text to carry
+            // ([`Self::fail_timed_out_task`]).
+            None,
             EVENT_ACTIVITY_TIMED_OUT,
             due,
         ) {
@@ -961,6 +965,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         &mut self,
         token: &str,
         errors: &[&str],
+        cause: Option<&str>,
         failure_event: &str,
         at: SystemTime,
     ) -> bool {
@@ -1019,8 +1024,15 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             &task.state_name,
             at,
             // The attempt is recorded as having failed under the name the failure is
-            // REPORTED by, which is the first of the names it answers to.
-            EventDetails::of_failure(errors.first().map(|error| (*error).to_string()), None),
+            // REPORTED by, which is the first of the names it answers to, and with the
+            // diagnostic text whoever reported it reported beside that name: the event
+            // of a CLOSED attempt carries the whole of what closed it, exactly as the
+            // event of a closure no retrier answered for does
+            // ([`crate::state::plan_task_failure`]).
+            EventDetails::of_failure(
+                errors.first().map(|error| (*error).to_string()),
+                cause.map(str::to_string),
+            ),
         );
         candidate.push_state_event(
             EVENT_ACTIVITY_SCHEDULED,
@@ -1063,9 +1075,10 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         &mut self,
         token: &str,
         error: &str,
+        cause: Option<&str>,
         at: SystemTime,
     ) -> bool {
-        self.retry_activity_task(token, &[error], EVENT_ACTIVITY_FAILED, at)
+        self.retry_activity_task(token, &[error], cause, EVENT_ACTIVITY_FAILED, at)
     }
 
     /// Whether the state the task `token` names belongs to — or any concurrent state it is
@@ -1374,7 +1387,17 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         if let Some(step) = waiting_at {
             execution.redrive_step = Some(step);
         }
-        execution.push_event(EVENT_EXECUTION_TIMED_OUT, due);
+        // The event the execution ends on names the bound that ended it:
+        // "executionTimedOutEventDetails" carries the error of the closure, which is the
+        // name the language gives an execution that ran past its own allowance — the one
+        // a `Catch` or a `Retry` of that closure names — while the execution RECORD
+        // reports the status alone, exactly as a walk that computed past the bound leaves
+        // it ([`asl`]).
+        execution.push_detailed_event(
+            EVENT_EXECUTION_TIMED_OUT,
+            due,
+            EventDetails::of_failure(Some(asl::TIMEOUT_ERROR.to_string()), None),
+        );
         execution.retained_bytes = execution.measure();
         let after = execution.retained_bytes;
         self.retained_bytes = self
@@ -2761,11 +2784,14 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             tolerated_failure_count: plan.tolerated_failure_count,
             tolerated_failure_percentage: plan.tolerated_failure_percentage,
             total_items: plan.total_items,
+            total_executions: plan.total_executions,
             // Nothing this Map Run iterated is counted yet: each item is counted from
             // the instant its own iteration finished, which the clock has still to
             // reach, exactly as the Map Run's status is.
             succeeded_items: 0,
             failed_items: 0,
+            succeeded_executions: 0,
+            failed_executions: 0,
             items: plan.items,
             redrive_count,
             // "If you have not yet redriven [...] the redriveDate is null": the
@@ -3020,9 +3046,13 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         }
         let before = map_run.retained_bytes;
         if let Some(max_concurrency) = max_concurrency {
-            // A caller's `0` is the same "no limit" the `Map` state's own default is,
-            // so the record reports it the one way a Map Run reports no limit.
-            map_run.max_concurrency = reported_max_concurrency(i64::from(max_concurrency));
+            // The limit the REQUEST carries, as it carries it: "the maximum number of
+            // child workflow executions that can be specified to run in parallel for the
+            // Map Run" is what the caller just set, so the read-back reports that figure
+            // and never a stand-in for it. The substitution
+            // ([`reported_max_concurrency`]) belongs to the `Map` state that declares NO
+            // limit, which is a different thing from a caller naming one.
+            map_run.max_concurrency = max_concurrency;
         }
         if let Some(tolerated_failure_count) = tolerated_failure_count {
             map_run.tolerated_failure_count = tolerated_failure_count;

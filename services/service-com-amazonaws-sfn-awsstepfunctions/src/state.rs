@@ -658,6 +658,21 @@ pub const EVENT_MAP_ITERATION_SUCCEEDED: &str = "MapIterationSucceeded";
 pub const EVENT_MAP_ITERATION_FAILED: &str = "MapIterationFailed";
 pub const EVENT_MAP_ITERATION_ABORTED: &str = "MapIterationAborted";
 
+/// The history event a DISTRIBUTED `Map` state writes when the MAP RUN it starts
+/// begins, carrying that run's own ARN
+/// (`smithy_query(query="shape",shape="MapRunStartedEventDetails")`).
+///
+/// A Map Run is a resource of its own, and the parent execution's history is where it is
+/// correlated with the execution that started it: the run's child workflow executions
+/// have histories of their OWN, so what the parent records about the fan-out is the run
+/// rather than the states inside it. An inline `Map` starts no Map Run and writes none of
+/// these events.
+pub const EVENT_MAP_RUN_STARTED: &str = "MapRunStarted";
+
+/// The history events such a state writes for the status that Map Run reached.
+pub const EVENT_MAP_RUN_SUCCEEDED: &str = "MapRunSucceeded";
+pub const EVENT_MAP_RUN_FAILED: &str = "MapRunFailed";
+
 /// The history event a `Parallel` state writes when its branches start, written again
 /// for each attempt a `Retry` makes.
 pub const EVENT_PARALLEL_STATE_STARTED: &str = "ParallelStateStarted";
@@ -1853,6 +1868,10 @@ pub struct EventDetails {
     pub redrive_count: Option<i32>,
     /// The index of the item one `Map` iteration was handed.
     pub index: Option<i32>,
+    /// The ARN of the MAP RUN a DISTRIBUTED `Map` state's own events name
+    /// ([`EVENT_MAP_RUN_STARTED`]), which is the resource the fan-out ran as. `None` for
+    /// every event that names no Map Run.
+    pub map_run_arn: Option<String>,
     /// How many items a `Map` state is iterating.
     pub length: Option<i32>,
     /// "Map of variable name and value as a serialized JSON representation": the
@@ -1888,6 +1907,7 @@ impl EventDetails {
             + text(&self.cause)
             + text(&self.location)
             + text(&self.task_role_arn)
+            + text(&self.map_run_arn)
             + self
                 .assigned_variables
                 .iter()

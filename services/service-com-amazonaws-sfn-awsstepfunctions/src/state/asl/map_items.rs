@@ -268,10 +268,14 @@ impl Interpreter<'_> {
             declared => declared.min(MAX_LIVE_MAP_ITERATIONS),
         };
         // "ToleratedFailureCount" and "ToleratedFailurePercentage" are what lets a
-        // state go on iterating past a failed item; a state that declares neither
-        // tolerates none, so the first failure is the state's own and the iterations
-        // that had not finished stop there.
-        let tolerant = plan.distributed || plan.tolerance_declared;
+        // state go on iterating past a failed item, and they are a MAP RUN's budget: the
+        // language defines a tolerated-failure threshold for a Distributed Map alone
+        // ([`TOLERATED_FAILURE_ERROR`]). An INLINE `Map` starts no Map Run, so it has no
+        // threshold however its definition writes those members: its first failed
+        // iteration is the state's own failure — under that ITERATION's error, which is
+        // what the state's `Catch` is matched against — and the iterations that had not
+        // finished stop there.
+        let tolerant = plan.distributed;
         let mut at = at;
         for chunk in plan.items.chunks(batch) {
             match self.run_chunk(plan, chunk, effective, context, at, tallied, tolerant) {
@@ -288,12 +292,19 @@ impl Interpreter<'_> {
         if tallied.failures == 0 {
             return (Ok(in_item_order(&mut tallied.results)), at);
         }
-        if super::super::within_tolerated_failures(
-            i64::try_from(tallied.failures).unwrap_or(i64::MAX),
-            i64::try_from(plan.items.len()).unwrap_or(i64::MAX),
-            i64::try_from(plan.tolerated_count).unwrap_or(i64::MAX),
-            plan.tolerated_percentage,
-        ) {
+        // The budget is weighed only where there IS one: a state with no threshold
+        // tolerates no failure, whatever figure its definition carries.
+        if tolerant
+            && super::super::within_tolerated_failures(
+                i64::try_from(tallied.failures).unwrap_or(i64::MAX),
+                // "The maximum PERCENTAGE of failed items" is a share of the state's
+                // ITEMS, which a batched state holds more of than it has iterations
+                // ([`item_total`]), so both figures the share is read off count items.
+                i64::try_from(item_total(plan)).unwrap_or(i64::MAX),
+                i64::try_from(plan.tolerated_count).unwrap_or(i64::MAX),
+                plan.tolerated_percentage,
+            )
+        {
             return (Ok(in_item_order(&mut tallied.results)), at);
         }
         // A Distributed Map reports its own tolerated-failure error; an inline Map
@@ -476,6 +487,10 @@ impl Interpreter<'_> {
             };
             Self::item_done(&mut iteration, &branch, tallied);
             let index = iteration.index;
+            // How many of the state's ITEMS this iteration processed: the batch it was
+            // handed holds that many, and the Map Run counts the items rather than the
+            // iterations ([`MapItemOutcome::count`]).
+            let processed = u64::try_from(iteration.item_count).unwrap_or(1);
             let from = self.steps.len();
             // The event the enclosing execution records for an iteration it stepped
             // through; a DISTRIBUTED item's outcome is its CHILD execution's own, which
@@ -516,13 +531,15 @@ impl Interpreter<'_> {
                     tallied.items.push(MapItemOutcome {
                         finished_at: branch.end,
                         failed: false,
+                        count: processed,
                     });
                 }
                 Err(failure) => {
-                    tallied.failures += 1;
+                    tallied.failures += processed;
                     tallied.items.push(MapItemOutcome {
                         finished_at: branch.end,
                         failed: true,
+                        count: processed,
                     });
                     if tallied
                         .first_failure
@@ -615,6 +632,9 @@ impl Interpreter<'_> {
             tallied.items.push(MapItemOutcome {
                 finished_at: batch_start,
                 failed: false,
+                // The items the child it KEPT processed, which that execution already
+                // reports ([`super::super::integration::FinishedChild::item_count`]).
+                count: u64::try_from(kept.item_count).unwrap_or(1),
             });
             tallied.children.push((
                 index,
@@ -963,5 +983,23 @@ impl Interpreter<'_> {
                 kept: None,
             },
         ));
+    }
+}
+
+/// How many ITEMS a `Map` state's plan covers: one per iteration, and every item of
+/// every batch for a state that declares an `ItemBatcher`, whose iterations are handed a
+/// batch each.
+///
+/// What a Map Run reports and what its failure budget is weighed against are the state's
+/// ITEMS — "the total number of items processed", "the maximum number of failed items" —
+/// so one reading serves the total wherever it is needed.
+pub(super) fn item_total(plan: &MapPlan<'_>) -> usize {
+    match plan.batched {
+        true => plan
+            .items
+            .iter()
+            .map(super::super::item_batcher::item_count)
+            .sum(),
+        false => plan.items.len(),
     }
 }

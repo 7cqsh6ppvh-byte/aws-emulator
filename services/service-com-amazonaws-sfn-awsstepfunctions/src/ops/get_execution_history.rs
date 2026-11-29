@@ -721,6 +721,23 @@ fn projected(
         crate::state::EVENT_MAP_ITERATION_ABORTED => {
             event.map_iteration_aborted_event_details = Some(iteration(stored));
         }
+        // The MAP RUN a DISTRIBUTED `Map` state started, which the parent execution's
+        // history names by its own ARN: "the Amazon Resource Name (ARN) of a Map Run
+        // that was started".
+        crate::state::EVENT_MAP_RUN_STARTED => {
+            event.map_run_started_event_details = Some(MapRunStartedEventDetails {
+                map_run_arn: stored.details.map_run_arn.clone(),
+            });
+        }
+        // And the failure that run ended with, which is the failure of the `Map` state
+        // around it: "the error code of the Map Run failure" beside the explanation of
+        // it. `MapRunSucceeded` has no detail structure at all, the model giving it none.
+        crate::state::EVENT_MAP_RUN_FAILED => {
+            event.map_run_failed_event_details = Some(MapRunFailedEventDetails {
+                error: reported_error(&stored.details),
+                cause: stored.details.cause.clone(),
+            });
+        }
         // An expression of a state that could not be evaluated: "the name of the
         // state in which the evaluation error occurred" is required, so an event
         // whose record names no state reports no detail at all, and the location is

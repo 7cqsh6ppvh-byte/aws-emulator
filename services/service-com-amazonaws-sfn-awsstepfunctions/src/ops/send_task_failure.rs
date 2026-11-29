@@ -356,7 +356,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // no `error` names none, which only a retrier on the `States.ALL`
                 // wildcard answers for.
                 let reported = input.error.clone().unwrap_or_default();
-                if store.retry_failed_activity_task(&input.task_token, &reported, now) {
+                // "A more detailed explanation of the cause of the failure": the
+                // closed attempt's own event carries it beside the error, so a history
+                // read after the retry reports the whole of what the worker said.
+                if store.retry_failed_activity_task(
+                    &input.task_token,
+                    &reported,
+                    input.cause.as_deref(),
+                    now,
+                ) {
                     return Ok(SendTaskFailureOutput {});
                 }
 

@@ -201,43 +201,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // from that instant on, so a Map Run reports the progress its items have made;
         // the items a Map Run its execution STOPPED never finished are the ones it
         // aborted.
-        let total = map_run.total_items;
-        let succeeded = map_run.succeeded_items;
-        let failed = map_run.failed_items;
-        let unfinished = total.saturating_sub(succeeded.saturating_add(failed)).max(0);
-        let (pending, aborted) = match map_run.status.as_str() {
-            crate::state::MAP_RUN_STATUS_ABORTED => (0, unfinished),
-            _ => (unfinished, 0),
-        };
-        // "The item count for each processing status" and "the count of child workflow
-        // executions for each status" are the SAME counts here: a Distributed Map runs
-        // one child workflow execution per item, and this emulator interprets each of
-        // them. `resultsWritten` is what the Map state actually put in its output,
-        // which is one result per item whose iteration succeeded.
-        let counts = || MapRunItemCounts {
-            pending,
-            // No item of a Map Run this emulator ran is left part-way: the walk runs
-            // each one to its own outcome inside the call that started the execution,
-            // so an item is pending or finished and never running.
-            running: 0,
-            succeeded,
-            failed,
-            // Nothing times an ITEM out: a `TimeoutSeconds` the iteration's own states
-            // declare fails that item, which `failed` counts.
-            timed_out: 0,
-            aborted,
-            total,
-            results_written: succeeded,
-            // "items [...] that cannot be redriven because their execution status is
-            // terminal" and "items [...] currently waiting to be redriven": a redrive
-            // of this Map Run's execution re-runs its `Map` state in the call that
-            // asks for it, so nothing is ever left waiting, and no item is left in a
-            // status a re-run cannot start from.
-            failures_not_redrivable: Some(0),
-            pending_redrive: Some(0),
-        };
-        let items = counts();
-        let executions = execution_counts(&counts());
+        let aborting = map_run.status == crate::state::MAP_RUN_STATUS_ABORTED;
+        let items = counts_of(
+            map_run.total_items,
+            map_run.succeeded_items,
+            map_run.failed_items,
+            aborting,
+        );
+        // "The count of child workflow executions for each status" is counted off the
+        // EXECUTIONS the run started rather than off the ITEMS they processed: a state
+        // that declares an `ItemBatcher` hands one child workflow execution a whole
+        // batch, so one execution carries several items and the two counts differ. A
+        // state that batches nothing runs one child per item, where they agree.
+        let executions = execution_counts(&counts_of(
+            map_run.total_executions,
+            map_run.succeeded_executions,
+            map_run.failed_executions,
+            aborting,
+        ));
         Ok(DescribeMapRunOutput {
             map_run_arn: map_run.arn.clone(),
             execution_arn: map_run.execution_arn.clone(),
@@ -257,9 +238,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// The counts one tally reports: how `total` of something split into `succeeded` and
+/// `failed` so far, with the rest still PENDING — or ABORTED, for a Map Run whose
+/// execution stopped before they finished (`aborting`).
+///
+/// One reading for both tallies a Map Run carries, since "the item count for each
+/// processing status" and "the count of child workflow executions for each status" are
+/// the same arithmetic over different subjects.
+fn counts_of(total: i64, succeeded: i64, failed: i64, aborting: bool) -> MapRunItemCounts {
+    let unfinished = total.saturating_sub(succeeded.saturating_add(failed)).max(0);
+    let (pending, aborted) = match aborting {
+        true => (0, unfinished),
+        false => (unfinished, 0),
+    };
+    MapRunItemCounts {
+        pending,
+        // Nothing of a Map Run this emulator ran is left part-way: the walk runs each
+        // item to its own outcome inside the call that started the execution, so one is
+        // pending or finished and never running.
+        running: 0,
+        succeeded,
+        failed,
+        // Nothing times an ITEM out: a `TimeoutSeconds` the iteration's own states
+        // declare fails that item, which `failed` counts.
+        timed_out: 0,
+        aborted,
+        total,
+        // `resultsWritten` is what the Map state actually put in its output, which is
+        // one result per iteration that succeeded.
+        results_written: succeeded,
+        // "items [...] that cannot be redriven because their execution status is
+        // terminal" and "items [...] currently waiting to be redriven": a redrive of
+        // this Map Run's execution re-runs its `Map` state in the call that asks for it,
+        // so nothing is ever left waiting, and no item is left in a status a re-run
+        // cannot start from.
+        failures_not_redrivable: Some(0),
+        pending_redrive: Some(0),
+    }
+}
+
 /// The same counts as a `MapRunExecutionCounts`: the two structures carry the same
-/// members, and this emulator's Distributed Map runs one child workflow execution per
-/// item, so one count is written once and projected here.
+/// members, so one tally is computed once ([`counts_of`]) and projected here.
 fn execution_counts(items: &MapRunItemCounts) -> MapRunExecutionCounts {
     MapRunExecutionCounts {
         pending: items.pending,

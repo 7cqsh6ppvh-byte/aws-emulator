@@ -35,11 +35,20 @@ pub struct MapRun {
     pub tolerated_failure_count: i64,
     pub tolerated_failure_percentage: f32,
     pub total_items: i64,
+    /// How many CHILD WORKFLOW EXECUTIONS the run started: one per iteration, which a
+    /// state that batches its items holds fewer of than it has items — "the count of
+    /// child workflow executions for each status" is counted off these and
+    /// `itemCounts` off the items themselves.
+    pub total_executions: i64,
     /// How many of the items the clock has already finished produced a result, and
     /// how many failed: the counts GROW as each item comes due, so what a caller
     /// reads is what the Map Run has done so far rather than what it will have done.
     pub succeeded_items: i64,
     pub failed_items: i64,
+    /// The same, counted per ITERATION — so per child workflow execution — rather than
+    /// per item.
+    pub succeeded_executions: i64,
+    pub failed_executions: i64,
     /// The items the clock has NOT finished yet, in the order they finish. Drained by
     /// [`ComAmazonawsSfnAwsstepfunctionsState::settle`] into the counts above, which
     /// is also where the failure budget is weighed.
@@ -73,6 +82,10 @@ pub struct PendingMapRunOutcome {
 pub struct MapRunItem {
     pub due_at: SystemTime,
     pub failed: bool,
+    /// How many of the run's ITEMS this one outcome covers: one, or every item of the
+    /// batch an `ItemBatcher` grouped them into, which one iteration processes whole
+    /// ([`asl::MapItemOutcome::count`]).
+    pub count: i64,
 }
 
 /// What a Map Run reports as its `maxConcurrency` for a declared limit of `limit`:
@@ -86,8 +99,10 @@ pub struct MapRunItem {
 /// state that declares no `MaxConcurrency` answers `2147483647`
 /// (`sfn.describe-map-run-default-fields-and-execution-counts`).
 ///
-/// One rule for both the `Map` state that declares the limit ([`asl`]) and the
-/// `UpdateMapRun` that changes it, so one Map Run never reports "no limit" two ways.
+/// One rule for the `Map` state that declares the limit ([`asl`]), so one Map Run never
+/// reports "no limit" two ways. A caller's own `UpdateMapRun` is a different thing: it
+/// names the limit the Map Run is to run under, and the record reports that figure as it
+/// was named ([`ComAmazonawsSfnAwsstepfunctionsState::update_map_run`]).
 pub fn reported_max_concurrency(limit: i64) -> i32 {
     if limit <= 0 {
         i32::MAX
@@ -181,11 +196,17 @@ impl MapRun {
                 break;
             }
             counted += 1;
+            // An iteration handed a BATCH processed every item in it, so what it
+            // reached is counted for each of them ([`MapRunItem::count`]) — while the
+            // CHILD EXECUTION that ran the batch is one execution however many items
+            // it was handed.
             if !item.failed {
-                self.succeeded_items = self.succeeded_items.saturating_add(1);
+                self.succeeded_items = self.succeeded_items.saturating_add(item.count);
+                self.succeeded_executions = self.succeeded_executions.saturating_add(1);
                 continue;
             }
-            self.failed_items = self.failed_items.saturating_add(1);
+            self.failed_items = self.failed_items.saturating_add(item.count);
+            self.failed_executions = self.failed_executions.saturating_add(1);
             if breached_at.is_none()
                 && fails_on_budget
                 && !within_tolerated_failures(

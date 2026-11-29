@@ -19,7 +19,9 @@
 //!    themselves failed with; a count the threshold still tolerates leaves the
 //!    iteration's own error standing; the breach ENDS the state, so what the state's own
 //!    `Catch` declares for that error does not save it — and an EXECUTION's `Map` state,
-//!    whose items really run, ends with the same error and the same sentence;
+//!    whose items really run, ends with the same error and the same sentence. The
+//!    threshold is a MAP RUN's failure budget, so an INLINE state has none and its
+//!    iteration's own error is what it fails with;
 //! 3. a failed-iteration count describing more iterations than the state HAS is a
 //!    defect of the request, refused 400 in the service's own sentence;
 //! 4. a failure a `Catch` of the state took over reports the document that catcher's
@@ -77,6 +79,15 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 /// One `Map` state's definition, from the members a row varies.
 fn map_state(members: &str) -> String {
     format!(r#"{{"Type":"Map",{members},{PROCESSOR},"End":true}}"#)
+}
+
+/// The same state in DISTRIBUTED mode: the one mode the Amazon States Language defines a
+/// tolerated-failure threshold for, since the threshold is a MAP RUN's failure budget
+/// and an inline `Map` starts none.
+fn distributed_map_state(members: &str) -> String {
+    format!(
+        r#"{{"Type":"Map",{members},"ItemProcessor":{{"ProcessorConfig":{{"Mode":"DISTRIBUTED"}},"StartAt":"P","States":{{"P":{{"Type":"Pass","End":true}}}}}},"End":true}}"#
+    )
 }
 
 /// `TestState`'s request body, at the level that reports the data flow.
@@ -324,6 +335,9 @@ struct ThresholdCase {
     case: &'static str,
     /// The bounds and error handling the `Map` state declares.
     members: String,
+    /// Whether the state's processor declares `"Mode": "DISTRIBUTED"`, which is the one
+    /// mode a tolerated-failure threshold governs.
+    distributed: bool,
     /// How many items the state iterates.
     items: &'static str,
     /// `stateConfiguration.mapIterationFailureCount`.
@@ -333,15 +347,16 @@ struct ThresholdCase {
     cause: &'static str,
 }
 
-/// A `Map` state whose failed-iteration count goes past the threshold it declared fails
-/// with the BREACH of that threshold; a count the threshold still tolerates leaves the
-/// iteration's own error standing.
+/// A DISTRIBUTED `Map` state whose failed-iteration count goes past the threshold it
+/// declared fails with the BREACH of that threshold; a count the threshold still
+/// tolerates — and an INLINE state, which has no threshold for one to exceed whatever
+/// figure its definition carries — leaves the iteration's own error standing.
 ///
-/// Rows vary along which form of the threshold the state declares (count, percentage,
-/// both, neither), where the count falls against it (under, at, over), how many items
-/// there are for a percentage to be a share of, and whether the state declares a
-/// catcher for the error the breach raises — which does not save the state from it,
-/// since the breach is what ended the state.
+/// Rows vary along the processor's mode, which form of the threshold the state declares
+/// (count, percentage, both, neither), where the count falls against it (under, at,
+/// over), how many items there are for a percentage to be a share of, and whether the
+/// state declares a catcher for the error the breach raises — which does not save the
+/// state from it, since the breach is what ended the state.
 #[tokio::test]
 async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach() {
     const CATCH_THRESHOLD: &str =
@@ -350,6 +365,7 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
         ThresholdCase {
             case: "one failure, one tolerated: the iteration's own error stands",
             members: r#""ItemsPath":"$.refs","ToleratedFailureCount":1"#.to_string(),
+            distributed: true,
             items: "[1,2,3]",
             failures: Some(1),
             status: "FAILED",
@@ -359,6 +375,7 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
         ThresholdCase {
             case: "two failures, one tolerated: the threshold is what terminates it",
             members: r#""ItemsPath":"$.refs","ToleratedFailureCount":1"#.to_string(),
+            distributed: true,
             items: "[1,2,3]",
             failures: Some(2),
             status: "FAILED",
@@ -368,6 +385,7 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
         ThresholdCase {
             case: "a declared threshold of none is exceeded by the first failure",
             members: r#""ItemsPath":"$.refs","ToleratedFailureCount":0"#.to_string(),
+            distributed: true,
             items: "[1,2,3]",
             failures: Some(1),
             status: "FAILED",
@@ -377,6 +395,7 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
         ThresholdCase {
             case: "no threshold declared at all: there is none to exceed",
             members: r#""ItemsPath":"$.refs""#.to_string(),
+            distributed: false,
             items: "[1,2,3]",
             failures: Some(3),
             status: "FAILED",
@@ -386,6 +405,7 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
         ThresholdCase {
             case: "one failure of three is inside the tolerated share",
             members: r#""ItemsPath":"$.refs","ToleratedFailurePercentage":50"#.to_string(),
+            distributed: true,
             items: "[1,2,3]",
             failures: Some(1),
             status: "FAILED",
@@ -395,6 +415,7 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
         ThresholdCase {
             case: "two failures of three are past the tolerated share",
             members: r#""ItemsPath":"$.refs","ToleratedFailurePercentage":50"#.to_string(),
+            distributed: true,
             items: "[1,2,3]",
             failures: Some(2),
             status: "FAILED",
@@ -406,6 +427,7 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
             members:
                 r#""ItemsPath":"$.refs","ToleratedFailureCount":0,"ToleratedFailurePercentage":75"#
                     .to_string(),
+            distributed: true,
             items: "[1,2,3,4]",
             failures: Some(3),
             status: "FAILED",
@@ -415,6 +437,7 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
         ThresholdCase {
             case: "no failed iteration is reported at all",
             members: r#""ItemsPath":"$.refs","ToleratedFailureCount":0"#.to_string(),
+            distributed: true,
             items: "[1,2,3]",
             failures: None,
             status: "FAILED",
@@ -424,6 +447,7 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
         ThresholdCase {
             case: "a count of zero failures breaches nothing",
             members: r#""ItemsPath":"$.refs","ToleratedFailureCount":0"#.to_string(),
+            distributed: true,
             items: "[1,2,3]",
             failures: Some(0),
             status: "FAILED",
@@ -433,18 +457,46 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
         ThresholdCase {
             case: "the state's own handler does not save it from the breach",
             members: format!(r#""ItemsPath":"$.refs","ToleratedFailureCount":1,{CATCH_THRESHOLD}"#),
+            distributed: true,
             items: "[1,2,3]",
             failures: Some(3),
             status: "FAILED",
             error: THRESHOLD_ERROR,
             cause: THRESHOLD_CAUSE,
         },
+        // An INLINE state starts no Map Run, so there is no threshold for its failed
+        // iterations to exceed however its definition writes those members: the
+        // iteration's own error is the state's, past the declared figure as well as
+        // inside it.
+        ThresholdCase {
+            case: "an inline state past the figure it declares still reports the iteration",
+            members: r#""ItemsPath":"$.refs","ToleratedFailureCount":1"#.to_string(),
+            distributed: false,
+            items: "[1,2,3]",
+            failures: Some(3),
+            status: "FAILED",
+            error: ITERATION_ERROR,
+            cause: ITERATION_CAUSE,
+        },
+        ThresholdCase {
+            case: "an inline state's threshold catcher never takes the iteration's error",
+            members: format!(r#""ItemsPath":"$.refs","ToleratedFailureCount":0,{CATCH_THRESHOLD}"#),
+            distributed: false,
+            items: "[1,2,3]",
+            failures: Some(2),
+            status: "FAILED",
+            error: ITERATION_ERROR,
+            cause: ITERATION_CAUSE,
+        },
     ];
 
     let emulator = Emulator::new();
     for case in &cases {
         let label = case.case;
-        let definition = map_state(&case.members);
+        let definition = match case.distributed {
+            true => distributed_map_state(&case.members),
+            false => map_state(&case.members),
+        };
         let input = format!(r#"{{"refs":{}}}"#, case.items);
         let mut request = traced(&definition, &input);
         request["mock"] = json!({
@@ -483,7 +535,7 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
 #[tokio::test]
 async fn the_breach_is_reported_beside_the_states_iteration_stages() {
     let emulator = Emulator::new();
-    let definition = map_state(
+    let definition = distributed_map_state(
         r#""ItemsPath":"$.refs","ItemSelector":{"ref.$":"$$.Map.Item.Value"},"MaxConcurrency":2,"ToleratedFailureCount":1"#,
     );
     let mut request = traced(&definition, r#"{"refs":["a", "b", "c"]}"#);
@@ -518,8 +570,8 @@ async fn the_breach_is_reported_beside_the_states_iteration_stages() {
 }
 
 /// The breach is one rule with one sentence, whichever walk reaches it: an EXECUTION's
-/// own `Map` state, whose items really run and really fail, ends with the same error and
-/// the same fixed cause the single-state trial reports.
+/// own DISTRIBUTED `Map` state, whose items really run and really fail, ends with the
+/// same error and the same fixed cause the single-state trial reports.
 #[tokio::test]
 async fn an_executions_map_state_reports_the_same_breach() {
     let emulator = Emulator::new();
@@ -529,10 +581,12 @@ async fn an_executions_map_state_reports_the_same_breach() {
             "Fan": {
                 "Type": "Map",
                 "ItemsPath": "$.refs",
-                // Declared, so the state HAS a threshold for its failed items to
-                // exceed; the items themselves fail of their own accord.
+                // Declared on a DISTRIBUTED processor, so the state starts a Map Run
+                // and HAS a threshold for its failed items to exceed; the items
+                // themselves fail of their own accord.
                 "ToleratedFailureCount": 1,
                 "ItemProcessor": {
+                    "ProcessorConfig": { "Mode": "DISTRIBUTED" },
                     "StartAt": "Boom",
                     "States": {
                         "Boom": {

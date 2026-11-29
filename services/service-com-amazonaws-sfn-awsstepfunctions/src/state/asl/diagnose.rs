@@ -157,6 +157,17 @@ pub fn echoed(value: &str) -> String {
     clipped(value, MAX_ECHOED_CHARS)
 }
 
+/// `arn` as a diagnostic echoes a value that names a RESOURCE: within the characters
+/// the ARN of a resource carries ([`crate::state::MAX_ARN_BYTES`], the modelled `Arn`
+/// shape's own `len 1..256`), rather than the shorter bound a NAME is echoed through.
+///
+/// The one thing such a cause carries is WHICH resource is meant, so an ARN inside the
+/// bound the model states for one is named in full and only a value longer than any ARN
+/// can be is clipped — which bounds the amplification [`echoed`] bounds just the same.
+pub fn echoed_arn(arn: &str) -> String {
+    clipped(arn, super::super::MAX_ARN_BYTES)
+}
+
 /// `value` clipped to `cap` characters, with an ellipsis marking what was dropped.
 ///
 /// The ellipsis is one of the `cap`, so the result never carries more characters

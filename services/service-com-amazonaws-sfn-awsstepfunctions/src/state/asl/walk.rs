@@ -1455,6 +1455,11 @@ impl Interpreter<'_> {
                 )
             }
         };
+        // The state has been ENTERED — its own members have been read and its input
+        // built — so its entry is recorded here, before anything the SCHEDULING of its
+        // task can fail at: a state that failed at the queue it was to be scheduled
+        // under still entered, and the history of such a run holds that entry.
+        self.push_entered("TaskStateEntered", name, at, raw);
         // "GetActivityTask ... used by workers to retrieve a task (with the specified
         // activity ARN) which has been scheduled for execution by a running state
         // machine": the task is queued UNDER the activity, so a `Resource` naming one
@@ -1466,7 +1471,6 @@ impl Interpreter<'_> {
         if !self.tasks.activity(resource) {
             return Err(runtime(super::activity_does_not_exist(resource)).at(at));
         }
-        self.push_entered("TaskStateEntered", name, at, raw);
         self.push("ActivityScheduled", name, at);
         // Something has already CLOSED this state's task, so the walk applies that
         // outcome here instead of suspending again: a worker's `SendTaskSuccess` is the
@@ -3398,7 +3402,6 @@ impl Interpreter<'_> {
                 0.0,
             )
             .map_err(|failure| failure.at(at))?;
-        let tolerance_declared = declares_tolerance(state);
 
         // A Distributed Map "starts a Map Run", a resource of its own, so the Map Run
         // this state runs as is resolved AS THE STATE IS ENTERED: its items' own
@@ -3427,6 +3430,26 @@ impl Interpreter<'_> {
             ))
             .at(at));
         }
+        // A DISTRIBUTED `Map` "starts a Map Run", a resource of its own, and the parent
+        // execution's history is where that run is named: its items run as CHILD
+        // workflow executions with histories of their own, so what the parent records
+        // about the fan-out is the RUN rather than the states inside it. ONE pair of
+        // events per Map Run — recorded here, where the run's ARN is resolved, and closed
+        // once the state has reached its outcome — because ONE Map Run is what the state
+        // starts however many attempts its `Retry` makes at it, which is also what the
+        // record this state stores reports ([`StartedMapRun`]). An inline `Map` starts no
+        // Map Run and writes neither event.
+        if distributed {
+            self.push_detailed(
+                super::super::EVENT_MAP_RUN_STARTED,
+                name,
+                at,
+                super::super::EventDetails {
+                    map_run_arn: Some(map_run_arn.clone()),
+                    ..super::super::EventDetails::default()
+                },
+            );
+        }
         // "Step Functions starts a child workflow execution for each item": those
         // executions are started BY the service, as the state machine's own execution
         // role, so a role that may not start them is a Map Run that fails having
@@ -3437,7 +3460,7 @@ impl Interpreter<'_> {
                 self.map_runs.push((
                     entered,
                     StartedMapRun {
-                        arn: map_run_arn,
+                        arn: map_run_arn.clone(),
                         label: label.clone(),
                         status: super::super::MAP_RUN_STATUS_FAILED,
                         started_at: at,
@@ -3452,10 +3475,12 @@ impl Interpreter<'_> {
                         // before its first child, which is what makes a missing grant
                         // tell apart from a granted one.
                         total_items: 0,
+                        total_executions: 0,
                         items: Vec::new(),
                         children: Vec::new(),
                     },
                 ));
+                self.closed_map_run(name, &map_run_arn, Some(&failure), at);
                 self.push(super::super::EVENT_MAP_STATE_FAILED, name, at);
                 return self.catch_or_fail(
                     (name, "MapStateExited"),
@@ -3487,6 +3512,9 @@ impl Interpreter<'_> {
         // Run reports: every attempt reads the state's item source again, so the figure
         // belongs to the attempt rather than to the state.
         let mut total_items = 0usize;
+        // And how many ITERATIONS it ran, which is one per child workflow execution: a
+        // state that batches its items runs one iteration per batch.
+        let mut total_executions = 0usize;
         let (outcome, end) = self.with_retries(state, at, &mut |me, at| {
             // Every attempt at this state reads its item source again — a `Retry`
             // re-runs the state, and reading the dataset an `ItemReader` names is part
@@ -3504,7 +3532,6 @@ impl Interpreter<'_> {
                 Ok(items) => items,
                 Err(failure) => return (Err(failure), at),
             };
-            total_items = items.len();
             // Every attempt iterates those items, so every attempt writes its own
             // `MapStateStarted` — carrying "the size of the array for Map state
             // iterations" — and the event of the outcome those iterations reached.
@@ -3536,11 +3563,14 @@ impl Interpreter<'_> {
                 concurrency,
                 tolerated_count,
                 tolerated_percentage,
-                tolerance_declared,
                 // What the attempt being CONTINUED already ran each item as, for a
                 // redrive: the items whose child execution succeeded are not run again.
                 resumed: resumed.as_ref().map(|resumed| resumed.items.as_slice()),
             };
+            // "The total number of items processed" is a count of the state's ITEMS, which
+            // a batched state holds more of than it has iterations ([`item_total`]).
+            total_items = super::map_items::item_total(&plan);
+            total_executions = plan.items.len();
             // This attempt's own members read `$$.State.RetryCount`, so they are
             // evaluated with the context of the attempt they are on.
             let context = with_retry_count(context, me.retry_count);
@@ -3592,6 +3622,11 @@ impl Interpreter<'_> {
         // A Distributed Map "starts a Map Run", a resource of its own; an INLINE Map
         // starts none, so only the distributed mode records one.
         if distributed {
+            // The Map Run is CLOSED where the state it belongs to reached its outcome:
+            // that outcome is the run's own, so the event reports the status the run
+            // ended at and the failure a run that failed ended with, exactly as the
+            // record `DescribeMapRun` answers from reports them.
+            self.closed_map_run(name, &map_run_arn, outcome.as_ref().err(), end);
             // Held in the order the iterations FINISHED, which is the order the Map
             // Run counts them in: items of one batch run at once, so the one that
             // finished first is not always the one that started first.
@@ -3621,6 +3656,7 @@ impl Interpreter<'_> {
                     tolerated_failure_count: i64::try_from(tolerated_count).unwrap_or(i64::MAX),
                     tolerated_failure_percentage: tolerated_percentage as f32,
                     total_items: i64::try_from(total_items).unwrap_or(i64::MAX),
+                    total_executions: i64::try_from(total_executions).unwrap_or(i64::MAX),
                     items: finished_items,
                     // One child execution per item of the attempt the state ended
                     // on, which is what `ListExecutions` reports for this Map Run.
@@ -3658,6 +3694,41 @@ impl Interpreter<'_> {
                 end,
             ),
         }
+    }
+
+    /// The event the MAP RUN `map_run_arn` ENDS on, for the `Map` state `name` that
+    /// started it: the status the run reached, and "the error code of the Map Run
+    /// failure" beside the explanation of it for a run that FAILED (`failed`; `None` for
+    /// one the state accepted every item of).
+    ///
+    /// One Map Run is closed ONCE, where the state it belongs to reached its outcome, so a
+    /// state whose `Retry` made several attempts closes the one run it started rather
+    /// than one per attempt — the same run the record this state stores reports
+    /// ([`StartedMapRun`]). `MapRunSucceeded` carries no detail structure at all, the
+    /// model giving it none.
+    fn closed_map_run(
+        &mut self,
+        name: &str,
+        map_run_arn: &str,
+        failed: Option<&Failure>,
+        at: Duration,
+    ) {
+        let details = super::super::EventDetails {
+            map_run_arn: Some(map_run_arn.to_string()),
+            ..super::super::EventDetails::default()
+        };
+        let (event_type, details) = match failed {
+            None => (super::super::EVENT_MAP_RUN_SUCCEEDED, details),
+            Some(failure) => (
+                super::super::EVENT_MAP_RUN_FAILED,
+                super::super::EventDetails {
+                    error: failure.error.clone(),
+                    cause: failure.cause.clone(),
+                    ..details
+                },
+            ),
+        };
+        self.push_detailed(event_type, name, at, details);
     }
 
     /// One `Map` state's `ItemSelector`, in the query language that state is written
