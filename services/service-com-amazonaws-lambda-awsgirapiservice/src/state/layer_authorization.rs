@@ -37,7 +37,8 @@
 //! The action is the one the IAM Service Authorization Reference publishes for the operation
 //! ("Actions defined by AWS Lambda"), which is `lambda:<ApiName>` for each of them except the
 //! by-ARN read, that reference publishing no action of its own for an entry point performing
-//! the same read ([`layer_action`]).
+//! the same read ([`super::caller_authorization::published_action`], this service's ONE reading
+//! of that mapping).
 //!
 //! # What it does not decide
 //!
@@ -55,26 +56,18 @@
 
 use ::service_common::iam_authorization as iam;
 
-use super::invoke_authorization::{caller, ACTION_PREFIX};
+use super::caller_authorization::published_action;
+use super::invoke_authorization::caller;
 use crate::scaffolded::AccessDeniedException;
 
 /// The action a READ of a layer version is performed under, as the IAM Service Authorization
 /// Reference publishes it.
 ///
 /// Both read entry points are judged under it: `GetLayerVersionByArn` addresses the same
-/// resource by a different member, and that reference publishes no action of its own for it.
+/// resource by a different member, and that reference publishes no action of its own for it —
+/// which is the one exception in [`super::caller_authorization::published_action`], this
+/// service's one reading of the action an operation is performed under.
 pub const GET_LAYER_VERSION_ACTION: &str = "lambda:GetLayerVersion";
-
-/// The IAM action `operation` is performed under: `lambda:<ApiName>`, which is what the IAM
-/// Service Authorization Reference publishes for every layer operation of this service bar
-/// the by-ARN read ([`GET_LAYER_VERSION_ACTION`]).
-#[must_use]
-pub fn layer_action(operation: &str) -> String {
-    match operation {
-        "GetLayerVersionByArn" => GET_LAYER_VERSION_ACTION.to_string(),
-        named => format!("{ACTION_PREFIX}:{named}"),
-    }
-}
 
 /// The layer an ARN-form `LayerName` or `LayerVersionArn` names, in the fields that say WHICH
 /// layer it is.
@@ -171,7 +164,7 @@ pub fn authorize_layer_access<Eng: Send + Sync + 'static>(
     if addressed.account == ::engine::emulator_account_id() {
         return Ok(());
     }
-    let action = layer_action(operation);
+    let action = published_action(operation);
     Err(AccessDeniedException::new(
         iam::not_authorized_by_resource_policy(
             &caller(engine, ctx).arn,
@@ -321,7 +314,7 @@ mod tests {
             ("PublishLayerVersion", "lambda:PublishLayerVersion"),
         ];
         for (operation, expected) in rows {
-            let actual = layer_action(operation);
+            let actual = published_action(operation);
             assert_eq!(
                 actual, *expected,
                 "case {operation:?}: expected the action {expected:?}, got {actual:?}"

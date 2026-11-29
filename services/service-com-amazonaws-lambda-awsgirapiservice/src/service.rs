@@ -117,6 +117,10 @@ mod absent_association;
 /// the module's own header.
 pub mod data_events;
 
+/// The AUTHORIZATION gate every modelled control-plane call of this service is served behind:
+/// which action and which resource IAM decides it against; see the module's own header.
+pub mod control_plane_authorization;
+
 /// The class of fault every error body of this service names in its `Type` member, which
 /// no raise site carries because it is a property of the failure rather than of the call.
 /// Applied to every response [`StatedPerOperation`] answers; see the module's own header.
@@ -187,7 +191,9 @@ mod validation;
 /// until.
 pub(crate) const LARGEST_QUOTED_VALUE_BYTES: usize = 2 * 20_480;
 
-/// Serve one `crate::ops::<module>::<Operation>` per line through `table`: AUDITED, as a
+/// Serve one `crate::ops::<module>::<Operation>` per line through `table`: behind this
+/// service's AUTHORIZATION gate ([`control_plane_authorization::Authorized`], so IAM decides
+/// every one of these calls ahead of the handler), AUDITED, as a
 /// call of the read/write class the management-event catalog states for it
 /// ([`management_events::recorded_class`]), and still wrapped in [`StatedPerOperation`] —
 /// inside the recorder, so a record reports the operation's own typed input and outcome
@@ -205,7 +211,10 @@ macro_rules! wrap_operations {
                 <crate::ops::$module::$operation<Eng> as Operation>::NAME,
             ) {
                 $table.serve_behind(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
+                    control_plane_authorization::Authorized::new(
+                        crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
+                        ::std::sync::Arc::clone(&$engine),
+                    ),
                     kind,
                     |audited, _envelope| StatedPerOperation::new(audited),
                 );

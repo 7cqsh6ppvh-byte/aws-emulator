@@ -32,7 +32,7 @@
 //!    the same documents answer alike and word the refusal alike.
 //!
 //! A request also carries the CONDITION KEYS it publishes a value about
-//! ([`authorize_caller_with_conditions`]): the values of its own input a statement's `Condition`
+//! ([`authorize_caller`]): the values of its own input a statement's `Condition`
 //! element is written over, which is how a grant narrowed to one of them covers only the calls
 //! that carry it. A key the operation MODELS travels whether or not the request named a value
 //! for it ([`::service_common::iam_authorization::Request::with_published_keys`]), so a
@@ -63,9 +63,14 @@
 //! no role can exist. An explicit `Deny` in a document that CAN be read still refuses every
 //! one of them, and a permissions boundary the store DOES hold still caps the grant.
 //!
+//! WHERE IT IS TAKEN: at this service's front door, for every modelled control-plane
+//! operation at once ([`crate::service::control_plane_authorization`]), which is what names the
+//! action and the resource each request is judged against. A handler is reached only by a call
+//! this decision permitted, so no handler takes it again.
+//!
 //! LOCK ORDER: the STS registry's lock and then the IAM store's are taken, each in turn, by
-//! the caller reading above — and BEFORE this service's own store lock, which is why every
-//! handler takes this decision before it locks its own store. Neither of those services reads
+//! the caller reading above — and BEFORE this service's own store lock, which is why the
+//! decision is taken ahead of the handler that would lock it. Neither of those services reads
 //! this one's state.
 
 use ::service_common::iam_authorization::{self as iam, Decision};
@@ -73,17 +78,42 @@ use ::service_common::iam_authorization::{self as iam, Decision};
 use super::invoke_authorization::{caller, Caller, ACTION_PREFIX};
 use crate::scaffolded::AccessDeniedException;
 
-/// Whether IAM lets this request perform `operation` on `resource`.
+/// The IAM action the operation `operation` is performed under — the ONE reading of that
+/// mapping this service has.
 ///
-/// `operation` is the operation's own name ([`smithy_server_runtime::Operation::NAME`]),
-/// which names the IAM action `lambda:<OperationName>` the IAM Service Authorization
-/// Reference publishes for it ("Actions defined by AWS Lambda"); `resource` is the ARN the
-/// request ADDRESSES, or [`super::invoke_authorization::ANY_RESOURCE`] for a request that
-/// addresses no single resource.
+/// Which action an operation is performed under is the IAM Service Authorization Reference's to
+/// say ("Actions defined by AWS Lambda"): it is `lambda:<ApiName>` for every operation of this
+/// service, after the service's own action prefix
+/// ([`super::invoke_authorization::ACTION_PREFIX`], which is its `arnNamespace`), with one
+/// exception — the by-ARN layer read, an entry point that reference publishes no action of its
+/// own for and which performs the plain read action
+/// ([`super::layer_authorization::GET_LAYER_VERSION_ACTION`]).
+///
+/// Stated here rather than per surface because it answers for EVERY operation: the front-door
+/// gate ([`crate::service::control_plane_authorization`]) reads it for each control-plane call,
+/// and the layer surface reads the same mapping for the cross-account decision it takes
+/// ([`super::layer_authorization`]).
+#[must_use]
+pub fn published_action(operation: &str) -> String {
+    match operation {
+        "GetLayerVersionByArn" => super::layer_authorization::GET_LAYER_VERSION_ACTION.to_string(),
+        named => format!("{ACTION_PREFIX}:{named}"),
+    }
+}
+
+/// Whether IAM lets this request perform `action` on `resource`.
+///
+/// `action` is the action the operation is performed under ([`published_action`]) and `resource`
+/// the ARN the request ADDRESSES, or [`super::invoke_authorization::ANY_RESOURCE`] for a request
+/// that addresses no single resource. `context` are the `(key, value)` pairs the request carries
+/// a value for, and `published` the keys the operation MODELS — every key it would publish a
+/// value for, named whether or not this request supplied one, which is what lets a statement
+/// conditioned on a key the request omitted be decided on that absence instead of staying
+/// undecidable (see the module docs). Both are empty for the operations that publish none.
 ///
 /// `Ok(())` for a request IAM permits (and for every caller this gate does not bound, see the
-/// module docs); the refusal otherwise, which each operation returns through
-/// [`crate::scaffolded::Scaffolded::AccessDenied`]. Call it BEFORE this service's store is
+/// module docs); the refusal otherwise, which the gate returns through
+/// [`crate::scaffolded::Scaffolded::AccessDenied`]. It is taken BEFORE this service's store is
 /// locked and before anything is resolved, so a refused call changes nothing and tells an
 /// unauthorized caller nothing about what the account holds.
 ///
@@ -94,36 +124,12 @@ use crate::scaffolded::AccessDeniedException;
 pub fn authorize_caller<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    operation: &str,
-    resource: &str,
-) -> Result<(), AccessDeniedException> {
-    authorize_caller_with_conditions(engine, ctx, operation, resource, &[], &[])
-}
-
-/// [`authorize_caller`], for an operation that publishes CONDITION KEYS about its own request.
-///
-/// `context` are the `(key, value)` pairs the request carries a value for, and `published` the
-/// keys the operation MODELS — every key it would publish a value for, named whether or not
-/// this request supplied one, which is what lets a statement conditioned on a key the request
-/// omitted be decided on that absence instead of staying undecidable (see the module docs).
-/// Both are empty for the operations that publish none, which is what [`authorize_caller`]
-/// asks.
-pub fn authorize_caller_with_conditions<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    operation: &str,
+    action: &str,
     resource: &str,
     context: &[(String, String)],
     published: &[&str],
 ) -> Result<(), AccessDeniedException> {
-    let action = format!("{ACTION_PREFIX}:{operation}");
-    authorize_action(
-        &caller(engine, ctx),
-        &action,
-        resource,
-        context,
-        published,
-    )
+    authorize_action(&caller(engine, ctx), action, resource, context, published)
 }
 
 /// The decision itself, over a principal already read: separated from the reading above so it

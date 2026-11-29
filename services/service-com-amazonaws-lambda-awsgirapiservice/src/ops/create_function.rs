@@ -352,51 +352,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // IAM decides this call before the service looks at what it asks for: the action is
-        // this operation's own name under this service's prefix, and the resource is the
-        // function this create is ABOUT TO create, which is the resource such a call names
-        // (`crate::state::caller_authorization`). The request also publishes the condition keys
-        // the values ABOUT it carry: the configuration its own `CodeSigningConfigArn` member
-        // asks for, and the key's ABSENCE when it asks for none, since the member is optional
-        // and that absence is a fact about the request (see
-        // [`crate::state::code_signing_conditions`]); and the network placement its own
-        // `VpcConfig` asks for — the groups and subnets it names, and the VPC those subnets
-        // belong to (see [`crate::state::vpc_conditions`]). So a grant narrowed to an approved
-        // configuration, or to approved security groups, subnets or VPC, covers only the
-        // creates that ask for them. A caller the documents in force
-        // do not allow is refused 403 `AccessDeniedException` here, so nothing is created.
-        // Taken before this service's store is locked, which is the lock order the gate
-        // documents, and before the name is resolved, which is the order AWS decides in: the
-        // IAM layer sits in front of the service's own reading of the request, so a caller the
-        // documents do not allow learns nothing about what this account holds and nothing
-        // about whether the name it sent is one this service would have accepted. A value that
-        // addresses no function of this endpoint therefore has no ARN to be judged on and is
-        // decided against the any-resource wildcard, exactly as IAM writes the resource of
-        // such a request (`crate::state::invoke_authorization::ANY_RESOURCE`).
-        let mut request_conditions =
-            crate::state::code_signing_config_conditions(input.code_signing_config_arn.as_deref());
-        request_conditions.extend(crate::state::vpc_config_conditions(
-            &*self.engine,
-            input.vpc_config.as_ref(),
-        ));
-        let published_keys: Vec<&str> = crate::state::CODE_SIGNING_CONFIG_CONDITION_KEYS
-            .iter()
-            .chain(crate::state::VPC_CONFIG_CONDITION_KEYS)
-            .copied()
-            .collect();
-        crate::state::authorize_caller_with_conditions(
-            &*self.engine,
-            ctx,
-            Self::NAME,
-            &crate::state::invoke_authorization::addressed_resource(
-                &crate::state::request_region(ctx),
-                &input.function_name,
-                None,
-            ),
-            &request_conditions,
-            &published_keys,
-        )?;
-
+        // IAM has already decided this call: it is served behind this service's front-door
+        // gate (`crate::service::control_plane_authorization`), which judges it against the
+        // function this create is ABOUT TO create and the condition keys the values ABOUT the
+        // request carry — the configuration its `CodeSigningConfigArn` asks for and the
+        // placement its `VpcConfig` asks for — so a caller the documents in force do not allow
+        // never reaches this handler and nothing is created for it.
         let reference = crate::state::parse_function_reference(&input.function_name)
             .ok_or_else(|| invalid_parameter(format!(
                 "1 validation error detected: Value '{}' at 'functionName' failed to satisfy \

@@ -166,18 +166,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
 
-        // IAM decides this call before the service looks at what it asks for; see
-        // `crate::state::caller_authorization`. A refused delete removes nothing and moves
-        // no status.
-        crate::state::authorize_caller(
-            &*self.engine,
-            ctx,
-            Self::NAME,
-            &crate::state::capacity_provider::judged_resource(
-                &region,
-                &input.capacity_provider_name,
-            ),
-        )?;
+        // IAM has already decided this call: it is served behind this service's front-door
+        // gate (`crate::service::control_plane_authorization`), which judges it against the
+        // provider the request addresses, so a refused delete removes nothing and moves no
+        // status.
 
         let mut store = state.lock();
 

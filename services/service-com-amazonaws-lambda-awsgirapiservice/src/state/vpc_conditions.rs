@@ -7,7 +7,7 @@
 //! the permitted security groups, subnets or VPC, so a call that asks for another placement is
 //! not covered by that grant and falls to IAM's default deny. For that to hold, the placement
 //! the request asks for has to reach the decision, which is what this module hands the gate
-//! ([`super::caller_authorization::authorize_caller_with_conditions`]). Without it the clause
+//! ([`super::caller_authorization::authorize_caller`]). Without it the clause
 //! names a key the request publishes nothing for, the statement cannot be decided, and a
 //! control the client tested as effective constrains nothing.
 //!

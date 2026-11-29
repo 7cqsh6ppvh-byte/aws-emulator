@@ -389,12 +389,13 @@ pub use invoke_authorization::{
 };
 
 /// Whether IAM lets the principal a CONTROL-PLANE request speaks for perform the action it
-/// asks for on the resource it addresses — the decision taken before such an operation reads
-/// or writes anything — lives in [`caller_authorization`], beside the invocation gate above
-/// whose reading of the request's principal it shares. It is re-exported here for the same
-/// reason as [`capacity_provider`]: a handler names it as `crate::state::…`.
+/// asks for on the resource it addresses — the decision this service's front door takes before
+/// any such operation reads or writes anything — lives in [`caller_authorization`], beside the
+/// invocation gate above whose reading of the request's principal it shares, together with the
+/// one reading of the ACTION an operation is performed under. It is re-exported here for the
+/// same reason as [`capacity_provider`]: a caller names it as `crate::state::…`.
 pub mod caller_authorization;
-pub use caller_authorization::{authorize_caller, authorize_caller_with_conditions};
+pub use caller_authorization::{authorize_caller, published_action};
 
 /// The CONDITION KEY a call that names a code-signing configuration publishes into that
 /// decision — the value of its own member, which a policy writer narrows the grant by — lives

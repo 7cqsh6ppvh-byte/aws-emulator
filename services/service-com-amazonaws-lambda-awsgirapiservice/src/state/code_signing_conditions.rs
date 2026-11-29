@@ -7,7 +7,7 @@
 //! so a call that asks for another one — or for none at all — is not covered by that grant and
 //! falls to IAM's default deny. For that to hold, the value the request carries has to reach
 //! the decision, which is what this module hands the gate
-//! ([`super::caller_authorization::authorize_caller_with_conditions`]).
+//! ([`super::caller_authorization::authorize_caller`]).
 //!
 //! The key is named after this service's IAM prefix and the member it carries
 //! ([`super::invoke_authorization::ACTION_PREFIX`]), the way every service-specific condition
