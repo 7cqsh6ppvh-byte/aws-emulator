@@ -19,11 +19,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::canary_lifecycle::{create_body, is_uuid, Answer, Synthetics};
-
-/// Comfortably longer than the provisioning span the emulator owes, so a canary created at
-/// the start of a step is `READY` by the next one.
-const PAST_PROVISIONING: Duration = Duration::from_millis(900);
+use crate::canary_lifecycle::{create_body, is_uuid, poll_until, Answer, Synthetics};
 
 /// Comfortably longer than the span after which the emulator owes a started run its
 /// outcome, so a run read after this wait has provably settled.
@@ -42,6 +38,23 @@ const CANARY_ARTIFACT_LOCATION: &str = "s3://artifacts/canary";
 
 /// The fixed sentence a dry-run lookup that misses answers with.
 const DRY_RUN_NOT_FOUND: &str = "Dry run not found.";
+
+/// The fixed sentence `StartCanaryDryRun` refuses a canary with an operation of its own in
+/// flight with: the whole message, naming neither the canary nor the state that refused the
+/// call.
+const CANARY_STATE_INVALID: &str = "Cannot dryrun canary as canary is not in a valid state.";
+
+/// The fixed sentence `StartCanaryDryRun` refuses a canary whose previous dry run has not
+/// finished with.
+const EXISTING_DRY_RUN_STATE_INVALID: &str =
+    "Cannot dryrun canary as canary's existing dryrun is not in a valid state.";
+
+/// How many canaries a row that has to observe a transition WHILE the clock still owes it
+/// may try. A transition is owed for a short span, so a call that lands after it came due
+/// sees a settled canary and proves nothing: that attempt is discarded and the row starts
+/// over on a canary of its own, which is what keeps the row from depending on how fast the
+/// host runs.
+const IN_FLIGHT_ATTEMPTS: usize = 5;
 
 /// `POST /canary/{Name}/dry-run/start`.
 async fn start_dry_run(aws: &Synthetics, name: &str, body: Value) -> Answer {
@@ -68,14 +81,31 @@ async fn ready_canary(aws: &Synthetics, name: &str) {
         "case create {name}: expected 200, got {} ({:?})",
         created.status, created.body
     );
-    tokio::time::sleep(PAST_PROVISIONING).await;
-    let read = aws.get(name).await;
+    // The move out of CREATING is owed by the clock, so this waits for the CONDITION rather
+    // than for a span.
+    let read = poll_until(
+        &format!("create {name}"),
+        || aws.get(name),
+        |answer| answer.at("Canary.Status.State").as_str() == Some("READY"),
+    )
+    .await;
     assert_eq!(
         read.at("Canary.Status.State").as_str(),
         Some("READY"),
         "case create {name}: expected the canary to be READY before the dry run, got {:?}",
         read.at("Canary.Status")
     );
+}
+
+/// Wait until the dry run `dry_run_id` has finished — which is when the canary admits the
+/// next one — and answer the read that saw it finished.
+async fn settled_dry_run(aws: &Synthetics, case: &str, name: &str, dry_run_id: &str) -> Answer {
+    poll_until(
+        &format!("{case}/settled dry run"),
+        || get_for_dry_run(aws, name, dry_run_id),
+        |answer| answer.at("Canary.Status.State").as_str() != Some("RUNNING"),
+    )
+    .await
 }
 
 /// The `DryRunId` a successful `StartCanaryDryRun` answers with, asserted to be a minted
@@ -228,7 +258,7 @@ async fn a_dry_run_reports_the_overridden_configuration_and_leaves_the_canary_al
     ];
 
     let aws = Synthetics::new("eu-west-1");
-    // One canary per row, all created first so the provisioning span is waited out once.
+    // One canary per row, all created first so the provisioning spans overlap.
     let names: Vec<String> = (0..rows.len())
         .map(|row| format!("dry-run-canary-{row}"))
         .collect();
@@ -240,12 +270,17 @@ async fn a_dry_run_reports_the_overridden_configuration_and_leaves_the_canary_al
             created.status, created.body
         );
     }
-    tokio::time::sleep(PAST_PROVISIONING).await;
 
     let mut ids: BTreeSet<String> = BTreeSet::new();
     for (over, name) in rows.iter().zip(&names) {
         let case = over.case;
-        let before = aws.get(name).await;
+        // The move out of CREATING is owed by the clock: wait for the condition.
+        let before = poll_until(
+            &format!("{case}/provisioned"),
+            || aws.get(name),
+            |answer| answer.at("Canary.Status.State").as_str() == Some("READY"),
+        )
+        .await;
         assert_eq!(
             before.at("Canary.Status.State").as_str(),
             Some("READY"),
@@ -368,12 +403,16 @@ async fn repeated_dry_runs_are_each_their_own_run_addressed_by_its_own_id() {
     let name = "repeat-dry-run";
     ready_canary(&aws, name).await;
 
-    // Three is enough to pin the order and to page: one page of two and one of one.
+    // Three is enough to pin the order and to page: one page of two and one of one. A
+    // canary dry runs one configuration at a time, so each round waits its own dry run out
+    // before asking for the next.
     let mut minted: Vec<String> = Vec::new();
     for round in 0..3 {
         let case = format!("dry run {round}");
         let answer = start_dry_run(&aws, name, json!({})).await;
-        minted.push(minted_dry_run_id(&case, &answer));
+        let id = minted_dry_run_id(&case, &answer);
+        settled_dry_run(&aws, &case, name, &id).await;
+        minted.push(id);
     }
     let distinct: BTreeSet<&String> = minted.iter().collect();
     assert_eq!(
@@ -669,9 +708,9 @@ async fn a_dry_run_id_another_canary_owns_resolves_to_nothing() {
 }
 
 /// A canary whose provisioning is still in flight has no settled configuration to dry run
-/// against, which is a conflict rather than a dry run.
+/// against, so the dry run is refused as a validation failure rather than started.
 #[tokio::test]
-async fn a_dry_run_of_a_canary_that_is_still_being_created_conflicts() {
+async fn a_dry_run_of_a_canary_that_is_still_being_created_is_refused() {
     let aws = Synthetics::new("us-east-2");
     let name = "unprovisioned-canary";
     let created = aws.create(create_body(name)).await;
@@ -687,21 +726,32 @@ async fn a_dry_run_of_a_canary_that_is_still_being_created_conflicts() {
         created.at("Canary.Status")
     );
     // The provisioning transition is owed by the clock, so a caller acting immediately
-    // still sees CREATING and the conflict that state implies.
+    // still sees CREATING and the refusal that state implies.
     let answer = start_dry_run(&aws, name, json!({})).await;
     assert_eq!(
-        answer.status, 409,
-        "case dry run while creating: expected 409, got {} ({:?})",
+        answer.status, 400,
+        "case dry run while creating: expected 400, got {} ({:?})",
         answer.status, answer.body
     );
     assert_eq!(
         answer.error_code.as_deref(),
-        Some("ConflictException"),
-        "case dry run while creating: expected ConflictException, got {:?}",
+        Some("ValidationException"),
+        "case dry run while creating: expected ValidationException, got {:?}",
         answer.error_code
     );
+    assert_eq!(
+        answer.at("Message").as_str(),
+        Some(CANARY_STATE_INVALID),
+        "case dry run while creating: expected the fixed sentence, got {:?}",
+        answer.body
+    );
     // Nothing was written: a refused dry run leaves the canary with no dry runs.
-    tokio::time::sleep(PAST_PROVISIONING).await;
+    poll_until(
+        "dry run while creating/provisioned",
+        || aws.get(name),
+        |answer| answer.at("Canary.Status.State").as_str() == Some("READY"),
+    )
+    .await;
     let none_yet = reported_runs(&aws, name, json!({ "RunType": "DRY_RUN" })).await;
     assert!(
         none_yet.is_empty(),
@@ -712,4 +762,253 @@ async fn a_dry_run_of_a_canary_that_is_still_being_created_conflicts() {
     // Once the canary is provisioned the same request is served.
     let answer = start_dry_run(&aws, name, json!({})).await;
     minted_dry_run_id("dry run once ready", &answer);
+}
+
+/// What leaves a canary with an operation of its OWN in flight, which is what the rule below
+/// generalises over: the call that starts the transition, and the `CanaryState` the canary
+/// reports while the clock still owes the move out of it.
+#[derive(Clone, Copy)]
+enum InFlight {
+    /// `CreateCanary` answers while the canary is still being provisioned.
+    Creating,
+    /// `UpdateCanary` answers while the configuration change is still being applied.
+    Updating,
+}
+
+impl InFlight {
+    /// How a row names itself, which is also what its canaries are named after.
+    fn case(self) -> &'static str {
+        match self {
+            Self::Creating => "creating",
+            Self::Updating => "updating",
+        }
+    }
+
+    /// The `CanaryState` the canary reports while this operation is in flight.
+    fn state(self) -> &'static str {
+        match self {
+            Self::Creating => "CREATING",
+            Self::Updating => "UPDATING",
+        }
+    }
+}
+
+/// The timeout this row's update gives the canary, so the row can assert the update stayed
+/// applied across the refusal. A multiple of nothing in particular — it is only a value the
+/// canary did not already have.
+const UPDATED_TIMEOUT_IN_SECONDS: i64 = 45;
+
+/// Leave `name` with `kind`'s operation in flight, creating the canary first when the row
+/// needs one that is already provisioned.
+async fn leave_in_flight(aws: &Synthetics, kind: InFlight, name: &str) {
+    let case = kind.case();
+    let answer = match kind {
+        InFlight::Creating => aws.create(create_body(name)).await,
+        InFlight::Updating => {
+            ready_canary(aws, name).await;
+            aws.update(
+                name,
+                json!({ "RunConfig": { "TimeoutInSeconds": UPDATED_TIMEOUT_IN_SECONDS } }),
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        answer.status, 200,
+        "case {case}: expected the call that puts the canary in flight to be served, got {} \
+         ({:?})",
+        answer.status, answer.body
+    );
+}
+
+/// Wait until every transition the clock owes `name` has been made, and answer that read.
+async fn settled_canary(aws: &Synthetics, case: &str, name: &str) -> Answer {
+    poll_until(
+        &format!("{case}/settled canary"),
+        || aws.get(name),
+        |answer| {
+            !matches!(
+                answer.at("Canary.Status.State").as_str(),
+                Some("CREATING") | Some("UPDATING")
+            )
+        },
+    )
+    .await
+}
+
+/// RULE: a dry run is started from a canary's settled configuration, so a canary with an
+/// operation of its own still in flight does not admit one — the call is refused with the
+/// modelled `ValidationException` (HTTP 400) carrying one fixed sentence that names neither
+/// the canary nor the state that refused it, it starts nothing, and it leaves the operation
+/// that was in flight to finish on its own.
+///
+/// The rows differ along the operation that put the canary in flight, and so along the state
+/// it reports while it is.
+#[tokio::test]
+async fn a_dry_run_of_a_canary_with_an_operation_in_flight_is_a_validation_failure() {
+    let aws = Synthetics::new("us-west-1");
+    for kind in [InFlight::Creating, InFlight::Updating] {
+        let case = kind.case();
+        let mut observed = false;
+        for attempt in 0..IN_FLIGHT_ATTEMPTS {
+            let name = format!("in-flight-{case}-{attempt}");
+            leave_in_flight(&aws, kind, &name).await;
+            let answer = start_dry_run(&aws, &name, json!({})).await;
+            if answer.status == 200 {
+                // The clock owed that transition only a short span and it came due before
+                // this call landed, so this attempt saw a settled canary and says nothing
+                // about the rule: another canary, another attempt.
+                continue;
+            }
+            assert_eq!(
+                answer.status, 400,
+                "case {case}: expected 400, got {} ({:?})",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code.as_deref(),
+                Some("ValidationException"),
+                "case {case}: expected ValidationException, got {:?}",
+                answer.error_code
+            );
+            let message = answer.string_at("Message");
+            assert_eq!(
+                message, CANARY_STATE_INVALID,
+                "case {case}: expected the fixed refusal sentence, got {message:?}"
+            );
+            assert!(
+                !message.contains(&name) && !message.contains(kind.state()),
+                "case {case}: expected a refusal naming neither the canary nor its state, got \
+                 {message:?}"
+            );
+
+            // The refusal started nothing, and the operation it refused for ran to its end.
+            let settled = settled_canary(&aws, case, &name).await;
+            let dry_runs = reported_runs(&aws, &name, json!({ "RunType": "DRY_RUN" })).await;
+            assert!(
+                dry_runs.is_empty(),
+                "case {case}: expected the refusal to have started no dry run, got {dry_runs:?}"
+            );
+            if matches!(kind, InFlight::Updating) {
+                assert_eq!(
+                    settled.at("Canary.RunConfig.TimeoutInSeconds"),
+                    &json!(UPDATED_TIMEOUT_IN_SECONDS),
+                    "case {case}: expected the update the dry run was refused over to stay \
+                     applied, got {:?}",
+                    settled.at("Canary.RunConfig")
+                );
+            }
+            // And the canary admits the very request it refused once it is settled.
+            let served = start_dry_run(&aws, &name, json!({})).await;
+            minted_dry_run_id(&format!("{case}/once settled"), &served);
+            observed = true;
+            break;
+        }
+        assert!(
+            observed,
+            "case {case}: no attempt reached the canary while its own operation was in flight, \
+             so the rule was never exercised"
+        );
+    }
+}
+
+/// RULE: a canary dry runs ONE configuration at a time, so while a dry run of it is still in
+/// flight a second `StartCanaryDryRun` is refused with the modelled `ValidationException`
+/// (HTTP 400) and one fixed sentence; the refusal starts nothing, so the run history records
+/// runs for exactly the one `DryRunId` that was admitted, and the same request is served
+/// under a new `DryRunId` once that dry run has ended.
+///
+/// The rows differ along what the second call asks for, because the refusal is about the dry
+/// run already in flight and not about anything the request supplies.
+#[tokio::test]
+async fn a_second_dry_run_is_refused_while_the_canarys_own_dry_run_is_in_flight() {
+    let aws = Synthetics::new("ap-northeast-1");
+    // `RuntimeVersion` comes from this service's published catalogue
+    // (`DescribeRuntimeVersions`).
+    let rows = [
+        ("no overrides", json!({})),
+        (
+            "runtime version of its own",
+            json!({ "RuntimeVersion": "syn-nodejs-puppeteer-10.0" }),
+        ),
+        (
+            "run configuration of its own",
+            json!({ "RunConfig": { "TimeoutInSeconds": UPDATED_TIMEOUT_IN_SECONDS } }),
+        ),
+    ];
+    for (row, (case, body)) in rows.iter().enumerate() {
+        let mut observed = false;
+        for attempt in 0..IN_FLIGHT_ATTEMPTS {
+            let name = format!("one-dry-run-at-a-time-{row}-{attempt}");
+            ready_canary(&aws, &name).await;
+            let first = minted_dry_run_id(
+                &format!("{case}/first"),
+                &start_dry_run(&aws, &name, json!({})).await,
+            );
+            let answer = start_dry_run(&aws, &name, body.clone()).await;
+            if answer.status == 200 {
+                // The first dry run's own run had already finished when this call landed, so
+                // this attempt saw no dry run in flight: another canary, another attempt.
+                continue;
+            }
+            assert_eq!(
+                answer.status, 400,
+                "case {case}: expected 400, got {} ({:?})",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code.as_deref(),
+                Some("ValidationException"),
+                "case {case}: expected ValidationException, got {:?}",
+                answer.error_code
+            );
+            let message = answer.string_at("Message");
+            assert_eq!(
+                message, EXISTING_DRY_RUN_STATE_INVALID,
+                "case {case}: expected the fixed refusal sentence, got {message:?}"
+            );
+            assert!(
+                !message.contains(&name) && !message.contains(&first),
+                "case {case}: expected a refusal naming neither the canary nor the dry run \
+                 already in flight, got {message:?}"
+            );
+
+            // The refusal started nothing: every recorded dry-run run belongs to the one dry
+            // run that was admitted.
+            settled_dry_run(&aws, case, &name, &first).await;
+            let dry_runs = reported_runs(&aws, &name, json!({ "RunType": "DRY_RUN" })).await;
+            let owners: BTreeSet<String> = dry_runs
+                .iter()
+                .map(|run| {
+                    run["DryRunConfig"]["DryRunId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect();
+            assert_eq!(
+                owners,
+                BTreeSet::from([first.clone()]),
+                "case {case}: expected runs for exactly the one dry run that was admitted, got \
+                 {dry_runs:?}"
+            );
+
+            // Once that dry run has ended the same request is served, under an id of its own.
+            let second = minted_dry_run_id(
+                &format!("{case}/once the first ended"),
+                &start_dry_run(&aws, &name, body.clone()).await,
+            );
+            assert_ne!(
+                second, first,
+                "case {case}: expected a DryRunId of its own, got the first one's {first:?}"
+            );
+            observed = true;
+            break;
+        }
+        assert!(
+            observed,
+            "case {case}: no attempt reached the canary while its own dry run was in flight, so \
+             the rule was never exercised"
+        );
+    }
 }

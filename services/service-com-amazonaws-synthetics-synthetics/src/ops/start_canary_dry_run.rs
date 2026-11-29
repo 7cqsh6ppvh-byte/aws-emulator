@@ -129,12 +129,12 @@ use super::types::*;
 use std::time::SystemTime;
 
 use crate::state::{
-    canary_run::RunWork, canary_state_conflict, is_published_runtime_version,
-    is_s3_artifact_location, new_uuid, run_config_violation, source_location_arn,
-    unknown_runtime_version, CanaryRunState, CanaryState, CanaryTransition, StoredArtifactConfig,
-    StoredCode, StoredDependency, StoredDryRun, StoredRun, StoredRunConfig, StoredVpcConfig,
-    ARTIFACT_S3_LOCATION_MALFORMED, CANARY_NOT_FOUND, RUN_SETTLE, STORE_UNAVAILABLE,
-    VISUAL_MONITORING_UNSUPPORTED,
+    canary_run::RunWork, is_published_runtime_version, is_s3_artifact_location, new_uuid,
+    run_config_violation, source_location_arn, unknown_runtime_version, CanaryRunState,
+    CanaryState, StoredArtifactConfig, StoredCode, StoredDependency, StoredDryRun, StoredRun,
+    StoredRunConfig, StoredVpcConfig, ARTIFACT_S3_LOCATION_MALFORMED, CANARY_NOT_FOUND,
+    DRY_RUN_CANARY_STATE_INVALID, DRY_RUN_EXISTING_DRY_RUN_STATE_INVALID, RUN_SETTLE,
+    STORE_UNAVAILABLE, VISUAL_MONITORING_UNSUPPORTED,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -253,20 +253,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::run_metrics::publish_finished_runs(&*self.engine, &mut guard);
             let canary = guard.canaries.get(&input.name).ok_or_else(not_found)?;
 
-            // A canary with an operation still in flight (it is being provisioned, started,
-            // stopped, updated or deleted) has no settled configuration to dry run against,
-            // which is exactly `ConflictException`'s documented "a conflicting operation is
-            // already in progress". A canary that is merely RUNNING is NOT a conflict: a dry
-            // run exercises its own configuration independently of the canary's schedule.
-            if canary.state.operation_in_progress() {
-                let state = canary.state;
-                return Err(
-                    StartCanaryDryRunErrorModeled::ConflictException(ConflictException {
-                        message: Some(canary_state_conflict(CanaryTransition::DryRun, state)),
-                    })
-                    .into(),
-                );
-            }
+            // The two state preconditions a dry run is admitted on, both of them refused as
+            // a VALIDATION failure: a request that names a canary this service cannot dry run
+            // right now is not a conflicting operation on the canary's own lifecycle — the
+            // dry run would have started nothing and moved nothing.
+            refuse_unless_admitted(canary)?;
             (new_uuid(), canary.clone())
         };
 
@@ -432,18 +423,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::run_metrics::publish_finished_runs(&*self.engine, &mut guard);
         let canary = guard.canaries.get_mut(&input.name).ok_or_else(not_found)?;
         // The lock was released while the run did its work, so the state the dry run was
-        // admitted on has to STILL admit it: a concurrent operation that put the canary into
-        // a transition meanwhile wins, and this call is refused with the same conflict it
-        // would have got had it arrived now.
-        if canary.state.operation_in_progress() {
-            let state = canary.state;
-            return Err(
-                StartCanaryDryRunErrorModeled::ConflictException(ConflictException {
-                    message: Some(canary_state_conflict(CanaryTransition::DryRun, state)),
-                })
-                .into(),
-            );
-        }
+        // admitted on has to STILL admit it: a concurrent call that put the canary into a
+        // transition, or that started a dry run of its own, wins — and this one is refused
+        // with exactly the refusal it would have got had it arrived now.
+        refuse_unless_admitted(canary)?;
         canary.begin_dry_run(dry_run, run);
 
         // Read the answer back out of the stored record, under the same lock as the write,
@@ -453,6 +436,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             dry_run_config: Some(canary.dry_run_config_output(dry_run)),
         })
     }
+}
+
+/// The state preconditions `StartCanaryDryRun` admits a dry run on, refused in the class the
+/// recorded service refuses them in: the modelled `ValidationException` (HTTP 400), each with
+/// its own fixed sentence.
+///
+/// A dry run is started from a canary's settled configuration, and a canary dry runs one
+/// configuration at a time, so the call is admitted only when the canary has no operation of
+/// its own in flight (it is not being provisioned, started, stopped, updated or deleted) and
+/// no dry run of it is still running. A canary that is merely RUNNING its own schedule
+/// admits one: a dry run exercises its own configuration independently of that schedule.
+///
+/// `canary` has to have been settled first ([`crate::state::StoredCanary::settle`]), so every
+/// transition the clock already owed — the canary's own, and the end of an earlier dry run —
+/// has been materialised before the preconditions are read.
+fn refuse_unless_admitted(
+    canary: &crate::state::StoredCanary,
+) -> Result<(), StartCanaryDryRunError> {
+    if canary.state.operation_in_progress() {
+        return Err(validation(DRY_RUN_CANARY_STATE_INVALID));
+    }
+    if canary.dry_run_in_progress() {
+        return Err(validation(DRY_RUN_EXISTING_DRY_RUN_STATE_INVALID));
+    }
+    Ok(())
 }
 
 /// The modelled 404 for a canary this store does not hold. The missing-canary message is a

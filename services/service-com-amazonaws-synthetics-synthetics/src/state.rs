@@ -261,8 +261,6 @@ pub enum CanaryTransition {
     Stopped,
     /// `DeleteCanary`.
     Deleted,
-    /// `StartCanaryDryRun`.
-    DryRun,
     /// `UpdateCanary`.
     Updated,
 }
@@ -274,7 +272,6 @@ impl CanaryTransition {
             Self::Started => "started",
             Self::Stopped => "stopped",
             Self::Deleted => "deleted",
-            Self::DryRun => "dry run",
             Self::Updated => "updated",
         }
     }
@@ -291,7 +288,12 @@ impl CanaryTransition {
 /// — this class of message reports the state that refused the call and no identifier.
 ///
 /// ONE construction for every state-transition operation ([`CanaryTransition`]), so
-/// `StartCanary`, `StopCanary`, `DeleteCanary` and `StartCanaryDryRun` cannot drift apart.
+/// `StartCanary`, `StopCanary`, `DeleteCanary` and `UpdateCanary` cannot drift apart.
+///
+/// `StartCanaryDryRun` is NOT one of them: it starts a run of a configuration rather than
+/// moving the canary's own lifecycle, and the recorded service refuses it over a state it
+/// cannot dry run with the modelled `ValidationException` and a fixed sentence instead —
+/// see [`DRY_RUN_CANARY_STATE_INVALID`].
 pub fn canary_state_conflict(transition: CanaryTransition, state: CanaryState) -> String {
     format!(
         "Canary is in a state that can't be {}: {}",
@@ -317,6 +319,27 @@ pub fn canary_already_in_group(resource_arn: &str, group_name: &str) -> String {
 /// rule as [`CANARY_NOT_FOUND`]: a missing-resource message names the resource KIND that
 /// was not found and never the identifier the request asked for.
 pub const DRY_RUN_NOT_FOUND: &str = "Dry run not found.";
+
+/// `ValidationException$Message` for a `StartCanaryDryRun` whose canary has an operation of
+/// its own in flight, so it carries no settled configuration a dry run could be started
+/// from ([`CanaryState::operation_in_progress`]).
+///
+/// The recorded service treats this precondition as a VALIDATION failure (HTTP 400) rather
+/// than as the conflict a state-transition operation answers, and words it as one fixed
+/// sentence: it names neither the canary nor the state that refused the call, so no part of
+/// it comes from the request or from this store.
+pub const DRY_RUN_CANARY_STATE_INVALID: &str =
+    "Cannot dryrun canary as canary is not in a valid state.";
+
+/// `ValidationException$Message` for a `StartCanaryDryRun` on a canary whose own previous
+/// dry run has not finished ([`StoredCanary::dry_run_in_progress`]).
+///
+/// A canary dry runs one configuration at a time, which is the serialization point a caller
+/// waits on: the second call is refused, by the same rule and in the same class as
+/// [`DRY_RUN_CANARY_STATE_INVALID`], with one fixed sentence that names neither the canary
+/// nor the dry run already in flight.
+pub const DRY_RUN_EXISTING_DRY_RUN_STATE_INVALID: &str =
+    "Cannot dryrun canary as canary's existing dryrun is not in a valid state.";
 
 /// `ResourceNotFoundException$Message` for a group that does not exist, as the group
 /// operations whose wording is CHOSEN rather than recorded word it: the sentence names the
@@ -711,6 +734,15 @@ pub struct StoredDryRun {
     pub finish_due: Option<SystemTime>,
 }
 
+impl StoredDryRun {
+    /// Whether this dry run is still in flight: it is in progress from the call that started
+    /// it until the run it started has a verdict, which is when [`StoredCanary::settle`]
+    /// moves it to the terminal state its run reached.
+    pub fn in_progress(&self) -> bool {
+        self.state == CanaryState::Running
+    }
+}
+
 /// One canary, as this emulator persists it. Every reported field is read from here.
 #[derive(Debug, Clone)]
 pub struct StoredCanary {
@@ -944,6 +976,15 @@ impl StoredCanary {
     /// The dry run `dry_run_id` names, if this canary has one.
     pub fn dry_run(&self, dry_run_id: &str) -> Option<&StoredDryRun> {
         self.dry_runs.iter().find(|dry_run| dry_run.id == dry_run_id)
+    }
+
+    /// Whether a dry run of this canary is still in flight, so the canary is already dry
+    /// running one configuration and cannot be given a second.
+    ///
+    /// Read AFTER [`Self::settle`], so a dry run whose terminal state the clock already owed
+    /// at this instant counts as finished rather than as still in flight.
+    pub fn dry_run_in_progress(&self) -> bool {
+        self.dry_runs.iter().any(StoredDryRun::in_progress)
     }
 
     /// `DryRunConfigOutput` for one of this canary's dry runs: its id, and
