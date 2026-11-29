@@ -3520,6 +3520,11 @@ fn integration_body_value(
 /// mapping declared is kept on [`IntegratedResponse::headers`] for the caller that REPORTS
 /// the response instead of sending it.
 ///
+/// `content-length` is not sent from a mapping: it is computed from the body being sent
+/// ([`response_with`]), so a mapping naming the backend's own length states a second value for
+/// a field the response already carries. The mapping is still REPORTED, exactly as the one
+/// that travels is, because what the api maps is a fact about its records either way.
+///
 /// A header is inserted with `try_insert`, not the panicking `insert`: its name and
 /// value come from records a control-plane request wrote, and a stored mapping the wire
 /// cannot carry (a value with a newline in it, say) must not fail the REQUEST — it is
@@ -3527,6 +3532,9 @@ fn integration_body_value(
 fn served_response(served: IntegratedResponse) -> RtResponse {
     let mut response = response_with(served.status, &served.content_type, served.body);
     for (name, values) in served.headers {
+        if name.eq_ignore_ascii_case(CONTENT_LENGTH_HEADER) {
+            continue;
+        }
         for value in values {
             // APPENDED, not inserted: a name the backend sent several values under is sent
             // as several field lines, which is the only way one name carries them all.
@@ -3774,6 +3782,10 @@ fn taken_content_type(mapped: &mut BTreeMap<String, Vec<String>>) -> Option<Stri
 
 /// The response header a media type travels in, as the wire compares its name.
 const CONTENT_TYPE_HEADER: &str = "content-type";
+
+/// The response header a body's length travels in, as the wire compares its name: it is
+/// computed from the body being sent ([`response_with`]) rather than mapped.
+const CONTENT_LENGTH_HEADER: &str = "content-length";
 
 /// The Velocity directives a mapping template may carry, from the Velocity Template
 /// Language reference (the `#`-introduced statements of the language a mapping template is

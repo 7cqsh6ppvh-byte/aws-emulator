@@ -211,6 +211,9 @@ pub(super) fn access_denied(call: &TopicCall, principal: &str) -> Answered {
         status: ACCESS_DENIED_STATUS,
         content_type: Some(XML_CONTENT_TYPE.to_string()),
         body: body.into_bytes(),
+        // The envelope this module words carries nothing beside its media type, so there is
+        // no backend header for a `responseParameters` mapping to name.
+        ..Answered::default()
     }
 }
 

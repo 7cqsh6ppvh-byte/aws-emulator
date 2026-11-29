@@ -8,8 +8,10 @@
 //! "For all other HTTP and AWS back ends, the HTTP status code is matched"
 //! (`IntegrationResponse$selectionPattern`) — so a refusal reaches the caller as the refusing
 //! service's own status and its own error document, never as a body API Gateway invented. In
-//! that document the `Code` and the `Message` are the FIXED text of the error class, and the
-//! element beside them names the resource the INTEGRATION REQUEST addressed — the object's
+//! that document the `Code` and the `Message` are the FIXED text of the error class — save for
+//! an authorization refusal, whose sentence names the principal the call was made as, the
+//! action it asked for and the resource it addressed — and the
+//! element beside them names the resource the INTEGRATION REQUEST addressed: the object's
 //! `Key` for an object-scoped refusal, the `BucketName` for a bucket-scoped one, and
 //! `Resource`, "the bucket or object that is involved in the error" (Amazon S3 API Reference,
 //! *Error responses*, whose `<Error>` document is `Code`, `Message`, the condition's own
@@ -79,7 +81,46 @@ const GRANTED_RESOURCE: &str = "arn:aws:s3:::relayed-shelf-*/*";
 /// the sentence beside it (Amazon S3 API Reference, *Error responses*).
 const NO_SUCH_KEY: (&str, &str) = ("NoSuchKey", "The specified key does not exist.");
 const NO_SUCH_BUCKET: (&str, &str) = ("NoSuchBucket", "The specified bucket does not exist");
-const ACCESS_DENIED: (&str, &str) = ("AccessDenied", "Access Denied");
+
+/// The code an AUTHORIZATION refusal carries, whose sentence is not fixed text: it names the
+/// principal the call was made as, the action it asked for and the resource it addressed
+/// ([`denied`]).
+const ACCESS_DENIED_CODE: &str = "AccessDenied";
+
+/// The name of the SESSION API Gateway opens when it assumes an integration's role, which is
+/// the identity a refused call acts as: a role is never acted as directly.
+const INTEGRATION_SESSION_NAME: &str = "BackplaneAssumeRoleSession";
+
+/// The error CLASS a row's answer carries: the code the service names it by, and the sentence
+/// beside it.
+struct Class {
+    code: &'static str,
+    message: String,
+}
+
+/// The class whose code and sentence are both fixed text.
+fn published(class: (&'static str, &'static str)) -> Class {
+    Class {
+        code: class.0,
+        message: class.1.to_string(),
+    }
+}
+
+/// The authorization refusal of the call `action` on `resource_arn`, made as the session of
+/// the role `role_arn`: the sentence AWS words such a refusal in, with Amazon S3's own quoting
+/// of the resource.
+fn denied(role_arn: &str, action: &str, resource_arn: &str) -> Class {
+    let account = role_arn.split(':').nth(4).unwrap_or_default();
+    let name = role_arn.split('/').next_back().unwrap_or_default();
+    let session = format!("arn:aws:sts::{account}:assumed-role/{name}/{INTEGRATION_SESSION_NAME}");
+    Class {
+        code: ACCESS_DENIED_CODE,
+        message: format!(
+            "User: {session} is not authorized to perform: {action} on resource: \
+             \"{resource_arn}\" because no identity-based policy allows the {action} action"
+        ),
+    }
+}
 
 /// The keys the refusal rows address, each a different shape of key name.
 const PLAIN_KEY: &str = "missing.txt";
@@ -106,8 +147,8 @@ struct Row {
     case: &'static str,
     path: String,
     expected_status: u16,
-    /// The `<Code>` and `<Message>` of the error class, which are fixed text.
-    class: (&'static str, &'static str),
+    /// The `<Code>` and `<Message>` of the error class.
+    class: Class,
     /// The element naming what the integration request addressed, built from the request this
     /// row makes rather than from any one recorded answer.
     names: String,
@@ -221,10 +262,11 @@ async fn shelf(router: &MultiServiceRouter, bucket: &str) {
     );
 }
 
-/// The stage every row is invoked through, answering the api's id: three buckets, one role this
+/// The stage every row is invoked through, answering the api's id and the ARN of the role its
+/// integrations name: three buckets, one role this
 /// api may assume whose grant covers two of them, and the methods whose integrations address
 /// Amazon S3 through mapped placeholders and through the action form.
-async fn stage_relaying_s3_refusals(router: &MultiServiceRouter) -> String {
+async fn stage_relaying_s3_refusals(router: &MultiServiceRouter) -> (String, String) {
     shelf(router, BUCKET_ONE).await;
     shelf(router, BUCKET_TWO).await;
     shelf(router, LOCKED_BUCKET).await;
@@ -329,7 +371,7 @@ async fn stage_relaying_s3_refusals(router: &MultiServiceRouter) -> String {
         201,
     )
     .await;
-    api
+    (api, reader)
 }
 
 /// Every assertion a refusal row's answer has to satisfy: the status the refusing service
@@ -343,7 +385,7 @@ fn assert_relayed(row: &Row, answer: &Answer) {
         "case {:?}: expected HTTP {}, got {} with {body:?}",
         row.case, row.expected_status, answer.status
     );
-    let (code, message) = row.class;
+    let (code, message) = (row.class.code, &row.class.message);
     for element in [
         "<Error>".to_string(),
         format!("<Code>{code}</Code>"),
@@ -390,14 +432,14 @@ fn assert_relayed(row: &Row, answer: &Answer) {
 #[tokio::test]
 async fn a_refused_aws_integration_relays_the_services_own_error_document() {
     let router = emulator();
-    let api = stage_relaying_s3_refusals(&router).await;
+    let (api, reader) = stage_relaying_s3_refusals(&router).await;
 
     let rows = vec![
         Row {
             case: "a key the named shelf holds nothing under",
             path: format!("/{BUCKET_ONE}/{PLAIN_KEY}"),
             expected_status: 404,
-            class: NO_SUCH_KEY,
+            class: published(NO_SUCH_KEY),
             names: format!("<Key>{PLAIN_KEY}</Key>"),
             absent: None,
         },
@@ -406,7 +448,7 @@ async fn a_refused_aws_integration_relays_the_services_own_error_document() {
                    echoes the key this request named",
             path: format!("/{BUCKET_ONE}/{EXTENSIONLESS_KEY}"),
             expected_status: 404,
-            class: NO_SUCH_KEY,
+            class: published(NO_SUCH_KEY),
             names: format!("<Key>{EXTENSIONLESS_KEY}</Key>"),
             absent: None,
         },
@@ -414,7 +456,7 @@ async fn a_refused_aws_integration_relays_the_services_own_error_document() {
             case: "a key carrying dots and dashes, in the other shelf",
             path: format!("/{BUCKET_TWO}/{PUNCTUATED_KEY}"),
             expected_status: 404,
-            class: NO_SUCH_KEY,
+            class: published(NO_SUCH_KEY),
             names: format!("<Key>{PUNCTUATED_KEY}</Key>"),
             absent: None,
         },
@@ -422,7 +464,7 @@ async fn a_refused_aws_integration_relays_the_services_own_error_document() {
             case: "a key carrying a character the document has to escape",
             path: format!("/{BUCKET_ONE}/{MARKUP_KEY}"),
             expected_status: 404,
-            class: NO_SUCH_KEY,
+            class: published(NO_SUCH_KEY),
             names: format!("<Key>{MARKUP_KEY_ESCAPED}</Key>"),
             // The unescaped spelling would make the key markup of the envelope carrying it.
             absent: Some(MARKUP_KEY.to_string()),
@@ -431,7 +473,7 @@ async fn a_refused_aws_integration_relays_the_services_own_error_document() {
             case: "placeholders spelled another way, mapped from the same renamed sources",
             path: format!("/named/{BUCKET_TWO}/{PLAIN_KEY}"),
             expected_status: 404,
-            class: NO_SUCH_KEY,
+            class: published(NO_SUCH_KEY),
             names: format!("<Key>{PLAIN_KEY}</Key>"),
             absent: None,
         },
@@ -439,7 +481,7 @@ async fn a_refused_aws_integration_relays_the_services_own_error_document() {
             case: "a key under a prefix, carried whole by a greedy path parameter",
             path: format!("/deep/{BUCKET_ONE}/{NESTED_KEY}"),
             expected_status: 404,
-            class: NO_SUCH_KEY,
+            class: published(NO_SUCH_KEY),
             names: format!("<Key>{NESTED_KEY}</Key>"),
             absent: None,
         },
@@ -447,7 +489,7 @@ async fn a_refused_aws_integration_relays_the_services_own_error_document() {
             case: "the action form, whose uri names the key itself",
             path: "/acted".to_string(),
             expected_status: 404,
-            class: NO_SUCH_KEY,
+            class: published(NO_SUCH_KEY),
             names: format!("<Key>{ACTED_KEY}</Key>"),
             absent: None,
         },
@@ -455,7 +497,7 @@ async fn a_refused_aws_integration_relays_the_services_own_error_document() {
             case: "a bucket the account holds nothing under, which the role's grant does cover",
             path: format!("/{ABSENT_BUCKET}/{PLAIN_KEY}"),
             expected_status: 404,
-            class: NO_SUCH_BUCKET,
+            class: published(NO_SUCH_BUCKET),
             names: format!("<BucketName>{ABSENT_BUCKET}</BucketName>"),
             absent: None,
         },
@@ -463,7 +505,11 @@ async fn a_refused_aws_integration_relays_the_services_own_error_document() {
             case: "a bucket that exists and holds the key, outside the role's grant",
             path: format!("/{LOCKED_BUCKET}/{STORED_KEY}"),
             expected_status: 403,
-            class: ACCESS_DENIED,
+            class: denied(
+                &reader,
+                "s3:GetObject",
+                &format!("arn:aws:s3:::{LOCKED_BUCKET}/{STORED_KEY}"),
+            ),
             // `Resource` is "the bucket or object that is involved in the error" (Amazon S3
             // API Reference, *Error responses*), so the refusal names the resource the MAPPED
             // integration request addressed — which is what says the mapping was applied
@@ -513,7 +559,7 @@ async fn the_relayed_refusal_follows_the_state_the_service_holds() {
     // service holds it: the 404 is computed from Amazon S3's own state, not fixed to the
     // method.
     let router = emulator();
-    let api = stage_relaying_s3_refusals(&router).await;
+    let (api, _reader) = stage_relaying_s3_refusals(&router).await;
     let path = format!("/{BUCKET_ONE}/{PLAIN_KEY}");
 
     let before = invoke(&router, &api, "GET", &path, &[], Bytes::new()).await;

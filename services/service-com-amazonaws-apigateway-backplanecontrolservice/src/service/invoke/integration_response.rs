@@ -22,7 +22,10 @@
 //! status it is keyed by, the headers its `responseParameters` map and the body its
 //! `responseTemplates` render — and, stated by that template as it renders, an OVERRIDE of a
 //! header or of the status ([`overridden_status`]) and the FORM the body is served in, which
-//! its `contentHandling` converts ([`content_handling`]).
+//! its `contentHandling` converts ([`content_handling`]). The payload a response TEMPLATE reads
+//! is the text form whatever that member states, because a template renders text
+//! ([`content_handling::read_by_a_template`]): the payload a template reads and the body it
+//! rendered are two payloads, and the stated conversion is applied to the one that is sent.
 
 use super::*;
 
@@ -173,9 +176,20 @@ fn rendered(
     let mut stated = mapping_template::Overrides::default();
     let rendered_body = if templated || matches!(untemplated, Untemplated::Nothing) {
         // The template is rendered against THIS call, with the payload it reads being the
-        // one the INTEGRATION answered rather than the one the client sent.
+        // one the INTEGRATION answered rather than the one the client sent — in the form a
+        // template reads a payload in ([`content_handling::read_by_a_template`]): the TEXT
+        // form, since a template renders text, so an answer in the binary form reaches it as
+        // the base64 text that stands for those bytes, which is how a template carries an
+        // object's bytes in the document it renders. What the integration response's
+        // `contentHandling` states is applied to the RENDERING instead, below, because that is
+        // the payload the client is sent.
         let inputs = TemplateInputs {
-            payload: answer.payload.clone(),
+            payload: Some(content_handling::read_by_a_template(
+                answer.payload.clone().unwrap_or_default(),
+                answer.content_type.as_deref().unwrap_or_default(),
+                &call.proxy.binary_media_types,
+                content_handling::THE_METHOD_RESPONSE,
+            )?),
             ..call.inputs.clone()
         };
         let (body, overrides) =

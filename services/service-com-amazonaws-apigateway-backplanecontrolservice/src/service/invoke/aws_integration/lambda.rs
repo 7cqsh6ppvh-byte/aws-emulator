@@ -216,6 +216,9 @@ pub(super) fn access_denied(call: &Call, principal: &str) -> Answered {
         status: ACCESS_DENIED_STATUS,
         content_type: Some(JSON_CONTENT_TYPE.to_string()),
         body: body.to_string().into_bytes(),
+        // The envelope this module words carries nothing beside its media type, so there is
+        // no backend header for a `responseParameters` mapping to name.
+        ..Answered::default()
     }
 }
 
@@ -368,6 +371,9 @@ pub(super) async fn answered(
             status,
             content_type: Some(JSON_CONTENT_TYPE.to_string()),
             body: body.clone(),
+            // The invocation's answer is the payload the run returned; nothing of it is a
+            // header a `responseParameters` mapping names.
+            ..Answered::default()
         },
         // A run that errored is matched against the error it REPORTED rather than against the
         // status Lambda answered the invocation with ([`reported_error`]).

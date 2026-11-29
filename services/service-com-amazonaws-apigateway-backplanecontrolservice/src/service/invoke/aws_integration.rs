@@ -118,8 +118,8 @@ use super::super::mapping_template::TemplateInputs;
 use super::{
     default_integration_response, request_mapping, rendered_mapping_template, AnswerMapping,
     IntegrationAnswer, MethodRequest, RequestMapping, UnservedIntegration,
-    API_CONFIGURATION_ERROR, METHOD_REQUEST_HEADER_PREFIX, METHOD_REQUEST_PATH_PREFIX,
-    METHOD_REQUEST_QUERY_PREFIX, UNSUPPORTED_MEDIA_TYPE,
+    API_CONFIGURATION_ERROR, INTEGRATION_TIMEOUT, METHOD_REQUEST_HEADER_PREFIX,
+    METHOD_REQUEST_PATH_PREFIX, METHOD_REQUEST_QUERY_PREFIX, UNSUPPORTED_MEDIA_TYPE,
 };
 
 mod dynamodb;
@@ -185,7 +185,9 @@ const CALLER_CREDENTIALS: &str = crate::ops::put_integration::CALLER_CREDENTIALS
 /// responses").
 const ACCESS_DENIED_CODE: &str = "AccessDenied";
 
-/// See [`ACCESS_DENIED_CODE`].
+/// See [`ACCESS_DENIED_CODE`]: the sentence an answer of the service's own that reported
+/// NO message is read as carrying. A refusal this module words itself names the principal,
+/// the action and the resource instead ([`access_denied_message`]).
 const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
 /// The HTTP status that refusal is answered with (Amazon S3 "Error responses": 403
@@ -194,6 +196,48 @@ const ACCESS_DENIED_STATUS: u16 = 403;
 
 /// The media type an Amazon S3 REST error body is XML under.
 const XML_CONTENT_TYPE: &str = "application/xml";
+
+/// The headers Amazon S3's REST API binds the members of an object answer to, each from that
+/// member's own `httpHeader` trait
+/// (`smithy_query(query="operation",operation="GetObject,HeadObject,PutObject")`): an SDK
+/// client hands a handler the answer's MEMBERS, and what a `responseParameters` mapping over
+/// `integration.response.header.{name}` names is the HEADER each of them travelled in, so the
+/// two are joined here once rather than once per action.
+const ETAG_HEADER: &str = "ETag";
+
+/// See [`ETAG_HEADER`].
+const CONTENT_TYPE_HEADER: &str = "Content-Type";
+
+/// See [`ETAG_HEADER`].
+const CONTENT_LENGTH_HEADER: &str = "Content-Length";
+
+/// See [`ETAG_HEADER`].
+const LAST_MODIFIED_HEADER: &str = "Last-Modified";
+
+/// See [`ETAG_HEADER`].
+const CACHE_CONTROL_HEADER: &str = "Cache-Control";
+
+/// See [`ETAG_HEADER`].
+const CONTENT_DISPOSITION_HEADER: &str = "Content-Disposition";
+
+/// See [`ETAG_HEADER`].
+const CONTENT_ENCODING_HEADER: &str = "Content-Encoding";
+
+/// See [`ETAG_HEADER`].
+const CONTENT_LANGUAGE_HEADER: &str = "Content-Language";
+
+/// See [`ETAG_HEADER`].
+const ACCEPT_RANGES_HEADER: &str = "accept-ranges";
+
+/// See [`ETAG_HEADER`].
+const VERSION_ID_HEADER: &str = "x-amz-version-id";
+
+/// See [`ETAG_HEADER`].
+const DELETE_MARKER_HEADER: &str = "x-amz-delete-marker";
+
+/// The prefix one entry of an object's user metadata travels under, which is the
+/// `httpPrefixHeaders` binding of the answer's `Metadata` member.
+const METADATA_HEADER_PREFIX: &str = "x-amz-meta-";
 
 /// The most bytes one integration answer may carry into a method response: API Gateway's
 /// published quota for a payload is 10 MB, so an answer past it is one this stage cannot
@@ -263,6 +307,12 @@ struct ObjectCall {
     bucket: String,
     key: String,
     action: ObjectAction,
+    /// The body the integration request carries to the service, for the one object action
+    /// that writes one ([`integration_request_body`]): the bytes as they are SENT, so what
+    /// the object is stored with and what a data trace reports are one value rather than two
+    /// renderings of it. Empty for every action that addresses its object in the request
+    /// line and carries no body.
+    payload: Vec<u8>,
 }
 
 impl ObjectCall {
@@ -354,14 +404,86 @@ impl BucketCall {
     }
 }
 
-/// What the AWS service answered the integration request: the three things a mapped
+/// What the AWS service answered the integration request: the four things a mapped
 /// method response is built from.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Answered {
     status: u16,
     /// The content type the answer declared, or `None` for one that declared none.
     content_type: Option<String>,
     body: Vec<u8>,
+    /// The header field lines the answer CARRIED, by the name the service sent each under:
+    /// what a `responseParameters` mapping over `integration.response.header.{name}`
+    /// resolves against, which is how a method response projects a backend header onto the
+    /// one its caller reads ([`super::integration_response`]). For an object read those are
+    /// the object's own metadata — its `ETag`, its `Last-Modified`, its length — so a client
+    /// of an Amazon S3 proxy method can validate what it was served. Empty for an answer
+    /// that carried none.
+    headers: BTreeMap<String, Vec<String>>,
+}
+
+/// The header field lines ONE answer carried, collected as that answer is read.
+///
+/// A builder rather than a map written out per action: the names are
+/// [`ETAG_HEADER`] and the constants beside it, and each is carried only where the answer
+/// reported a value for it — a header a service did not send is not sent on as empty.
+#[derive(Debug, Default)]
+struct AnswerHeaders(BTreeMap<String, Vec<String>>);
+
+impl AnswerHeaders {
+    /// Carry `value` under `name`, where the answer reported one.
+    fn carried(&mut self, name: &str, value: Option<&str>) -> &mut Self {
+        if let Some(value) = value {
+            self.0.insert(name.to_string(), vec![value.to_string()]);
+        }
+        self
+    }
+
+    /// Carry the length the answer declared, which its `ContentLength` member reports.
+    fn length(&mut self, bytes: Option<i64>) -> &mut Self {
+        let declared = bytes.map(|bytes| bytes.to_string());
+        self.carried(CONTENT_LENGTH_HEADER, declared.as_deref())
+    }
+
+    /// Carry when the object was last written, which an HTTP header carries a timestamp in
+    /// the http-date form (`LastModified` is bound to `Last-Modified`, and a timestamp bound
+    /// to a header travels as that format).
+    fn modified(&mut self, at: Option<&::aws_smithy_types::DateTime>) -> &mut Self {
+        let stated =
+            at.and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::HttpDate).ok());
+        self.carried(LAST_MODIFIED_HEADER, stated.as_deref())
+    }
+
+    /// Carry the object's user metadata, one `x-amz-meta-{name}` header per entry, which is
+    /// the `httpPrefixHeaders` binding of the answer's `Metadata` member.
+    fn metadata(&mut self, held: Option<&::std::collections::HashMap<String, String>>) -> &mut Self {
+        for (name, value) in held.into_iter().flatten() {
+            self.0
+                .insert(format!("{METADATA_HEADER_PREFIX}{name}"), vec![value.clone()]);
+        }
+        self
+    }
+
+    /// The headers collected.
+    fn collected(self) -> BTreeMap<String, Vec<String>> {
+        self.0
+    }
+}
+
+/// The sentence Amazon S3 refuses a call the caller may not make with: the principal the
+/// call was made as, the action it asked for and the resource it addressed, worded as AWS
+/// words a request no identity-based policy allows — the tree's one wording of that refusal
+/// ([`::service_common::iam_authorization`]), rather than a second spelling of it here.
+///
+/// Amazon S3 names the resource in QUOTES, which is the one thing its own message adds to
+/// that wording.
+fn access_denied_message(principal: &str, action: &str, resource_arn: &str) -> String {
+    iam::not_authorized_by_identity_policy(
+        principal,
+        action,
+        &format!("\"{resource_arn}\""),
+        &iam::no_identity_policy_allows(action),
+    )
 }
 
 /// Amazon S3's REST error body: the code, the sentence and the resource the call
@@ -423,11 +545,13 @@ fn addressed_call(
 ) -> Option<Result<ServiceCall, UnservedIntegration>> {
     if let Some(s3) = addressed_s3(integration, default_region, &call.inputs) {
         return Some(
-            s3.map(|call| match call {
-                S3Call::Object(object) => ServiceCall::Object(object),
-                S3Call::Bucket(bucket) => ServiceCall::Bucket(bucket),
-            })
-            .map_err(|reason| unanswered(&reason)),
+            s3.map_err(|reason| unanswered(&reason))
+                .and_then(|addressed| match addressed {
+                    S3Call::Object(object) => {
+                        carrying_payload(object, integration, call).map(ServiceCall::Object)
+                    }
+                    S3Call::Bucket(bucket) => Ok(ServiceCall::Bucket(bucket)),
+                }),
         );
     }
     if let Some(queue) = sqs::addressed_queue(integration, default_region, call) {
@@ -443,6 +567,26 @@ fn addressed_call(
         return Some(function.map(ServiceCall::Function));
     }
     None
+}
+
+/// `object` with the body the integration request carries to the service on it, for the one
+/// object action that WRITES one.
+///
+/// A write sends what the integration request carries — the request template this call
+/// selects rendered, or the method request's own payload where no template maps it, in the
+/// form the integration's `contentHandling` names for it ([`integration_request_body`]) — so
+/// the bytes the object is stored with are the bytes the integration request carried. Every
+/// other object action addresses its object in the request line and carries no body, so
+/// nothing is rendered for one.
+fn carrying_payload(
+    mut object: ObjectCall,
+    integration: &GetIntegrationOutput,
+    call: &MethodRequest,
+) -> Result<ObjectCall, UnservedIntegration> {
+    if object.action == ObjectAction::Put {
+        object.payload = integration_request_body(integration, call)?;
+    }
+    Ok(object)
 }
 
 /// The call an `AWS` integration's `uri` addresses, in whichever of the services this
@@ -524,13 +668,13 @@ impl ServiceCall {
     ///
     /// For the two apis whose every input travels in the body — a JSON-RPC document, and the
     /// query form the fields of a query api's request are written out as — that body IS the
-    /// request. An Amazon S3 OBJECT call carries the method request's own payload where the
-    /// action writes one and nothing otherwise, and a bucket call carries no body at all,
-    /// because those actions address the object in the request line rather than in a body.
-    fn sent(&self, call: &MethodRequest) -> Vec<u8> {
+    /// request. An Amazon S3 OBJECT call carries the body the integration request rendered
+    /// where the action writes one and nothing otherwise, and a bucket call carries no body at
+    /// all, because those actions address the object in the request line rather than in a body.
+    fn sent(&self) -> Vec<u8> {
         match self {
             Self::Object(object) => match object.action {
-                ObjectAction::Put => call.inputs.payload.clone().unwrap_or_default(),
+                ObjectAction::Put => object.payload.clone(),
                 ObjectAction::Get | ObjectAction::Head | ObjectAction::Delete => Vec::new(),
             },
             Self::Bucket(_) => Vec::new(),
@@ -554,18 +698,28 @@ impl ServiceCall {
                 content_type: Some(XML_CONTENT_TYPE.to_string()),
                 body: error_body(
                     ACCESS_DENIED_CODE,
-                    ACCESS_DENIED_MESSAGE,
+                    &access_denied_message(
+                        principal,
+                        object.action.iam_action(),
+                        &object.object_arn(),
+                    ),
                     &format!("/{}/{}", object.bucket, object.key),
                 ),
+                headers: BTreeMap::new(),
             },
             Self::Bucket(bucket) => Answered {
                 status: ACCESS_DENIED_STATUS,
                 content_type: Some(XML_CONTENT_TYPE.to_string()),
                 body: error_body(
                     ACCESS_DENIED_CODE,
-                    ACCESS_DENIED_MESSAGE,
+                    &access_denied_message(
+                        principal,
+                        bucket.action.iam_action(),
+                        &bucket.bucket_arn(),
+                    ),
                     &format!("/{}", bucket.bucket),
                 ),
+                headers: BTreeMap::new(),
             },
             Self::Queue(queue) => sqs::access_denied(queue),
             Self::JsonRpc(call) => json_rpc::access_denied(call, principal),
@@ -636,17 +790,46 @@ async fn served(
         Authorization::Withheld => Backend::of(target.access_denied(&acting_principal(
             integration.credentials.as_deref().unwrap_or_default(),
         ))),
-        Authorization::Admitted => target.answered(ctx, call).await?,
+        Authorization::Admitted => {
+            // The call is bounded by the integration's OWN timeout, whatever backend it is
+            // made against: `Integration$timeoutInMillis` is how long API Gateway waits for a
+            // backend answer ([`super::lambda_proxy::waited_for`], the one reading of that
+            // member), and a backend that has not answered by then has not answered the CALL —
+            // the request is answered through the api's `INTEGRATION_TIMEOUT` gateway response
+            // rather than held open. So no call this stage places can park the request that
+            // made it, however long the service it was made to takes to answer and whatever a
+            // wait one of these actions names for itself.
+            let within = super::lambda_proxy::waited_for(integration);
+            match ::tokio::time::timeout(within, target.answered(ctx, call)).await {
+                Ok(answered) => answered?,
+                Err(_elapsed) => {
+                    ::tracing::warn!(
+                        waited_ms = within.as_millis(),
+                        "the AWS integration's backend did not answer within the integration's \
+                         timeout"
+                    );
+                    return Err(UnservedIntegration {
+                        refusal: INTEGRATION_TIMEOUT,
+                        reason: format!(
+                            "the integration's backend did not answer within the integration's \
+                             timeoutInMillis of {}, so there is no backend answer to map",
+                            within.as_millis()
+                        ),
+                    });
+                }
+            }
+        }
     };
     let answered = backend.answered;
     // The STATUS the service answered is what `IntegrationResponse$selectionPattern` is
-    // matched against, so it travels with the answer; the headers the method response
-    // carries are the integration response's own mapping rather than the service's. The one
+    // matched against, so it travels with the answer; so do the HEADERS it carried, because
+    // a `responseParameters` mapping names one of them as the source of a header the method
+    // response declares — which is the only way one of them reaches the caller. The one
     // answer matched against something else is a Lambda run that errored, whose own signal
     // travels instead ([`Backend::function_error`]).
     Ok(Served {
         exchanged: super::stage_logs::Exchanged {
-            sent: target.sent(call),
+            sent: target.sent(),
             received: answered.body.clone(),
         },
         answer: IntegrationAnswer {
@@ -656,7 +839,7 @@ async fn served(
             },
             content_type: answered.content_type,
             payload: Some(answered.body),
-            headers: ::std::collections::BTreeMap::new(),
+            headers: answered.headers,
         },
     })
 }
@@ -800,6 +983,10 @@ async fn role_identity_documents(
 /// Make the call `object` addresses against Amazon S3, in process, and report what it
 /// answered.
 ///
+/// What the answer CARRIES is read off it whole: its status, its media type, its bytes and
+/// the headers Amazon S3 answered with ([`AnswerHeaders`]), because a method response may
+/// project one of those headers onto the one its caller reads.
+///
 /// `Err` only where there is no answer to report at all — the call did not reach the
 /// service, or its answer is larger than one method response may carry — because an
 /// integration that produced no answer is one this stage could not perform. Every answer
@@ -827,6 +1014,19 @@ async fn answered_by_s3(
                 if let Some(declared) = answer.content_length() {
                     bounded(usize::try_from(declared).unwrap_or(usize::MAX))?;
                 }
+                let mut headers = AnswerHeaders::default();
+                headers
+                    .carried(ETAG_HEADER, answer.e_tag())
+                    .carried(CONTENT_TYPE_HEADER, answer.content_type())
+                    .carried(CACHE_CONTROL_HEADER, answer.cache_control())
+                    .carried(CONTENT_DISPOSITION_HEADER, answer.content_disposition())
+                    .carried(CONTENT_ENCODING_HEADER, answer.content_encoding())
+                    .carried(CONTENT_LANGUAGE_HEADER, answer.content_language())
+                    .carried(ACCEPT_RANGES_HEADER, answer.accept_ranges())
+                    .carried(VERSION_ID_HEADER, answer.version_id())
+                    .length(answer.content_length())
+                    .modified(answer.last_modified())
+                    .metadata(answer.metadata());
                 let collected = answer.body.collect().await.map_err(|error| {
                     ::tracing::warn!(
                         error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
@@ -840,6 +1040,7 @@ async fn answered_by_s3(
                     status: 200,
                     content_type,
                     body,
+                    headers: headers.collected(),
                 })
             }
             Err(error) => refused(&error, object),
@@ -851,15 +1052,31 @@ async fn answered_by_s3(
             .send()
             .await
         {
-            Ok(answer) => Ok(Answered {
-                status: 200,
-                content_type: answer.content_type().map(str::to_string),
-                body: Vec::new(),
-            }),
+            Ok(answer) => {
+                let mut headers = AnswerHeaders::default();
+                headers
+                    .carried(ETAG_HEADER, answer.e_tag())
+                    .carried(CONTENT_TYPE_HEADER, answer.content_type())
+                    .carried(CACHE_CONTROL_HEADER, answer.cache_control())
+                    .carried(CONTENT_DISPOSITION_HEADER, answer.content_disposition())
+                    .carried(CONTENT_ENCODING_HEADER, answer.content_encoding())
+                    .carried(CONTENT_LANGUAGE_HEADER, answer.content_language())
+                    .carried(ACCEPT_RANGES_HEADER, answer.accept_ranges())
+                    .carried(VERSION_ID_HEADER, answer.version_id())
+                    .length(answer.content_length())
+                    .modified(answer.last_modified())
+                    .metadata(answer.metadata());
+                Ok(Answered {
+                    status: 200,
+                    content_type: answer.content_type().map(str::to_string),
+                    body: Vec::new(),
+                    headers: headers.collected(),
+                })
+            }
             Err(error) => refused(&error, object),
         },
         ObjectAction::Put => {
-            let payload = call.inputs.payload.clone().unwrap_or_default();
+            let payload = object.payload.clone();
             bounded(payload.len())?;
             let mut put = client
                 .put_object()
@@ -872,11 +1089,18 @@ async fn answered_by_s3(
                 put = put.content_type(call.media_type());
             }
             match put.send().await {
-                Ok(_) => Ok(Answered {
-                    status: 200,
-                    content_type: None,
-                    body: Vec::new(),
-                }),
+                Ok(answer) => {
+                    let mut headers = AnswerHeaders::default();
+                    headers
+                        .carried(ETAG_HEADER, answer.e_tag())
+                        .carried(VERSION_ID_HEADER, answer.version_id());
+                    Ok(Answered {
+                        status: 200,
+                        content_type: None,
+                        body: Vec::new(),
+                        headers: headers.collected(),
+                    })
+                }
                 Err(error) => refused(&error, object),
             }
         }
@@ -888,11 +1112,23 @@ async fn answered_by_s3(
             .await
         {
             // Amazon S3 answers a delete `204 No Content`, which carries no body.
-            Ok(_) => Ok(Answered {
-                status: 204,
-                content_type: None,
-                body: Vec::new(),
-            }),
+            Ok(answer) => {
+                let mut headers = AnswerHeaders::default();
+                headers
+                    .carried(VERSION_ID_HEADER, answer.version_id())
+                    .carried(
+                        DELETE_MARKER_HEADER,
+                        answer
+                            .delete_marker()
+                            .map(|marked| if marked { "true" } else { "false" }),
+                    );
+                Ok(Answered {
+                    status: 204,
+                    content_type: None,
+                    body: Vec::new(),
+                    headers: headers.collected(),
+                })
+            }
             Err(error) => refused(&error, object),
         },
     }
@@ -957,11 +1193,13 @@ fn unanswered(reason: &str) -> UnservedIntegration {
 
 /// The body the integration request carries: the request template this call selects RENDERED,
 /// which is the text API Gateway sends the backend, or the method request's own payload where
-/// no template maps it and the `passthroughBehavior` lets it through.
+/// no template maps it and the `passthroughBehavior` lets it through — in the FORM the
+/// integration's `contentHandling` names for it.
 ///
 /// One reading for every service this module calls, because it is the one rule
-/// `Integration$requestTemplates` and `Integration$passthroughBehavior` state between them,
-/// whatever wire form the rendered text is in.
+/// `Integration$requestTemplates`, `Integration$passthroughBehavior` and
+/// `Integration$contentHandling` state between them, whatever wire form the rendered text is
+/// in.
 fn integration_request_body(
     integration: &GetIntegrationOutput,
     call: &MethodRequest,
@@ -989,6 +1227,21 @@ fn integration_request_body(
             })
         }
     };
+    // The FORM the body is sent in, which is the integration's own `contentHandling` over the
+    // form the method request's media type names ([`super::content_handling`]): under
+    // `CONVERT_TO_BINARY` the backend is handed the bytes a base64 payload stands for, so the
+    // object an Amazon S3 write stores is those bytes and not the text they were sent as. The
+    // same call converts an `HTTP` integration's request body
+    // ([`super::http_integration::onward_request`]), so one member is read one way whichever
+    // backend the request is carried to.
+    let body = super::content_handling::converted(
+        body,
+        integration.content_handling.as_deref(),
+        &call.media_type,
+        Some(&call.media_type),
+        &call.proxy.binary_media_types,
+        super::content_handling::THE_INTEGRATION_REQUEST,
+    )?;
     bounded(body.len())?;
     Ok(body)
 }
@@ -1083,6 +1336,17 @@ async fn answered_in_process(
         .headers()
         .get(::http::header::CONTENT_TYPE.as_str())
         .map(str::to_string);
+    // Every header the answer CARRIED travels with it: a `responseParameters` mapping names
+    // one of them as the source of a header the method response declares, which is the only
+    // way one of them reaches the caller ([`super::integration_response`]). A name the answer
+    // sent several values under keeps them all, as the wire carries them.
+    let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, value) in answer.headers().iter() {
+        headers
+            .entry(name.to_string())
+            .or_default()
+            .push(value.to_string());
+    }
     let payload = answer.body().bytes().unwrap_or_default().to_vec();
     // The emulator's own FRONT DOOR refusal is not an answer from the service: a deployment
     // with that service not mounted answers the integration request that way, and mapping it
@@ -1105,6 +1369,7 @@ async fn answered_in_process(
         status,
         content_type: content_type.or_else(|| declared.map(str::to_string)),
         body: payload,
+        headers,
     })
 }
 
@@ -1226,6 +1491,11 @@ where
             .content_type
             .or_else(|| Some(XML_CONTENT_TYPE.to_string())),
         body,
+        headers: refusal
+            .headers
+            .into_iter()
+            .map(|(name, value)| (name, vec![value]))
+            .collect(),
     })
 }
 
@@ -1427,6 +1697,10 @@ fn resolved_s3(
             bucket: bucket.to_string(),
             key: key.to_string(),
             action,
+            // The body a write carries is rendered once the call is addressed
+            // ([`carrying_payload`]), because it is the integration REQUEST rather than part
+            // of the address.
+            payload: Vec::new(),
         }));
     }
     let Some(named) = resource.strip_prefix(ACTION_FORM_PREFIX) else {
@@ -1467,6 +1741,8 @@ fn resolved_s3(
             bucket,
             key,
             action,
+            // See the path form above.
+            payload: Vec::new(),
         }));
     }
     if let Some(action) = BucketAction::of_action_name(name) {

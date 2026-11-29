@@ -448,7 +448,12 @@ pub(super) async fn answered(
         }
         QueueAction::Receive => {
             // Each numeric input is read on its own, so a value the integration request
-            // names for one of them cannot reach another's setter.
+            // names for one of them cannot reach another's setter. Each is then the queue
+            // api's own to judge: that service refuses a value outside the range its
+            // parameter publishes before anything waits on it, and the WAIT this action
+            // names is bounded twice over, because the dispatch that places this call gives
+            // it the integration's own `timeoutInMillis` and no longer
+            // ([`super::served`]).
             let messages = match integer(&queue.parameters, MAX_MESSAGES_PARAMETER) {
                 Ok(read) => read,
                 Err(invalid) => return Ok(invalid),
@@ -758,6 +763,9 @@ fn error_answer(status: u16, code: &str, message: &str) -> Answered {
         })
         .to_string()
         .into_bytes(),
+        // The envelope this module words carries nothing beside its media type, so there is
+        // no backend header for a `responseParameters` mapping to name.
+        ..Answered::default()
     }
 }
 
@@ -787,6 +795,8 @@ fn answered_document(
         status: 200,
         content_type: Some(JSON_CONTENT_TYPE.to_string()),
         body,
+        // See [`error_answer`].
+        ..Answered::default()
     })
 }
 
@@ -816,7 +826,9 @@ fn sqs_client(ctx: &OperationContext<'_>, region: &str) -> ::aws_sdk_sqs::Client
         // The transport is in-process: there is nothing to retry, time out or watch for a
         // stalled stream, and each of those would need a sleep implementation this client is
         // not given. The same goes for caching the identity: the credentials are handed over
-        // directly.
+        // directly. How long a call made with it may take is bounded where it is PLACED, by
+        // the integration's own `timeoutInMillis` ([`super::served`]), so a client timeout
+        // here would be a second bound on the same wait rather than the only one.
         .retry_config(::aws_sdk_sqs::config::retry::RetryConfig::disabled())
         .timeout_config(::aws_sdk_sqs::config::timeout::TimeoutConfig::disabled())
         .identity_cache(::aws_sdk_sqs::config::IdentityCache::no_cache())

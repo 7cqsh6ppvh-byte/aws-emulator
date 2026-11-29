@@ -33,6 +33,19 @@
 //! Text the api wants as bytes and that is not base64 at all decodes to nothing: the
 //! integration cannot be performed over it, so the call is answered as the configuration error
 //! it is rather than with a payload built from part of the text.
+//!
+//! A STATED conversion names both forms — "converts a request payload from a base64-encoded
+//! string to the corresponding binary blob", and the other way round — so what it is applied
+//! over is the form the payload IS in, and the text form is UTF-8 text: an api "supports only
+//! UTF-8-encoded text payloads" until it declares a media type binary
+//! (`RestApi$binaryMediaTypes`), so bytes that are not that encoding are the binary form
+//! whatever media type carries them ([`Form::of`]). Where nothing is stated the media types
+//! alone decide, so a payload whose form the api declares travels in the form it declares.
+//!
+//! One payload a conversion is NOT applied to is the one a response template reads: a template
+//! renders TEXT, so what it reads is the text form whatever the integration response states
+//! ([`read_by_a_template`]), and the rendering it produces is the payload the stated conversion
+//! is then applied to on its way to the client. Two payloads, one conversion each.
 
 use super::*;
 
@@ -54,6 +67,20 @@ enum Form {
     Binary,
 }
 
+impl Form {
+    /// The form `payload` IS in, which a STATED conversion is applied over: the form the
+    /// media type `carried` declares, and the BINARY form for bytes that are not the UTF-8
+    /// text the text form is — such a payload is in no text form whatever media type it
+    /// arrived under.
+    fn of(payload: &[u8], carried: Form) -> Self {
+        match carried {
+            Form::Binary => Form::Binary,
+            Form::Text if ::std::str::from_utf8(payload).is_err() => Form::Binary,
+            Form::Text => Form::Text,
+        }
+    }
+}
+
 /// `payload` in the form this call wants it, or the configuration error a payload that cannot
 /// be converted to it earns.
 ///
@@ -73,22 +100,73 @@ pub(super) fn converted(
     binary_media_types: &[String],
     named: &str,
 ) -> Result<Vec<u8>, UnservedIntegration> {
-    let form_of = |media: &str| {
-        if lambda_proxy::declares_binary(media, binary_media_types) {
-            Form::Binary
-        } else {
-            Form::Text
-        }
+    let declared = declared_form(carried, binary_media_types);
+    // What the conversion is applied over, and where it takes the payload: a STATED
+    // conversion names the form wanted and is applied over the form the payload IS in
+    // ([`Form::of`]), and with nothing stated the form the call NAMES decides — the form the
+    // payload is already in where the call names none, since a request that states no
+    // `Accept` accepts whatever the integration answered and nothing is converted for it.
+    let (held, target) = match stated_conversion(stated) {
+        Some(target) => (Form::of(&payload, declared), target),
+        None => (
+            declared,
+            wanted.map_or(declared, |media| declared_form(media, binary_media_types)),
+        ),
     };
-    let target = match stated.filter(|stated| !stated.is_empty()) {
-        Some(CONVERT_TO_BINARY) => Form::Binary,
-        Some(CONVERT_TO_TEXT) => Form::Text,
-        // Nothing stated: the form the call NAMES, and the form the payload is already in
-        // where the call names none — a request that states no `Accept` accepts whatever the
-        // integration answered, so nothing is converted for it.
-        _ => wanted.map_or_else(|| form_of(carried), form_of),
-    };
-    match (form_of(carried), target) {
+    moved(payload, held, target, carried, named)
+}
+
+/// `payload` in the form a response TEMPLATE reads it in: the TEXT form, since a template
+/// renders text — a payload in the binary form is handed to it as the base64 text that stands
+/// for those bytes, which is what lets a template carry an object's bytes in the document it
+/// renders.
+///
+/// What form the METHOD RESPONSE then carries the RENDERING in is the integration response's
+/// own `contentHandling`'s to decide, applied to that rendering by [`converted`] like any other
+/// payload: the payload a template reads and the text it renders are two payloads, so each is
+/// converted once and a stated conversion is applied once, to the one that is sent.
+///
+/// The arguments are [`converted`]'s, minus the conversion stated and the media type that names
+/// the form wanted: what a template reads is fixed by the template.
+pub(super) fn read_by_a_template(
+    payload: Vec<u8>,
+    carried: &str,
+    binary_media_types: &[String],
+    named: &str,
+) -> Result<Vec<u8>, UnservedIntegration> {
+    let held = Form::of(&payload, declared_form(carried, binary_media_types));
+    moved(payload, held, Form::Text, carried, named)
+}
+
+/// The form the media type `media` is declared to be in: binary where the api declares it so,
+/// and text otherwise.
+fn declared_form(media: &str, binary_media_types: &[String]) -> Form {
+    if lambda_proxy::declares_binary(media, binary_media_types) {
+        Form::Binary
+    } else {
+        Form::Text
+    }
+}
+
+/// The form a stated `contentHandling` names, or `None` where it states none.
+fn stated_conversion(stated: Option<&str>) -> Option<Form> {
+    match stated.filter(|stated| !stated.is_empty())? {
+        CONVERT_TO_BINARY => Some(Form::Binary),
+        CONVERT_TO_TEXT => Some(Form::Text),
+        _ => None,
+    }
+}
+
+/// `payload`, held in the form `held`, in the form `target` — the one conversion each way, and
+/// nothing at all for a payload already in the form wanted.
+fn moved(
+    payload: Vec<u8>,
+    held: Form,
+    target: Form,
+    carried: &str,
+    named: &str,
+) -> Result<Vec<u8>, UnservedIntegration> {
+    match (held, target) {
         (Form::Text, Form::Binary) => decoded(&payload).ok_or_else(|| UnservedIntegration {
             refusal: API_CONFIGURATION_ERROR,
             reason: format!(
@@ -245,6 +323,63 @@ mod tests {
                 *wanted,
                 &binary_media_types(),
                 THE_INTEGRATION_REQUEST,
+            );
+            assert_eq!(
+                actual.as_deref().ok(),
+                Some(*expected),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a STATED conversion is applied over the form the payload IS in, and the text
+    /// form is UTF-8 text — so bytes that are not that encoding are converted to the text
+    /// form whatever media type carries them, and a payload that already is text is left
+    /// alone.
+    #[test]
+    fn a_stated_conversion_reads_bytes_that_are_not_text_as_the_binary_form() {
+        /// (case, the payload's media type, the payload, what CONVERT_TO_TEXT makes of it)
+        type Row<'a> = (&'a str, &'a str, &'a [u8], &'a [u8]);
+        let rows: &[Row<'_>] = &[
+            (
+                "bytes that are not text, under a media type the api declares nothing about",
+                "image/png",
+                &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
+                b"iVBORw0KGgo=",
+            ),
+            (
+                "bytes that are not text, under a media type the api declares binary",
+                "application/octet-stream",
+                &[0xff, 0xfe],
+                b"//4=",
+            ),
+            (
+                "one byte that is no UTF-8 sequence at all, under a text media type",
+                "text/plain",
+                &[0xc3],
+                b"ww==",
+            ),
+            (
+                "text under a text media type, which is already the form wanted",
+                "text/plain",
+                b"plain words",
+                b"plain words",
+            ),
+            (
+                "text that is multi-byte UTF-8, which is text all the same",
+                "text/plain",
+                "a résumé".as_bytes(),
+                "a résumé".as_bytes(),
+            ),
+        ];
+        for (case, carried, payload, expected) in rows {
+            let actual = converted(
+                payload.to_vec(),
+                Some(CONVERT_TO_TEXT),
+                carried,
+                None,
+                &binary_media_types(),
+                THE_METHOD_RESPONSE,
             );
             assert_eq!(
                 actual.as_deref().ok(),
