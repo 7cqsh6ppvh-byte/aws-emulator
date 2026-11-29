@@ -10,9 +10,9 @@
 //!
 //! * the ARN every repository carries ([`StoredRepository`] is built once, by
 //!   `CreateRepository`, and read back verbatim by every reporting operation) and the
-//!   registry / repository URIs this registry publishes, which are public-registry NAMES and
-//!   so are composed per answer, over the zone this emulator announces its own names in
-//!   ([`registry_address`]);
+//!   registry / repository URIs this registry publishes, which are ADDRESSES a container
+//!   client dials and so are composed per answer, on the address this emulator answered that
+//!   caller at ([`registry_address`]);
 //! * the repository policy document ([`StoredRepository::policy_text`]) that
 //!   `SetRepositoryPolicy` writes in the one rendering this service reports a policy in
 //!   ([`canonical_policy_document`]) and `GetRepositoryPolicy` / `DeleteRepositoryPolicy`
@@ -759,9 +759,9 @@ impl StoredRepository {
     /// [`ComAmazonawsEcrpublicSpencerfrontendserviceState::registry_uri`]).
     ///
     /// Every other member is the stored record's own: `repositoryUri` is the one ADDRESS in
-    /// the shape, so it follows the zone this emulator announces its names in for the reader,
-    /// while the ARN, the registry id, the name and `createdAt` are labels this record carries
-    /// whoever reads it.
+    /// the shape, so it follows the address this emulator answered that reader at, while the
+    /// ARN, the registry id, the name and `createdAt` are labels this record carries whoever
+    /// reads it.
     pub fn as_repository(&self, registry_uri: &str) -> Repository {
         Repository {
             repository_arn: Some(self.arn.clone()),

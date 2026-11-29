@@ -39,20 +39,18 @@ pub(crate) const ARN_PREFIX: &str = "arn:aws:ecr-public::000000000000:repository
 pub(crate) const PUBLIC_REGISTRY_LABELS: [&str; 2] =
     service_com_amazonaws_ecrpublic_spencerfrontendservice::state::registry_address::GALLERY_HOST_LABELS;
 
-/// The AUTHORITY every URI this registry publishes leads with: a PUBLIC-REGISTRY NAME — the
-/// fixed `public.ecr.` labels AWS leads one with, over the DNS zone this emulator announces
-/// its own names in, and no port. A repository's and the registry's own URI are read by a
-/// client that has to tell a global public registry from a private one and resolved by a
-/// container client, so each carries a name of that form in a zone that leads back to this
-/// process rather than a socket or a name AWS resolves. No call in this target arrives on a
-/// socket, so that zone is the host of the unserved base
-/// (`smithy_server_runtime::UNSERVED_URL_BASE`, a name RFC 6761 reserves).
+/// The AUTHORITY every URI this registry publishes leads with: the address this emulator
+/// ANSWERED the call at. A repository's and the registry's own URI are DIALLED by a container
+/// client, so each carries the `host[:port]` of this process rather than a name composed for
+/// the occasion, which nothing on this machine resolves. No call in this target states an
+/// endpoint or arrives on a socket, so that address is the authority of the base this emulator
+/// reports while it is served on no port (`smithy_server_runtime::UNSERVED_URL_BASE`, a name
+/// RFC 6761 reserves).
 pub(crate) fn published_authority() -> String {
     let base = smithy_server_runtime::UNSERVED_URL_BASE;
-    let zone = base
-        .split_once("://")
-        .map_or(base, |(_scheme, authority)| authority);
-    format!("public.ecr.{zone}")
+    base.split_once("://")
+        .map_or(base, |(_scheme, authority)| authority)
+        .to_string()
 }
 
 /// The alias this account's public registry is assigned

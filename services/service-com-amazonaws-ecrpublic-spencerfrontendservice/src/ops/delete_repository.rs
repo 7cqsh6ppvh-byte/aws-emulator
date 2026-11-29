@@ -217,7 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The echoed repository carries the same URI a create or a read of it reports: the
-        // registry URI this emulator announces to this caller, followed by the name.
+        // registry URI this emulator serves this caller at, followed by the name.
         let registry_uri = store.registry_uri(&crate::state::published_gallery_authority(ctx));
         let removed = store
             .repositories
