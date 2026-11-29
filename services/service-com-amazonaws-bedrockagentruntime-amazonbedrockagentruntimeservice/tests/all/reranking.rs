@@ -40,6 +40,12 @@ pub const MODEL: &str = "arn:aws:bedrock:us-west-2::foundation-model/amazon.rera
 /// against a value computed in `f64` here carries single-precision rounding.
 const TOLERANCE: f64 = 1e-6;
 
+/// [`TOLERANCE`] as a RELATIVE difference, for comparing two scores far from `1.0`: how
+/// close two of them have to be to count as one number reported twice rather than two
+/// numbers. Single precision carries about seven significant decimal digits, so anything
+/// above this is a difference the wire really reports.
+const RELATIVE_TOLERANCE: f64 = 1e-3;
+
 /// One `TEXT` source carrying `text`.
 pub(crate) fn text_source(text: &str) -> Value {
     json!({
@@ -96,8 +102,11 @@ async fn rerank(
 }
 
 /// Rerank `sources` against `query`, asserting the call succeeded, and return the
-/// `(index, relevanceScore)` pairs in the order they were reported.
-async fn ranking(
+/// `(index, relevanceScore)` pairs in the order they were reported. Shared with the
+/// suites that assert what the ranking is BY and what scale it is reported on
+/// (`tests/all/reranking_relevance.rs`, `tests/all/reranking_score_scale.rs`), so the
+/// call, the status assertion and the reading of a result are written once.
+pub(crate) async fn ranking(
     router: &MultiServiceRouter,
     case: &str,
     query: &str,
@@ -353,9 +362,11 @@ async fn the_most_relevant_source_is_ranked_first() {
 }
 
 /// RULE: a document that carries the whole query and nothing besides it is maximally
-/// relevant and scores `1.0`; one sharing no term with the query sits at the FLOOR of the
-/// scale — a positive score, the same for every such document, below any document that
-/// shares a term — so the score's two ends are reached by the documents that earn them.
+/// relevant and scores `1.0`; one sharing no term with the query sits at the BOTTOM of the
+/// scale — a positive score below any document that shares a term, and its OWN number
+/// rather than one constant every such document is pinned to, since the scale has no
+/// plateau. So the score's two ends are reached by the documents that earn them. How far
+/// the bottom of the scale reaches is asserted in `tests/all/reranking_score_scale.rs`.
 ///
 /// The rows differ along how the document restates the query: verbatim, reordered,
 /// repeated, padded, and disjoint.
@@ -368,8 +379,8 @@ async fn the_ends_of_the_score_range_are_the_documents_that_earn_them() {
     enum Required {
         /// `1.0`: the document is the query.
         Top,
-        /// The floor: the document shares no term with the query.
-        Floor,
+        /// The bottom of the scale: the document shares no term with the query.
+        Bottom,
         /// Strictly between the two.
         Between,
     }
@@ -381,16 +392,16 @@ async fn the_ends_of_the_score_range_are_the_documents_that_earn_them() {
             "alpha beta gamma alpha beta gamma",
             Required::Top,
         ),
-        ("no term in common", "delta epsilon", Required::Floor),
+        ("no term in common", "delta epsilon", Required::Bottom),
         (
             "another document with no term in common",
             "zeta eta theta iota",
-            Required::Floor,
+            Required::Bottom,
         ),
         ("one query term among others", "alpha delta epsilon", Required::Between),
     ];
 
-    let mut floor: Option<(&str, f64)> = None;
+    let mut bottom: Vec<(&str, f64)> = Vec::new();
     let mut overlapping: Vec<(&str, f64)> = Vec::new();
     for (case, document, required) in cases {
         let ranking = ranking(&router, case, QUERY, &[text_source(document)], None).await;
@@ -400,20 +411,12 @@ async fn the_ends_of_the_score_range_are_the_documents_that_earn_them() {
                 (score - 1.0).abs() < TOLERANCE,
                 "case {case:?}: expected a relevanceScore of 1.0, got {score}"
             ),
-            Required::Floor => {
+            Required::Bottom => {
                 assert!(
                     score > 0.0 && score < 1.0,
                     "case {case:?}: expected a positive relevanceScore below 1.0, got {score}"
                 );
-                if let Some((first_case, first)) = floor {
-                    assert!(
-                        (score - first).abs() < TOLERANCE,
-                        "case {case:?}: expected the same floor as case {first_case:?} \
-                         ({first}), got {score}"
-                    );
-                } else {
-                    floor = Some((case, score));
-                }
+                bottom.push((case, score));
             }
             Required::Between => {
                 assert!(
@@ -426,12 +429,27 @@ async fn the_ends_of_the_score_range_are_the_documents_that_earn_them() {
         }
     }
 
-    let (floor_case, floor) = floor.expect("the table carries a disjoint document");
+    // No two documents at the bottom of the scale report one constant: each is scored by
+    // what it shares with the query, and they share different amounts of it.
+    for (index, (case, score)) in bottom.iter().enumerate() {
+        for (other_case, other) in &bottom[index + 1..] {
+            let separation = (score - other).abs() / score.max(*other);
+            assert!(
+                separation > RELATIVE_TOLERANCE,
+                "case {case:?}: expected a score of its own, not the {other:?} of case \
+                 {other_case:?}, got {score} (relative separation {separation})"
+            );
+        }
+    }
+    let highest_bottom = bottom
+        .iter()
+        .map(|(_, score)| *score)
+        .fold(0.0_f64, f64::max);
     for (case, score) in overlapping {
         assert!(
-            score > floor,
-            "case {case:?}: expected a score above the floor of case {floor_case:?} \
-             ({floor}), got {score}"
+            score > highest_bottom,
+            "case {case:?}: expected a score above every document sharing no term \
+             ({highest_bottom}), got {score}"
         );
     }
 }

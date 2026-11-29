@@ -45,15 +45,23 @@
 //!   folded to their Snowball stems so a query about one inflection is answered by a
 //!   document spelling another. The same tokenisation, stop list and stemmer as
 //!   `service-com-amazonaws-kendraranking-awskendrarerankingfrontendservice`'s
-//!   `Rescore`, which ranks documents for a query for the same reason;
+//!   `Rescore`, which ranks documents for a query for the same reason. That same overlap
+//!   is taken a second time BELOW the whole term, over the two sides' character n-grams
+//!   ([`SUBWORD_SHARE`], the smaller share of the relevance): a reranker reads a pair as
+//!   subword pieces rather than as whole words, so two documents that share no whole term
+//!   with the query are not one undifferentiated case to it, and they are not one here
+//!   either;
 //! * the SCORE, which is that relevance on a LOGARITHMIC scale
 //!   ([`relevance_score`]): a drop in relevance divides the score rather than subtracting
 //!   from it, so a materially better match scores orders of magnitude above a weak one and
 //!   the ranking a caller takes the top-k of is separated instead of being a band of
 //!   near-equal numbers. `1.0` for a document that carries the whole query and nothing
-//!   else; a positive FLOOR ([`relevance_score`] at zero relevance) for one that shares
-//!   no content term, never `0.0`, because the score is a strength of match and no
-//!   document is ruled out by having been reranked.
+//!   else, and never `0.0` — the score is a strength of match, and no document is ruled
+//!   out by having been reranked — but the scale reaches far enough DOWN ([`SCORE_DECAY`])
+//!   that the weakest match it can report is smaller than the scores a reranker is
+//!   observed to report: a caller that gates on an absolute score is never handed a hard
+//!   minimum of the emulator's own making that real scores sit beneath, and two weak
+//!   matches are told apart instead of collapsing onto one constant.
 //!
 //! Both are a pure function of the ONE pair — a cross-encoder reranker scores each
 //! (query, document) pair independently, so a corpus-relative weighting (BM25's inverse
@@ -328,12 +336,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // ONE permutation of the source list for the query: every source is scored
         // against it exactly once, and the score of a pair depends on that pair alone.
+        //
+        // The walk yields to the runtime every [`SCORING_YIELD_INTERVAL`] sources, so a
+        // request carrying the 1000 sources `RerankSourcesList` admits neither holds the
+        // worker for the whole ranking nor leaves a cancelled request with no point to
+        // land on; what each source costs is bounded by [`SCORED_CHARACTERS`].
         let query_terms = QueryTerms::of(query_text);
-        let mut ranked: Vec<(usize, f64)> = documents
-            .iter()
-            .enumerate()
-            .map(|(position, text)| (position, relevance_score(&query_terms, text)))
-            .collect();
+        let mut ranked: Vec<(usize, f64)> = Vec::with_capacity(documents.len());
+        for (position, text) in documents.iter().enumerate() {
+            if position > 0 && position.is_multiple_of(SCORING_YIELD_INTERVAL) {
+                ::tokio::task::yield_now().await;
+            }
+            ranked.push((position, relevance_score(&query_terms, text)));
+        }
 
         // Most relevant first. Two documents score the same only when they carry the
         // query's terms to the same extent — the measure is of the pair, so two
@@ -434,33 +449,91 @@ const INVALID_MODEL_ARN: &str = "The provided model ARN for reranking is invalid
 /// relevance DIVIDES the score rather than subtracting from it, so the gap between two
 /// ranks grows with the gap in their relevance — a materially better match scores orders
 /// of magnitude above a weak one, where a linear score would have crowded both into one
-/// band. The figure is EMULATOR-CHOSEN — no reranker model runs here to publish one — and
-/// only its size matters: it spreads the scale over about five decades.
-const SCORE_DECAY: f64 = 12.0;
+/// band. No reranker model runs here to publish a scale, so what fixes the figure is the
+/// REACH the scale needs rather than any one score: it spreads the scale over about six
+/// decades, so the smallest score this operation can report is below one in a million —
+/// under the smallest score a reranker is observed to report, leaving no band of real
+/// scores beneath a minimum of this emulator's own making — while a document that IS the
+/// query still scores `1.0`.
+const SCORE_DECAY: f64 = 14.0;
 
-/// How much of the relevance is the share of the QUERY the document answers: the larger
-/// part, because that is what the ordering is of — a document that carries more of what
-/// the query asks about is the more relevant one, however long it is.
+/// How much of the relevance is overlap of whole TERMS: nearly all of it, because the
+/// terms a document and a query share are the evidence that the document is about what
+/// the query asks.
+const TERM_SHARE: f64 = 0.85;
+
+/// How much of the relevance is overlap BELOW the whole term, over the two sides'
+/// character n-grams (every order up to [`SUBWORD_MAX_ORDER`]): the smaller part, so it
+/// decides between documents whose whole-term overlap is equal or close rather than
+/// displacing that overlap — it moves a pair's relevance by at most this much.
+///
+/// A reranker model reads both sides as subword pieces, so a pair that shares no whole
+/// term is not similarity zero to it, and character n-gram overlap is the published
+/// measure of that nearness (the character n-gram F-score of machine translation, the
+/// trigram similarity of a text index). It is what keeps two documents that share no term
+/// with the query apart, where a whole-term measure alone pins every one of them to the
+/// same number.
+const SUBWORD_SHARE: f64 = 1.0 - TERM_SHARE;
+
+/// The longest character n-gram the subword overlap is measured over. Every order from
+/// single characters up to it counts equally, so a pair sharing longer runs of characters
+/// is nearer than one sharing only single letters.
+const SUBWORD_MAX_ORDER: usize = 3;
+
+/// How much of the overlap at ONE granularity is the share of the QUERY the document
+/// answers: the larger part, because that is what the ordering is of — a document that
+/// carries more of what the query asks about is the more relevant one, however long it is.
 const COVERAGE_SHARE: f64 = 0.8;
 
-/// How much of the relevance is the share of the DOCUMENT the query accounts for: the
-/// smaller part, which separates a document that is ABOUT the query from a long one that
-/// merely mentions it. It moves a pair's relevance by at most this much, so it decides
-/// between documents whose coverage of the query is equal or close: a document covering
-/// one more of the query's content terms than another still outranks it as long as the
-/// query carries at most `COVERAGE_SHARE / DENSITY_SHARE` of them.
+/// How much of the overlap at one granularity is the share of the DOCUMENT the query
+/// accounts for: the smaller part, which separates a document that is ABOUT the query from
+/// a long one that merely mentions it. It moves an overlap by at most this much, so what
+/// it decides between is documents whose coverage of the query is equal or close, rather
+/// than a document that covers more of the query against one that covers less \u2014 the same
+/// place [`SUBWORD_SHARE`] has in the relevance the two overlaps blend into, and for the
+/// same reason.
 const DENSITY_SHARE: f64 = 1.0 - COVERAGE_SHARE;
 
-/// The `relevanceScore` of one (query, document) pair: [`relevance`] on the logarithmic
-/// scale of [`SCORE_DECAY`].
+/// The `relevanceScore` of one (query, document) pair: [`QueryTerms::relevance`] on the
+/// logarithmic scale of [`SCORE_DECAY`].
 ///
 /// `1.0` exactly for a document that carries the whole query and nothing besides it, and
-/// `exp(-SCORE_DECAY)` — a positive floor, never `0.0` — for one that shares no term with
-/// it.
+/// `exp(-SCORE_DECAY)` — positive, never `0.0`, and decades below the smallest score a
+/// reranker is observed to report — for one with nothing at all in common with the query,
+/// not even a character. Nothing between the two is a constant: the score is strictly
+/// increasing in the pair's relevance all the way down, so a weak match is separated from
+/// another weak match rather than clamped onto a floor with it.
 fn relevance_score(query: &QueryTerms, document: &str) -> f64 {
-    let relevance = query.relevance(&stemmed_terms(document));
+    // The clamp comes FIRST: everything the measure builds for this document — its term
+    // set and the n-gram sets of [`QueryTerms::relevance`] — is sized by the text that
+    // reaches it, so the length one source can drive is cut to [`SCORED_CHARACTERS`]
+    // before any of them is allocated.
+    let relevance = query.relevance(&stemmed_terms(scored_text(document)));
     (-SCORE_DECAY * (1.0 - relevance)).exp().clamp(0.0, 1.0)
 }
+
+/// The most text of ONE source document the relevance is measured over: the longest text
+/// the model admits in a text document (`RerankTextDocument$text`, `length 1..32000`), so
+/// a `TEXT` source — which the boundary validator has already held to that length — is
+/// scored whole, and the serialisation of a `JSON` one, which the model bounds by no
+/// length of its own, is scored over at most as much of itself.
+///
+/// It is the bound on what the scoring of one source costs: the terms, and the n-grams of
+/// [`subword_grams`], are all built from at most this many characters.
+const SCORED_CHARACTERS: usize = 32_000;
+
+/// `document` cut to [`SCORED_CHARACTERS`] characters, on a character boundary.
+fn scored_text(document: &str) -> &str {
+    match document.char_indices().nth(SCORED_CHARACTERS) {
+        Some((beyond, _)) => &document[..beyond],
+        None => document,
+    }
+}
+
+/// How many sources are scored between two yields to the runtime: the ranking of a long
+/// candidate list is computed in stretches this long, so the task stays interruptible
+/// while it runs and another caller's request is not left waiting for the whole of it.
+const SCORING_YIELD_INTERVAL: usize = 16;
 
 /// The query, as the term set a document's relevance to it is measured against: what the
 /// query ASKS ABOUT — its terms without the function words, which every document carries
@@ -469,6 +542,10 @@ fn relevance_score(query: &QueryTerms, document: &str) -> f64 {
 #[derive(Debug)]
 struct QueryTerms {
     content: ::std::collections::BTreeSet<String>,
+    /// The character n-grams of those content terms, one set per order, as
+    /// [`subword_grams`] builds them: the query side of the subword overlap, computed
+    /// once for the whole candidate list.
+    subword: Vec<::std::collections::BTreeSet<String>>,
 }
 
 impl QueryTerms {
@@ -484,28 +561,73 @@ impl QueryTerms {
         } else {
             content
         };
-        Self { content }
+        let subword = subword_grams(&content);
+        Self { content, subword }
     }
 
     /// How relevant a document carrying `document` terms is to this query, in `[0, 1]`:
-    /// [`COVERAGE_SHARE`] of the query's content terms the document carries, plus
-    /// [`DENSITY_SHARE`] of the document's own terms that are those content terms. `1.0`
-    /// exactly when the document carries every content term and carries nothing else;
-    /// `0.0` when the two share no content term at all — the query's phrasing alone
-    /// ranks nothing.
+    /// [`TERM_SHARE`] of the [`overlap`] of whole terms, plus [`SUBWORD_SHARE`] of that
+    /// same overlap taken over character n-grams, averaged over the orders
+    /// [`subword_grams`] builds. `1.0` exactly when the document carries every content
+    /// term and carries nothing else; `0.0` only when the two have nothing in common at
+    /// any granularity, not even a character — the query's phrasing alone ranks nothing,
+    /// and a document sharing no content term is still told apart from another by what it
+    /// shares below the term.
     fn relevance(&self, document: &::std::collections::BTreeSet<String>) -> f64 {
-        if self.content.is_empty() || document.is_empty() {
-            return 0.0;
-        }
-        let covered = self
-            .content
+        let terms = overlap(&self.content, document);
+        let document_subword = subword_grams(document);
+        let subword: f64 = self
+            .subword
             .iter()
-            .filter(|term| document.contains(*term))
-            .count();
-        let coverage = covered as f64 / self.content.len() as f64;
-        let density = covered as f64 / document.len() as f64;
-        (COVERAGE_SHARE * coverage + DENSITY_SHARE * density).clamp(0.0, 1.0)
+            .zip(&document_subword)
+            .map(|(query_grams, document_grams)| overlap(query_grams, document_grams))
+            .sum::<f64>()
+            / SUBWORD_MAX_ORDER as f64;
+        (TERM_SHARE * terms + SUBWORD_SHARE * subword).clamp(0.0, 1.0)
     }
+}
+
+/// How much of a `query` side's terms a `document` side's terms are, in `[0, 1]`, at ONE
+/// granularity (whole terms, or the character n-grams of one order):
+/// [`COVERAGE_SHARE`] of the query's terms the document carries, plus [`DENSITY_SHARE`] of
+/// the document's own terms that are the query's.
+///
+/// `1.0` exactly when the document carries every one of them and carries nothing else;
+/// `0.0` when the two sides share none.
+fn overlap(
+    query: &::std::collections::BTreeSet<String>,
+    document: &::std::collections::BTreeSet<String>,
+) -> f64 {
+    if query.is_empty() || document.is_empty() {
+        return 0.0;
+    }
+    let shared = query.iter().filter(|term| document.contains(*term)).count();
+    let coverage = shared as f64 / query.len() as f64;
+    let density = shared as f64 / document.len() as f64;
+    (COVERAGE_SHARE * coverage + DENSITY_SHARE * density).clamp(0.0, 1.0)
+}
+
+/// The character n-grams of `terms`, one set per order from single characters up to
+/// [`SUBWORD_MAX_ORDER`]: the distinct runs of that many characters INSIDE one term, so no
+/// gram spans the gap between two of them and the set does not depend on the order the
+/// terms were written in. A term shorter than an order contributes no gram of that order.
+fn subword_grams(
+    terms: &::std::collections::BTreeSet<String>,
+) -> Vec<::std::collections::BTreeSet<String>> {
+    (1..=SUBWORD_MAX_ORDER)
+        .map(|order| {
+            terms
+                .iter()
+                .flat_map(|term| {
+                    let characters: Vec<char> = term.chars().collect();
+                    characters
+                        .windows(order)
+                        .map(|gram| gram.iter().collect::<String>())
+                        .collect::<Vec<String>>()
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// The distinct stemmed terms of `text`.

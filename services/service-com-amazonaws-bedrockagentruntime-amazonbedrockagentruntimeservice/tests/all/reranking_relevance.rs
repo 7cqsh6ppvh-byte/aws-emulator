@@ -17,7 +17,7 @@
 //!    down the ranking — each rank at least an order of magnitude below the one above it,
 //!    rather than a band of near-equal numbers — so two documents of different relevance
 //!    never carry the same score. The query's function words rank nothing: a document
-//!    that shares only those is no more relevant than one sharing nothing.
+//!    that shares only those is not lifted a rank above one sharing nothing.
 //! 2. A reranking `modelArn` names a Bedrock FOUNDATION MODEL
 //!    (`arn:<partition>:bedrock:<region>::foundation-model/<model-id>`); anything else is
 //!    refused `400 ValidationException` with one fixed sentence, before any ranking is
@@ -196,16 +196,24 @@ async fn the_scores_decay_down_a_ranking_driven_by_query_coverage() {
     }
 }
 
-/// RULE 1 at the ends of the scale: a document that shares only the query's FUNCTION
-/// words is no more relevant than one that shares nothing at all, while one that shares a
-/// content term is — so what the ordering is driven by is what the query asks about, not
-/// how many of its words a document happens to repeat.
+/// How far apart two documents that carry NO content term of the query may score: the
+/// query's function words are carried by one of them and not the other, and this is the
+/// whole latitude that difference is allowed — far below the order of magnitude one
+/// content term is worth ([`DECAY_PER_RANK`]), so the check fails if function words ever
+/// start earning rank.
+const FUNCTION_WORD_LATITUDE: f64 = 3.0;
+
+/// RULE 1 at the bottom of the scale: a document that shares only the query's FUNCTION
+/// words is ranked no higher by them — it stays within [`FUNCTION_WORD_LATITUDE`] of a
+/// document sharing nothing with the query — while one content term lifts a document a
+/// whole order of magnitude above both. So what the ordering is driven by is what the
+/// query asks about, not how many of its words a document happens to repeat.
 #[tokio::test]
 async fn sharing_only_the_querys_function_words_ranks_nothing() {
     let router = router();
     const QUERY: &str = "when does the ferry to the island leave";
-    // (case, the document, whether the rule requires it ranked above a document sharing
-    // nothing with the query)
+    // (case, the document, whether the rule requires it ranked an order of magnitude
+    // above every document sharing no content term)
     let cases: [(&str, &str, bool); 4] = [
         (
             "only the query's function words",
@@ -225,32 +233,43 @@ async fn sharing_only_the_querys_function_words_ranks_nothing() {
         ),
     ];
 
-    let mut floor: Option<(&str, f64)> = None;
+    let mut unranked: Vec<(&str, f64)> = Vec::new();
     let mut above: Vec<(&str, f64)> = Vec::new();
     for (case, document, ranks) in cases {
         let ranked = ranking(&router, case, QUERY, &[text_source(document)]).await;
         let (_, score) = ranked[0];
         if ranks {
             above.push((case, score));
-            continue;
-        }
-        if let Some((first_case, first)) = floor {
-            assert!(
-                (score - first).abs() < 1e-6,
-                "case {case:?}: expected the same floor as case {first_case:?} ({first}), \
-                 got {score}"
-            );
         } else {
-            floor = Some((case, score));
+            unranked.push((case, score));
         }
     }
 
-    let (floor_case, floor) = floor.expect("the table carries a document that ranks nothing");
+    // The function words move a document by less than one rank's worth: every document
+    // carrying no content term stays beside every other, whereas treating a function word
+    // as something the query asks about would lift the one carrying four of them clear of
+    // the one carrying none.
+    for (index, (case, score)) in unranked.iter().enumerate() {
+        for (other_case, other) in &unranked[index + 1..] {
+            let ratio = score.max(*other) / score.min(*other);
+            assert!(
+                ratio < FUNCTION_WORD_LATITUDE,
+                "case {case:?}: expected the query's function words to rank nothing, so a \
+                 score within {FUNCTION_WORD_LATITUDE}x of case {other_case:?} ({other}), \
+                 got {score} (ratio {ratio})"
+            );
+        }
+    }
+
+    let highest_unranked = unranked
+        .iter()
+        .map(|(_, score)| *score)
+        .fold(0.0_f64, f64::max);
     for (case, score) in above {
         assert!(
-            score > floor * DECAY_PER_RANK,
-            "case {case:?}: expected a score well above the floor of case {floor_case:?} \
-             ({floor}), got {score}"
+            score > highest_unranked * DECAY_PER_RANK,
+            "case {case:?}: expected a score at least {DECAY_PER_RANK}x above every \
+             document sharing no content term ({highest_unranked}), got {score}"
         );
     }
 }
