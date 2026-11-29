@@ -894,6 +894,48 @@ fn expected_payload(row: usize, attempt: &Attempt, token: &str) -> Value {
     }
 }
 
+/// Assert `payload` is [`expected_payload`] for this attempt.
+///
+/// A refusal of this service closes with the pointer at the authorization detail of the
+/// decision, naming an id minted per refused request, so the message is read through the one
+/// reader of such a refusal in this crate (`iam_authorization_details_pointer.rs`) rather
+/// than compared to a predicted string, and every other member is compared as it stands.
+fn assert_payload(case: &str, payload: &Value, row: usize, attempt: &Attempt, token: &str) {
+    if attempt.expected == Expected::Served {
+        let expected = expected_payload(row, attempt, token);
+        assert_eq!(
+            payload, &expected,
+            "case {case:?}: expected the handler to report {expected}, got {payload}"
+        );
+        return;
+    }
+    let reported = json!({
+        "token": payload.get("token"),
+        "ok": payload.get("ok"),
+        "code": payload.get("code"),
+        "status": payload.get("status"),
+    });
+    assert_eq!(
+        reported,
+        json!({
+            "token": token,
+            "ok": false,
+            "code": ACCESS_DENIED,
+            "status": ACCESS_DENIED_STATUS,
+        }),
+        "case {case:?}: expected the handler to report the service's own refusal, got {payload}"
+    );
+    crate::iam_authorization_details_pointer::assert_detail_pointer(
+        case,
+        payload
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        &refusal_message(row, attempt),
+        REGION,
+    );
+}
+
 /// Every row: a callback settlement is judged against the state machine its token names and the
 /// policies in force on the settling function's role, and the parked execution follows that
 /// decision.
@@ -1020,11 +1062,7 @@ async fn a_callback_settlement_is_judged_against_the_machine_its_token_names() {
                         "case {case:?}: expected the token the invocation was handed, got \
                          {payload}"
                     );
-                    let expected = expected_payload(row, attempt, &token);
-                    assert_eq!(
-                        payload, expected,
-                        "case {case:?}: expected the handler to report {expected}, got {payload}"
-                    );
+                    assert_payload(case, &payload, row, attempt, &token);
                 }
             } else {
                 // The IDENTICAL settlement, made by another invocation holding the same token
@@ -1039,11 +1077,7 @@ async fn a_callback_settlement_is_judged_against_the_machine_its_token_names() {
                 let mut event = attempt_event(row, attempt);
                 event["token"] = json!(token.clone());
                 let payload = invoked(&router, case, &function, &event).await;
-                let expected = expected_payload(row, attempt, &token);
-                assert_eq!(
-                    payload, expected,
-                    "case {case:?}: expected the handler to report {expected}, got {payload}"
-                );
+                assert_payload(case, &payload, row, attempt, &token);
             }
 
             // And what THIS SERVICE holds for the parked execution: a refused settlement redeemed

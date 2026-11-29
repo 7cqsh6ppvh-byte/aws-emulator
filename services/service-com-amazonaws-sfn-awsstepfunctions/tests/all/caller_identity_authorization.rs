@@ -646,10 +646,16 @@ async fn a_start_is_authorized_against_the_callers_identity_policies() {
                     caller.principal(),
                     outcome.clause(&action),
                 );
-                assert_eq!(
-                    message(&answer),
-                    expected,
-                    "case {case:?}: expected IAM's refusal {expected:?}, got {answer:?}"
+                // The refusal is that sentence CLOSED by the pointer at the detail of the
+                // decision, whose own rule and reader live in
+                // `refusal_points_at_its_authorization_detail.rs`: this suite is about which
+                // document decided the call, so it states the sentence and reads the refusal
+                // through that one reader.
+                crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
+                    &case,
+                    &message(&answer),
+                    &expected,
+                    REGION,
                 );
                 // The refusal is taken BEFORE anything is created: the state machine
                 // holds exactly the executions it held before the call.
@@ -748,10 +754,11 @@ async fn a_withdrawn_grant_stops_a_start_and_a_restored_one_serves_it_again() {
             "User: {session_arn} is not authorized to perform: {action} on resource: {machine} \
              because no identity-based policy allows the {action} action"
         );
-        assert_eq!(
-            message(&answer),
-            expected,
-            "case {phase:?}: expected IAM's refusal {expected:?}, got {answer:?}"
+        crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
+            phase,
+            &message(&answer),
+            &expected,
+            REGION,
         );
         assert_eq!(
             after, before,

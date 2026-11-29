@@ -545,6 +545,23 @@ async fn probe_function(
     await_function_active(router, case, name).await;
 }
 
+/// Where a refusal's AUTHORIZATION-DETAILS pointer opens, which is where [`sentence_of`] cuts
+/// a message in two.
+const POINTER_OPENING: &str = ". Go to https://";
+
+/// `message` with any authorization-details pointer taken off.
+///
+/// A service that publishes an authorization id for the decision closes its refusal with a
+/// pointer naming an id minted for that one refused request, which no suite can predict. This
+/// suite is about the VERDICTS a handler's own probe reports, so it compares the sentence
+/// naming the decision, whose every value is a fact of the request and of the documents in
+/// force; the pointer itself is pinned beside the service that answers it.
+fn sentence_of(message: &str) -> String {
+    message
+        .split_once(POINTER_OPENING)
+        .map_or_else(|| message.to_string(), |(sentence, _)| sentence.to_string())
+}
+
 /// Assert that one verdict of the probe's document is the service's own access-denied refusal,
 /// naming the session the call was made as, the action and the resource the request named.
 fn assert_denied(
@@ -568,8 +585,8 @@ fn assert_denied(
          got {verdict}"
     );
     assert_eq!(
-        verdict["message"],
-        json!(expected),
+        sentence_of(verdict["message"].as_str().unwrap_or_default()),
+        expected,
         "case {case:?}: expected the refusal {expected:?} for {service}, got {verdict}"
     );
 }

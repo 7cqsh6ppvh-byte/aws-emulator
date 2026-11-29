@@ -97,6 +97,10 @@ pub(crate) mod authorization;
 /// the lookups both of those questions are decided from.
 pub(crate) mod request_caller;
 
+/// Where the AUTHORIZATION DETAIL of a refusal this gate decided is filed, and the clause
+/// that points the refused caller at it.
+pub(crate) mod authorization_details;
+
 /// What one SERVED call costs the API it named: the capacity it consumed, and the
 /// hand-over of what that call left for the stores that report it.
 ///
@@ -190,6 +194,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // The store the AUTHORIZATION DETAIL of a refusal this service's identity gate
+        // decides is filed in belongs to IAM Toolbox, the service that serves the read the
+        // refusal's pointer names, and lives in this same engine. The handle to it is taken
+        // ONCE here, where the engine is in reach, through the IAM service's own seam, so
+        // that a detail this service files lands in the one store that read answers from
+        // (see [`authorization_details`]).
+        ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::attach_authorization_details(
+            &*engine,
+        );
         Self {
             entry: RequestIdEnvelopeDefinition::header_only(
                 ::service_common::audited_operation::AuditedDefinition::new(

@@ -900,14 +900,39 @@ async fn an_in_function_step_functions_call_is_decided_against_its_execution_rol
                 _ => json!({
                     "ok": false,
                     "code": ACCESS_DENIED,
-                    "message": refusal_message(index, probe),
                     "status": ACCESS_DENIED_STATUS,
                 }),
             };
-            assert_eq!(
-                payload, expected,
-                "case {case:?}: expected the handler to report {expected}, got {payload}"
-            );
+            if served {
+                assert_eq!(
+                    payload, expected,
+                    "case {case:?}: expected the handler to report {expected}, got {payload}"
+                );
+            } else {
+                // A refusal of this service CLOSES with the pointer at the authorization
+                // detail of the decision, naming an id minted per refused request, so the
+                // message is read through the one reader of such a refusal in this crate
+                // (`iam_authorization_details_pointer.rs`) and every other member is compared
+                // as it stands.
+                let reported = json!({
+                    "ok": payload.get("ok"),
+                    "code": payload.get("code"),
+                    "status": payload.get("status"),
+                });
+                assert_eq!(
+                    reported, expected,
+                    "case {case:?}: expected the handler to report {expected}, got {payload}"
+                );
+                crate::iam_authorization_details_pointer::assert_detail_pointer(
+                    case,
+                    payload
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    &refusal_message(index, probe),
+                    REGION,
+                );
+            }
 
             // And what the SERVICE holds: a served start is an execution of the machine, with
             // the name and the input the handler asked for, and a refused one added nothing.

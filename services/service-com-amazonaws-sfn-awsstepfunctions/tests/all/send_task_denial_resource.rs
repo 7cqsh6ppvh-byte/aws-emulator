@@ -291,10 +291,7 @@ async fn a_refusal_names_the_resource_the_request_acted_on_whatever_the_document
             );
             let expected = not_authorized(&principal.arn, &action, &acted_on, reason);
             let stated = message(&answer);
-            assert_eq!(
-                stated, expected,
-                "case {decided}: expected {expected:?}, got {stated:?}"
-            );
+            crate::identity_policy_authorization::assert_refusal(&decided, &stated, &expected);
             // The refusal names the resource the request acted on, so it names neither the
             // wildcard nor the other ARN the documents in force carry.
             assert!(

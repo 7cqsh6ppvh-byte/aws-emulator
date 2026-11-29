@@ -451,6 +451,19 @@ pub(crate) fn message(body: &Value) -> String {
         .to_string()
 }
 
+/// Assert that `stated` is the refusal this service answers a decision with: `expected` — the
+/// sentence a suite built with [`not_authorized`] — CLOSED by the pointer at that decision's
+/// authorization detail.
+///
+/// The rule about that pointer, and the one reader of it, live in
+/// `refusal_points_at_its_authorization_detail.rs`; this is where the suites built on the
+/// helpers in this file reach that reader, for a call signed in the harness Region.
+pub(crate) fn assert_refusal(case: &str, stated: &str, expected: &str) {
+    crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
+        case, stated, expected, REGION,
+    );
+}
+
 /// The ARN naming every resource of the TYPE `resource_type` in the Region every call below
 /// is signed for: what a request that names no resource of its own is judged against, and
 /// what a refusal of such a call names — the API's own resource type with the resource name
@@ -676,10 +689,7 @@ async fn a_call_is_served_only_where_the_signing_principals_policies_allow_the_a
                 &reason,
             );
             let stated = message(&answer);
-            assert_eq!(
-                stated, expected,
-                "case {case:?} / {row:?}: expected {expected:?}, got {stated:?}"
-            );
+            assert_refusal(&format!("{case:?} / {row:?}"), &stated, &expected);
             // A refused call changed nothing: a refused start started no execution.
             let after = emulator.execution_count(&machine).await;
             assert_eq!(
@@ -758,10 +768,10 @@ async fn revoking_a_statement_refuses_the_next_call_and_restoring_it_serves_agai
                     &execution,
                     &no_grant("states:DescribeExecution"),
                 );
-                assert_eq!(
-                    message(&answer),
-                    expected,
-                    "case {phase:?} (attempt {attempt}): expected {expected:?}, got {answer:?}"
+                assert_refusal(
+                    &format!("{phase:?} (attempt {attempt}): the read"),
+                    &message(&answer),
+                    &expected,
                 );
             }
 
@@ -793,10 +803,10 @@ async fn revoking_a_statement_refuses_the_next_call_and_restoring_it_serves_agai
                     &machine,
                     &no_grant("states:StartExecution"),
                 );
-                assert_eq!(
-                    message(&answer),
-                    expected,
-                    "case {phase:?} (attempt {attempt}): expected {expected:?}, got {answer:?}"
+                assert_refusal(
+                    &format!("{phase:?} (attempt {attempt}): the start"),
+                    &message(&answer),
+                    &expected,
                 );
             }
             // A refused start started nothing, and a served one started exactly one.
@@ -892,10 +902,10 @@ async fn a_grant_is_read_for_the_resource_the_request_names() {
                     machine,
                     &no_grant("states:ListExecutions"),
                 );
-                assert_eq!(
-                    message(&answer),
-                    expected,
-                    "case {case:?} / {machine}: expected {expected:?}, got {answer:?}"
+                assert_refusal(
+                    &format!("{case:?} / {machine}"),
+                    &message(&answer),
+                    &expected,
                 );
             }
         }
@@ -925,10 +935,10 @@ async fn a_grant_is_read_for_the_resource_the_request_names() {
         &first,
         &no_grant("states:DescribeStateMachine"),
     );
-    assert_eq!(
-        message(&answer),
-        expected,
-        "case \"an action the grant does not name\": expected {expected:?}, got {answer:?}"
+    assert_refusal(
+        "an action the grant does not name",
+        &message(&answer),
+        &expected,
     );
 }
 
@@ -1461,11 +1471,7 @@ async fn a_send_task_call_is_judged_against_the_resource_its_token_names() {
                 "case {decided}: expected {ACCESS_DENIED}, got {answer:?}"
             );
             let expected = not_authorized(&principal.arn, &action, &judged, &no_grant(&action));
-            assert_eq!(
-                message(&answer),
-                expected,
-                "case {decided}: expected {expected:?}, got {answer:?}"
-            );
+            assert_refusal(&decided, &message(&answer), &expected);
         }
     }
 }

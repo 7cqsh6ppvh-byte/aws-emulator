@@ -46,6 +46,14 @@
 //!    otherwise an `Allow` about the request grants it, and with neither the request
 //!    falls to IAM's default deny.
 //!
+//! A refusal the evaluation reaches is worded in one place ([`refusal_message`]): IAM's own
+//! sentence for the decision, CLOSED by the pointer at that decision's authorization detail —
+//! the console address of the record and the API to read it from, naming the id it is filed
+//! under ([`super::authorization_details`]). It is how a refused caller gets from "not
+//! authorized" to which statement withheld the call, so every refusal this gate decides from
+//! the policies in force carries it; the one refusal that does not is the one no evaluation
+//! explains ([`foreign_account_denial`], a resource of another account).
+//!
 //! Only the store LOOKUPS of the first two pieces live in [`super::request_caller`];
 //! neither the decision nor the ARN readings do, and the lookups stay in this service
 //! crate because hoisting them into `service-common` would make every service depending
@@ -121,8 +129,10 @@ pub fn operation_action(operation: &str) -> String {
 /// principal does not cover the pass.
 const PASSED_TO_SERVICE_CONDITION_KEY: &str = "iam:PassedToService";
 
-/// Why this caller may not hand the role `role_arn` to this service, or `None` when it
-/// may — including every caller this gate does not bound (see the module docs).
+/// Why this caller may not hand the role `role_arn` to this service — the sentence stating
+/// that decision, closed by the pointer at its authorization detail
+/// ([`refusal_message`]) — or `None` when it may, including every caller this gate does not
+/// bound (see the module docs).
 ///
 /// Call it BEFORE the store is read or written, and with the ARN the request CARRIED
 /// rather than one resolved from a stored record, so the decision does not depend on
@@ -138,7 +148,9 @@ pub fn pass_role_denial<Eng: Send + Sync + 'static>(
 ) -> Option<String> {
     let caller = caller(engine, ctx);
     let context = pass_context();
-    denial(
+    refusal_message(
+        engine,
+        ctx,
         &caller,
         PASS_ROLE_ACTION,
         role_arn,
@@ -147,8 +159,9 @@ pub fn pass_role_denial<Eng: Send + Sync + 'static>(
     )
 }
 
-/// Why this caller may not perform `action` on `resource`, or `None` when it may —
-/// including every caller this gate does not bound (see the module docs).
+/// Why this caller may not perform `action` on `resource` — the sentence stating that
+/// decision, closed by the pointer at its authorization detail ([`refusal_message`]) — or
+/// `None` when it may, including every caller this gate does not bound (see the module docs).
 ///
 /// `action` is the IAM action the operation performs ([`operation_action`]) and
 /// `resource` the ARN the REQUEST carried for what it addresses, so the decision does
@@ -172,13 +185,64 @@ pub fn caller_action_denial<Eng: Send + Sync + 'static>(
     conditions: &super::request_conditions::RequestConditions,
 ) -> Option<String> {
     let caller = caller(engine, ctx);
-    denial(
+    refusal_message(
+        engine,
+        ctx,
         &caller,
         action,
         resource,
         &conditions.context,
         &conditions.published,
     )
+}
+
+/// The whole message a refusal this gate decided is answered with: the sentence stating the
+/// decision ([`denial`]), CLOSED by the pointer at the authorization detail of that decision
+/// ([`super::authorization_details`]) — so a caller that cannot tell which statement withheld
+/// the call has an id to read the record of the decision back by, and the API the message
+/// names serves it.
+///
+/// Every refusal an evaluation of the policies in force explains carries that pointer,
+/// whichever action was asked for, on whichever resource, for whichever principal and
+/// whichever of IAM's rules withheld the grant: the pointer is at the DECISION, and each of
+/// those is one. A refusal this gate reaches without evaluating those policies at all — an
+/// ARN of another account, which no document of this account can grant over — has no decision
+/// to point at and is worded without it ([`foreign_account_denial`]).
+fn refusal_message<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    caller: &Caller,
+    action: &str,
+    resource: &str,
+    context: &[(String, String)],
+    published: &[&str],
+) -> Option<String> {
+    let refused = denial(caller, action, resource, context, published)?;
+    // The console the pointer names is the one of the Region this endpoint answered the call
+    // in, which is the Region the request was signed for.
+    let pointer = super::authorization_details::pointer_at_the_detail(
+        engine,
+        &crate::state::request_region(ctx.parts()),
+        &super::authorization_details::Decided {
+            caller,
+            action,
+            resource,
+            context,
+            explicit_deny: refused.explicit_deny,
+        },
+    )
+    .unwrap_or_default();
+    Some(format!("{}{pointer}", refused.sentence))
+}
+
+/// What this gate decided when it refuses a call: the sentence stating the decision, and
+/// whether a statement about the request explicitly denied it — which is what the record
+/// filed for that decision reports as the effect it was reached under.
+struct Refused {
+    /// IAM's own sentence for the refusal.
+    sentence: String,
+    /// Whether a statement about the request said `Deny`, as against nothing allowing it.
+    explicit_deny: bool,
 }
 
 /// Why this caller may not reach the resource `resource` AT ALL: it belongs to another
@@ -215,6 +279,11 @@ pub fn foreign_account_denial<Eng: Send + Sync + 'static>(
 /// it, or `None` when it may — IAM's own order, read once for every question this
 /// module asks, so the two gates cannot decide one principal differently.
 ///
+/// It answers the DECISION ([`Refused`]): the sentence stating it, and the one fact about it
+/// the record filed for that decision does not read off the caller or the request. The
+/// pointer at that record is appended by [`refusal_message`], the one place this gate words a
+/// whole refusal.
+///
 /// `published` are the condition keys the request MODELS, whether or not `context` carries
 /// a value for each: the shared evaluator reads a published key's absence as "the request
 /// carries none" and an unpublished key's absence as "this emulator does not model it",
@@ -225,7 +294,7 @@ fn denial(
     resource: &str,
     context: &[(String, String)],
     published: &[&str],
-) -> Option<String> {
+) -> Option<Refused> {
     let request = iam::Request::new(action, resource, &caller.principals)
         .with_context(context)
         .with_published_keys(published);
@@ -234,37 +303,50 @@ fn denial(
     // read refuses the call whatever else the principal carries — including a grant
     // this emulator cannot read, which only lifts the DEFAULT deny.
     if identity_said == Decision::Denied {
-        return Some(not_authorized(
-            &caller.arn,
-            action,
-            resource,
-            "with an explicit deny in an identity-based policy",
-        ));
+        return Some(Refused {
+            sentence: not_authorized(
+                &caller.arn,
+                action,
+                resource,
+                "with an explicit deny in an identity-based policy",
+            ),
+            explicit_deny: true,
+        });
     }
     let granted =
         iam::is_allowed(identity_said, Decision::NotStated) || caller.identity_is_unbounded();
     if !granted {
-        return Some(not_authorized(
-            &caller.arn,
-            action,
-            resource,
-            &format!("because no identity-based policy allows the {action} action"),
-        ));
+        return Some(Refused {
+            sentence: not_authorized(
+                &caller.arn,
+                action,
+                resource,
+                &format!("because no identity-based policy allows the {action} action"),
+            ),
+            explicit_deny: false,
+        });
     }
     // "A permissions boundary sets the maximum permissions that an identity-based
     // policy can grant": a grant the boundary does not also allow is not a permission
     // the principal has. The account's own credential carries none.
     let boundary = caller.boundary.as_ref()?;
-    let reason = match iam::identity_decision(::std::slice::from_ref(boundary), &request) {
+    let (reason, explicit_deny) = match iam::identity_decision(
+        ::std::slice::from_ref(boundary),
+        &request,
+    ) {
         Decision::Allowed => return None,
         // An explicit deny is a fact about the boundary document, so the refusal names
         // it; a boundary that merely states nothing withheld the grant.
-        Decision::Denied => "with an explicit deny in a permissions boundary".to_string(),
-        Decision::NotStated => {
-            format!("because no permissions boundary allows the {action} action")
-        }
+        Decision::Denied => ("with an explicit deny in a permissions boundary".to_string(), true),
+        Decision::NotStated => (
+            format!("because no permissions boundary allows the {action} action"),
+            false,
+        ),
     };
-    Some(not_authorized(&caller.arn, action, resource, &reason))
+    Some(Refused {
+        sentence: not_authorized(&caller.arn, action, resource, &reason),
+        explicit_deny,
+    })
 }
 
 /// The condition context this pass carries: the SERVICE the role is being passed to

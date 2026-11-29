@@ -676,12 +676,28 @@ async fn a_function_whose_role_carries_no_identity_policy_is_refused_its_step_fu
         let expected = json!({
             "ok": false,
             "code": ACCESS_DENIED,
-            "message": refusal_message(op),
             "status": ACCESS_DENIED_STATUS,
         });
+        let reported = json!({
+            "ok": payload.get("ok"),
+            "code": payload.get("code"),
+            "status": payload.get("status"),
+        });
         assert_eq!(
-            payload, expected,
+            reported, expected,
             "case {case:?}: expected the handler to report {expected}, got {payload}"
+        );
+        // That refusal CLOSES with the pointer at the authorization detail of the decision,
+        // naming an id minted per refused request, so the message is read through the one
+        // reader of such a refusal in this crate (`iam_authorization_details_pointer.rs`).
+        crate::iam_authorization_details_pointer::assert_detail_pointer(
+            case,
+            payload
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            &refusal_message(op),
+            REGION,
         );
         // And nothing of the refused call happened: the machine holds what it held before it.
         let held = held_executions(&router, case).await;

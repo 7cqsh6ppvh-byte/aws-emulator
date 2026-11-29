@@ -14,8 +14,10 @@
 //! action the call asked for, not whether the request addresses one entity, a collection or
 //! the account itself, not whether it reads or writes, not which document decided (an
 //! absent grant, an explicit `Deny`), not the Region it was signed for, and not how often
-//! the same call is made. A service that is NOT the identity service words its own refusal
-//! with the sentence alone.
+//! the same call is made. A service that publishes no authorization id of its own — the secret
+//! store below — words its own refusal with the sentence alone; a service that publishes one
+//! closes its refusal the same way the identity service does, which
+//! `sfn_refusal_detail_resolves_through_its_id.rs` is the suite for.
 //!
 //! It takes TWO services to state the rule, which is why the suite lives here: one principal
 //! — created and granted through the identity service's own API — is refused by the identity
@@ -237,14 +239,24 @@ pub(crate) fn assert_refusal_sentence(case: &str, message: &str, sentence: &str)
     );
 }
 
-/// What a refusal of the IDENTITY service closes with, before the authorization id it names.
-///
-/// Written out here rather than taken from the service under test, so the suites assert
-/// AWS's text; the identity service is global, so the console Region is the partition's own
-/// whichever Region the refused request addressed.
-const POINTER_PREFIX: &str =
-    ". Go to https://us-east-1.console.aws.amazon.com/iam/home?region=us-east-1\
-     #/authorization-details/";
+/// The console Region the IDENTITY service's own pointer names: that service is global, so
+/// the console showing an authorization detail of it is the one Region its partition answers
+/// in, whichever Region the refused request addressed.
+pub(crate) const IDENTITY_CONSOLE_REGION: &str = "us-east-1";
+
+/// What a refusal closes with, before the authorization id it names: the console of the
+/// Region the refused request was decided in. Written out here rather than taken from the
+/// service under test, so the suites assert AWS's text.
+fn pointer_prefix(console_region: &str) -> String {
+    format!(
+        ". Go to https://{console_region}.console.aws.amazon.com/iam/home?region=\
+         {console_region}#/authorization-details/"
+    )
+}
+
+/// Where the pointer clause OPENS, whichever console it names: what a message is cut into its
+/// sentence and its pointer at.
+const POINTER_OPENING: &str = ". Go to https://";
 
 /// What separates that console address from the authorization id given a second time.
 const POINTER_API: &str =
@@ -256,22 +268,24 @@ const POINTER_API: &str =
 /// pointer names an id minted per refused request, so it is what they differ in by design.
 pub(crate) fn sentence_of(message: &str) -> String {
     message
-        .split_once(POINTER_PREFIX)
+        .split_once(POINTER_OPENING)
         .map_or_else(|| message.to_string(), |(sentence, _)| sentence.to_string())
 }
 
-/// Assert that `message` is the refusal the IDENTITY service answers: `sentence`, closed by
-/// the pointer at that decision's authorization details — and answer the authorization id
-/// the pointer names.
+/// Assert that `message` is `sentence` closed by the pointer at that decision's authorization
+/// details in the console of `console_region` — and answer the authorization id the pointer
+/// names.
 ///
-/// The id is minted per refused request, so it is read out of the message rather than
-/// predicted; it is asserted to be spelled in the alphabet the authorization-details read
-/// admits and to be the SAME id in the console address and in the API pointer. Every other
-/// character of the message is asserted.
-///
-/// The ONE reader of an identity-service refusal in this test crate, for the same reason
-/// [`assert_refusal_sentence`] is the one reader of a refusal without that clause.
-pub(crate) fn assert_identity_refusal(case: &str, message: &str, sentence: &str) -> String {
+/// The ONE reader of such a refusal in this test crate, for the identity service
+/// ([`assert_identity_refusal`], whose console is the partition's own) and for a REGIONAL
+/// service that publishes an authorization id too, whose console is the one of the Region the
+/// refused request was made for.
+pub(crate) fn assert_detail_pointer(
+    case: &str,
+    message: &str,
+    sentence: &str,
+    console_region: &str,
+) -> String {
     let (before, id) = message.split_once(POINTER_API).unwrap_or_else(|| {
         panic!(
             "case {case:?}: expected the refusal to point at its authorization details, got \
@@ -288,11 +302,26 @@ pub(crate) fn assert_identity_refusal(case: &str, message: &str, sentence: &str)
     );
     assert_eq!(
         before,
-        format!("{sentence}{POINTER_PREFIX}{id}"),
+        format!("{sentence}{}{id}", pointer_prefix(console_region)),
         "case {case:?}: expected the refusal to be worded {sentence:?} and to close with the \
          pointer at its authorization details, got {message:?}"
     );
     id.to_string()
+}
+
+/// Assert that `message` is the refusal the IDENTITY service answers: `sentence`, closed by
+/// the pointer at that decision's authorization details — and answer the authorization id
+/// the pointer names.
+///
+/// The id is minted per refused request, so it is read out of the message rather than
+/// predicted; it is asserted to be spelled in the alphabet the authorization-details read
+/// admits and to be the SAME id in the console address and in the API pointer. Every other
+/// character of the message is asserted.
+///
+/// The ONE reader of an identity-service refusal in this test crate, for the same reason
+/// [`assert_refusal_sentence`] is the one reader of a refusal without that clause.
+pub(crate) fn assert_identity_refusal(case: &str, message: &str, sentence: &str) -> String {
+    assert_detail_pointer(case, message, sentence, IDENTITY_CONSOLE_REGION)
 }
 
 /// One refused call: what the caller holds, the awsQuery call it makes, and the sentence

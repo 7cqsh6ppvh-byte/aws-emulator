@@ -1100,6 +1100,32 @@ pub fn not_authorized_to_perform_unpunctuated(
     format!("User: {principal} is not authorized to perform {action} on resource: {resource}")
 }
 
+/// The clause a refusal CLOSES with when the service that answered it publishes the
+/// authorization details of the decision: where to read those details in the console, and the
+/// API to read them from, naming `authorization_id` in both.
+///
+/// "Supported services include an authorization ID in the access denied error message. Pass
+/// that ID to this operation to retrieve the details"
+/// (`GetRequestAuthorizationDetails`) — so the id is how a caller gets from a refusal to the
+/// record of the decision, and this clause is how the refusal hands it over. Fixed text
+/// throughout except the console Region and that id; it is appended to a sentence
+/// ([`not_authorized_by_identity_policy`] and its siblings), which is why it opens with the
+/// full stop that ends it.
+///
+/// `console_region` is the Region whose console shows the detail: the Region of the endpoint
+/// that decided the call, which for a GLOBAL service is the one Region its partition answers
+/// in whatever Region the refused request named. Stated here, beside the sentences it closes,
+/// so every service that publishes an authorization id words the pointer at it the same way.
+#[must_use]
+pub fn authorization_details_pointer(console_region: &str, authorization_id: &str) -> String {
+    format!(
+        ". Go to https://{console_region}.console.aws.amazon.com/iam/home?region=\
+         {console_region}#/authorization-details/{authorization_id} for complete details, or \
+         call the GetRequestAuthorizationDetails API with the following authorization id: \
+         {authorization_id}"
+    )
+}
+
 /// The reason clause for a request an explicit `Deny` in one of the principal's own
 /// identity-based documents refuses: a fact about that document, so the sentence names it
 /// rather than the action.

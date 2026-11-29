@@ -160,10 +160,7 @@ async fn a_refusal_names_the_resource_pattern_of_the_apis_own_category() {
         let action = format!("states:{operation}");
         let expected = not_authorized(&caller.arn, &action, &resource, &no_grant(&action));
         let stated = message(&answer);
-        assert_eq!(
-            stated, expected,
-            "case {case:?}: expected {expected:?}, got {stated:?}"
-        );
+        crate::identity_policy_authorization::assert_refusal(case, &stated, &expected);
     }
 
     // The same resource under IAM's OTHER clause: a document that denies the action
@@ -190,9 +187,13 @@ async fn a_refusal_names_the_resource_pattern_of_the_apis_own_category() {
         "with an explicit deny in an identity-based policy",
     );
     assert_eq!(
-        (status, message(&answer)),
-        (ACCESS_DENIED_STATUS, expected.clone()),
-        "case \"an explicit deny\": expected {expected:?}, got {status} with {answer:?}"
+        status, ACCESS_DENIED_STATUS,
+        "case \"an explicit deny\": expected {ACCESS_DENIED_STATUS}, got {status} with {answer:?}"
+    );
+    crate::identity_policy_authorization::assert_refusal(
+        "an explicit deny",
+        &message(&answer),
+        &expected,
     );
 }
 
@@ -350,10 +351,10 @@ async fn a_start_is_decided_on_the_state_machine_and_scoped_by_its_qualifier() {
             &no_grant("states:StartExecution"),
         );
         assert_eq!(
-            (status, message(&answer)),
-            (ACCESS_DENIED_STATUS, expected.clone()),
-            "case {case:?}: expected {expected:?}, got {status} with {answer:?}"
+            status, ACCESS_DENIED_STATUS,
+            "case {case:?}: expected {ACCESS_DENIED_STATUS}, got {status} with {answer:?}"
         );
+        crate::identity_policy_authorization::assert_refusal(case, &message(&answer), &expected);
     }
 }
 
@@ -992,9 +993,11 @@ async fn a_definition_only_call_is_judged_against_every_resource_type() {
             &reason,
         );
         let stated = message(&answer);
-        assert_eq!(
-            stated, expected,
-            "case {case:?}: expected {expected:?}, got {stated:?}"
+        crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
+            case,
+            &stated,
+            &expected,
+            row.region,
         );
     }
 }

@@ -863,11 +863,23 @@ fn assert_refused(
         json!(ACCESS_DENIED_STATUS),
         "case {case:?}: expected {action} refused on HTTP {ACCESS_DENIED_STATUS}, got {reported}"
     );
-    assert_eq!(
-        reported["message"],
-        json!(refusal_message(index, action, resource, reason)),
-        "case {case:?}: expected the refusal IAM words for {action}, got {reported}"
-    );
+    // IAM's sentence, as the addressed service words the refusal: Step Functions publishes an
+    // authorization id for the decision and CLOSES its refusal with the pointer at that
+    // decision's detail, naming an id minted per refused request, so its message is read
+    // through the one reader of such a refusal in this crate
+    // (`iam_authorization_details_pointer.rs`); the event bus words the sentence alone.
+    let sentence = refusal_message(index, action, resource, reason);
+    let message = reported["message"].as_str().unwrap_or_default();
+    if action == START_EXECUTION_ACTION {
+        crate::iam_authorization_details_pointer::assert_detail_pointer(
+            case, message, &sentence, REGION,
+        );
+    } else {
+        assert_eq!(
+            message, sentence,
+            "case {case:?}: expected the refusal IAM words for {action}, got {reported}"
+        );
+    }
 }
 
 /// The names of every execution [`MACHINE`] holds right now.

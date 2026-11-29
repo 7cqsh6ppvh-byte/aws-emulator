@@ -96,14 +96,15 @@ static MINTED_AUTHORIZATION_IDS: AtomicU64 = AtomicU64::new(0);
 /// naming `authorization_id` in both.
 ///
 /// Fixed text throughout except the id, which is the one thing about it drawn from the
-/// request ([`mint_authorization_id`]). The ONE wording of the clause, so every refusal that
-/// carries it carries the same one.
+/// request ([`mint_authorization_id`]). The clause itself is the tree's ONE wording of a
+/// pointer at an authorization detail
+/// ([`::service_common::iam_authorization::authorization_details_pointer`]), so every service
+/// that hands a caller an authorization id words it alike; what this service adds is the
+/// console it names ([`CONSOLE_REGION`]).
 pub fn pointer_clause(authorization_id: &str) -> String {
-    format!(
-        ". Go to https://{CONSOLE_REGION}.console.aws.amazon.com/iam/home?region=\
-         {CONSOLE_REGION}#/authorization-details/{authorization_id} for complete details, or \
-         call the GetRequestAuthorizationDetails API with the following authorization id: \
-         {authorization_id}"
+    ::service_common::iam_authorization::authorization_details_pointer(
+        CONSOLE_REGION,
+        authorization_id,
     )
 }
 
@@ -183,11 +184,15 @@ impl AuthorizationDetailsStore {
     }
 }
 
-/// What the gate knows about the request it is refusing, which is what the record of the
-/// refusal is built from — and what decides whether the refusal's message points at that
-/// record at all ([`DeniedRequest::points_at_its_detail`]).
+/// What the gate knows about the DECISION it reached, which is what the record of the refusal
+/// is built from ([`record_denial`]).
+///
+/// Every member of it is a fact of the request and of the documents the decision was made
+/// from, so a gate of ANOTHER service that reaches the same kind of decision can file its
+/// detail through the same seam; what decides how the IDENTITY service words its own refusal
+/// is held apart from it ([`DeniedRequest`]).
 #[derive(Debug)]
-pub struct DeniedRequest<'a> {
+pub struct DecidedRequest<'a> {
     /// The ARN of the principal the request speaks for, as the refusal names it.
     pub principal: &'a str,
     /// The IAM identity whose policies were evaluated: the principal itself for a long-term
@@ -205,6 +210,15 @@ pub struct DeniedRequest<'a> {
     pub boundary: Option<&'a str>,
     /// How many session policy documents scoped the credential the request was signed with.
     pub session_policies: usize,
+}
+
+/// What the gate knows about the request THIS service is refusing: the decision it reached
+/// ([`DecidedRequest`]), and what decides whether the refusal's message points at that
+/// decision's record at all ([`DeniedRequest::points_at_its_detail`]).
+#[derive(Debug)]
+pub struct DeniedRequest<'a> {
+    /// The decision itself, which the record of the refusal is built from.
+    pub decided: DecidedRequest<'a>,
     /// Whether the credential the request was signed with is a role SESSION's temporary one,
     /// whose permissions are the role's capped by the session policies its mint passed — as
     /// against an identity's own long-term key.
@@ -245,7 +259,7 @@ impl DeniedRequest<'_> {
     pub fn points_at_its_detail(&self) -> bool {
         !(self.session_credential
             && self.identity_grant_absent
-            && !self.explicit_deny
+            && !self.decided.explicit_deny
             && (self.identity_grant_names_the_action || self.scope_allows_the_action_unnamed))
     }
 }
@@ -257,9 +271,9 @@ impl DeniedRequest<'_> {
 /// any OTHER call reports, and it is the only thing that makes the pointer a caller is handed
 /// resolve. The store it is written into belongs to the service that serves that read, so
 /// nothing here reports a record that service would not return.
-pub fn record_denial(store: &IamState, denied: &DeniedRequest<'_>) -> String {
+pub fn record_denial(store: &IamState, decided: &DecidedRequest<'_>) -> String {
     let authorization_id = mint_authorization_id();
-    let context: AuthorizationContext = denied
+    let context: AuthorizationContext = decided
         .context
         .iter()
         .map(|(key, value)| {
@@ -270,13 +284,13 @@ pub fn record_denial(store: &IamState, denied: &DeniedRequest<'_>) -> String {
         })
         .collect();
     let evaluation = Evaluation {
-        action: denied.action.to_string(),
-        resource: denied.resource.to_string(),
+        action: decided.action.to_string(),
+        resource: decided.resource.to_string(),
         // The context of the request as a whole, which this evaluation adds nothing to:
         // one call was decided, so there is no per-evaluation context beside it.
         context: None,
         evaluated_effect: Some(
-            if denied.explicit_deny {
+            if decided.explicit_deny {
                 EXPLICIT_DENY_EFFECT
             } else {
                 IMPLICIT_DENY_EFFECT
@@ -295,7 +309,7 @@ pub fn record_denial(store: &IamState, denied: &DeniedRequest<'_>) -> String {
         authorization_id.clone(),
         context,
         evaluation,
-        evaluated_policies(store, denied),
+        evaluated_policies(store, decided),
     ));
     authorization_id
 }
@@ -341,10 +355,10 @@ struct EvaluatedPolicies {
 /// identity, the permissions boundary that capped it where one was read, and the session
 /// policies the credential was scoped with — each beside the policy document the account
 /// holds for it, where the policy is one a caller can address by URI.
-fn evaluated_policies(store: &IamState, denied: &DeniedRequest<'_>) -> EvaluatedPolicies {
+fn evaluated_policies(store: &IamState, decided: &DecidedRequest<'_>) -> EvaluatedPolicies {
     let mut documents: Vec<(String, String)> = Vec::new();
     let mut policies: Vec<PolicyInfo> = store
-        .principal_sourced_policies(denied.identity)
+        .principal_sourced_policies(decided.identity)
         .unwrap_or_default()
         .iter()
         .map(|carried| {
@@ -356,7 +370,7 @@ fn evaluated_policies(store: &IamState, denied: &DeniedRequest<'_>) -> Evaluated
                     inline: Some(false),
                     uri: Some(policy_arn.clone()),
                     attached_to: Some(vec![AttachedTo {
-                        arn: Some(denied.identity.to_string()),
+                        arn: Some(decided.identity.to_string()),
                     }]),
                     // `policySource` says what a policy was BUILT FROM, "such as a KMS key
                     // policy or grant", and is "absent for other policies" — which an IAM
@@ -390,31 +404,31 @@ fn evaluated_policies(store: &IamState, denied: &DeniedRequest<'_>) -> Evaluated
             policy
         })
         .collect();
-    if let Some(boundary) = denied.boundary {
+    if let Some(boundary) = decided.boundary {
         policies.push(PolicyInfo {
             r#type: Some(PERMISSIONS_BOUNDARY.to_string()),
             inline: Some(false),
             uri: Some(boundary.to_string()),
             attached_to: Some(vec![AttachedTo {
-                arn: Some(denied.identity.to_string()),
+                arn: Some(decided.identity.to_string()),
             }]),
             policy_source: None,
         });
         // The ceiling's document is read through the one definition of "the boundary in
         // force on this identity", so the captured text is the text that capped the call.
-        if let Some(document) = store.permissions_boundary_document(denied.identity) {
+        if let Some(document) = store.permissions_boundary_document(decided.identity) {
             documents.push((boundary.to_string(), document));
         }
     }
     // A session policy is scoped to the CREDENTIAL the request was signed with, which is the
     // principal the refusal names rather than the identity whose policies it has.
-    for _ in 0..denied.session_policies {
+    for _ in 0..decided.session_policies {
         policies.push(PolicyInfo {
             r#type: Some(SESSION_POLICY.to_string()),
             inline: None,
             uri: None,
             attached_to: Some(vec![AttachedTo {
-                arn: Some(denied.principal.to_string()),
+                arn: Some(decided.principal.to_string()),
             }]),
             policy_source: None,
         });

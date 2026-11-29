@@ -1071,14 +1071,16 @@ fn authorize_request(
     Err(not_authorized_detailed(
         store,
         &details::DeniedRequest {
-            principal: &principal,
-            identity: &identity,
-            action,
-            resource,
-            context: &context,
-            explicit_deny,
-            boundary: boundary.as_deref(),
-            session_policies: scope.documents.len(),
+            decided: details::DecidedRequest {
+                principal: &principal,
+                identity: &identity,
+                action,
+                resource,
+                context: &context,
+                explicit_deny,
+                boundary: boundary.as_deref(),
+                session_policies: scope.documents.len(),
+            },
             session_credential,
             identity_grant_absent: !granted,
             // Read only where it can decide the wording: each question costs a parse of the
@@ -1193,15 +1195,15 @@ fn not_authorized_detailed(
     // The sentence itself is the tree's ONE wording of the identity-based refusal, so this
     // service and every other one that reaches the same decision word it alike.
     let sentence = iam::not_authorized_by_identity_policy(
-        denied.principal,
-        denied.action,
+        denied.decided.principal,
+        denied.decided.action,
         named_as,
         reason,
     );
     if !denied.points_at_its_detail() {
         return AccessDenied::new(sentence);
     }
-    let authorization_id = details::record_denial(store, denied);
+    let authorization_id = details::record_denial(store, &denied.decided);
     AccessDenied::new(format!(
         "{sentence}{}",
         details::pointer_clause(&authorization_id)

@@ -61,6 +61,11 @@ pub(crate) fn not_authorized(
 pub(crate) struct Caller {
     /// The principal's ARN, as `sts:GetCallerIdentity` reports it — what a refusal names.
     pub(crate) arn: String,
+    /// The IAM identity whose documents were READ: the ROLE behind an assumed-role session,
+    /// the user that owns the long-term key a request presented, and the principal itself
+    /// for a caller this store holds no documents for. It is the identity a record of the
+    /// decision names as the one the policies in force belong to.
+    pub(crate) identity: String,
     /// Every spelling of the principal: the session ARN STS reports, and the ARN of the
     /// IAM role behind an assumed-role session.
     pub(crate) principals: Vec<String>,
@@ -69,6 +74,9 @@ pub(crate) struct Caller {
     /// The permissions boundary in force on the principal, when it carries one whose
     /// document this emulator holds.
     pub(crate) boundary: Option<String>,
+    /// The ARN of the managed policy that boundary IS, read beside its document so a
+    /// refusal the ceiling decided can name the policy a caller has to change.
+    pub(crate) boundary_arn: Option<String>,
     /// Set when this request presents the account's own published credential, which holds
     /// no IAM policies (see [`super::authorization`]).
     account_credential: bool,
@@ -94,13 +102,26 @@ impl Caller {
         store: &::service_com_amazonaws_iam_awsidentitymanagementv20100508::ComAmazonawsIamAwsidentitymanagementv20100508State,
         identity_arn: &str,
     ) {
+        self.identity = identity_arn.to_string();
         if let Some(policies) = store.principal_policies(identity_arn) {
             self.documents = policies.documents;
             // An attachment the collection resolved no document for is an entry of
             // AWS's own catalog this emulator does not carry: a grant it cannot read.
             self.unreadable_attachment = !policies.uncarried.is_empty();
         }
-        self.boundary = store.permissions_boundary_document(identity_arn);
+        // The ceiling and the POLICY it is are read in one lookup, through the one definition
+        // of "the boundary in force on this identity", so the document the decision is capped
+        // by and the ARN a refusal names cannot come from two different records.
+        match store.permissions_boundary_in_force(identity_arn) {
+            Some((boundary_arn, document)) => {
+                self.boundary_arn = Some(boundary_arn);
+                self.boundary = Some(document);
+            }
+            None => {
+                self.boundary_arn = None;
+                self.boundary = None;
+            }
+        }
     }
 }
 
@@ -133,9 +154,11 @@ pub(crate) fn caller<Eng: Send + Sync + 'static>(
             let _ = expired;
             return Caller {
                 arn: EXPIRED_CREDENTIAL_PRINCIPAL.to_string(),
+                identity: EXPIRED_CREDENTIAL_PRINCIPAL.to_string(),
                 principals: Vec::new(),
                 documents: Vec::new(),
                 boundary: None,
+                boundary_arn: None,
                 account_credential: false,
                 unreadable_attachment: false,
             };
@@ -145,9 +168,11 @@ pub(crate) fn caller<Eng: Send + Sync + 'static>(
     let mut caller = Caller {
         account_credential: identity.arn == sts_store::ambient_identity().arn,
         principals: vec![identity.arn.clone()],
+        identity: identity.arn.clone(),
         arn: identity.arn,
         documents: Vec::new(),
         boundary: None,
+        boundary_arn: None,
         unreadable_attachment: false,
     };
     let Some(iam) = iam_store::service_state(engine) else {
@@ -168,6 +193,7 @@ pub(crate) fn caller<Eng: Send + Sync + 'static>(
         {
             caller.account_credential = false;
             caller.arn = user.arn.clone();
+            caller.identity = user.arn.clone();
             caller.principals = vec![user.arn.clone()];
         }
     }

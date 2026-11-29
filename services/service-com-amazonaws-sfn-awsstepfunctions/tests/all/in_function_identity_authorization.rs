@@ -510,14 +510,33 @@ fn refusal_message(session: &str, action: &str, resource: &str) -> String {
     )
 }
 
-/// What the handler reports for a call nothing in force allows.
-fn refused(session: &str, action: &str, resource: &str) -> Value {
-    json!({
-        "ok": false,
-        "code": ACCESS_DENIED,
-        "message": refusal_message(session, action, resource),
-        "status": ACCESS_DENIED_STATUS,
-    })
+/// Assert that `payload` is what the handler reports for a call nothing in force allows: the
+/// refusal's code and status, and its message — [`refusal_message`] CLOSED by the pointer at
+/// the authorization detail of the decision that refused it.
+///
+/// The whole payload cannot be compared member by member, because that pointer names an
+/// authorization id minted per refused request; the rule about it, and the one reader of it,
+/// live in `refusal_points_at_its_authorization_detail.rs`.
+fn assert_refused(case: &str, payload: &Value, session: &str, action: &str, resource: &str) {
+    let reported = json!({
+        "ok": payload.get("ok"),
+        "code": payload.get("code"),
+        "status": payload.get("status"),
+    });
+    assert_eq!(
+        reported,
+        json!({ "ok": false, "code": ACCESS_DENIED, "status": ACCESS_DENIED_STATUS }),
+        "case {case:?}: expected the handler to report the service's own refusal, got {payload}"
+    );
+    crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
+        case,
+        payload
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        &refusal_message(session, action, resource),
+        REGION,
+    );
 }
 
 /// The statement every execution role carries whatever else it is granted: the log actions a
@@ -850,11 +869,7 @@ async fn an_in_function_call_is_decided_against_the_functions_execution_role() {
                 } else {
                     machine.clone()
                 };
-                let expected = refused(&session, probe.op.action(), &resource);
-                assert_eq!(
-                    payload, expected,
-                    "case {case:?}: expected the handler to report {expected}, got {payload}"
-                );
+                assert_refused(case, &payload, &session, probe.op.action(), &resource);
             }
 
             // And what THIS SERVICE holds for the execution the probe is about: a served start
@@ -942,15 +957,15 @@ async fn the_document_in_force_at_the_instant_of_the_call_decides_it() {
             )
             .await;
 
-        let expected = if allowed {
-            json!({ "ok": true, "execution": execution })
+        if allowed {
+            let expected = json!({ "ok": true, "execution": execution });
+            assert_eq!(
+                payload, expected,
+                "case {case:?}: expected the handler to report {expected}, got {payload}"
+            );
         } else {
-            refused(&session, Op::Start.action(), &machine)
-        };
-        assert_eq!(
-            payload, expected,
-            "case {case:?}: expected the handler to report {expected}, got {payload}"
-        );
+            assert_refused(case, &payload, &session, Op::Start.action(), &machine);
+        }
 
         if allowed {
             expected_held.push(execution.clone());
@@ -1137,10 +1152,12 @@ async fn an_in_function_callback_settlement_is_judged_against_the_machine_its_to
         .put_role_policy(case, CALLBACK_ROLE, &logs_only())
         .await;
     let payload = emulator.invoke(case, CALLBACK_FUNCTION, &event).await;
-    let expected = refused(&session, "states:SendTaskSuccess", &parent_arn);
-    assert_eq!(
-        payload, expected,
-        "case {case:?}: expected the handler to report {expected}, got {payload}"
+    assert_refused(
+        case,
+        &payload,
+        &session,
+        "states:SendTaskSuccess",
+        &parent_arn,
     );
     let held = emulator.execution_status(case, &execution).await;
     assert_eq!(

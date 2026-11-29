@@ -338,9 +338,10 @@ async fn a_capability_is_served_only_where_its_own_action_is_allowed_too() {
                         &reason,
                     );
                     let stated = message(&answer);
-                    assert_eq!(
-                        stated, expected,
-                        "case {case:?} / {row:?}: expected {expected:?}, got {stated:?}"
+                    crate::identity_policy_authorization::assert_refusal(
+                        &format!("{case:?} / {row:?}"),
+                        &stated,
+                        &expected,
                     );
                     // A refused call ran no state, so it reported nothing of one.
                     for withheld in ["output", "status", "inspectionData"] {
@@ -408,10 +409,10 @@ async fn granting_and_revoking_the_capability_decides_the_next_call() {
                     &every_resource(EVERY_TYPE),
                     &no_grant(CAPABILITY_ACTION),
                 );
-                assert_eq!(
-                    message(&answer),
-                    expected,
-                    "case {phase:?} (attempt {attempt}): expected {expected:?}, got {answer:?}"
+                crate::identity_policy_authorization::assert_refusal(
+                    &format!("{phase:?} (attempt {attempt})"),
+                    &message(&answer),
+                    &expected,
                 );
             }
             // The call that does not ask for the capability is served in every phase: the

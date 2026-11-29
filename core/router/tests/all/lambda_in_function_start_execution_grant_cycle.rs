@@ -899,16 +899,33 @@ async fn an_in_function_start_execution_follows_the_document_in_force_at_each_ca
                     !row.allowed,
                     "case {case:?}: a row that states a refusal reason is a refused one"
                 );
+                let reported = json!({
+                    "ok": payload.get("ok"),
+                    "code": payload.get("code"),
+                    "status": payload.get("status"),
+                });
                 assert_eq!(
-                    payload,
+                    reported,
                     json!({
                         "ok": false,
                         "code": ACCESS_DENIED,
-                        "message": refusal_message(&addressed, reason),
                         "status": ACCESS_DENIED_STATUS,
                     }),
                     "case {case:?}: expected the handler to report the service's own refusal, \
                      got {payload}"
+                );
+                // That refusal CLOSES with the pointer at the authorization detail of the
+                // decision, which names an id minted per refused request, so the message is
+                // read through the one reader of such a refusal in this crate
+                // (`iam_authorization_details_pointer.rs`).
+                crate::iam_authorization_details_pointer::assert_detail_pointer(
+                    case,
+                    payload
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    &refusal_message(&addressed, reason),
+                    REGION,
                 );
             }
         }
