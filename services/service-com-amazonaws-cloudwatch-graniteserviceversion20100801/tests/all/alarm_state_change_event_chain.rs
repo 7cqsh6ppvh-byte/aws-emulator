@@ -77,7 +77,7 @@ const INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
 /// datapoint out of the range within seconds of the publishing stopping — with room left for the
 /// half-window the stamp this age is measured from already sits behind the clock
 /// ([`crate::harness::graded_window_stamp`]).
-const AGE_NEAR_THE_END_OF_THE_RANGE: f64 = 150.0;
+const AGE_NEAR_THE_END_OF_THE_RANGE: f64 = 870.0;
 
 /// How long this suite waits for work the clock owes before giving up on it. Generous on
 /// purpose: nothing here is asserted about how fast the host runs, only about what eventually

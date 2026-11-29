@@ -86,7 +86,7 @@ const fn datum(value: f64, age_secs: f64) -> Datum {
 /// the evaluation range of every period below.
 const ONE_MINUTE: f64 = 60.0;
 const TWO_MINUTES: f64 = 120.0;
-const PAST_THE_RANGE: f64 = 600.0;
+const PAST_THE_RANGE: f64 = 1_800.0;
 
 const ROWS: &[Row] = &[
     Row {

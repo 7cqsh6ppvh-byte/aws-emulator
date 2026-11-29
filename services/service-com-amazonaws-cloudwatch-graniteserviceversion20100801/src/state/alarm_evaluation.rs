@@ -212,6 +212,23 @@ const EVALUATION_RANGE_FACTOR: usize = 3;
 /// alarm on a high-resolution metric, you create a high-resolution alarm".
 const SHORTEST_REGULAR_PERIOD_SECS: f64 = 60.0;
 
+/// How many of the shortest regular periods the minimum evaluation range spans
+/// ([`MINIMUM_EVALUATION_RANGE_SPAN_SECS`]).
+///
+/// How many datapoints CloudWatch attempts to retrieve "depends on the length of the alarm period
+/// and whether it is based on a metric with standard resolution or high resolution" and is not
+/// published as a number, so this count is the emulator's own bounded choice, and what it decides
+/// is how long a PAUSE in a client's publishing leaves an alarm where its last real datapoint put
+/// it. A pause is measured in MINUTES — a client publishes on a cadence of its own, and the
+/// windows an alarm's state is read across (a scaling cooldown, a suspension, a maintenance or
+/// deploy freeze) are minutes long and are observed by reading the alarm repeatedly while nothing
+/// is published — so a range of a few periods is too narrow to be the memory of a one-minute
+/// series: it un-latches an alarm that real data decided purely because the client went quiet,
+/// which is the one thing the evaluation range exists to prevent. This count is therefore a
+/// quarter-hour of the shortest regular period, wide enough to cover such a window whole and
+/// still bounded.
+const MINIMUM_EVALUATION_RANGE_PERIODS: f64 = 15.0;
+
 /// The span of clock the EVALUATION RANGE reaches back over at the least, whatever the alarm's
 /// period, in seconds.
 ///
@@ -219,19 +236,20 @@ const SHORTEST_REGULAR_PERIOD_SECS: f64 = 60.0;
 /// and whether it is based on a metric with standard resolution or high resolution", so the range
 /// is not a multiple of the period alone: a FINER period does not give an alarm a shorter memory
 /// of the series it watches. This is the width in TIME that an alarm at the shortest regular
-/// period gets from the factor above ([`EVALUATION_RANGE_FACTOR`] x
-/// [`SHORTEST_REGULAR_PERIOD_SECS`]), and an alarm whose periods are finer than that period
-/// reaches back over the same span in more, shorter windows ([`evaluation_range_periods`]).
+/// period gets ([`MINIMUM_EVALUATION_RANGE_PERIODS`] x [`SHORTEST_REGULAR_PERIOD_SECS`]), and an
+/// alarm whose periods are finer than that period reaches back over the same span in more,
+/// shorter windows ([`evaluation_range_periods`]).
 ///
 /// What it decides is what happens when a client STOPS publishing: the most recent real datapoint
 /// of the series keeps deciding the alarm for as long as it is inside the range ("all real data
 /// points in the evaluation range are included in the evaluation"), so an alarm whose newest
 /// non-missing datapoint still breaches holds `ALARM` until data that contradicts it arrives,
-/// instead of being moved by the ABSENCE of new data one look-back after the last publish. The
-/// range stays bounded, so a series nothing publishes into for long enough is eventually decided
-/// by the missing-data treatment, as CloudWatch decides it.
+/// instead of being moved by the ABSENCE of new data one look-back after the last publish — for
+/// the whole of a window a client watches the alarm across, not for the first few periods of it.
+/// The range stays bounded, so a series nothing publishes into for long enough is eventually
+/// decided by the missing-data treatment, as CloudWatch decides it.
 const MINIMUM_EVALUATION_RANGE_SPAN_SECS: f64 =
-    EVALUATION_RANGE_FACTOR as f64 * SHORTEST_REGULAR_PERIOD_SECS;
+    MINIMUM_EVALUATION_RANGE_PERIODS * SHORTEST_REGULAR_PERIOD_SECS;
 
 /// The most action notifications the store holds waiting for delivery.
 ///

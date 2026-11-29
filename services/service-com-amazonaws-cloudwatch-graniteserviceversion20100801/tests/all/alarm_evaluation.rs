@@ -69,7 +69,7 @@ const EVALUATION_RANGE_PERIODS: i32 = 3;
 /// look-back, so an alarm whose periods are finer than the shortest regular one searches more of
 /// them rather than a shorter stretch of its series — which is what the rows below have to reach
 /// past to drive a datapoint out of the range.
-const MINIMUM_EVALUATION_RANGE_SPAN_SECS: i32 = 180;
+const MINIMUM_EVALUATION_RANGE_SPAN_SECS: i32 = 900;
 
 /// How many period windows the evaluation range of an alarm of `periods` evaluation periods on
 /// `period_secs`-second periods covers: the wider of the look-back's own multiple
@@ -431,7 +431,10 @@ async fn an_alarms_state_is_evaluated_from_the_datapoints_it_watches() {
         (
             "a breaching datapoint older than the whole evaluation range",
             json!({}),
-            vec![datum(42.0, 180.0)],
+            vec![datum(
+                42.0,
+                f64::from(MINIMUM_EVALUATION_RANGE_SPAN_SECS) + BASE_PERIOD_SECS,
+            )],
             "INSUFFICIENT_DATA",
         ),
         (
