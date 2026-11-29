@@ -149,7 +149,11 @@ where
     .await;
     let (parts, bytes) = guarded.into_parts();
     if parts.status == ::http::StatusCode::INTERNAL_SERVER_ERROR {
-        return error_response(500, INTERNAL_FAILURE_ERROR_TYPE, INTERNAL_FAILURE_MESSAGE);
+        return error_response(
+            500,
+            INTERNAL_FAILURE_ERROR_TYPE,
+            Some(INTERNAL_FAILURE_MESSAGE),
+        );
     }
     ::http::Response::from_parts(parts, Full::new(bytes))
 }
@@ -176,15 +180,16 @@ async fn answer(
         let Ok(_permit): Result<OwnedSemaphorePermit, _> =
             Arc::clone(&in_flight).acquire_owned().await
         else {
-            return error_response(503, "ServiceUnavailableException", SERVER_BUSY);
+            return error_response(503, "ServiceUnavailableException", Some(SERVER_BUSY));
         };
         let Ok(collected) = limited.collect().await else {
-            return error_response(413, BAD_REQUEST_ERROR_TYPE, BODY_TOO_LARGE);
+            return error_response(413, BAD_REQUEST_ERROR_TYPE, Some(BODY_TOO_LARGE));
         };
         served_request(&context, &parts, &collected.to_bytes()).await
     })
     .await;
-    served.unwrap_or_else(|_| error_response(408, BAD_REQUEST_ERROR_TYPE, REQUEST_TIMED_OUT))
+    served
+        .unwrap_or_else(|_| error_response(408, BAD_REQUEST_ERROR_TYPE, Some(REQUEST_TIMED_OUT)))
 }
 
 /// Answer one framed request: the publish route, and the refusals every other request to
@@ -195,19 +200,19 @@ async fn served_request(
     body: &[u8],
 ) -> ::http::Response<Full<Bytes>> {
     if parts.uri.path() != PUBLISH_PATH {
-        return error_response(404, NOT_FOUND_ERROR_TYPE, NO_SUCH_ROUTE);
+        return error_response(404, NOT_FOUND_ERROR_TYPE, Some(NO_SUCH_ROUTE));
     }
     if parts.method != ::http::Method::POST {
-        return error_response(405, BAD_REQUEST_ERROR_TYPE, PUBLISH_IS_A_POST);
+        return error_response(405, BAD_REQUEST_ERROR_TYPE, Some(PUBLISH_IS_A_POST));
     }
     let Ok(document) = ::serde_json::from_slice::<Json>(body) else {
-        return error_response(400, BAD_REQUEST_ERROR_TYPE, PUBLISH_BODY_IS_A_DOCUMENT);
+        return error_response(400, BAD_REQUEST_ERROR_TYPE, Some(PUBLISH_BODY_IS_A_DOCUMENT));
     };
     let Some(channel) = document.get("channel").and_then(Json::as_str) else {
-        return error_response(400, BAD_REQUEST_ERROR_TYPE, PUBLISH_NAMES_A_CHANNEL);
+        return error_response(400, BAD_REQUEST_ERROR_TYPE, Some(PUBLISH_NAMES_A_CHANNEL));
     };
     let Some(events) = document.get("events").and_then(Json::as_array) else {
-        return error_response(400, BAD_REQUEST_ERROR_TYPE, PUBLISH_CARRIES_EVENTS);
+        return error_response(400, BAD_REQUEST_ERROR_TYPE, Some(PUBLISH_CARRIES_EVENTS));
     };
     let auth = PresentedAuth::from_fields(&parts.headers);
     match publish(context, &auth, channel, events).await {
@@ -215,7 +220,7 @@ async fn served_request(
         Err(refusal) => error_response(
             refusal.status(),
             refusal.error_type(),
-            &refusal.message(),
+            refusal.message().as_deref(),
         ),
     }
 }
@@ -245,16 +250,27 @@ impl PublishOutcome {
 /// of them failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublishRefusal {
-    /// The material presented does not authorize a publish on this API.
+    /// The material presented does not authorize a publish on this channel of this API —
+    /// which a channel whose namespace this API does not hold is as much as one presenting
+    /// the wrong material.
     Unauthorized,
-    /// The API itself is gone — its record was deleted while this socket was still
-    /// draining.
-    NoSuchApi,
-    /// The channel names a channel namespace this API does not hold.
-    NoSuchNamespace,
-    /// The request is not a publish at all: no namespace in the channel, or more events
-    /// than one publish carries.
-    BadRequest(String),
+    /// The request is not a publish at all. WHICH way it is not is the variant, so each
+    /// endpoint words the same refusal in its OWN vocabulary: the publish route in the
+    /// exception classes an HTTP call earns, the real-time endpoint in the terms its
+    /// protocol words a message it will not take in
+    /// ([`super::realtime`]).
+    BadRequest(BadPublish),
+}
+
+/// A request that is no publish: what is wrong with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadPublish {
+    /// It names no channel of a channel namespace of this API.
+    NoChannel,
+    /// Its channel is outside the form a channel path takes ([`plane::channel_format_valid`]).
+    ChannelFormat,
+    /// It carries more events than one publish may ([`MAX_EVENTS_PER_PUBLISH`]).
+    TooManyEvents,
 }
 
 impl PublishRefusal {
@@ -262,7 +278,6 @@ impl PublishRefusal {
     pub fn status(&self) -> u16 {
         match self {
             Self::Unauthorized => 401,
-            Self::NoSuchApi | Self::NoSuchNamespace => 404,
             Self::BadRequest(_) => 400,
         }
     }
@@ -271,21 +286,24 @@ impl PublishRefusal {
     pub fn error_type(&self) -> &'static str {
         match self {
             Self::Unauthorized => super::UNAUTHORIZED_ERROR_TYPE,
-            Self::NoSuchApi | Self::NoSuchNamespace => NOT_FOUND_ERROR_TYPE,
             Self::BadRequest(_) => BAD_REQUEST_ERROR_TYPE,
         }
     }
 
-    /// The sentence it states.
-    pub fn message(&self) -> String {
+    /// The sentence it states, or `None` for a refusal AppSync words with its class ALONE.
+    ///
+    /// An unauthorized publish is worded that way: the entry names the class and states
+    /// nothing else, so the answer discloses nothing about the API, its channel namespaces
+    /// or the material that was presented — a client probing channels learns only that it
+    /// is not authorized.
+    pub fn message(&self) -> Option<String> {
         match self {
-            Self::Unauthorized => super::UNAUTHORIZED_MESSAGE.to_string(),
-            // The sentence the control plane answers for an API that is not there, so the
-            // two planes word one absence one way.
-            Self::NoSuchApi => crate::state::API_NOT_FOUND_MESSAGE.to_string(),
-            // The same, for a channel namespace the addressed API does not hold.
-            Self::NoSuchNamespace => crate::state::CHANNEL_NAMESPACE_NOT_FOUND_MESSAGE.to_string(),
-            Self::BadRequest(message) => message.clone(),
+            Self::Unauthorized => None,
+            Self::BadRequest(BadPublish::NoChannel) => Some(PUBLISH_NAMES_A_CHANNEL.to_string()),
+            Self::BadRequest(BadPublish::ChannelFormat) => {
+                Some(INVALID_CHANNEL_FORMAT.to_string())
+            }
+            Self::BadRequest(BadPublish::TooManyEvents) => Some(events_limit_message()),
         }
     }
 }
@@ -305,15 +323,16 @@ pub async fn publish(
 ) -> Result<PublishOutcome, PublishRefusal> {
     let path = plane::normalised_channel(channel);
     let Some(namespace_name) = plane::channel_namespace_name(channel).map(str::to_string) else {
-        return Err(PublishRefusal::BadRequest(
-            PUBLISH_NAMES_A_CHANNEL.to_string(),
-        ));
+        return Err(PublishRefusal::BadRequest(BadPublish::NoChannel));
     };
+    // The FORM of the channel is read before anything of the API is: a path outside it
+    // addresses no channel of any namespace, so it is refused for its form rather than
+    // resolved.
+    if !plane::channel_format_valid(channel) {
+        return Err(PublishRefusal::BadRequest(BadPublish::ChannelFormat));
+    }
     if events.len() > MAX_EVENTS_PER_PUBLISH {
-        return Err(PublishRefusal::BadRequest(format!(
-            "A publish carries at most {MAX_EVENTS_PER_PUBLISH} events; this one carries {}.",
-            events.len()
-        )));
+        return Err(PublishRefusal::BadRequest(BadPublish::TooManyEvents));
     }
     // One pass of the store: the authorization decision, the namespace's handler code and
     // an identifier per event, all read together so a publish cannot be served from a
@@ -321,9 +340,6 @@ pub async fn publish(
     // handler runs, because nothing of this service's state may be held across an await.
     let (code_handlers, identifiers) = {
         let mut store = context.state.lock();
-        if !store.event_apis.contains_key(&context.api_id) {
-            return Err(PublishRefusal::NoSuchApi);
-        }
         if !super::authorized(
             &store,
             &context.api_id,
@@ -333,12 +349,16 @@ pub async fn publish(
         ) {
             return Err(PublishRefusal::Unauthorized);
         }
+        // A channel namespace this API does not hold — or an API whose record is gone,
+        // deleted while this socket was still draining — is the UNAUTHORIZED refusal too:
+        // nothing authorizes a publish to a channel that is not there, and the answer
+        // discloses neither which namespaces exist nor that the API does not.
         let Some(namespace) = store
             .event_apis
             .get(&context.api_id)
             .and_then(|api| api.channel_namespaces.get(&namespace_name))
         else {
-            return Err(PublishRefusal::NoSuchNamespace);
+            return Err(PublishRefusal::Unauthorized);
         };
         let code_handlers = namespace.code_handlers.clone();
         let identifiers: Vec<String> = (0..events.len())
@@ -362,12 +382,7 @@ pub async fn publish(
             Some(payload) => accepted.push((index, identifier, payload)),
             None => failed.push((
                 index,
-                failed_event(
-                    &identifier,
-                    index,
-                    json!(EVENT_FAILURE_STATUS),
-                    EVENT_IS_A_JSON_STRING,
-                ),
+                failed_event(&identifier, index, INVALID_EVENT_CODE, EVENT_IS_A_JSON_STRING),
             )),
         }
     }
@@ -386,6 +401,17 @@ pub async fn publish(
         // A namespace with no `onPublish` handler publishes what it was given.
         handlers::HandlerRun::NotDeclared => (accepted.clone(), Vec::new()),
         handlers::HandlerRun::Returned(returned) => returned_events(returned, &accepted),
+        // A handler that did not return, and one that refused the publish outright,
+        // publish nothing at all.
+        handlers::HandlerRun::Failed(_) | handlers::HandlerRun::Refused => {
+            (Vec::new(), Vec::new())
+        }
+    };
+    // What a run that published nothing says about each event it was given: the code that
+    // class of failure carries and the sentence it states. A handler that REFUSED the
+    // publish ([`handlers::HandlerRun::Refused`]) states the denial AppSync words for the
+    // channel the call addressed; one that did not return states what the run failed with.
+    let run_failure: Option<(&'static str, String)> = match &run {
         handlers::HandlerRun::Failed(reason) => {
             ::tracing::info!(
                 api_id = %context.api_id,
@@ -393,8 +419,18 @@ pub async fn publish(
                 %reason,
                 "a channel namespace's onPublish handler did not return"
             );
-            (Vec::new(), Vec::new())
+            Some((HANDLER_FAILED_CODE, reason.clone()))
         }
+        handlers::HandlerRun::Refused => {
+            ::tracing::info!(
+                api_id = %context.api_id,
+                namespace = %namespace_name,
+                channel = %path,
+                "a channel namespace's onPublish handler refused the publish"
+            );
+            Some((UNAUTHORIZED_EVENT_CODE, not_authorized_message(&path)))
+        }
+        handlers::HandlerRun::NotDeclared | handlers::HandlerRun::Returned(_) => None,
     };
     // An event the handler answered with an `error` is one the namespace refused: it is
     // reported under `failed`, carrying the handler's own sentence, and it is published to no
@@ -402,17 +438,14 @@ pub async fn publish(
     for (index, identifier, message) in &refused {
         failed.push((
             *index,
-            failed_event(identifier, *index, json!(HANDLER_ERROR_CODE), message),
+            failed_event(identifier, *index, HANDLER_ERROR_CODE, message),
         ));
     }
-    // A handler that did not return accepts nothing: every event it was given failed,
-    // with what the handler failed with.
-    if let handlers::HandlerRun::Failed(reason) = &run {
+    // A run that published nothing accepts nothing: every event it was given failed, under
+    // what that run came to.
+    if let Some((code, reason)) = &run_failure {
         for (index, identifier, _) in &accepted {
-            failed.push((
-                *index,
-                failed_event(identifier, *index, json!(EVENT_FAILURE_STATUS), reason),
-            ));
+            failed.push((*index, failed_event(identifier, *index, code, reason)));
         }
         accepted.clear();
     }
@@ -584,11 +617,13 @@ pub fn data_frame(subscription_id: &str, payload: &Json) -> String {
 /// One entry of a publish's `failed` list: which event it was, and the code and the sentence
 /// saying why it was not published.
 ///
-/// The code is the one the class of failure carries: [`HANDLER_ERROR_CODE`] for an error the
-/// namespace's own handler returned for that event, and [`EVENT_FAILURE_STATUS`] for a
-/// failure of this endpoint's own — an event it could not read as an event at all, or a
-/// handler run that did not return.
-fn failed_event(identifier: &str, index: usize, code: Json, reason: &str) -> Json {
+/// The `code` is the NAME of the error class the failure belongs to, never a status: a
+/// client reads it to classify that event's failure, and AppSync states a class there.
+/// [`HANDLER_ERROR_CODE`] is an error the namespace's own handler returned for that event,
+/// [`INVALID_EVENT_CODE`] an event this endpoint could not read as an event at all,
+/// [`UNAUTHORIZED_EVENT_CODE`] a publish the namespace's handler refused, and
+/// [`HANDLER_FAILED_CODE`] a handler run that did not return.
+fn failed_event(identifier: &str, index: usize, code: &str, reason: &str) -> Json {
     json!({
         "identifier": identifier,
         "index": index,
@@ -602,9 +637,35 @@ fn failed_event(identifier: &str, index: usize, code: Json, reason: &str) -> Jso
 /// reported under, as against one the endpoint itself states.
 pub const HANDLER_ERROR_CODE: &str = "CustomError";
 
-/// The `code` a per-event failure of this endpoint's own carries: the status such a request
-/// earns.
-const EVENT_FAILURE_STATUS: u16 = 400;
+/// The `code` and the sentence a per-event failure carries when the value the request
+/// carried is no event at all: an event is published as "a JSON string", and a value that
+/// is not one is reported under the class AppSync names for it.
+pub const INVALID_EVENT_CODE: &str = "InvalidEventException";
+
+/// The `code` a per-event failure carries when the namespace's handler REFUSED the publish
+/// (`util.unauthorized`), which is a denial of the call rather than a fault of the event.
+const UNAUTHORIZED_EVENT_CODE: &str = "Unauthorized";
+
+/// The `code` a per-event failure carries when the namespace's handler did not return at
+/// all — it raised, it did not compile, or one of the run's bounds stopped it — so nothing
+/// of the batch could be judged.
+const HANDLER_FAILED_CODE: &str = "InternalFailureException";
+
+/// The sentence a call a channel namespace's handler REFUSED is denied with: the denial
+/// names the channel the call addressed, and nothing of the handler's own code.
+pub fn not_authorized_message(channel: &str) -> String {
+    format!("Not authorized to access channel {channel}")
+}
+
+/// How a publish carrying more events than one may is refused.
+///
+/// Fixed text stating the LIMIT: what the request carried is not part of it.
+pub fn events_limit_message() -> String {
+    format!("Input exceeded {MAX_EVENTS_PER_PUBLISH} event limit")
+}
+
+/// How a channel outside the form a channel path takes is refused, on either endpoint.
+pub const INVALID_CHANNEL_FORMAT: &str = "Invalid Channel Format";
 
 /// The `errorType` a malformed request to this endpoint carries, as AppSync's own
 /// `BadRequestException` names it.
@@ -627,7 +688,7 @@ const PUBLISH_BODY_IS_A_DOCUMENT: &str = "The request body must be a JSON docume
 const PUBLISH_NAMES_A_CHANNEL: &str =
     "The request must name a channel of a channel namespace of this API.";
 const PUBLISH_CARRIES_EVENTS: &str = "The request must carry a list of events.";
-const EVENT_IS_A_JSON_STRING: &str = "An event must be a JSON string.";
+const EVENT_IS_A_JSON_STRING: &str = "Event should be a valid JSON string.";
 const BODY_TOO_LARGE: &str = "This request is larger than this endpoint accepts.";
 const REQUEST_TIMED_OUT: &str = "This request took longer than this endpoint allows.";
 const SERVER_BUSY: &str = "This endpoint is serving as many requests as it can. Try again.";
@@ -658,13 +719,17 @@ fn refused_before_dispatch(
     // run at all, so a request carrying none is refused rather than served: this fails
     // CLOSED, exactly as the core's own HTTP listener does.
     let Some(host) = header("host").or_else(|| parts.uri.host()) else {
-        return Some(error_response(421, BAD_REQUEST_ERROR_TYPE, super::HOST_REQUIRED));
+        return Some(error_response(
+            421,
+            BAD_REQUEST_ERROR_TYPE,
+            Some(super::HOST_REQUIRED),
+        ));
     };
     if !super::host_allowed(host) {
         return Some(error_response(
             421,
             BAD_REQUEST_ERROR_TYPE,
-            super::HOST_NOT_ALLOWED,
+            Some(super::HOST_NOT_ALLOWED),
         ));
     }
     if ::emulator_server::is_websocket_upgrade(
@@ -672,10 +737,14 @@ fn refused_before_dispatch(
         header("upgrade"),
         header(":protocol"),
     ) {
-        return Some(error_response(400, BAD_REQUEST_ERROR_TYPE, NO_WEBSOCKETS));
+        return Some(error_response(400, BAD_REQUEST_ERROR_TYPE, Some(NO_WEBSOCKETS)));
     }
     if let Some(reason) = super::cross_site_browser(header("origin"), header("sec-fetch-site")) {
-        return Some(error_response(403, super::UNAUTHORIZED_ERROR_TYPE, &reason));
+        return Some(error_response(
+            403,
+            super::UNAUTHORIZED_ERROR_TYPE,
+            Some(reason.as_str()),
+        ));
     }
     None
 }
@@ -698,19 +767,31 @@ fn json_response(status: u16, document: &Json) -> ::http::Response<Full<Bytes>> 
 }
 
 /// One refusal, in the envelope AppSync answers a data-plane error in: a list of errors,
-/// each naming its type and stating its sentence.
+/// each naming its type and stating its sentence — or naming its type alone, for a refusal
+/// AppSync words with the class and nothing else.
 fn error_response(
     status: u16,
     error_type: &str,
-    message: &str,
+    message: Option<&str>,
 ) -> ::http::Response<Full<Bytes>> {
     json_response(status, &errors_document(error_type, message))
 }
 
 /// The `{"errors": [{"errorType": …, "message": …}]}` document a refusal carries, which is
 /// also what a `subscribe_error` frame carries on the real-time endpoint.
-pub fn errors_document(error_type: &str, message: &str) -> Json {
-    json!({"errors": [{"errorType": error_type, "message": message}]})
+///
+/// A refusal with no sentence of its own carries NO `message` member at all, rather than an
+/// empty one: the entry states the class and nothing else.
+pub fn errors_document(error_type: &str, message: Option<&str>) -> Json {
+    json!({"errors": [error_entry(error_type, message)]})
+}
+
+/// One entry of that list: the class, and the sentence when the refusal states one.
+pub fn error_entry(error_type: &str, message: Option<&str>) -> Json {
+    match message {
+        Some(message) => json!({"errorType": error_type, "message": message}),
+        None => json!({"errorType": error_type}),
+    }
 }
 
 #[cfg(test)]

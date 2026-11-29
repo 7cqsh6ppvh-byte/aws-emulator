@@ -6,9 +6,11 @@
 //! What it serves, over RFC 6455 on the API's own socket:
 //!
 //! > An opening handshake on [`REALTIME_PATH`] offering the [`SUBPROTOCOL`] subprotocol is
-//! > completed when the material the handshake carries authorizes a connection to the API,
-//! > and refused otherwise. Over the established socket:
-//! > `connection_init` is answered `connection_ack`; `subscribe` on a channel of one of the
+//! > completed — whatever authorization material it carried, which this endpoint judges in
+//! > the protocol instead. Over the established socket:
+//! > `connection_init` is answered `connection_ack` when the material authorizes a
+//! > connection to the API, and one error frame followed by a normal close when it does
+//! > not; `subscribe` on a channel of one of the
 //! > API's channel namespaces runs that namespace's `onSubscribe` handler and is answered
 //! > `subscribe_success` (or `subscribe_error`); `unsubscribe` is answered
 //! > `unsubscribe_success`; a `publish` takes the same publish path the HTTP endpoint takes
@@ -171,7 +173,7 @@ struct Refusal {
 impl Refusal {
     /// This refusal as the response the handshake writes.
     fn rendered(&self) -> ErrorResponse {
-        let body = super::publish::errors_document(self.error_type, &self.message).to_string();
+        let body = super::publish::errors_document(self.error_type, Some(&self.message)).to_string();
         let mut response = ErrorResponse::new(Some(body));
         *response.status_mut() = ::http::StatusCode::from_u16(self.status)
             .unwrap_or(::http::StatusCode::INTERNAL_SERVER_ERROR);
@@ -258,22 +260,11 @@ fn admission(context: &PlaneContext, request: &HandshakeRequest) -> Result<Prese
         });
     }
     let auth = PresentedAuth::from_subprotocols(offered);
-    let store = context.state.lock();
-    let authorized = super::authorized(
-        &store,
-        &context.api_id,
-        super::PlaneCall::Connect,
-        None,
-        &auth,
-    );
-    drop(store);
-    if !authorized {
-        return Err(Refusal {
-            status: 401,
-            error_type: super::UNAUTHORIZED_ERROR_TYPE,
-            message: super::UNAUTHORIZED_MESSAGE.to_string(),
-        });
-    }
+    // The MATERIAL is not judged here: AppSync completes the opening handshake whatever a
+    // handshake presented and refuses an unauthorized connection in the protocol, at the
+    // client's `connection_init` ([`served_message`]). A real-time client learns of an
+    // authorization failure from that frame; a handshake refused on the material's account
+    // would reach it as a transport error carrying no class at all.
     Ok(auth)
 }
 
@@ -330,7 +321,7 @@ async fn carry_frames<S>(
                     // answers a ping itself and nothing of this endpoint serves them.
                     _ => continue,
                 };
-                let (acked_now, answers) = contained_message(
+                let (acked_now, closed, answers) = contained_message(
                     context.clone(),
                     auth.clone(),
                     connection_id.clone(),
@@ -345,6 +336,15 @@ async fn carry_frames<S>(
                         written = false;
                         break;
                     }
+                }
+                // A connection this endpoint ENDED — the refusal of an unauthorized
+                // `connection_init` — is CLOSED in the protocol once that refusal has been
+                // written, with the normal closure of RFC 6455 §7.4.1: the client reads the
+                // refusal and then a close, rather than a socket that merely stops.
+                if closed {
+                    let _ = outgoing.send(Message::Close(Some(normal_closure()))).await;
+                    let _ = outgoing.close().await;
+                    break;
                 }
                 // A socket this endpoint can no longer write to carries nothing more: the
                 // whole connection ends rather than waiting for the next read to fail.
@@ -396,17 +396,36 @@ async fn contained_message(
     connection_id: String,
     body: String,
     acked: bool,
-) -> (bool, Vec<String>) {
+) -> (bool, bool, Vec<String>) {
     let facts = message_facts(&body);
     let guarded = ::emulator_server::contain_panics(facts, async move {
         let mut acked_now = acked;
-        let frames =
-            served_message(&context, &auth, &connection_id, &body, &mut acked_now).await;
-        let document = json!({ACKED_MEMBER: acked_now, FRAMES_MEMBER: frames});
+        let mut closed = false;
+        let frames = served_message(
+            &context,
+            &auth,
+            &connection_id,
+            &body,
+            &mut acked_now,
+            &mut closed,
+        )
+        .await;
+        let document =
+            json!({ACKED_MEMBER: acked_now, CLOSED_MEMBER: closed, FRAMES_MEMBER: frames});
         ::http::Response::new(::bytes::Bytes::from(document.to_string()))
     })
     .await;
     read_contained(&guarded, acked)
+}
+
+/// The close this endpoint ends a connection it refused with: the normal closure of RFC
+/// 6455 §7.4.1 (1000), with no reason phrase — an unauthorized connection is ended by the
+/// endpoint rather than failed as a protocol error.
+fn normal_closure() -> ::tokio_tungstenite::tungstenite::protocol::CloseFrame {
+    ::tokio_tungstenite::tungstenite::protocol::CloseFrame {
+        code: ::tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
+        reason: String::new().into(),
+    }
 }
 
 /// The facts one message is contained under: the path this endpoint serves and the message
@@ -431,8 +450,8 @@ fn message_facts(body: &str) -> ::emulator_server::RequestFacts {
     }
 }
 
-/// What the contained answer says: the frames to write and whether the connection is now
-/// acked.
+/// What the contained answer says: the frames to write, whether the connection is now
+/// acked, and whether this endpoint ENDED it.
 ///
 /// A `500` is a contained panic — the only status this module's own answer carries is the
 /// `200` of the document it built — so it becomes one error frame and leaves the ack as it
@@ -441,7 +460,7 @@ fn message_facts(body: &str) -> ::emulator_server::RequestFacts {
 fn read_contained(
     guarded: &::http::Response<::bytes::Bytes>,
     acked: bool,
-) -> (bool, Vec<String>) {
+) -> (bool, bool, Vec<String>) {
     if guarded.status() == ::http::StatusCode::OK {
         if let Ok(document) = ::serde_json::from_slice::<Json>(guarded.body()) {
             let frames: Vec<String> = document
@@ -458,10 +477,14 @@ fn read_contained(
                 .get(ACKED_MEMBER)
                 .and_then(Json::as_bool)
                 .unwrap_or(acked);
-            return (acked_now, frames);
+            let closed = document
+                .get(CLOSED_MEMBER)
+                .and_then(Json::as_bool)
+                .unwrap_or(false);
+            return (acked_now, closed, frames);
         }
     }
-    (acked, vec![internal_failure_frame()])
+    (acked, false, vec![internal_failure_frame()])
 }
 
 /// The frame a CONTAINED PANIC is answered with: the service's own server error, whose
@@ -479,6 +502,7 @@ fn internal_failure_frame() -> String {
 
 /// The members the contained answer carries, and the member a message names its type in.
 const ACKED_MEMBER: &str = "acked";
+const CLOSED_MEMBER: &str = "closed";
 const FRAMES_MEMBER: &str = "frames";
 const MESSAGE_TYPE_MEMBER: &str = "type";
 
@@ -487,12 +511,17 @@ const MESSAGE_TYPE_MEMBER: &str = "type";
 const JSON_MEDIA_TYPE: &str = "application/json";
 
 /// What one message is answered with: the frames to write back, in order.
+///
+/// `acked` is whether the connection has been acknowledged, and `closed` is set when this
+/// endpoint ENDS the connection — which the refusal of an unauthorized `connection_init`
+/// does, once that refusal has been written.
 async fn served_message(
     context: &PlaneContext,
     connection_auth: &PresentedAuth,
     connection_id: &str,
     body: &str,
     acked: &mut bool,
+    closed: &mut bool,
 ) -> Vec<String> {
     let Ok(message) = ::serde_json::from_str::<Json>(body) else {
         return vec![protocol_error(MESSAGE_IS_A_DOCUMENT)];
@@ -505,6 +534,24 @@ async fn served_message(
         .to_string();
     match kind {
         CONNECTION_INIT => {
+            // The material the connection carries is judged HERE rather than on the opening
+            // handshake: an unauthorized connection is one this endpoint established and
+            // then refused, which is what its client observes.
+            let authorized = {
+                let store = context.state.lock();
+                super::authorized(
+                    &store,
+                    &context.api_id,
+                    super::PlaneCall::Connect,
+                    None,
+                    connection_auth,
+                )
+            };
+            if !authorized {
+                // The connection ends with the refusal: nothing more is served over it.
+                *closed = true;
+                return vec![unauthorized_connection_frame()];
+            }
             // Idempotent: a second `connection_init` on one connection is acked again and
             // counts no second connection.
             if !*acked {
@@ -538,9 +585,10 @@ async fn served_message(
     }
 }
 
-/// Answer one `subscribe`: the namespace has to exist, the material has to authorize a
-/// subscribe, the namespace's `onSubscribe` handler has to return, and the subscription is
-/// then recorded under the id the client chose.
+/// Answer one `subscribe`: the channel has to be one a channel path addresses, the material
+/// has to authorize a subscribe on a namespace this API holds, the namespace's `onSubscribe`
+/// handler has to admit it, and the subscription is then recorded under the id the client
+/// chose.
 async fn subscribed(
     context: &PlaneContext,
     connection_auth: &PresentedAuth,
@@ -549,13 +597,17 @@ async fn subscribed(
     message: &Json,
 ) -> String {
     if subscription_id.is_empty() {
-        return subscribe_error(subscription_id, BAD_REQUEST_ERROR_TYPE, MESSAGE_NAMES_AN_ID);
+        return subscribe_error(
+            subscription_id,
+            BAD_REQUEST_ERROR_TYPE,
+            Some(MESSAGE_NAMES_AN_ID),
+        );
     }
     let Some(channel) = message.get("channel").and_then(Json::as_str) else {
         return subscribe_error(
             subscription_id,
             BAD_REQUEST_ERROR_TYPE,
-            SUBSCRIBE_NAMES_A_CHANNEL,
+            Some(SUBSCRIBE_NAMES_A_CHANNEL),
         );
     };
     let path = plane::normalised_channel(channel);
@@ -563,9 +615,19 @@ async fn subscribed(
         return subscribe_error(
             subscription_id,
             BAD_REQUEST_ERROR_TYPE,
-            SUBSCRIBE_NAMES_A_CHANNEL,
+            Some(SUBSCRIBE_NAMES_A_CHANNEL),
         );
     };
+    // The FORM of the channel is read before anything of the API is, as the publish route
+    // reads it ([`super::publish::publish`]): a path outside it addresses no channel of any
+    // namespace, so it is refused for its form rather than resolved.
+    if !plane::channel_format_valid(channel) {
+        return subscribe_error(
+            subscription_id,
+            BAD_REQUEST_ERROR_TYPE,
+            Some(super::publish::INVALID_CHANNEL_FORMAT),
+        );
+    }
     // A subscribe is authorized by the material IT carries, falling back to the material
     // the connection was opened with, because that is the material the client presented
     // for this call.
@@ -583,37 +645,53 @@ async fn subscribed(
             Some(&namespace_name),
             &auth,
         ) {
-            return subscribe_error(
-                subscription_id,
-                super::UNAUTHORIZED_ERROR_TYPE,
-                super::UNAUTHORIZED_MESSAGE,
-            );
+            return unauthorized_subscribe(subscription_id);
         }
+        // A channel namespace this API does not hold is the UNAUTHORIZED refusal too, for
+        // the reason a publish to one is ([`super::publish::publish`]): nothing authorizes
+        // a subscribe to a channel that is not there, and the answer discloses neither
+        // which namespaces exist nor that this one does not.
         let Some(namespace) = store
             .event_apis
             .get(&context.api_id)
             .and_then(|api| api.channel_namespaces.get(&namespace_name))
         else {
-            return subscribe_error(
-                subscription_id,
-                NOT_FOUND_ERROR_TYPE,
-                crate::state::CHANNEL_NAMESPACE_NOT_FOUND_MESSAGE,
-            );
+            return unauthorized_subscribe(subscription_id);
         };
         namespace.code_handlers.clone()
     };
     if let Some(code) = code_handlers {
         let document = subscribe_context(&path, &namespace_name);
-        if let handlers::HandlerRun::Failed(reason) =
-            handlers::evaluate(code, handlers::ON_SUBSCRIBE, document).await
-        {
-            ::tracing::info!(
-                api_id = %context.api_id,
-                namespace = %namespace_name,
-                %reason,
-                "a channel namespace's onSubscribe handler refused a subscribe"
-            );
-            return subscribe_error(subscription_id, super::UNAUTHORIZED_ERROR_TYPE, &reason);
+        match handlers::evaluate(code, handlers::ON_SUBSCRIBE, document).await {
+            // The handler DENIED the subscribe (`util.unauthorized`): the denial is the
+            // handler's decision, worded for the channel the subscribe addressed.
+            handlers::HandlerRun::Refused => {
+                ::tracing::info!(
+                    api_id = %context.api_id,
+                    namespace = %namespace_name,
+                    channel = %path,
+                    "a channel namespace's onSubscribe handler refused a subscribe"
+                );
+                return subscribe_error(
+                    subscription_id,
+                    HANDLER_DENIAL_ERROR_TYPE,
+                    Some(&super::publish::not_authorized_message(&path)),
+                );
+            }
+            handlers::HandlerRun::Failed(reason) => {
+                ::tracing::info!(
+                    api_id = %context.api_id,
+                    namespace = %namespace_name,
+                    %reason,
+                    "a channel namespace's onSubscribe handler did not return"
+                );
+                return subscribe_error(
+                    subscription_id,
+                    super::UNAUTHORIZED_ERROR_TYPE,
+                    Some(&reason),
+                );
+            }
+            handlers::HandlerRun::NotDeclared | handlers::HandlerRun::Returned(_) => {}
         }
     }
     let recorded = context.state.lock().event_data_plane.subscribe(
@@ -629,12 +707,18 @@ async fn subscribed(
                 .subscribe_success(&namespace_name, context.connection_counts());
             json!({"type": SUBSCRIBE_SUCCESS, "id": subscription_id}).to_string()
         }
-        Err(refusal) => subscribe_error(
-            subscription_id,
-            BAD_REQUEST_ERROR_TYPE,
-            &subscribe_refusal_message(refusal),
-        ),
+        Err(refusal) => {
+            let (error_type, message) = subscribe_refusal(refusal, subscription_id);
+            subscribe_error(subscription_id, error_type, Some(&message))
+        }
     }
+}
+
+/// How a subscribe this plane does not authorize is refused: the class AppSync names and
+/// nothing else, for the reason a publish's own unauthorized refusal states none
+/// ([`super::publish::PublishRefusal::message`]).
+fn unauthorized_subscribe(subscription_id: &str) -> String {
+    subscribe_error(subscription_id, super::UNAUTHORIZED_ERROR_TYPE, None)
 }
 
 /// Answer one `unsubscribe`: the connection has to hold a subscription under that id, and
@@ -649,7 +733,10 @@ fn unsubscribed(context: &PlaneContext, connection_id: &str, subscription_id: &s
         return json!({
             "type": UNSUBSCRIBE_ERROR,
             "id": subscription_id,
-            "errors": [{"errorType": NOT_FOUND_ERROR_TYPE, "message": NO_SUCH_SUBSCRIPTION}],
+            "errors": [::serde_json::json!({
+                "errorType": UNKNOWN_OPERATION_ERROR_TYPE,
+                "message": unknown_operation_message(subscription_id),
+            })],
         })
         .to_string();
     };
@@ -670,7 +757,11 @@ async fn published(
     message: &Json,
 ) -> String {
     let Some(channel) = message.get("channel").and_then(Json::as_str) else {
-        return publish_error(publish_id, BAD_REQUEST_ERROR_TYPE, PUBLISH_NAMES_A_CHANNEL);
+        return error_frame(
+            Some(publish_id),
+            BAD_REQUEST_ERROR_TYPE,
+            Some(PUBLISH_NAMES_A_CHANNEL),
+        );
     };
     let events = message
         .get("events")
@@ -690,8 +781,14 @@ async fn published(
             "failed": outcome.failed,
         })
         .to_string(),
+        // A publish this endpoint REFUSED — it carries more events than one publish may,
+        // its channel is outside the form a channel path takes, or nothing authorizes it —
+        // is answered the conversation's own error frame rather than an answer attributed
+        // to the publish: no publish was served to attribute one to. The refusal is worded
+        // in THIS protocol's terms ([`publish_message_refusal`]).
         Err(refusal) => {
-            publish_error(publish_id, refusal.error_type(), &refusal.message())
+            let (error_type, message) = publish_message_refusal(&refusal);
+            error_frame(Some(publish_id), error_type, message.as_deref())
         }
     }
 }
@@ -709,47 +806,125 @@ fn subscribe_context(path: &str, namespace: &str) -> Json {
     })
 }
 
-/// What a subscribe this plane cannot record is stated with.
-fn subscribe_refusal_message(refusal: plane::SubscribeRefusal) -> String {
+/// What a subscribe this plane cannot record is refused with: the class AppSync's real-time
+/// protocol names for that kind of OPERATION refusal, and the sentence it states.
+///
+/// These are refusals of the subscribe OPERATION rather than of the API's configuration, so
+/// they carry the protocol's own vocabulary — the one a real-time client dispatches on —
+/// and not the name of a control-plane exception.
+fn subscribe_refusal(
+    refusal: plane::SubscribeRefusal,
+    subscription_id: &str,
+) -> (&'static str, String) {
     match refusal {
-        plane::SubscribeRefusal::NoConnection => NO_CONNECTION.to_string(),
-        plane::SubscribeRefusal::DuplicateId => SUBSCRIPTION_ID_IN_USE.to_string(),
-        plane::SubscribeRefusal::TooMany => format!(
-            "A connection holds at most {} subscriptions.",
-            plane::SUBSCRIPTIONS_PER_CONNECTION
+        plane::SubscribeRefusal::NoConnection => {
+            (BAD_REQUEST_ERROR_TYPE, NO_CONNECTION.to_string())
+        }
+        plane::SubscribeRefusal::DuplicateId => (
+            DUPLICATED_OPERATION_ERROR_TYPE,
+            format!("Duplicated operation id {subscription_id}"),
+        ),
+        plane::SubscribeRefusal::TooMany => (
+            MAX_SUBSCRIPTIONS_ERROR_TYPE,
+            format!(
+                "Max number of {} subscriptions reached",
+                plane::SUBSCRIPTIONS_PER_CONNECTION
+            ),
         ),
     }
 }
 
+/// How an operation id this connection holds no subscription under is stated: the id from
+/// the request, and nothing of what the connection does hold.
+fn unknown_operation_message(subscription_id: &str) -> String {
+    format!("Unknown operation id {subscription_id}")
+}
+
+/// The frame an unauthorized `connection_init` is refused with: the `connection_error` of a
+/// connection this endpoint established and then refused, carrying the class, the sentence
+/// AppSync states for an unauthorized call and the status such a call earns, which is what a
+/// real-time client reads the refusal off — the connection is then closed
+/// ([`normal_closure`]). The GraphQL API's real-time endpoint words its own that way
+/// ([`crate::service::graphql_api::realtime`]).
+fn unauthorized_connection_frame() -> String {
+    json!({
+        "type": CONNECTION_ERROR,
+        "errors": [{
+            "errorType": super::UNAUTHORIZED_ERROR_TYPE,
+            "message": super::UNAUTHORIZED_MESSAGE,
+            "errorCode": UNAUTHORIZED_STATUS,
+        }],
+    })
+    .to_string()
+}
+
+/// The status an unauthorized call earns, which the refusal frame names as its `errorCode`.
+const UNAUTHORIZED_STATUS: u16 = 401;
+
 /// A `subscribe_error` frame: the subscription the client asked for, and why it was not
-/// made.
-fn subscribe_error(subscription_id: &str, error_type: &str, message: &str) -> String {
+/// made — with no `message` member at all for a refusal AppSync words with its class alone.
+fn subscribe_error(subscription_id: &str, error_type: &str, message: Option<&str>) -> String {
     json!({
         "type": SUBSCRIBE_ERROR,
         "id": subscription_id,
-        "errors": [{"errorType": error_type, "message": message}],
+        "errors": [super::publish::error_entry(error_type, message)],
     })
     .to_string()
 }
 
-/// A `publish_error` frame: the publish the client asked for, and why it was not served.
-fn publish_error(publish_id: &str, error_type: &str, message: &str) -> String {
-    json!({
-        "type": PUBLISH_ERROR,
-        "id": publish_id,
-        "errors": [{"errorType": error_type, "message": message}],
-    })
-    .to_string()
+/// How one subscribe this plane cannot record is refused ([`subscribe_refusal`]) has its
+/// sibling here: how a refused `publish` MESSAGE is worded on this socket.
+///
+/// The real-time protocol words a refusal of a MESSAGE in its own terms rather than in the
+/// exception classes an HTTP call earns: a message whose INPUT this endpoint will not take
+/// is [`INVALID_INPUT_ERROR_TYPE`], stating the limit as the protocol states it. A channel
+/// outside the form a path takes carries the pair a `subscribe_error` carries for the very
+/// same fault, and a publish nothing authorizes carries the plane's unauthorized class
+/// alone ([`super::publish::PublishRefusal::message`] states why it carries no sentence).
+fn publish_message_refusal(
+    refusal: &super::publish::PublishRefusal,
+) -> (&'static str, Option<String>) {
+    use super::publish::{BadPublish, PublishRefusal};
+    match refusal {
+        PublishRefusal::Unauthorized => (super::UNAUTHORIZED_ERROR_TYPE, None),
+        PublishRefusal::BadRequest(BadPublish::TooManyEvents) => (
+            INVALID_INPUT_ERROR_TYPE,
+            Some(format!(
+                "input exceeded {} event limit",
+                super::publish::MAX_EVENTS_PER_PUBLISH
+            )),
+        ),
+        PublishRefusal::BadRequest(BadPublish::ChannelFormat) => (
+            BAD_REQUEST_ERROR_TYPE,
+            Some(super::publish::INVALID_CHANNEL_FORMAT.to_string()),
+        ),
+        PublishRefusal::BadRequest(BadPublish::NoChannel) => (
+            BAD_REQUEST_ERROR_TYPE,
+            Some(PUBLISH_NAMES_A_CHANNEL.to_string()),
+        ),
+    }
 }
 
-/// An error frame about the CONVERSATION rather than about one subscription or publish: a
-/// message this endpoint cannot read at all.
-fn protocol_error(message: impl Into<String>) -> String {
-    json!({
+/// An error frame about the CONVERSATION rather than about one subscription: a message this
+/// endpoint cannot read at all, and a `publish` it refused.
+///
+/// It names the operation the client made the message under where that message named one,
+/// so a client with several publishes in flight can tell which of them was refused.
+fn error_frame(operation_id: Option<&str>, error_type: &str, message: Option<&str>) -> String {
+    let mut frame = json!({
         "type": ERROR,
-        "errors": [{"errorType": BAD_REQUEST_ERROR_TYPE, "message": message.into()}],
-    })
-    .to_string()
+        "errors": [super::publish::error_entry(error_type, message)],
+    });
+    if let (Some(id), Some(object)) = (operation_id, frame.as_object_mut()) {
+        object.insert("id".to_string(), json!(id));
+    }
+    frame.to_string()
+}
+
+/// The same frame for a message this endpoint cannot read at all, which names no operation:
+/// a message it could not read named none.
+fn protocol_error(message: impl Into<String>) -> String {
+    error_frame(None, BAD_REQUEST_ERROR_TYPE, Some(&message.into()))
 }
 
 /// The message types this endpoint reads from a client.
@@ -765,13 +940,24 @@ const SUBSCRIBE_ERROR: &str = "subscribe_error";
 const UNSUBSCRIBE_SUCCESS: &str = "unsubscribe_success";
 const UNSUBSCRIBE_ERROR: &str = "unsubscribe_error";
 const PUBLISH_SUCCESS: &str = "publish_success";
-const PUBLISH_ERROR: &str = "publish_error";
+const CONNECTION_ERROR: &str = "connection_error";
 const ERROR: &str = "error";
 
 /// The `errorType` values this endpoint's refusals carry, as AppSync's own errors name
-/// them.
+/// them: the exception classes a malformed or absent thing earns, and the real-time
+/// protocol's OWN vocabulary for a refusal of one OPERATION on the socket, which is the
+/// value a realtime client dispatches on.
 const BAD_REQUEST_ERROR_TYPE: &str = "BadRequestException";
 const NOT_FOUND_ERROR_TYPE: &str = "NotFoundException";
+const UNKNOWN_OPERATION_ERROR_TYPE: &str = "UnknownOperationError";
+const DUPLICATED_OPERATION_ERROR_TYPE: &str = "DuplicatedOperationError";
+const MAX_SUBSCRIPTIONS_ERROR_TYPE: &str = "MaxSubscriptionsReachedError";
+const INVALID_INPUT_ERROR_TYPE: &str = "InvalidInputError";
+
+/// The `errorType` a channel namespace's handler DENIAL carries (`util.unauthorized`): the
+/// refusal the handler itself decided, as against the plane's own refusal of material it
+/// does not authorize.
+const HANDLER_DENIAL_ERROR_TYPE: &str = "Unauthorized";
 
 /// The sentences this endpoint's own refusals state.
 const NO_SUCH_ROUTE: &str = "This endpoint serves a WebSocket at /event/realtime.";
@@ -781,8 +967,6 @@ const SUBSCRIBE_NAMES_A_CHANNEL: &str =
     "A subscribe must name a channel of a channel namespace of this API.";
 const PUBLISH_NAMES_A_CHANNEL: &str =
     "A publish must name a channel of a channel namespace of this API.";
-const NO_SUCH_SUBSCRIPTION: &str = "This connection holds no subscription under that id.";
-const SUBSCRIPTION_ID_IN_USE: &str = "This connection already holds a subscription under that id.";
 const NO_CONNECTION: &str = "This connection is no longer open.";
 
 #[cfg(test)]
@@ -792,15 +976,16 @@ mod tests {
     #[test]
     fn a_contained_answer_is_read_back_and_a_contained_panic_is_one_error_frame() {
         // The rows span what the reading generalises over: an answer this endpoint built
-        // (with and without a change to the ack), the core's `500` for a contained panic,
-        // and a body that is not the document this module writes.
+        // (with and without a change to the ack), one that ENDS the connection, the core's
+        // `500` for a contained panic, and a body that is not the document this module
+        // writes.
         let healthy = ::http::Response::new(::bytes::Bytes::from(
             json!({ACKED_MEMBER: true, FRAMES_MEMBER: ["{\"type\":\"connection_ack\"}"]})
                 .to_string(),
         ));
         assert_eq!(
             read_contained(&healthy, false),
-            (true, vec!["{\"type\":\"connection_ack\"}".to_string()]),
+            (true, false, vec!["{\"type\":\"connection_ack\"}".to_string()]),
             "case \"an acked answer\": expected the frames and the new ack, got {:?}",
             read_contained(&healthy, false)
         );
@@ -810,8 +995,23 @@ mod tests {
         ));
         assert_eq!(
             read_contained(&unchanged, false),
-            (false, Vec::new()),
+            (false, false, Vec::new()),
             "case \"an answer with no frames\": expected nothing written and the ack kept"
+        );
+
+        let ended = ::http::Response::new(::bytes::Bytes::from(
+            json!({
+                ACKED_MEMBER: false,
+                CLOSED_MEMBER: true,
+                FRAMES_MEMBER: [unauthorized_connection_frame()],
+            })
+            .to_string(),
+        ));
+        let (acked, closed, frames) = read_contained(&ended, false);
+        assert!(
+            closed && !acked && frames.len() == 1,
+            "case \"a refusal that ends the connection\": expected one frame and a close, \
+             got ({acked}, {closed}, {frames:?})"
         );
 
         for (case, status, body) in [
@@ -828,8 +1028,12 @@ mod tests {
         ] {
             let mut guarded = ::http::Response::new(::bytes::Bytes::from(body));
             *guarded.status_mut() = status;
-            let (acked, frames) = read_contained(&guarded, true);
+            let (acked, closed, frames) = read_contained(&guarded, true);
             assert!(acked, "case {case:?}: a failure must leave the ack as it was");
+            assert!(
+                !closed,
+                "case {case:?}: a failure this endpoint contained does not end the connection"
+            );
             assert_eq!(
                 frames.len(),
                 1,

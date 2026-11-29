@@ -198,7 +198,7 @@ impl Refusal {
     /// This refusal as the response the handshake writes.
     fn rendered(&self) -> ErrorResponse {
         let body =
-            event_api::publish::errors_document(self.error_type, &self.message).to_string();
+            event_api::publish::errors_document(self.error_type, Some(&self.message)).to_string();
         let mut response = ErrorResponse::new(Some(body));
         *response.status_mut() = ::http::StatusCode::from_u16(self.status)
             .unwrap_or(::http::StatusCode::INTERNAL_SERVER_ERROR);

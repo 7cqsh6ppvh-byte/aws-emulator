@@ -166,7 +166,7 @@ pub(crate) async fn create_event_api(router: &MultiServiceRouter, name: &str) ->
 
 /// The same, with the `eventConfig` the case wants — the seam for a case about WHICH
 /// authorization providers an API set up.
-async fn create_configured_event_api(
+pub(crate) async fn create_configured_event_api(
     router: &MultiServiceRouter,
     name: &str,
     event_config: Value,
@@ -223,7 +223,7 @@ pub(crate) async fn create_namespace(
 
 /// The same, with the whole `CreateChannelNamespace` body the case wants — the seam for a
 /// namespace that OVERRIDES its API's authorization modes.
-async fn create_namespace_body(router: &MultiServiceRouter, api_id: &str, body: Value) {
+pub(crate) async fn create_namespace_body(router: &MultiServiceRouter, api_id: &str, body: Value) {
     let (status, created) = appsync(
         router,
         "POST",
@@ -264,7 +264,7 @@ pub(crate) async fn dial(case: &str, authority: &str) -> std::io::Result<TcpStre
 /// The subprotocol list a real-time client offers: this endpoint's subprotocol, and the
 /// authorization object base64url-encoded in the token a WebSocket client carries its
 /// request fields in.
-fn offered_subprotocols(authority: &str, api_key: Option<&str>) -> String {
+pub(crate) fn offered_subprotocols(authority: &str, api_key: Option<&str>) -> String {
     match api_key {
         Some(key) => auth_subprotocols(&json!({"host": authority, "x-api-key": key})),
         None => SUBPROTOCOL.to_string(),
@@ -273,7 +273,7 @@ fn offered_subprotocols(authority: &str, api_key: Option<&str>) -> String {
 
 /// The same, carrying whatever authorization OBJECT the case presents — the seam for a
 /// client presenting material of a provider other than `API_KEY`.
-fn auth_subprotocols(object: &Value) -> String {
+pub(crate) fn auth_subprotocols(object: &Value) -> String {
     format!("{SUBPROTOCOL}, header-{}", encoded_auth_object(object))
 }
 
@@ -292,7 +292,7 @@ pub(crate) const CLIENT_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 
 /// Open an opening handshake against an announced real-time endpoint: the established
 /// socket, or the status the refusal carried.
-async fn handshake(
+pub(crate) async fn handshake(
     case: &str,
     api: &EventApi,
     path: &str,
@@ -384,6 +384,29 @@ pub(crate) async fn connected(case: &str, api: &EventApi) -> ClientSocket {
     socket
 }
 
+/// Whether the API ACKED a connection opened with `subprotocols`.
+///
+/// The opening handshake is completed whatever material it carried — the material is judged
+/// in the protocol — so what admits a connection is the answer to its `connection_init`:
+/// `connection_ack` for material the API authorizes, and the refusal frame for everything
+/// else. Shared with the suite that asserts what that refusal CARRIES
+/// ([`crate::event_api_data_plane_refusal_contract`]).
+pub(crate) async fn connection_acked(case: &str, api: &EventApi, subprotocols: &str) -> bool {
+    let mut socket = handshake(case, api, "/event/realtime", subprotocols)
+        .await
+        .unwrap_or_else(|status| {
+            panic!(
+                "case {case:?}: the opening handshake is completed before the material is \
+                 judged, got {status}"
+            )
+        });
+    let answered = exchange(case, &mut socket, &json!({"type": "connection_init"})).await;
+    answered
+        .as_ref()
+        .and_then(|frame| frame["type"].as_str().map(str::to_string))
+        == Some("connection_ack".to_string())
+}
+
 /// Send one message and read the frame the endpoint answers with.
 pub(crate) async fn exchange(case: &str, socket: &mut ClientSocket, message: &Value) -> Option<Value> {
     socket
@@ -434,7 +457,7 @@ async fn post(
 
 /// The same, carrying whatever request FIELDS the case presents — the seam for a publisher
 /// presenting material of a provider other than `API_KEY`.
-async fn post_with_fields(
+pub(crate) async fn post_with_fields(
     case: &str,
     api: &EventApi,
     path: &str,
@@ -528,7 +551,7 @@ pub(crate) async fn delivered(case: &str, socket: &mut ClientSocket, expected: u
 
 /// Assert that NOTHING more arrives on the socket: the events a publish did not publish
 /// are the ones that reach no subscriber.
-async fn quiet(case: &str, what: &str, socket: &mut ClientSocket) {
+pub(crate) async fn quiet(case: &str, what: &str, socket: &mut ClientSocket) {
     let extra = next_frame_within(case, socket, QUIET_DEADLINE).await;
     assert!(
         extra.is_none(),
@@ -914,26 +937,6 @@ async fn the_endpoints_refuse_what_they_do_not_serve() {
             expected: 400,
         },
         RefusalRow {
-            case: "a handshake presenting no authorization material",
-            call: Call::Handshake {
-                path: "/event/realtime",
-                api_key: None,
-                offers_subprotocol: true,
-                fields: Vec::new(),
-            },
-            expected: 401,
-        },
-        RefusalRow {
-            case: "a handshake presenting a key this API never minted",
-            call: Call::Handshake {
-                path: "/event/realtime",
-                api_key: Some("da2-nosuchkeyatallnosuchkey"),
-                offers_subprotocol: true,
-                fields: Vec::new(),
-            },
-            expected: 401,
-        },
-        RefusalRow {
             case: "a publish presenting no API key",
             call: Call::Http {
                 method: "POST",
@@ -956,6 +959,9 @@ async fn the_endpoints_refuse_what_they_do_not_serve() {
             expected: 401,
         },
         RefusalRow {
+            // A namespace this API does not hold authorizes no publish, and the refusal
+            // discloses no more than that: the suite that asserts the BODY of it is
+            // [`crate::event_api_data_plane_refusal_contract`].
             case: "a publish to a channel namespace this API does not hold",
             call: Call::Http {
                 method: "POST",
@@ -964,7 +970,7 @@ async fn the_endpoints_refuse_what_they_do_not_serve() {
                 api_key: Some("live"),
                 fields: Vec::new(),
             },
-            expected: 404,
+            expected: 401,
         },
         RefusalRow {
             case: "a publish naming no channel at all",
@@ -1443,56 +1449,47 @@ async fn each_endpoint_authorizes_only_the_providers_its_api_configured_for_the_
     let signature = "AWS4-HMAC-SHA256 Credential=AKIAEMULATOR/20260101/us-west-2/appsync/\
                      aws4_request, SignedHeaders=host, Signature=0000";
 
-    // The handshake: each API admits the material its own connection modes name, and
-    // refuses the other.
+    // The handshake: the material a connection presents is judged in the PROTOCOL, at the
+    // client's `connection_init`, so each API acks the material its own connection modes
+    // name and refuses the other there.
     let case = "a connection presenting a key on the API_KEY-only API";
     assert!(
-        handshake(
+        connection_acked(
             case,
             &only_key,
-            "/event/realtime",
             &offered_subprotocols(&only_key.http, Some(&only_key.api_key)),
         )
-        .await
-        .is_ok(),
+        .await,
         "case {case:?}: the configured provider's material must be admitted"
     );
     let case = "a connection presenting a signature on the API_KEY-only API";
-    assert_eq!(
-        handshake(
+    assert!(
+        !connection_acked(
             case,
             &only_key,
-            "/event/realtime",
             &auth_subprotocols(&json!({"host": only_key.http, "Authorization": signature})),
         )
-        .await
-        .err(),
-        Some(401),
+        .await,
         "case {case:?}: a provider the API did not configure for connecting authorizes nothing"
     );
     let case = "a connection presenting a signature on the AWS_IAM-only API";
     assert!(
-        handshake(
+        connection_acked(
             case,
             &only_iam,
-            "/event/realtime",
             &auth_subprotocols(&json!({"host": only_iam.http, "Authorization": signature})),
         )
-        .await
-        .is_ok(),
+        .await,
         "case {case:?}: the configured provider's material must be admitted"
     );
     let case = "a connection presenting that API's own key on the AWS_IAM-only API";
-    assert_eq!(
-        handshake(
+    assert!(
+        !connection_acked(
             case,
             &only_iam,
-            "/event/realtime",
             &offered_subprotocols(&only_iam.http, Some(&only_iam.api_key)),
         )
-        .await
-        .err(),
-        Some(401),
+        .await,
         "case {case:?}: a minted key authorizes nothing on an API that configured no \
          API_KEY mode for connecting"
     );

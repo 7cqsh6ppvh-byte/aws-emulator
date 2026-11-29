@@ -12,12 +12,17 @@
 //!
 //! # What the code can reach
 //!
-//! A fresh engine per run, with no host function installed on it beyond the one the
-//! handler's own logging writes through, and a module resolver that answers with ONE
+//! A fresh engine per run, with no host function installed on it beyond the two this
+//! module's own `util` writes through, and a module resolver that answers with ONE
 //! module — the `util` helpers AppSync's own handlers import ([`UTILS_MODULE`]) — and with
 //! nothing else, so an `import` of any other specifier fails to resolve rather than
 //! reaching a host path. Plain QuickJS exposes no filesystem, process, environment,
 //! network or thread API, and this module adds none.
+//!
+//! The runtime's own `util` is bound in the GLOBAL scope as well as exported by that module
+//! ([`install_runtime_globals`]), because the APPSYNC_JS runtime binds it for the code it
+//! runs: a handler calling `util.unauthorized()` with no import of its own is code this
+//! runtime RUNS rather than code that fails on an undefined name.
 //!
 //! # What bounds it
 //!
@@ -98,8 +103,13 @@ export const util = {
     error: raise,
     appendError: raise,
     unauthorized: function () {
-        const error = new Error("UnauthorizedException");
-        error.name = "UnauthorizedException";
+        // The REFUSAL is latched in host state before the raise, so the call the handler
+        // denied is answered as the handler's own decision whatever the engine then says
+        // about the exception: the host serving the call is the one that can word a denial
+        // of it.
+        __appsyncUnauthorized();
+        const error = new Error("Unauthorized");
+        error.name = "Unauthorized";
         throw error;
     },
     log: {
@@ -122,6 +132,10 @@ pub enum HandlerRun {
     /// The module carries no handler of that name, so the request is served as a namespace
     /// with no code at all serves it.
     NotDeclared,
+    /// The handler REFUSED the call: it reached `util.unauthorized`, which is how a channel
+    /// namespace's handler denies a publish or a subscribe. The CALLER words the denial,
+    /// because it alone knows which call was denied.
+    Refused,
     /// The handler returned, with the document it returned (`null` for a handler that
     /// returned nothing).
     Returned(Json),
@@ -155,6 +169,9 @@ fn run(code: &str, function: &str, context: &Json) -> HandlerRun {
     runtime.set_memory_limit(RUN_MEMORY_BYTES);
     runtime.set_max_stack_size(RUN_STACK_BYTES);
     runtime.set_loader(UtilsResolver, UtilsLoader);
+    // Whether the handler reached `util.unauthorized`, latched in host state the handler
+    // cannot reach, for the reason a breached bound is ([`Bounds`]).
+    let refused = Arc::new(AtomicBool::new(false));
     let bounds = Arc::new(Bounds::new());
     let watched = Arc::clone(&bounds);
     // The only thing that can stop a handler with no exit: a timeout cannot preempt a loop
@@ -164,19 +181,36 @@ fn run(code: &str, function: &str, context: &Json) -> HandlerRun {
         Ok(context) => context,
         Err(error) => return HandlerRun::Failed(format!("the engine did not start: {error}")),
     };
-    let answer = context_handle.with(|ctx| evaluate_in(&ctx, code, function, &context_json));
+    let answer =
+        context_handle.with(|ctx| evaluate_in(&ctx, code, function, &context_json, &refused));
     // A bound that was breached is the run's answer, whatever the handler then said or
     // returned: the latch is host state the handler cannot reach.
     if let Some(breach) = bounds.breach() {
         return HandlerRun::Failed(breach);
+    }
+    // A handler that did not return AND reached `util.unauthorized` REFUSED the call: that
+    // is the handler's own decision rather than a fault of the run, so it is answered as
+    // the denial it is instead of as whatever the engine said about the raise. One that
+    // caught the raise and returned all the same is answered by what it returned.
+    if matches!(answer, HandlerRun::Failed(_)) && refused.load(Ordering::Relaxed) {
+        return HandlerRun::Refused;
     }
     answer
 }
 
 /// Compile the module, call `function` and read what it returned, inside one engine
 /// context.
-fn evaluate_in(ctx: &Ctx<'_>, code: &str, function: &str, context_json: &str) -> HandlerRun {
-    if let Err(error) = install_log(ctx) {
+fn evaluate_in(
+    ctx: &Ctx<'_>,
+    code: &str,
+    function: &str,
+    context_json: &str,
+    refused: &Arc<AtomicBool>,
+) -> HandlerRun {
+    if let Err(error) = install_host_functions(ctx, refused) {
+        return HandlerRun::Failed(error);
+    }
+    if let Err(error) = install_runtime_globals(ctx) {
         return HandlerRun::Failed(error);
     }
     let declared = match Module::declare(ctx.clone(), HANDLER_MODULE_NAME, code.to_string()) {
@@ -234,20 +268,71 @@ fn read_returned<'js>(ctx: &Ctx<'js>, returned: &Value<'js>) -> HandlerRun {
 /// inside it names the handler rather than a host path.
 const HANDLER_MODULE_NAME: &str = "channel-namespace-handlers";
 
-/// Install the ONE host function the engine carries: what `util.log` writes through.
+/// Install the host functions the engine carries: what `util.log` writes through, and the
+/// latch `util.unauthorized` sets before it raises.
 ///
-/// The lines go to this process's own log at debug level. Nothing else of the host is
-/// reachable from the engine.
-fn install_log(ctx: &Ctx<'_>) -> Result<(), String> {
-    ctx.globals()
+/// The log lines go to this process's own log at debug level, and the latch is a flag of
+/// this run. Nothing else of the host is reachable from the engine.
+fn install_host_functions(ctx: &Ctx<'_>, refused: &Arc<AtomicBool>) -> Result<(), String> {
+    let globals = ctx.globals();
+    globals
         .set(
-            "__appsyncLog",
+            LOG_HOST_FUNCTION,
             Func::from(|level: String, message: String| {
                 ::tracing::debug!(%level, %message, "a channel namespace handler logged");
             }),
         )
-        .map_err(|error| format!("the handler log could not be installed: {error}"))
+        .map_err(|error| format!("the handler log could not be installed: {error}"))?;
+    let latch = Arc::clone(refused);
+    globals
+        .set(
+            REFUSAL_HOST_FUNCTION,
+            Func::from(move || latch.store(true, Ordering::Relaxed)),
+        )
+        .map_err(|error| format!("the handler refusal could not be installed: {error}"))
 }
+
+/// Bind the APPSYNC_JS runtime's own `util` in the GLOBAL scope.
+///
+/// Code written for this runtime reaches it BOTH ways — through the import of the utilities
+/// module ("`import { util } from '@aws-appsync/utils'`") and as a bare name, because the
+/// runtime binds it for the code it runs — so a handler that calls `util.unauthorized()`
+/// with no import of its own is code this runtime runs rather than code that fails on an
+/// undefined name, exactly as the APPSYNC_JS runtime an `EvaluateCode` call runs under does
+/// ([`crate::ops::evaluate_code`]).
+///
+/// It is the SAME object the module exports ([`UTILS_MODULE_SOURCE`], declared here under
+/// the module's own name so a later `import` of it resolves to this one instance): one
+/// definition of each helper, so the two ways of reaching them cannot drift apart.
+/// Installed before any of the handler's code is compiled, so a handler that rebinds the
+/// name only changes what IT sees.
+fn install_runtime_globals(ctx: &Ctx<'_>) -> Result<(), String> {
+    let declared = Module::declare(ctx.clone(), UTILS_MODULE, UTILS_MODULE_SOURCE)
+        .map_err(|error| format!("the handler utilities did not compile: {error}"))?;
+    let (module, settled) = declared
+        .eval()
+        .map_err(|error| format!("the handler utilities did not load: {error}"))?;
+    settled
+        .finish::<()>()
+        .map_err(|error| format!("the handler utilities did not load: {error}"))?;
+    for name in RUNTIME_GLOBALS {
+        let exported: Value<'_> = module
+            .get(*name)
+            .map_err(|error| format!("the handler {name} is not available: {error}"))?;
+        ctx.globals()
+            .set(*name, exported)
+            .map_err(|error| format!("the handler {name} could not be installed: {error}"))?;
+    }
+    Ok(())
+}
+
+/// The names this runtime binds for the code it runs, which are the names
+/// [`UTILS_MODULE_SOURCE`] exports.
+const RUNTIME_GLOBALS: &[&str] = &["util"];
+
+/// The host functions [`UTILS_MODULE_SOURCE`] writes through.
+const LOG_HOST_FUNCTION: &str = "__appsyncLog";
+const REFUSAL_HOST_FUNCTION: &str = "__appsyncUnauthorized";
 
 /// The run's budget, as the engine's interrupt handler spends it, and the latch that says
 /// which bound ended the run.
@@ -445,6 +530,86 @@ mod tests {
             assert!(
                 matches!(answer, HandlerRun::Failed(_)),
                 "case {case:?}: expected a failed run, got {answer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_handler_reaches_the_runtimes_util_with_no_import_of_its_own() {
+        // The rows span the two ways the runtime's `util` is reached — as the bare name the
+        // runtime binds and through the module import — over the helpers whose effect is
+        // the handler's own control flow and the one that logs.
+        let cases: &[(&str, &str, HandlerRun)] = &[
+            (
+                "the bare name the runtime binds",
+                "export function onPublish(ctx) { util.log.info('seen'); return [] }",
+                HandlerRun::Returned(json!([])),
+            ),
+            (
+                "the module import",
+                "import { util } from '@aws-appsync/utils';\n\
+                 export function onPublish(ctx) { util.log.info('seen'); return [] }",
+                HandlerRun::Returned(json!([])),
+            ),
+            (
+                "a raise through the bare name",
+                "export function onPublish(ctx) { util.error('no', 'Refused') }",
+                HandlerRun::Failed(String::new()),
+            ),
+        ];
+        for (case, code, expected) in cases {
+            let answer = publish(code, json!({"events": []}));
+            match expected {
+                HandlerRun::Failed(_) => assert!(
+                    matches!(answer, HandlerRun::Failed(_)),
+                    "case {case:?}: expected a failed run, got {answer:?}"
+                ),
+                expected => assert_eq!(
+                    answer, *expected,
+                    "case {case:?}: expected {expected:?}, got {answer:?}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn a_handler_that_calls_util_unauthorized_refuses_the_call_it_was_given() {
+        // The rows span what the refusal generalises over: each way the handler reaches
+        // `util.unauthorized`, each handler a namespace declares, and the one answer that
+        // is NOT a refusal — a handler that caught the raise and returned all the same.
+        let cases: &[(&str, &str, &str, HandlerRun)] = &[
+            (
+                "onSubscribe through the bare name",
+                ON_SUBSCRIBE,
+                "export function onSubscribe(ctx) { util.unauthorized() }",
+                HandlerRun::Refused,
+            ),
+            (
+                "onSubscribe through the module import",
+                ON_SUBSCRIBE,
+                "import { util } from '@aws-appsync/utils';\n\
+                 export function onSubscribe(ctx) { util.unauthorized() }",
+                HandlerRun::Refused,
+            ),
+            (
+                "onPublish through the bare name",
+                ON_PUBLISH,
+                "export function onPublish(ctx) { util.unauthorized() }",
+                HandlerRun::Refused,
+            ),
+            (
+                "a handler that caught the raise and returned",
+                ON_PUBLISH,
+                "export function onPublish(ctx) { try { util.unauthorized() } \
+                 catch (error) { } return [] }",
+                HandlerRun::Returned(json!([])),
+            ),
+        ];
+        for (case, function, code, expected) in cases {
+            let answer = run(code, function, &json!({"events": []}));
+            assert_eq!(
+                answer, *expected,
+                "case {case:?}: expected {expected:?}, got {answer:?}"
             );
         }
     }

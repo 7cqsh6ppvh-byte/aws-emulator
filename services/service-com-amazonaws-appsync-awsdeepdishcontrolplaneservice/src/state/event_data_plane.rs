@@ -464,6 +464,31 @@ pub fn normalised_channel(channel: &str) -> String {
     format!("/{}", channel_segments(channel).join("/"))
 }
 
+/// How many segments one channel path carries at most: a channel is addressed as
+/// "`/namespace/segment/…`", and AppSync serves a path of no more than five segments —
+/// the namespace's own and the path within it together.
+pub const CHANNEL_MAX_SEGMENTS: usize = 5;
+
+/// How long one segment of a channel path may be, in characters.
+pub const CHANNEL_SEGMENT_MAX_CHARACTERS: usize = 50;
+
+/// Whether `channel` is a channel path this plane serves at all: it names at least the
+/// namespace it belongs to, carries no more than [`CHANNEL_MAX_SEGMENTS`] segments, and
+/// states none longer than [`CHANNEL_SEGMENT_MAX_CHARACTERS`] characters.
+///
+/// The ONE reading of that form, so the publish route and the real-time endpoint admit and
+/// refuse the same paths: a channel outside it addresses nothing, whichever endpoint it
+/// arrived on, and the separators a client spelled it with do not change the answer
+/// ([`channel_segments`] drops the empty ones).
+pub fn channel_format_valid(channel: &str) -> bool {
+    let segments = channel_segments(channel);
+    !segments.is_empty()
+        && segments.len() <= CHANNEL_MAX_SEGMENTS
+        && segments
+            .iter()
+            .all(|segment| segment.chars().count() <= CHANNEL_SEGMENT_MAX_CHARACTERS)
+}
+
 /// Whether a subscription on `subscribed` receives what was published to `published`.
 ///
 /// Segment-wise equality, with one generalisation AppSync's own channels have: a `*` as
@@ -542,6 +567,39 @@ mod tests {
                 *normalised,
                 "case {channel:?}: expected {normalised:?}, got {:?}",
                 normalised_channel(channel)
+            );
+        }
+    }
+
+    #[test]
+    fn a_channel_is_served_only_in_the_form_a_channel_path_takes() {
+        // The rows span what the form generalises over: the segment count up to the bound,
+        // at it and past it; a segment at the character bound, at one under it and at one
+        // past it; the separators a client may spell a path with; and a value naming no
+        // segment at all.
+        let longest = "s".repeat(CHANNEL_SEGMENT_MAX_CHARACTERS);
+        let over_long = "s".repeat(CHANNEL_SEGMENT_MAX_CHARACTERS + 1);
+        let shorter = "s".repeat(CHANNEL_SEGMENT_MAX_CHARACTERS - 1);
+        let cases: &[(String, bool)] = &[
+            ("/ns".to_string(), true),
+            ("/ns/a".to_string(), true),
+            ("/ns/a/b/c/d".to_string(), true),
+            ("ns/a/b/c/d".to_string(), true),
+            ("//ns//a///b/".to_string(), true),
+            ("/ns/a/b/c/d/e".to_string(), false),
+            ("/ns/a/b/c/d/e/f".to_string(), false),
+            (format!("/ns/{longest}"), true),
+            (format!("/ns/{shorter}"), true),
+            (format!("/ns/{over_long}"), false),
+            (format!("/{over_long}/a"), false),
+            ("/".to_string(), false),
+            (String::new(), false),
+        ];
+        for (channel, expected) in cases {
+            let valid = channel_format_valid(channel);
+            assert_eq!(
+                valid, *expected,
+                "case {channel:?}: expected the form to be {expected}, got {valid}"
             );
         }
     }

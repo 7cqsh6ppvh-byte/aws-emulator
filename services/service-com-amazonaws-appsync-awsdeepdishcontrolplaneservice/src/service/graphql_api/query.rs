@@ -1304,7 +1304,7 @@ fn error_response(
 ) -> ::http::Response<Full<Bytes>> {
     let mut response = json_response(
         status,
-        &event_api::publish::errors_document(error_type, message),
+        &event_api::publish::errors_document(error_type, Some(message)),
     );
     // AppSync names the type of a data-plane error in a field of the answer as well as in
     // the error itself, which is where a client that reads neither body nor status looks.
