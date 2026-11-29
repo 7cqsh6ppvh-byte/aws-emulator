@@ -207,6 +207,18 @@ pub struct Endpoint {
     /// given — its `updateStatus` moving `InProgress -> Successful` — or `None` when
     /// no update of it is outstanding.
     pub update_completes_at: Option<SystemTime>,
+    /// The revision the auto-deployment mode has already moved this endpoint onto, or
+    /// the revision it would have moved it onto at the instant a caller set the
+    /// endpoint's own routing — `None` for an endpoint the mode has moved onto nothing
+    /// yet.
+    ///
+    /// The mode "automatically serves the newest revision": that is an EVENT, owed when
+    /// the revision it follows becomes a different one (and taken where the mode itself
+    /// is written), not a value re-asserted over the stored routing on every later call.
+    /// Recording which revision the switch was last taken for is what makes it owed
+    /// once, so a `revisionWeights` a caller asked for is not discarded by the next
+    /// reader of the same endpoint.
+    pub auto_deployed_revision_id: Option<String>,
 }
 
 impl Endpoint {
@@ -810,6 +822,9 @@ impl ComAmazonawsLambdawebLambdawebState {
             updated_at: now,
             activates_at: Some(now + PROVISIONING_DELAY + PROVISIONING_DELAY),
             update_completes_at: None,
+            // The create is where this endpoint's mode is written, so the switch that
+            // mode owes is owed here: no revision has been auto-deployed onto it yet.
+            auto_deployed_revision_id: None,
         };
         let endpoint_name = endpoint.endpoint_name.clone();
         function.endpoints.insert(endpoint_name.clone(), endpoint);
@@ -821,10 +836,17 @@ impl ComAmazonawsLambdawebLambdawebState {
     /// Apply `update` to the endpoint `endpoint_name` of `function_name`, reporting
     /// whether both are stored.
     ///
-    /// An endpoint left in the [`AUTO_DEPLOYMENT_MODE_LATEST_REVISION`] mode serves the
-    /// newest revision that has built, so the switch the clock owes every endpoint in
-    /// that mode is taken here too — an update that turns the mode on routes the
-    /// endpoint onto that revision at once instead of at whatever call comes next.
+    /// The switch an endpoint in the [`AUTO_DEPLOYMENT_MODE_LATEST_REVISION`] mode is
+    /// owed is taken where its mode is WRITTEN — so an update that turns the mode on
+    /// routes the endpoint onto the newest revision that built at once instead of at
+    /// whatever call comes next, exactly as a create in that mode does
+    /// ([`Self::add_endpoint`]).
+    ///
+    /// An update that does NOT turn the mode on changes exactly the members it names:
+    /// a `revisionWeights` it carries is the routing the endpoint serves from here on,
+    /// and recording the revision the mode currently follows as already deployed is
+    /// what keeps it that way — the mode moves this endpoint again when a NEWER
+    /// revision becomes the one it follows, not because somebody read the endpoint.
     pub fn update_endpoint(
         &mut self,
         function_name: &str,
@@ -835,10 +857,25 @@ impl ComAmazonawsLambdawebLambdawebState {
         let Some(function) = self.functions.get_mut(function_name) else {
             return false;
         };
+        // The revision the auto-deployment mode follows right now, read before the write
+        // so an update that sets the routing itself is held to the same revision every
+        // reader of this function derives that switch from.
+        let follows = function
+            .newest_built_revision()
+            .map(|revision| revision.revision_id.clone());
         let Some(endpoint) = function.endpoints.get_mut(endpoint_name) else {
             return false;
         };
+        let turns_the_mode_on = update.auto_deployment_mode.as_deref()
+            == Some(AUTO_DEPLOYMENT_MODE_LATEST_REVISION)
+            && endpoint.auto_deployment_mode != AUTO_DEPLOYMENT_MODE_LATEST_REVISION;
+        let sets_the_routing = update.revision_weights.is_some();
         endpoint.apply(update, now);
+        if turns_the_mode_on {
+            endpoint.auto_deployed_revision_id = None;
+        } else if sets_the_routing {
+            endpoint.auto_deployed_revision_id = follows;
+        }
         function.deploy_latest_revision();
         true
     }
@@ -900,6 +937,7 @@ mod tests {
             updated_at: now,
             activates_at: None,
             update_completes_at: None,
+            auto_deployed_revision_id: None,
         }
     }
 

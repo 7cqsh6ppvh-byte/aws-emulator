@@ -77,6 +77,8 @@ rquickjs = { version = "0.14", features = ["loader"] }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs` suite from `tests/all/main.rs`.
+automod = { workspace = true }
 hex = { workspace = true }
 # RFC 3986 percent-encoding, so a test can put a whole ARN in the single path
 # segment the tag and resource-policy routes bind, and a tag key carrying a space,

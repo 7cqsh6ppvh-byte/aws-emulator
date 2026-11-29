@@ -11,7 +11,11 @@
 //! Only the members the request names are changed; every member it omits keeps its
 //! stored value. Switching an endpoint into the auto-deployment mode is refused while
 //! the function's newest revision is not ready to serve traffic
-//! ([`crate::state::latest_revision_switch_conflict`]), and the change itself is
+//! ([`crate::state::latest_revision_switch_conflict`]) and, where it is accepted, routes
+//! the endpoint onto that revision — the switch that mode owes is taken where the mode
+//! is written, exactly as a create in that mode takes it. An update that leaves the mode
+//! as it stands stores the `revisionWeights` it names instead, whichever mode the
+//! endpoint is in. The change itself is
 //! asynchronous: the endpoint reports its `updateStatus` `InProgress` until the clock
 //! owes it `Successful`.
 //!

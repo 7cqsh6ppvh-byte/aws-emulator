@@ -409,6 +409,21 @@ impl WebFunction {
         self.deploy_latest_revision();
     }
 
+    /// The newest revision of this function that has BUILT — the one an endpoint whose
+    /// `autoDeploymentMode` is `LatestRevision` serves ("the endpoint automatically
+    /// serves the newest revision", `AutoDeploymentMode`).
+    ///
+    /// Only a revision the service reports `Active` is "ready to serve traffic"
+    /// (`RevisionState`), so a revision that is still building, or whose build failed,
+    /// is not one the mode follows. `None` for a function no revision of which has
+    /// built, which leaves the mode nothing to move an endpoint onto.
+    fn newest_built_revision(&self) -> Option<&Revision> {
+        self.revisions
+            .values()
+            .filter(|revision| revision.state == RevisionState::Active)
+            .max_by_key(|revision| (revision.created_at, revision.revision_id.as_str()))
+    }
+
     /// Move every endpoint whose `autoDeploymentMode` is `LatestRevision` onto the newest
     /// revision that has BUILT — "the endpoint automatically serves the newest revision"
     /// (`AutoDeploymentMode`).
@@ -419,12 +434,14 @@ impl WebFunction {
     /// until the newest revision has built. Applied where the build itself settles, so
     /// the switch is owed at the same instant the revision became ready whether or not
     /// anybody called.
+    ///
+    /// The switch is owed ONCE per revision: an endpoint records the revision it was last
+    /// moved onto ([`Endpoint::auto_deployed_revision_id`]), so a routing a caller set on
+    /// the endpoint afterwards stands until a NEWER revision becomes the one the mode
+    /// follows, rather than being overwritten by the next reader of the endpoint.
     fn deploy_latest_revision(&mut self) {
         let Some(newest) = self
-            .revisions
-            .values()
-            .filter(|revision| revision.state == RevisionState::Active)
-            .max_by_key(|revision| (revision.created_at, revision.revision_id.clone()))
+            .newest_built_revision()
             .map(|revision| (revision.revision_id.clone(), revision.built_at()))
         else {
             return;
@@ -434,15 +451,16 @@ impl WebFunction {
             if endpoint.auto_deployment_mode != AUTO_DEPLOYMENT_MODE_LATEST_REVISION {
                 continue;
             }
-            let serving_only_newest = endpoint.revision_weights.len() == 1
-                && endpoint.revision_weights[0].revision_id == revision_id;
-            if serving_only_newest {
+            let already_deployed =
+                endpoint.auto_deployed_revision_id.as_deref() == Some(revision_id.as_str());
+            if already_deployed {
                 continue;
             }
             endpoint.revision_weights = vec![crate::ops::types::RevisionWeight {
                 revision_id: revision_id.clone(),
                 weight: FULL_WEIGHT,
             }];
+            endpoint.auto_deployed_revision_id = Some(revision_id.clone());
             // The switch moves the endpoint, so its `updated_at` moves with it — to the
             // instant that revision's build was due to finish, which is the one instant
             // every reader derives this switch from, rather than to whenever it was read.
