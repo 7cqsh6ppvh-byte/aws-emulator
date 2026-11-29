@@ -47,7 +47,7 @@ const LINK_LOCAL_PREFIX: (u8, u8) = (169, 254);
 
 /// The AWS-managed internet-egress connector, in the ARN form an AWS-owned connector of
 /// lambda's own namespace carries.
-fn internet_egress_arn() -> String {
+pub(crate) fn internet_egress_arn() -> String {
     format!("arn:aws:lambda:{REGION}:aws:network-connector:aws-network-connector:INTERNET_EGRESS")
 }
 
@@ -153,7 +153,7 @@ fn s3(router: &MultiServiceRouter) -> aws_sdk_s3::Client {
 }
 
 /// An Amazon EC2 client over the same callback.
-fn ec2(router: &MultiServiceRouter) -> aws_sdk_ec2::Client {
+pub(crate) fn ec2(router: &MultiServiceRouter) -> aws_sdk_ec2::Client {
     let callback = callback(router);
     let config = aws_sdk_ec2::Config::builder()
         .behavior_version(aws_sdk_ec2::config::BehaviorVersion::latest())
@@ -231,15 +231,16 @@ pub(crate) async fn stage_artifact(
 /// The network the connector reaches into: a VPC, one subnet, the connector's own
 /// security group, and a destination interface in that subnet carrying a group of its
 /// own.
-struct Network {
-    subnet_id: String,
-    connector_group: String,
-    target_group: String,
-    target_address: String,
+pub(crate) struct Network {
+    pub(crate) vpc_id: String,
+    pub(crate) subnet_id: String,
+    pub(crate) connector_group: String,
+    pub(crate) target_group: String,
+    pub(crate) target_address: String,
 }
 
 /// Create that network through Amazon EC2's own operations.
-async fn network(router: &MultiServiceRouter) -> Network {
+pub(crate) async fn network(router: &MultiServiceRouter) -> Network {
     let client = ec2(router);
     let vpc = client
         .create_vpc()
@@ -300,6 +301,7 @@ async fn network(router: &MultiServiceRouter) -> Network {
         .to_string();
 
     Network {
+        vpc_id,
         subnet_id,
         connector_group,
         target_group,
@@ -309,7 +311,7 @@ async fn network(router: &MultiServiceRouter) -> Network {
 
 /// Authorize, or revoke, TCP `port` on `group` from the VPC's own range — the ingress
 /// rule that admits the connector's path at the destination.
-async fn ingress(router: &MultiServiceRouter, group: &str, port: i32, admit: bool) {
+pub(crate) async fn ingress(router: &MultiServiceRouter, group: &str, port: i32, admit: bool) {
     let client = ec2(router);
     let rule = aws_sdk_ec2::types::IpPermission::builder()
         .ip_protocol("tcp")
@@ -348,7 +350,7 @@ async fn ingress(router: &MultiServiceRouter, group: &str, port: i32, admit: boo
 
 /// Create a VPC-egress network connector over lambda-core's own operation and poll it
 /// until it reports `ACTIVE`, then answer its ARN.
-async fn active_connector(router: &MultiServiceRouter, network: &Network) -> String {
+pub(crate) async fn active_connector(router: &MultiServiceRouter, network: &Network) -> String {
     let (status, created) = call(
         router,
         "POST",
@@ -404,7 +406,7 @@ fn connector_id(arn: &str) -> &str {
 
 /// Create the image whose code artifact is the staged guest, and poll it until its build
 /// has settled with an active version.
-async fn guest_image(router: &MultiServiceRouter, name: &str, uri: &str) -> String {
+pub(crate) async fn guest_image(router: &MultiServiceRouter, name: &str, uri: &str) -> String {
     let (status, created) = call(
         router,
         "POST",
@@ -441,7 +443,7 @@ async fn guest_image(router: &MultiServiceRouter, name: &str, uri: &str) -> Stri
 
 /// Run a MicroVM from `image` attached to `egress`, poll it until it reports `RUNNING`,
 /// and answer its id and published endpoint.
-async fn running_microvm(
+pub(crate) async fn running_microvm(
     router: &MultiServiceRouter,
     image: &str,
     egress: &[String],
@@ -486,7 +488,7 @@ async fn running_microvm(
 }
 
 /// Mint an authentication token for every port of `microvm_id`.
-async fn auth_token(router: &MultiServiceRouter, microvm_id: &str) -> String {
+pub(crate) async fn auth_token(router: &MultiServiceRouter, microvm_id: &str) -> String {
     let (status, minted) = call(
         router,
         "POST",
@@ -506,7 +508,7 @@ async fn auth_token(router: &MultiServiceRouter, microvm_id: &str) -> String {
 ///
 /// `microvm_id` is the MicroVM the address belongs to: its published endpoint is that
 /// address's authority, so `path` is the guest's own path in full.
-async fn through_endpoint(
+pub(crate) async fn through_endpoint(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
     microvm_id: &str,
