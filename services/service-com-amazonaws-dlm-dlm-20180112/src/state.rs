@@ -787,6 +787,40 @@ impl LifecyclePolicyRecord {
         Some(details)
     }
 
+    /// The [`PolicyKind`] a replacement configuration for this policy
+    /// configures: the ONE derivation of it the update write path reads.
+    ///
+    /// The kind is this policy's OWN, which an update cannot change
+    /// ([`immutable_member_changed`]) — a replacement for a DEFAULT policy
+    /// configures a default policy and one for a custom policy a custom policy.
+    /// For a default policy it carries WHICH kind of default policy that is,
+    /// named by the resource type the replacement restates
+    /// (`stated_resource_type`, from `PolicyDetails$ResourceType`) or, where the
+    /// replacement omits that member, the one the policy already holds, since an
+    /// update that omits it leaves it in place.
+    ///
+    /// Both rules an update reads the kind for come through here — which
+    /// configuration members the replacement must state for the request to be
+    /// accepted ([`omitted_configuration_members`]) and which members are
+    /// materialized onto what is stored ([`materialized_policy_details`]) — so
+    /// one request is judged complete as the kind it is stored as, and neither
+    /// decision can drift from the other.
+    ///
+    /// It takes the member the kind is named by rather than the whole
+    /// replacement structure because [`PolicyKind`] BORROWS that resource type
+    /// while the materialization CONSUMES the structure it was read out of.
+    pub fn replacement_configuration_kind<'kind>(
+        &'kind self,
+        stated_resource_type: Option<&'kind str>,
+    ) -> PolicyKind<'kind> {
+        if !self.default_policy {
+            return PolicyKind::Custom;
+        }
+        PolicyKind::Default {
+            resource_type: stated_resource_type.or(self.default_policy_type.as_deref()),
+        }
+    }
+
     /// Replace this policy's `[Default policies only]` configuration with
     /// `configuration`.
     ///

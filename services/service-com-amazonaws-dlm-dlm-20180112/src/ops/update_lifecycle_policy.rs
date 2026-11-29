@@ -305,18 +305,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // own, which this update cannot change — for a DEFAULT policy the kind
         // of default policy it is, named by the resource type the replacement
         // restates or, where it omits it, the one the policy holds, since an
-        // update that omits that member leaves it in place.
+        // update that omits that member leaves it in place. That kind is read
+        // where the rule for it lives
+        // ([`crate::state::LifecyclePolicyRecord::replacement_configuration_kind`]),
+        // which is also where the materialization below reads it, so this
+        // request is judged complete as the kind it is stored as.
         if let Some(details) = input.policy_details.as_ref() {
-            let kind = if policy.default_policy {
-                crate::state::PolicyKind::Default {
-                    resource_type: details
-                        .resource_type
-                        .as_deref()
-                        .or(policy.default_policy_type.as_deref()),
-                }
-            } else {
-                crate::state::PolicyKind::Custom
-            };
+            let kind = policy.replacement_configuration_kind(details.resource_type.as_deref());
             let omitted = crate::state::omitted_configuration_members(details, kind);
             if !omitted.is_empty() {
                 return Err(UpdateLifecyclePolicyErrorModeled::InvalidRequestException(
@@ -426,18 +421,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // default policy it is — the resource type the replacement states,
             // else the one the policy already holds, since an update that omits
             // it leaves that in place — so the type stamped onto the stored
-            // configuration is the type the policy's reads report.
-            let default_resource_type = policy_details
-                .resource_type
-                .clone()
-                .or_else(|| policy.default_policy_type.clone());
-            let kind = if policy.default_policy {
-                crate::state::PolicyKind::Default {
-                    resource_type: default_resource_type.as_deref(),
-                }
-            } else {
-                crate::state::PolicyKind::Custom
-            };
+            // configuration is the type the policy's reads report. It is the
+            // very kind the completeness check above judged the request
+            // against, because both read it from the one place the rule for it
+            // lives
+            // ([`crate::state::LifecyclePolicyRecord::replacement_configuration_kind`]).
+            let stated_resource_type = policy_details.resource_type.clone();
+            let kind = policy.replacement_configuration_kind(stated_resource_type.as_deref());
             let mut details = crate::state::materialized_policy_details(policy_details, kind);
             let configuration =
                 crate::state::DefaultPolicyConfiguration::taken_from_policy_details(&mut details);
