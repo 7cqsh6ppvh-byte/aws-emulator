@@ -353,7 +353,7 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
     PublishedControl {
         alias: "CONFIG.DYNAMODB.DT.4",
         identifier: "a0ufrfbomg90qbskltuop262u",
-        name: "Checks if the Amazon DynamoDB table is encrypted with AWS Key Management \
+        name: "Checks whether Amazon DynamoDB table is encrypted with AWS Key Management \
                Service (KMS)",
         severity: "MEDIUM",
         parameter_requirement_summary: "OPTIONAL",
@@ -363,8 +363,8 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
     PublishedControl {
         alias: "CONFIG.ELASTICFILESYSTEM.DT.8",
         identifier: "8qmzz7l2841u6bvwpkiug38ta",
-        name: "Checks if Amazon Elastic File System (Amazon EFS) file systems are \
-               encrypted",
+        name: "Checks whether Amazon EFS are configured to encrypt file data using AWS \
+               KMS",
         severity: "MEDIUM",
         parameter_requirement_summary: "OPTIONAL",
         governed_resources: &["AWS::EFS::FileSystem"],
@@ -374,7 +374,7 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
         alias: "CONFIG.OPENSEARCH.DT.9",
         identifier: "70u9gks728rcr33237rckvzbo",
         name: "Checks if Amazon OpenSearch Service domains have encryption at rest \
-               enabled",
+               configuration enabled",
         severity: "MEDIUM",
         parameter_requirement_summary: "NONE",
         governed_resources: &["AWS::OpenSearchService::Domain"],

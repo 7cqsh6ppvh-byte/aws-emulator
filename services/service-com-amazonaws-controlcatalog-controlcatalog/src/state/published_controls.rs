@@ -1533,12 +1533,16 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "efs-encrypted-check",
-        name: "Checks if Amazon Elastic File System (Amazon EFS) file systems are \
-               encrypted",
-        description: "Checks if Amazon Elastic File System (Amazon EFS) file systems are \
-                      encrypted. The rule is NON_COMPLIANT if the file system is not \
-                      encrypted, or if it is encrypted with a key other than the one the \
-                      rule's input parameter names.",
+        // The text the catalog PUBLISHES for this control, recorded verbatim: it names the
+        // API the control reads (`DescribeFileSystems`) and the keys it evaluates
+        // (`Encrypted`, `KmsKeyId`), and it is the catalog's wording rather than a
+        // paraphrase of the implementing rule's current documentation prose.
+        name: "Checks whether Amazon EFS are configured to encrypt file data using AWS \
+               KMS",
+        description: "Checks whether Amazon EFS are configured to encrypt file data using \
+                      AWS KMS. The rule is NON_COMPLIANT if the Encrypted key is set to \
+                      False on DescribeFileSystems or, if specified, KmsKeyId key on \
+                      DescribeFileSystems is not matching KmsKeyId parameter.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -1555,13 +1559,13 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "dynamodb-table-encrypted-kms",
-        name: "Checks if the Amazon DynamoDB table is encrypted with AWS Key Management \
+        // The text the catalog PUBLISHES for this control, recorded verbatim: its
+        // description states the two conditions the catalog states and no third one.
+        name: "Checks whether Amazon DynamoDB table is encrypted with AWS Key Management \
                Service (KMS)",
-        description: "Checks if the Amazon DynamoDB table is encrypted with AWS Key \
-                      Management Service (KMS). The rule is NON_COMPLIANT if the Amazon \
-                      DynamoDB table is not encrypted with AWS KMS. The rule is also \
-                      NON_COMPLIANT if the encrypted AWS KMS key is not present in \
-                      kmsKeyArns input parameter.",
+        description: "Checks whether Amazon DynamoDB table is encrypted with AWS Key \
+                      Management Service (KMS). The rule is NON_COMPLIANT if Amazon \
+                      DynamoDB table is not encrypted with AWS KMS.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -1623,11 +1627,13 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "opensearch-encrypted-at-rest",
+        // The text the catalog PUBLISHES for this control, recorded verbatim, down to the
+        // member the control evaluates (`EncryptionAtRestOptions`).
         name: "Checks if Amazon OpenSearch Service domains have encryption at rest \
-               enabled",
+               configuration enabled",
         description: "Checks if Amazon OpenSearch Service domains have encryption at rest \
-                      enabled. The rule is NON_COMPLIANT if the domain does not have \
-                      encryption at rest enabled.",
+                      configuration enabled. The rule is NON_COMPLIANT if \
+                      EncryptionAtRestOptions field is not enabled.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -1820,10 +1826,13 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         slug: "ec2-instance-no-public-ip",
         name: "Detect whether any Amazon EC2 instance has an associated public IPv4 \
                address",
-        description: "Detects whether any Amazon Elastic Compute Cloud (Amazon EC2) \
+        // The description the catalog PUBLISHES for this control, recorded verbatim: it is
+        // worded over a single instance, calls the configuration-item field the public IP
+        // field, and calls the control a guardrail.
+        description: "Detects whether an Amazon Elastic Compute Cloud (Amazon EC2) \
                       instance has an associated public IPv4 address. The rule is \
-                      NON_COMPLIANT if the publicIp field is present in the Amazon EC2 \
-                      instance configuration item. This rule applies only to IPv4 \
+                      NON_COMPLIANT if the public IP field is present in the Amazon EC2 \
+                      instance configuration item. This guardrail applies only to IPv4 \
                       addresses.",
         behavior: DETECTIVE,
         severity: HIGH,
@@ -1864,9 +1873,11 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         slug: "lambda-function-public-access-prohibited",
         name: "Detect whether the AWS Lambda function policy attached to the Lambda \
                resource blocks public access",
+        // The description the catalog PUBLISHES for this control, recorded verbatim; it is
+        // worded with "prohibits" where the control's display name says "blocks".
         description: "Detects whether the AWS Lambda function policy attached to the \
-                      Lambda resource blocks public access. The rule is NON_COMPLIANT if \
-                      the AWS Lambda function policy allows public access.",
+                      Lambda resource prohibits public access. The rule is NON_COMPLIANT \
+                      if the Lambda function policy allows public access.",
         behavior: DETECTIVE,
         severity: CRITICAL,
         implementation_type: CONFIG_RULE,
@@ -1884,9 +1895,12 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
     ControlSeed {
         slug: "eks-endpoint-no-public-access",
         name: "Detect whether an Amazon EKS endpoint is blocked from public access",
+        // The description the catalog PUBLISHES for this control, recorded verbatim: it
+        // states the condition the control DETECTS, the same condition its second sentence
+        // fails on, while the display name states the posture the control enforces.
         description: "Detects whether an Amazon Elastic Kubernetes Service (Amazon EKS) \
-                      endpoint is blocked from public access. The rule is NON_COMPLIANT \
-                      if the Amazon EKS endpoint is publicly accessible.",
+                      endpoint is publicly accessible. The rule is NON_COMPLIANT if the \
+                      endpoint is publicly accessible.",
         behavior: DETECTIVE,
         severity: HIGH,
         implementation_type: CONFIG_RULE,
@@ -2042,9 +2056,9 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         // Control Tower's own published description for the control it publishes, as for
         // the control over every IAM user above (`iam-user-mfa-enabled`).
         description: "Protect your account by requiring multi-factor authentication (MFA) \
-                      for any AWS Identity and Access Management (IAM) user with console \
-                      access. MFA adds an extra authentication code on top of a user name \
-                      and password.",
+                      for any AWS Identity and Access Management (IAM) user using the \
+                      console. MFA adds an extra authentication code on top of a user \
+                      name and password.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -2882,45 +2896,49 @@ pub(super) const PUBLISHED_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
         identifier: "70u9gks728rcr33237rckvzbo",
         release_time: Some(1_637_193_600),
     },
-    // The AWS Config-implemented controls the catalog publishes under a `CONFIG.…`
-    // designator whose published identifier this catalog records while the instant the
-    // catalog released them is not recorded here: the identifier and the instant are
-    // separate published facts, so a record holds the one this crate holds and the other is
-    // derived from the row's slug (see `super::minted_release_time`).
+    // The control over EC2 instance monitoring, which the catalog released on the instant
+    // it also dates the control over S3 bucket SSL-only policies with
+    // (`s3-bucket-ssl-requests-only` above).
     PublishedCatalogRecord {
         slug: "ec2-instance-detailed-monitoring-enabled",
         identifier: "27lgd3oknluio5kzcl324kr0d",
-        release_time: None,
+        release_time: Some(1_479_772_800),
     },
-    // The Control Tower controls an AWS Config managed rule implements whose published
-    // identifier this catalog records while the instant the catalog released them is not
-    // recorded here: the identifier and the instant are separate published facts, so a
-    // record holds the one this crate holds and the other is derived from the row's slug
-    // (see `super::minted_release_time`).
+    // The Control Tower controls an AWS Config managed rule implements, each with the
+    // instant the catalog publishes as its release time.
+    //
+    // The control over an EC2 instance with a public address and the one over a public
+    // Lambda function policy were released together, so the catalog dates both with one
+    // instant — the instant it also dates `redshift-cluster-public-access-check` and
+    // `sagemaker-notebook-no-direct-internet-access` with — and the control over a
+    // publicly accessible Amazon EKS endpoint the day after. The control over console
+    // access without MFA and the one over publicly accessible RDS instances carry the
+    // instant the catalog dates `iam-user-mfa-enabled` and the RDS controls beside it
+    // with.
     PublishedCatalogRecord {
         slug: "ec2-instance-no-public-ip",
         identifier: "4v7xtm83uvvyulk1wwpm4qm3s",
-        release_time: None,
+        release_time: Some(1_638_230_400),
     },
     PublishedCatalogRecord {
         slug: "eks-endpoint-no-public-access",
         identifier: "aeellyghb27pbehyzua1nyena",
-        release_time: None,
+        release_time: Some(1_638_316_800),
     },
     PublishedCatalogRecord {
         slug: "lambda-function-public-access-prohibited",
         identifier: "b2gzofz99eb7nsuj5g8wcimse",
-        release_time: None,
+        release_time: Some(1_638_230_400),
     },
     PublishedCatalogRecord {
         slug: "mfa-enabled-for-iam-console-access",
         identifier: "1fvktjhpo9wdpt3pjb2wsz7nt",
-        release_time: None,
+        release_time: Some(1_564_444_800),
     },
     PublishedCatalogRecord {
         slug: "rds-instance-public-access-check",
         identifier: "4jc77cq1lcr7g64xywwypykv8",
-        release_time: None,
+        release_time: Some(1_564_444_800),
     },
 ];
 

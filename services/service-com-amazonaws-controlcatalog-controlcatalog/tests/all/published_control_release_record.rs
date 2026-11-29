@@ -26,6 +26,7 @@
 //! read-only tests, which take every control the service serves.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -343,6 +344,98 @@ const PUBLISHED_RECORDS: &[PublishedRecord] = &[
         description: "Reduces a server's exposure to risk by removing unfettered \
                       connectivity to remote console services such as SSH.",
         release_time: 1_542_240_000,
+    },
+    // Controls whose published text differs from the implementing service's current
+    // documentation prose, which is the dimension the rows above do not span: the catalog
+    // keeps the wording it published, so these rows differ from a paraphrase of that prose
+    // in the ways a paraphrase differs — the opening verb ("Checks whether" against "Checks
+    // if"), the number of NON_COMPLIANT conditions stated, whether the evaluated API and
+    // response keys are named (`DescribeFileSystems`, `Encrypted`, `KmsKeyId`) or a modeled
+    // member is (`EncryptionAtRestOptions`), the scope word ("an instance" against "any
+    // instance"), what the control is called in its own text ("guardrail" against "rule"),
+    // which of a predicate and its negation the first sentence states, the verb a Control
+    // Tower description uses for a prohibition ("prohibits" against "blocks"), and the
+    // qualifying clause that bounds the population a control covers ("using the console"
+    // against "with console access"). Each also pins the control's published release
+    // instant, which no read may re-date.
+    PublishedRecord {
+        identifier: "a0ufrfbomg90qbskltuop262u",
+        name: "Checks whether Amazon DynamoDB table is encrypted with AWS Key Management \
+               Service (KMS)",
+        description: "Checks whether Amazon DynamoDB table is encrypted with AWS Key \
+                      Management Service (KMS). The rule is NON_COMPLIANT if Amazon \
+                      DynamoDB table is not encrypted with AWS KMS.",
+        release_time: 1_590_364_800,
+    },
+    PublishedRecord {
+        identifier: "8qmzz7l2841u6bvwpkiug38ta",
+        name: "Checks whether Amazon EFS are configured to encrypt file data using AWS KMS",
+        description: "Checks whether Amazon EFS are configured to encrypt file data using \
+                      AWS KMS. The rule is NON_COMPLIANT if the Encrypted key is set to \
+                      False on DescribeFileSystems or, if specified, KmsKeyId key on \
+                      DescribeFileSystems is not matching KmsKeyId parameter.",
+        release_time: 1_563_408_000,
+    },
+    PublishedRecord {
+        identifier: "70u9gks728rcr33237rckvzbo",
+        name: "Checks if Amazon OpenSearch Service domains have encryption at rest \
+               configuration enabled",
+        description: "Checks if Amazon OpenSearch Service domains have encryption at rest \
+                      configuration enabled. The rule is NON_COMPLIANT if \
+                      EncryptionAtRestOptions field is not enabled.",
+        release_time: 1_637_193_600,
+    },
+    PublishedRecord {
+        identifier: "4v7xtm83uvvyulk1wwpm4qm3s",
+        name: "Detect whether any Amazon EC2 instance has an associated public IPv4 address",
+        description: "Detects whether an Amazon Elastic Compute Cloud (Amazon EC2) \
+                      instance has an associated public IPv4 address. The rule is \
+                      NON_COMPLIANT if the public IP field is present in the Amazon EC2 \
+                      instance configuration item. This guardrail applies only to IPv4 \
+                      addresses.",
+        release_time: 1_638_230_400,
+    },
+    PublishedRecord {
+        identifier: "aeellyghb27pbehyzua1nyena",
+        name: "Detect whether an Amazon EKS endpoint is blocked from public access",
+        description: "Detects whether an Amazon Elastic Kubernetes Service (Amazon EKS) \
+                      endpoint is publicly accessible. The rule is NON_COMPLIANT if the \
+                      endpoint is publicly accessible.",
+        release_time: 1_638_316_800,
+    },
+    PublishedRecord {
+        identifier: "b2gzofz99eb7nsuj5g8wcimse",
+        name: "Detect whether the AWS Lambda function policy attached to the Lambda \
+               resource blocks public access",
+        description: "Detects whether the AWS Lambda function policy attached to the \
+                      Lambda resource prohibits public access. The rule is NON_COMPLIANT \
+                      if the Lambda function policy allows public access.",
+        release_time: 1_638_230_400,
+    },
+    PublishedRecord {
+        identifier: "1fvktjhpo9wdpt3pjb2wsz7nt",
+        name: "Disallow console access to IAM users without MFA",
+        description: "Protect your account by requiring multi-factor authentication (MFA) \
+                      for any AWS Identity and Access Management (IAM) user using the \
+                      console. MFA adds an extra authentication code on top of a user \
+                      name and password.",
+        release_time: 1_564_444_800,
+    },
+    PublishedRecord {
+        identifier: "4jc77cq1lcr7g64xywwypykv8",
+        name: "Disallow public access to RDS database instances",
+        description: "Secure your Amazon RDS database instances by disallowing public \
+                      access.",
+        release_time: 1_564_444_800,
+    },
+    // A row whose published text is a single sentence and whose description is that
+    // sentence with a full stop: it carries no re-wordable clause at all, so it pins the
+    // release instant on its own.
+    PublishedRecord {
+        identifier: "27lgd3oknluio5kzcl324kr0d",
+        name: "Checks whether detailed monitoring is enabled for EC2 instances",
+        description: "Checks whether detailed monitoring is enabled for EC2 instances.",
+        release_time: 1_479_772_800,
     },
 ];
 
@@ -677,6 +770,56 @@ async fn controls_an_aws_config_rule_implements_carry_their_published_record() {
                 (Some(row.name), Some(row.description), row.release_time),
                 "case {case}: GetControl must report the same published record, got \
                  {read_back:?}"
+            );
+        }
+    }
+}
+
+/// A control's published record belongs to the catalog, not to the process serving it:
+/// every emulator session serves every control with the same `Name`, `Description` and
+/// `CreateTime`, so none of the three may be minted per run or per session.
+#[tokio::test]
+async fn a_published_record_is_the_same_in_every_session() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let first = Emulator::with_engine(&engine);
+    // A second session over the SAME catalog (a client reconnecting), and a third over an
+    // engine of its own (another run of the emulator altogether).
+    let reconnected = Emulator::with_engine(&engine);
+    let other_run = Emulator::new();
+
+    let baseline = listing_by_arn(&first, None, "{}").await;
+    for row in PUBLISHED_RECORDS {
+        let arn = catalog_arn(row.identifier);
+        let case = format!("{} first session", row.identifier);
+        let control = baseline
+            .get(&arn)
+            .unwrap_or_else(|| panic!("case {case}: the catalog must publish {arn}"));
+        assert_published_record(&case, control, row);
+    }
+
+    for (session, emulator) in [("reconnected", &reconnected), ("other run", &other_run)] {
+        let served = listing_by_arn(emulator, None, "{}").await;
+        assert_eq!(
+            served.keys().collect::<Vec<&String>>(),
+            baseline.keys().collect::<Vec<&String>>(),
+            "case {session}: every session publishes the same catalog"
+        );
+        for (arn, control) in &served {
+            let case = format!("{arn} {session}");
+            let expected = &baseline[arn];
+            for member in ["Name", "Description"] {
+                assert_eq!(
+                    control[member], expected[member],
+                    "case {case} member {member}: one ARN carries one published text in \
+                     every session, got {:?}",
+                    control[member]
+                );
+            }
+            assert_eq!(
+                create_time(&case, control),
+                create_time(&case, expected),
+                "case {case}: one ARN carries one published release instant in every \
+                 session"
             );
         }
     }
