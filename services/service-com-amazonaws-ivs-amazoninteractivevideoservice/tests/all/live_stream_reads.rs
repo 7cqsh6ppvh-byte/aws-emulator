@@ -30,6 +30,9 @@ use std::time::Duration;
 
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
+// The AMF0 values the encoder cases below write their commands with, from the protocol
+// implementation this crate already speaks the wire with.
+use rml_rtmp::rml_amf0::Amf0Value;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2108,4 +2111,553 @@ async fn a_private_channels_playback_is_served_only_to_a_verified_token() {
     );
 
     drop(publisher);
+}
+
+// =============================================================================
+// The CONTRIBUTE plane: the DIALECTS a real encoder publishes in
+// =============================================================================
+//
+// The rule these cases assert, stated once:
+//
+// What identifies a contribution is the STREAM KEY the encoder presents, and nothing else
+// about how it opened the connection. So a publish is admitted — and the metadata and media
+// that follow it are packaged — on WHATEVER message stream the encoder publishes on: the one
+// a `createStream` handed it, the connection's own stream 0 for an encoder that publishes
+// without reading that answer, or any other id; and the metadata is read whether it arrives
+// as an AMF0 object or as the ECMA ARRAY an FLV metadata tag carries. A publish presenting a
+// key no channel minted is refused in every one of those dialects.
+//
+// The publisher below therefore speaks the wire MESSAGE BY MESSAGE, the way an encoder that
+// was written against this protocol does, rather than through the client half of one
+// implementation of it: that is the only way a case can choose which stream it publishes on
+// and which form it writes its metadata in.
+
+/// The AMF0 marker of a string, of a number, and of the ECMA array an FLV metadata tag
+/// carries its properties in (the AMF0 specification's type markers).
+const AMF0_STRING: u8 = 2;
+/// See [`AMF0_STRING`].
+const AMF0_NUMBER: u8 = 0;
+/// See [`AMF0_STRING`].
+const AMF0_ECMA_ARRAY: u8 = 8;
+
+/// The RTMP message type id of an AMF0 data message, which is what metadata arrives as.
+const AMF0_DATA_MESSAGE: u8 = 18;
+
+/// One encoder publishing to the address a channel announced, speaking the wire message by
+/// message over a real socket.
+struct Encoder {
+    /// The connection itself.
+    conn: Box<dyn Dialled>,
+    /// The chunk stream this encoder writes on.
+    writer: rml_rtmp::chunk_io::ChunkSerializer,
+    /// The chunk stream it reads the server's answers on.
+    reader: rml_rtmp::chunk_io::ChunkDeserializer,
+    /// Bytes read off the connection that the reader has not been handed yet — the ones that
+    /// arrived with the end of the handshake included.
+    pending: Vec<u8>,
+    /// The transaction id of the next command it sends: commands are numbered from one.
+    transaction: f64,
+}
+
+impl Encoder {
+    /// Dial the announced `authority` and complete the handshake, the way an encoder does.
+    async fn dialling(authority: &str, encrypted: bool) -> Result<Self, String> {
+        let mut conn = dial_contribute(authority, encrypted).await?;
+        let leftover = super::channel_lifecycle::rtmp_handshake(&mut conn).await?;
+        Ok(Self {
+            conn,
+            writer: rml_rtmp::chunk_io::ChunkSerializer::new(),
+            reader: rml_rtmp::chunk_io::ChunkDeserializer::new(),
+            pending: leftover,
+            transaction: 1.0,
+        })
+    }
+
+    /// Send `connect` naming the application the publish path carries, with the members an
+    /// encoder fills it with, and read until the server has answered it.
+    async fn connect(&mut self, authority: &str) -> Result<String, String> {
+        let command_object = Amf0Value::Object(std::collections::HashMap::from([
+            (
+                "app".to_string(),
+                Amf0Value::Utf8String(CONTRIBUTE_APPLICATION.to_string()),
+            ),
+            (
+                "type".to_string(),
+                Amf0Value::Utf8String("nonprivate".to_string()),
+            ),
+            (
+                "flashVer".to_string(),
+                Amf0Value::Utf8String("FMLE/3.0 (compatible; Encoder)".to_string()),
+            ),
+            (
+                "tcUrl".to_string(),
+                Amf0Value::Utf8String(format!("rtmp://{authority}/{CONTRIBUTE_APPLICATION}")),
+            ),
+        ]));
+        self.command("connect", command_object, Vec::new(), 0).await?;
+        self.stated_code().await
+    }
+
+    /// Send the commands an encoder announces a publish with and that an ingest server has
+    /// no answer for. Neither is replied to, and the publish that follows them is what
+    /// matters — which is exactly what this asserts by carrying on.
+    async fn announce(&mut self, stream_key: &str) -> Result<(), String> {
+        for name in ["releaseStream", "FCPublish"] {
+            self.command(
+                name,
+                Amf0Value::Null,
+                vec![Amf0Value::Utf8String(stream_key.to_string())],
+                0,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Send `createStream` and answer the message stream id the server handed out.
+    async fn create_stream(&mut self) -> Result<u32, String> {
+        self.command("createStream", Amf0Value::Null, Vec::new(), 0)
+            .await?;
+        loop {
+            let message = self.next_message().await?;
+            if let rml_rtmp::messages::RtmpMessage::Amf0Command {
+                command_name,
+                additional_arguments,
+                ..
+            } = message
+            {
+                if command_name == "_result" {
+                    if let Some(Amf0Value::Number(stream)) = additional_arguments.first() {
+                        return Ok(*stream as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Send `publish` on message stream `stream` and answer the status code the server
+    /// stated for it.
+    async fn publish(&mut self, stream: u32, stream_key: &str) -> Result<String, String> {
+        self.command(
+            "publish",
+            Amf0Value::Null,
+            vec![
+                Amf0Value::Utf8String(stream_key.to_string()),
+                Amf0Value::Utf8String("live".to_string()),
+            ],
+            stream,
+        )
+        .await?;
+        self.stated_code().await
+    }
+
+    /// Send the metadata an encoder sends before its first frame, on message stream
+    /// `stream`, written as the ECMA array an FLV metadata tag carries or as an AMF0 object.
+    async fn send_metadata(
+        &mut self,
+        stream: u32,
+        ecma_array: bool,
+        width: f64,
+        height: f64,
+    ) -> Result<(), String> {
+        let payload = match ecma_array {
+            true => rml_rtmp::messages::MessagePayload {
+                timestamp: rml_rtmp::time::RtmpTimestamp::new(0),
+                type_id: AMF0_DATA_MESSAGE,
+                message_stream_id: stream,
+                data: bytes::Bytes::from(ecma_array_metadata(width, height)),
+            },
+            false => rml_rtmp::messages::RtmpMessage::Amf0Data {
+                values: vec![
+                    Amf0Value::Utf8String("@setDataFrame".to_string()),
+                    Amf0Value::Utf8String("onMetaData".to_string()),
+                    Amf0Value::Object(std::collections::HashMap::from([
+                        ("width".to_string(), Amf0Value::Number(width)),
+                        ("height".to_string(), Amf0Value::Number(height)),
+                        (
+                            "audiosamplerate".to_string(),
+                            Amf0Value::Number(PUBLISHED_SAMPLE_RATE),
+                        ),
+                    ])),
+                ],
+            }
+            .into_message_payload(rml_rtmp::time::RtmpTimestamp::new(0), stream)
+            .map_err(|error| format!("the metadata must be built: {error:?}"))?,
+        };
+        self.send(&payload).await
+    }
+
+    /// Send the decoder configuration and a keyframe on message stream `stream`: the first
+    /// media of a broadcast, which is what a segment can be packaged from.
+    async fn send_media(&mut self, stream: u32) -> Result<(), String> {
+        for (timestamp, message) in [
+            (
+                0_u32,
+                rml_rtmp::messages::RtmpMessage::VideoData {
+                    data: bytes::Bytes::from_static(VIDEO_CONFIGURATION),
+                },
+            ),
+            (
+                0,
+                rml_rtmp::messages::RtmpMessage::AudioData {
+                    data: bytes::Bytes::from_static(AUDIO_CONFIGURATION),
+                },
+            ),
+            (
+                0,
+                rml_rtmp::messages::RtmpMessage::VideoData {
+                    data: bytes::Bytes::from_static(VIDEO_KEYFRAME),
+                },
+            ),
+            (
+                40,
+                rml_rtmp::messages::RtmpMessage::AudioData {
+                    data: bytes::Bytes::from_static(AUDIO_FRAME),
+                },
+            ),
+            (
+                80,
+                rml_rtmp::messages::RtmpMessage::VideoData {
+                    data: bytes::Bytes::from_static(VIDEO_FRAME),
+                },
+            ),
+            (
+                4_000,
+                rml_rtmp::messages::RtmpMessage::VideoData {
+                    data: bytes::Bytes::from_static(VIDEO_KEYFRAME),
+                },
+            ),
+        ] {
+            let payload = message
+                .into_message_payload(rml_rtmp::time::RtmpTimestamp::new(timestamp), stream)
+                .map_err(|error| format!("the media must be built: {error:?}"))?;
+            self.send(&payload).await?;
+        }
+        Ok(())
+    }
+
+    /// Send one AMF0 command on message stream `stream`, numbered as an encoder numbers its
+    /// commands.
+    async fn command(
+        &mut self,
+        name: &str,
+        command_object: Amf0Value,
+        additional_arguments: Vec<Amf0Value>,
+        stream: u32,
+    ) -> Result<(), String> {
+        let transaction_id = self.transaction;
+        self.transaction += 1.0;
+        let payload = rml_rtmp::messages::RtmpMessage::Amf0Command {
+            command_name: name.to_string(),
+            transaction_id,
+            command_object,
+            additional_arguments,
+        }
+        .into_message_payload(rml_rtmp::time::RtmpTimestamp::new(0), stream)
+        .map_err(|error| format!("the {name} command must be built: {error:?}"))?;
+        self.send(&payload).await
+    }
+
+    /// Write one message out as this encoder's chunks.
+    async fn send(&mut self, payload: &rml_rtmp::messages::MessagePayload) -> Result<(), String> {
+        let packet = self
+            .writer
+            .serialize(payload, false, false)
+            .map_err(|error| format!("the message must be serialized: {error:?}"))?;
+        write_all(&mut self.conn, &packet.bytes).await
+    }
+
+    /// Read until the server states a status — an `onStatus`, a `_result` or an `_error`
+    /// carrying a `code` — and answer that code.
+    async fn stated_code(&mut self) -> Result<String, String> {
+        loop {
+            let message = self.next_message().await?;
+            let rml_rtmp::messages::RtmpMessage::Amf0Command {
+                additional_arguments,
+                ..
+            } = message
+            else {
+                continue;
+            };
+            let stated = additional_arguments
+                .into_iter()
+                .filter_map(|value| value.get_object_properties())
+                .filter_map(|mut properties| match properties.remove("code") {
+                    Some(Amf0Value::Utf8String(code)) => Some(code),
+                    _ => None,
+                })
+                .next();
+            if let Some(code) = stated {
+                return Ok(code);
+            }
+        }
+    }
+
+    /// Read the next message the server sent, applying the chunk size it announces so this
+    /// encoder reads the chunks the server really writes.
+    ///
+    /// Bytes are handed to the chunk reader once and then drained message by message, which
+    /// is how this reader is driven: it holds what it could not complete yet.
+    async fn next_message(&mut self) -> Result<rml_rtmp::messages::RtmpMessage, String> {
+        loop {
+            let read = std::mem::take(&mut self.pending);
+            let completed = self
+                .reader
+                .get_next_message(&read)
+                .map_err(|error| format!("the server's chunks must be read: {error:?}"))?;
+            let Some(payload) = completed else {
+                self.pending = read_some(&mut self.conn).await?;
+                continue;
+            };
+            let message = payload
+                .to_rtmp_message()
+                .map_err(|error| format!("the server's message must be read: {error:?}"))?;
+            if let rml_rtmp::messages::RtmpMessage::SetChunkSize { size } = message {
+                self.reader
+                    .set_max_chunk_size(size as usize)
+                    .map_err(|error| format!("the announced chunk size must be read: {error:?}"))?;
+                continue;
+            }
+            return Ok(message);
+        }
+    }
+}
+
+/// The audio sample rate the encoder's metadata reports, which the session read reports back.
+const PUBLISHED_SAMPLE_RATE: f64 = 44_100.0;
+
+/// The AMF0 bytes of the `@setDataFrame`/`onMetaData` message an FLV encoder sends, with the
+/// properties written as an ECMA ARRAY — the form an FLV metadata tag carries and the one no
+/// `Amf0Value` can be built for, so it is written here byte by byte.
+fn ecma_array_metadata(width: f64, height: f64) -> Vec<u8> {
+    let mut data = Vec::new();
+    write_amf0_string(&mut data, "@setDataFrame");
+    write_amf0_string(&mut data, "onMetaData");
+    data.push(AMF0_ECMA_ARRAY);
+    // The count of pairs the array reports, which is what distinguishes it from an object.
+    data.extend_from_slice(&3_u32.to_be_bytes());
+    write_amf0_number_property(&mut data, "width", width);
+    write_amf0_number_property(&mut data, "height", height);
+    write_amf0_number_property(&mut data, "audiosamplerate", PUBLISHED_SAMPLE_RATE);
+    // The object end marker every encoder writes after the pairs of an ECMA array.
+    data.extend_from_slice(&[0, 0, 9]);
+    data
+}
+
+/// One AMF0 string value.
+fn write_amf0_string(out: &mut Vec<u8>, value: &str) {
+    out.push(AMF0_STRING);
+    write_amf0_name(out, value);
+}
+
+/// One AMF0 property name, which carries no marker of its own.
+fn write_amf0_name(out: &mut Vec<u8>, name: &str) {
+    let length = u16::try_from(name.len()).expect("a short AMF0 string");
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(name.as_bytes());
+}
+
+/// One `name: number` pair of an AMF0 object or ECMA array.
+fn write_amf0_number_property(out: &mut Vec<u8>, name: &str, value: f64) {
+    write_amf0_name(out, name);
+    out.push(AMF0_NUMBER);
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+/// Which message stream a case's encoder publishes on.
+enum PublishStream {
+    /// The one `createStream` handed it.
+    HandedOut,
+    /// The connection's own stream 0, which is what an encoder that does not read the
+    /// `createStream` answer publishes on.
+    Connection,
+    /// A stream the server never handed out at all.
+    Unopened,
+}
+
+/// RULE: a publish is admitted, and its metadata and media packaged, on whatever message
+/// stream the encoder publishes on and in whichever form it writes its metadata.
+///
+/// Rows differ along what the rule generalises over: the message stream the publish and its
+/// media arrive on, the form of the metadata, and which of the two wires the one announced
+/// address serves the encoder dialled.
+#[tokio::test]
+async fn a_publish_is_admitted_on_whatever_stream_the_encoder_publishes_on() {
+    let ivs = Ivs::new();
+    let rows: Vec<(&str, PublishStream, bool, bool)> = vec![
+        (
+            "the stream createStream handed out, object metadata, in the clear",
+            PublishStream::HandedOut,
+            false,
+            false,
+        ),
+        (
+            "the connection's own stream 0, ECMA-array metadata, over TLS",
+            PublishStream::Connection,
+            true,
+            true,
+        ),
+        (
+            "a stream the server never handed out, ECMA-array metadata",
+            PublishStream::Unopened,
+            true,
+            false,
+        ),
+    ];
+    for (row, (case, publishes_on, ecma_array, encrypted)) in rows.into_iter().enumerate() {
+        let created = ivs.create(json!({ "name": format!("encoder-{row}") })).await;
+        let (ingest, key) = contribute_target(&ivs, &created);
+        let arn = text(&created["channel"], "arn");
+        let playback = text(&created["channel"], "playbackUrl");
+
+        let mut encoder = Encoder::dialling(&ingest, encrypted)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        let connected = encoder
+            .connect(&ingest)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        assert_eq!(
+            connected, "NetConnection.Connect.Success",
+            "case {case:?}: expected the ingest server to accept the connection, got \
+             {connected:?}"
+        );
+        encoder
+            .announce(&key)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        let handed_out = encoder
+            .create_stream()
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        let stream = match publishes_on {
+            PublishStream::HandedOut => handed_out,
+            PublishStream::Connection => 0,
+            PublishStream::Unopened => handed_out + 6,
+        };
+        let stated = encoder
+            .publish(stream, &key)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        assert_eq!(
+            stated, "NetStream.Publish.Start",
+            "case {case:?}: expected the publish on message stream {stream} to be admitted, \
+             got {stated:?}"
+        );
+
+        poll_until(case, "GetStream to report the channel LIVE", || {
+            let ivs = &ivs;
+            let arn = arn.clone();
+            async move {
+                let reply = get_stream(ivs, &arn).await;
+                reply.status == 200 && text(&reply.body["stream"], "state") == "LIVE"
+            }
+        })
+        .await;
+
+        // The metadata the encoder sent on that same stream is what the session reports,
+        // whichever form it was written in.
+        encoder
+            .send_metadata(stream, ecma_array, 1_280.0, 720.0)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        poll_until(case, "the session to report the publisher's own metadata", || {
+            let ivs = &ivs;
+            let arn = arn.clone();
+            async move {
+                let reply = ivs
+                    .call("GetStreamSession", &json!({ "channelArn": arn }))
+                    .await;
+                reply.body["streamSession"]["ingestConfiguration"]["video"]["videoWidth"]
+                    .as_i64()
+                    == Some(1_280)
+            }
+        })
+        .await;
+
+        // And the media on that stream is packaged into the playlist the announced URL
+        // serves, so nothing about the broadcast depends on which stream it arrived on.
+        encoder
+            .send_media(stream)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        poll_until(case, "the announced playbackUrl to serve a playlist", || {
+            let ivs = &ivs;
+            let playback = playback.clone();
+            async move { ivs.fetch(&playback).await.status == 200 }
+        })
+        .await;
+
+        // The broadcast is unwound when the publisher goes away, on every dialect.
+        drop(encoder);
+        poll_until(case, "the channel to go offline once its publisher is gone", || {
+            let ivs = &ivs;
+            let arn = arn.clone();
+            async move { get_stream(ivs, &arn).await.status == 404 }
+        })
+        .await;
+    }
+}
+
+/// RULE, the refusal leg of the same rule: a publish presenting a key no channel minted is
+/// refused on the stream the encoder published on, whichever that is, and brings nothing
+/// live.
+#[tokio::test]
+async fn a_publish_in_an_encoders_dialect_is_refused_when_the_key_is_not_a_channels() {
+    let ivs = Ivs::new();
+    let created = ivs.create(json!({ "name": "encoder-guarded" })).await;
+    let (ingest, _key) = contribute_target(&ivs, &created);
+    let arn = text(&created["channel"], "arn");
+    // The rows span the streams a refused publish can arrive on, and the keys that are no
+    // channel's: one no channel ever had, and none at all.
+    let rows: Vec<(&str, PublishStream, &str)> = vec![
+        (
+            "a key no channel ever had, on the stream createStream handed out",
+            PublishStream::HandedOut,
+            "sk_us-east-1_notaknown_key",
+        ),
+        (
+            "a key no channel ever had, on the connection's own stream 0",
+            PublishStream::Connection,
+            "sk_us-east-1_notaknown_key",
+        ),
+        (
+            "no key at all, on a stream the server never handed out",
+            PublishStream::Unopened,
+            "",
+        ),
+    ];
+    for (case, publishes_on, presented) in rows {
+        let mut encoder = Encoder::dialling(&ingest, false)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        encoder
+            .connect(&ingest)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        let handed_out = encoder
+            .create_stream()
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        let stream = match publishes_on {
+            PublishStream::HandedOut => handed_out,
+            PublishStream::Connection => 0,
+            PublishStream::Unopened => handed_out + 6,
+        };
+        let stated = encoder
+            .publish(stream, presented)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        assert_eq!(
+            stated, PUBLISH_REFUSED_STATUS[0],
+            "case {case:?}: expected the ingest server to state {:?}, got {stated:?}",
+            PUBLISH_REFUSED_STATUS[0]
+        );
+        let reply = get_stream(&ivs, &arn).await;
+        assert_eq!(
+            reply.status, 404,
+            "case {case:?}: a refused publish brings no channel live, got {} {}",
+            reply.status, reply.body
+        );
+    }
 }

@@ -9,6 +9,18 @@ Issue-Commit: 7da46b6b1932d16aabd60d53009a566532e618cc
 
 # REOPENS: ivs channel RTMPS ingest remains undialable — CreateChannel still announces an ingestEndpoint host that is not one of the emulator's own hosts, so no channel can go LIVE
 
+> _Resolution note (added when this report was filed as resolved)._ The announced contribute
+> address is now the `host:port` the core bound this deployment's ingest socket at, which the
+> behavioral harness accepts and which a publisher holding its own socket dials as it stands;
+> and the wire behind it admits a publish authenticated by a channel's stream key on whatever
+> message stream the encoder publishes on, in either AMF0 metadata form, bringing the channel
+> LIVE and packaging its media (see `tests/all/live_stream_reads.rs`). Both of this report's
+> Issue-Keys no longer raise `PublishedUrlRejected`: they now exhaust their budget in the LIVE
+> poll that follows, waiting on an out-of-process ffmpeg publish this emulator does not observe.
+> That remaining cause is the whole subject of the OPEN
+> `20261126T045531Z-ivs-native-rtmps-live-path-still-never-goes.md`, whose own Issue-Key is
+> exactly that poll (`_poll_until#22|Timeout`).
+
 > _Note: this issue was identified against the code base at commit `7da46b6b1932d16aabd60d53009a566532e618cc`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
