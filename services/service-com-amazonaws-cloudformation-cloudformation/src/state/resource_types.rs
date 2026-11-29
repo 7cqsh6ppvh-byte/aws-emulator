@@ -331,6 +331,7 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     APPLICATION_SIGNALS_INSTRUMENTATION_CONFIG,
     // AWS AppSync
     crate::state::template::APPSYNC_API,
+    crate::state::template::APPSYNC_API_CACHE,
     "AWS::AppSync::ApiKey",
     crate::state::template::APPSYNC_CHANNEL_NAMESPACE,
     "AWS::AppSync::DataSource",
@@ -341,6 +342,7 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::AppSync::GraphQLSchema",
     "AWS::AppSync::Resolver",
     crate::state::template::APPSYNC_SOURCE_API_ASSOCIATION,
+    crate::state::template::APPSYNC_TYPE,
     // Amazon Athena
     crate::state::provisioning::athena_resources::ATHENA_CAPACITY_RESERVATION,
     "AWS::Athena::DataCatalog",

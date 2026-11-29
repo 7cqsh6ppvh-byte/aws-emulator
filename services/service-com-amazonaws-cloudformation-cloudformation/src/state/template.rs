@@ -2192,6 +2192,10 @@ fn identity_depends_on_another_resource(resource_type: &str) -> bool {
             | APPSYNC_RESOLVER
             | APPSYNC_FUNCTION_CONFIGURATION
             | APPSYNC_API_KEY
+            // An API's CACHE and one TYPE of its schema are two more: a cache IS identified by
+            // the API that holds it, and a type by the ARN AppSync builds under that API's id.
+            | APPSYNC_API_CACHE
+            | APPSYNC_TYPE
             // A channel namespace of an Event API and the link of a source API into a Merged
             // API are two more: a namespace's ARN nests inside the ARN of the `Api` its
             // `ApiId` names, and an association's inside the ARN of the Merged API its

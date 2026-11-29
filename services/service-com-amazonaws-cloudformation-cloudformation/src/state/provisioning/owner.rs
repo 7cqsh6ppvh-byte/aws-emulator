@@ -877,9 +877,13 @@ impl Owner {
             // ([`appconfig_rollout::removal`]).
             Self::AppConfigRollout(_) => Ok(appconfig_rollout::removal()),
             // Each AppSync delete takes the resource away as it answers: that service reports
-            // no state a removed API, data source, resolver, function or key is still being
-            // deleted in.
-            Self::AppSyncResource(_) => Ok(appsync_resources::removal()),
+            // no state a removed API, data source, resolver, function, key or schema type is
+            // still being deleted in. A CACHE is the exception — `DeleteApiCache` takes the
+            // instance down over a span it reports as `DELETING` — so that arm asks until the
+            // API holds no cache any more ([`appsync_resources::removal`]).
+            Self::AppSyncResource(kind) => {
+                appsync_resources::removal(ctx, region, kind, physical_resource_id).await
+            }
             // Each Elastic Load Balancing delete takes the resource away as it answers: that
             // service reports no state a deleted load balancer, target group, listener or rule
             // is still being removed in.

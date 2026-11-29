@@ -86,6 +86,12 @@ service-common = { path = "../common" }
 # The IAM store a stack operation resolves its `RoleARN` against, to check the role's
 # trust policy lets cloudformation.amazonaws.com assume it before the stack is written.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The GraphQL SDL reader of AWS AppSync's own store, for the ONE value an
+# `AWS::AppSync::Type` declaration does not state: the type's NAME, which that service reads
+# off the definition the declaration carries, so the identifier a reference to the type
+# resolves against is read out of that SDL exactly as AppSync reads it
+# (`state::template::appsync_declared_type_name`).
+service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice = { workspace = true }
 # WHO a request speaks for, resolved from the access key id it signed with — the same place
 # `sts:GetCallerIdentity` answers from — so a template, stack policy or identifier list a
 # request names BY REFERENCE is read with that principal's own permissions

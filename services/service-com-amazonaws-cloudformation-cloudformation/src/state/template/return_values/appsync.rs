@@ -39,6 +39,8 @@ pub const APPSYNC_DATA_SOURCE: &str = "AWS::AppSync::DataSource";
 pub const APPSYNC_RESOLVER: &str = "AWS::AppSync::Resolver";
 pub const APPSYNC_FUNCTION_CONFIGURATION: &str = "AWS::AppSync::FunctionConfiguration";
 pub const APPSYNC_API_KEY: &str = "AWS::AppSync::ApiKey";
+pub const APPSYNC_API_CACHE: &str = "AWS::AppSync::ApiCache";
+pub const APPSYNC_TYPE: &str = "AWS::AppSync::Type";
 
 /// The `AWS::AppSync::*` types an EVENT API's estate is declared with — the API itself, whose
 /// endpoints carry published events, and the channel namespaces a publisher and a subscriber
@@ -108,10 +110,28 @@ pub(super) fn is_appsync_type(resource_type: &str) -> bool {
             | APPSYNC_RESOLVER
             | APPSYNC_FUNCTION_CONFIGURATION
             | APPSYNC_API_KEY
+            | APPSYNC_API_CACHE
+            | APPSYNC_TYPE
             | APPSYNC_API
             | APPSYNC_CHANNEL_NAMESPACE
             | APPSYNC_SOURCE_API_ASSOCIATION
     )
+}
+
+/// The property a declared schema TYPE carries its definition in, which is the GraphQL SDL
+/// the type is declared by — and therefore where the type's own NAME is written, that name
+/// being a value AppSync reads off the definition rather than one a declaration states.
+pub const APPSYNC_TYPE_DEFINITION_PROPERTY: &str = "Definition";
+
+/// The name the type a definition declares carries, read with the owning service's own SDL
+/// reader so the two cannot disagree about which type a definition declares; `None` for a
+/// definition that declares no single type, which is the definition AppSync refuses.
+pub fn appsync_declared_type_name(definition: &str) -> Option<String> {
+    ::service_com_amazonaws_appsync_awsdeepdishcontrolplaneservice::state::parse_type_definition(
+        definition,
+    )
+    .ok()
+    .map(|declared| declared.name)
 }
 
 /// The physical resource id and the attributes a resource of one of these types reports,
@@ -222,6 +242,33 @@ pub(super) fn appsync_return_values(
             attributes.insert("Arn".to_string(), arn.clone());
             (arn, attributes)
         }
+        // The CACHE of one API. AppSync holds one cache per API and addresses it by that API
+        // alone (`GetApiCache`/`UpdateApiCache`/`DeleteApiCache` take an `apiId` and nothing
+        // else), so what identifies the resource is the API it belongs to — "Ref returns the
+        // ApiCache ApiId" — and it publishes no attribute of its own.
+        APPSYNC_API_CACHE => (declared_api_id(properties, scope, budget), attributes),
+        // One TYPE of an API's schema: AppSync addresses it by the API and the type's own
+        // name, which it reads off the SDL the declaration states rather than from a property,
+        // so `Ref` returns the ARN built on that pair and `Fn::GetAtt` reads that ARN beside
+        // the name and the description the definition declares.
+        APPSYNC_TYPE => {
+            let definition = declared_text(properties, scope, budget, APPSYNC_TYPE_DEFINITION_PROPERTY);
+            let type_name = appsync_declared_type_name(&definition).unwrap_or_else(|| name.to_string());
+            let arn = child_arn(
+                region,
+                properties,
+                scope,
+                budget,
+                &format!("types/{type_name}"),
+            );
+            attributes.insert("TypeArn".to_string(), arn.clone());
+            attributes.insert("Name".to_string(), type_name);
+            attributes.insert(
+                "Description".to_string(),
+                service_assigned_document(name, "Description"),
+            );
+            (arn, attributes)
+        }
         // An Event API: `Ref` returns the `Api` ID, and `Fn::GetAtt` reads that id, the ARN
         // AppSync built on it and the two DNS records the API is SERVED at — one per endpoint,
         // which only the owning service can produce (it opens the sockets as the API is made).
@@ -286,7 +333,7 @@ pub(super) fn appsync_return_values(
             attributes.insert("SourceApiId".to_string(), source_api_id);
             (arn, attributes)
         }
-        // No other type reaches here: the one arm that calls this names exactly the nine
+        // No other type reaches here: the one arm that calls this names exactly the eleven
         // above ([`is_appsync_type`]), and a type outside them keeps the physical name the
         // naming rules computed, as every type this catalogue does not carry does.
         _ => (name.to_string(), attributes),
@@ -329,6 +376,7 @@ pub(super) fn published_attributes(resource_type: &str) -> &'static [&'static st
             &["DataSourceName", "FunctionArn", "FunctionId", "Name"]
         }
         APPSYNC_API_KEY => &["ApiKey", "ApiKeyId", "Arn"],
+        APPSYNC_TYPE => &["Description", "Name", "TypeArn"],
         APPSYNC_API => &["ApiArn", "ApiId", DNS_HTTP_ATTRIBUTE, DNS_REALTIME_ATTRIBUTE],
         APPSYNC_CHANNEL_NAMESPACE => &["ChannelNamespaceArn"],
         APPSYNC_SOURCE_API_ASSOCIATION => &[
@@ -340,7 +388,7 @@ pub(super) fn published_attributes(resource_type: &str) -> &'static [&'static st
             "SourceApiAssociationStatus",
             "SourceApiId",
         ],
-        // A schema publishes no attribute of its own.
+        // A schema and a cache each publish no attribute of their own.
         _ => &[],
     }
 }

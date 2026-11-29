@@ -681,7 +681,17 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         APPSYNC_GRAPHQL_SCHEMA
         | APPSYNC_DATA_SOURCE
         | APPSYNC_FUNCTION_CONFIGURATION
+        | APPSYNC_TYPE
         | APPSYNC_API_KEY => &[APPSYNC_API_ID_PROPERTY],
+        // An API's CACHE is one more, and the two encryption flags are create-only on top of
+        // it: each is a member of `CreateApiCache` and of no member of `UpdateApiCache`, which
+        // is what "you cannot update this setting after creation" says of both — so a
+        // declaration restating either asks for a different cache instance.
+        APPSYNC_API_CACHE => &[
+            APPSYNC_API_ID_PROPERTY,
+            "AtRestEncryptionEnabled",
+            "TransitEncryptionEnabled",
+        ],
         APPSYNC_RESOLVER => &[
             APPSYNC_API_ID_PROPERTY,
             APPSYNC_TYPE_NAME_PROPERTY,

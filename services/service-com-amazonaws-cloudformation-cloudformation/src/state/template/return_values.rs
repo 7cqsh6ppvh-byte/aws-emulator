@@ -687,6 +687,8 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         | APPSYNC_RESOLVER
         | APPSYNC_FUNCTION_CONFIGURATION
         | APPSYNC_API_KEY
+        | APPSYNC_API_CACHE
+        | APPSYNC_TYPE
         | APPSYNC_API
         | APPSYNC_CHANNEL_NAMESPACE
         | APPSYNC_SOURCE_API_ASSOCIATION => appsync::published_attributes(resource_type),

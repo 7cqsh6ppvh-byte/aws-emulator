@@ -3973,7 +3973,7 @@ pub(crate) fn return_values(
             attributes.insert("KeyId".to_string(), id.clone());
             (id, attributes)
         }
-        // The nine AWS AppSync types a GraphQL API's estate, an Event API's and the link of a
+        // The eleven AWS AppSync types a GraphQL API's estate, an Event API's and the link of a
         // source API into a Merged API are declared with, whose return
         // values — the ARNs AppSync builds on the ids it mints, and the endpoints only that
         // service can report — are [`appsync`]'s.
@@ -3983,6 +3983,8 @@ pub(crate) fn return_values(
         | APPSYNC_RESOLVER
         | APPSYNC_FUNCTION_CONFIGURATION
         | APPSYNC_API_KEY
+        | APPSYNC_API_CACHE
+        | APPSYNC_TYPE
         | APPSYNC_API
         | APPSYNC_CHANNEL_NAMESPACE
         | APPSYNC_SOURCE_API_ASSOCIATION => {

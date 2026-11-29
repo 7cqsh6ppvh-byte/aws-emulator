@@ -21,9 +21,9 @@
 //! the two endpoint URLs the API is served at. So a stack whose API exists nowhere publishes an
 //! endpoint nothing serves and an id no `GetGraphqlApi` resolves, however complete the stack's
 //! own records look; every child of the API is addressed by that minted id, so none of them
-//! could be created either. All six types are therefore provisioned here rather than left
+//! could be created either. All eight types are therefore provisioned here rather than left
 //! declared-only, and what each create answers is the resource's identity and attributes
-//! ([`crate::state::template::identity_is_service_assigned`] names all six).
+//! ([`crate::state::template::identity_is_service_assigned`] names all eight).
 //!
 //! ## The calls
 //!
@@ -42,7 +42,14 @@
 //!   (`POST /v1/apis/{apiId}/types/{typeName}/resolvers`);
 //! * `AWS::AppSync::FunctionConfiguration` is `CreateFunction`
 //!   (`POST /v1/apis/{apiId}/functions`);
-//! * `AWS::AppSync::ApiKey` is `CreateApiKey` (`POST /v1/apis/{apiId}/apikeys`).
+//! * `AWS::AppSync::ApiKey` is `CreateApiKey` (`POST /v1/apis/{apiId}/apikeys`);
+//! * `AWS::AppSync::ApiCache` is `CreateApiCache` (`POST /v1/apis/{apiId}/ApiCaches`), which
+//!   answers the instance in the non-terminal `CREATING` status — so this resource's creation
+//!   is held open until `GetApiCache` reports it `AVAILABLE`, and its removal until that read
+//!   no longer finds a cache ([`readiness`], [`removal`]);
+//! * `AWS::AppSync::Type` is `CreateType` (`POST /v1/apis/{apiId}/types`), which takes the SDL
+//!   the declaration states and the format it is written in, and answers the type AppSync read
+//!   out of that definition — its name, its description and the ARN built on the pair.
 //!
 //! A CHANGED declaration rides that type's own update call, bound to the URI that addresses
 //! the resource itself — `UpdateGraphqlApi`, `UpdateDataSource`, `UpdateResolver`,
@@ -92,10 +99,11 @@ use serde_json::{Map, Value};
 use super::{applicable_tags, call_rest_json, percent_encoded, Created, Readiness, Refusal, Removal};
 use crate::state::provisioner::{attribute_text, lower_camel_members, tags_as_map, tags_of};
 use crate::state::template::{
-    appsync_schema_api_id, appsync_schema_identifier, APPSYNC_API_ID_PROPERTY, APPSYNC_API_KEY,
-    APPSYNC_ARN_NAMESPACE, APPSYNC_DATA_SOURCE, APPSYNC_FIELD_NAME_PROPERTY,
-    APPSYNC_FUNCTION_CONFIGURATION, APPSYNC_GRAPHQL_API, APPSYNC_GRAPHQL_SCHEMA, APPSYNC_RESOLVER,
-    APPSYNC_TYPE_NAME_PROPERTY,
+    appsync_declared_type_name, appsync_schema_api_id, appsync_schema_identifier,
+    APPSYNC_API_CACHE, APPSYNC_API_ID_PROPERTY, APPSYNC_API_KEY, APPSYNC_ARN_NAMESPACE,
+    APPSYNC_DATA_SOURCE, APPSYNC_FIELD_NAME_PROPERTY, APPSYNC_FUNCTION_CONFIGURATION,
+    APPSYNC_GRAPHQL_API, APPSYNC_GRAPHQL_SCHEMA, APPSYNC_RESOLVER, APPSYNC_TYPE,
+    APPSYNC_TYPE_DEFINITION_PROPERTY, APPSYNC_TYPE_NAME_PROPERTY,
 };
 use crate::state::StoredResource;
 
@@ -125,7 +133,7 @@ const UNIDENTIFIED_FAILURE: &str = "InternalFailure";
 /// deeper than that is refused rather than walked.
 const PROPERTY_NESTING: usize = 0;
 
-/// Which of the six types one resource is.
+/// Which of the eight types one resource is.
 ///
 /// Visible to the whole of this service's state module, because it travels with
 /// [`super::Owner`]: the algorithm resolves a type's owner once and passes it back here.
@@ -143,6 +151,10 @@ pub(in crate::state) enum Kind {
     FunctionConfiguration,
     /// `AWS::AppSync::ApiKey`.
     ApiKey,
+    /// `AWS::AppSync::ApiCache`.
+    ApiCache,
+    /// `AWS::AppSync::Type`.
+    SchemaType,
 }
 
 /// The kind `resource_type` names, or `None` for a type this module does not own.
@@ -154,6 +166,8 @@ pub(super) fn kind_of(resource_type: &str) -> Option<Kind> {
         APPSYNC_RESOLVER => Some(Kind::Resolver),
         APPSYNC_FUNCTION_CONFIGURATION => Some(Kind::FunctionConfiguration),
         APPSYNC_API_KEY => Some(Kind::ApiKey),
+        APPSYNC_API_CACHE => Some(Kind::ApiCache),
+        APPSYNC_TYPE => Some(Kind::SchemaType),
         _ => None,
     }
 }
@@ -391,6 +405,65 @@ const API_KEY_ID: &str = "ApiKeyId";
 /// the epoch).
 const API_KEY_EXPIRES: &str = "Expires";
 
+/// Every property `AWS::AppSync::ApiCache` publishes.
+const API_CACHE_PROPERTIES: &[&str] = &[
+    APPSYNC_API_ID_PROPERTY,
+    CACHING_BEHAVIOR,
+    "AtRestEncryptionEnabled",
+    "HealthMetricsConfig",
+    "TransitEncryptionEnabled",
+    CACHE_TTL,
+    CACHE_INSTANCE_TYPE,
+];
+
+/// The property naming how the API caches responses, which `CreateApiCache` requires.
+const CACHING_BEHAVIOR: &str = "ApiCachingBehavior";
+
+/// The property carrying how long a cached entry lives, which that call requires and models as
+/// a `Long`.
+const CACHE_TTL: &str = "Ttl";
+
+/// The property naming the cache instance size, which that call requires.
+const CACHE_INSTANCE_TYPE: &str = "Type";
+
+/// The properties of a cache that travel as text members of its create and its update.
+const API_CACHE_MEMBERS: &[&str] = &[CACHING_BEHAVIOR, "HealthMetricsConfig", CACHE_INSTANCE_TYPE];
+
+/// The member of a cache AppSync models as a `Long`.
+const API_CACHE_NUMBERS: &[&str] = &[CACHE_TTL];
+
+/// The members of a cache AppSync models as a BOOLEAN, which only its CREATE takes ("you
+/// cannot update this setting after creation").
+const API_CACHE_FLAGS: &[&str] = &["AtRestEncryptionEnabled", "TransitEncryptionEnabled"];
+
+/// The member every answer about a cache carries it in.
+const API_CACHE_MEMBER: &str = "apiCache";
+
+/// The `ApiCacheStatus` of an instance that is up and serving, which is the status a created
+/// cache settles in, and the one of an instance that could not be brought up.
+const CACHE_AVAILABLE: &str = "AVAILABLE";
+const CACHE_FAILED: &str = "FAILED";
+
+/// Every property `AWS::AppSync::Type` publishes: the API the type lives in, the SDL (or JSON)
+/// document declaring it, and which of those two formats that document is written in. The
+/// type's NAME and DESCRIPTION are read-only — AppSync reads both off the definition — so a
+/// declaration states neither.
+const TYPE_PROPERTIES: &[&str] = &[
+    APPSYNC_API_ID_PROPERTY,
+    APPSYNC_TYPE_DEFINITION_PROPERTY,
+    TYPE_FORMAT,
+];
+
+/// The property naming which format the definition is written in (`SDL` or `JSON`), which
+/// `CreateType` and `UpdateType` both require.
+const TYPE_FORMAT: &str = "Format";
+
+/// The properties of a type that travel as the create's own members.
+const TYPE_MEMBERS: &[&str] = &[APPSYNC_TYPE_DEFINITION_PROPERTY, TYPE_FORMAT];
+
+/// The member every answer about a type carries it in.
+const TYPE_MEMBER: &str = "type";
+
 /// Create the resource one of these types declares, in AWS AppSync itself — so a client that
 /// deployed the stack reads every one of them back through that service's own reads, and the
 /// endpoint the stack published really serves the schema and the resolvers the template
@@ -426,6 +499,8 @@ pub(super) async fn create(
         Kind::Resolver => create_resolver(ctx, region, resource).await,
         Kind::FunctionConfiguration => create_function(ctx, region, resource).await,
         Kind::ApiKey => create_api_key(ctx, region, resource).await,
+        Kind::ApiCache => create_api_cache(ctx, region, resource).await,
+        Kind::SchemaType => create_type(ctx, region, resource).await,
     }
 }
 
@@ -741,20 +816,110 @@ fn refuse_declared_key_id(properties: &Value) -> Result<(), Refusal> {
     })
 }
 
+/// Create the cache an `AWS::AppSync::ApiCache` declares, on the API its `ApiId` names — so
+/// the API really caches what the declaration asked it to, for as long as it asked.
+///
+/// AppSync holds ONE cache per API and addresses it by that API alone (`GetApiCache`,
+/// `UpdateApiCache` and `DeleteApiCache` take an `apiId` and nothing else), so what identifies
+/// this resource is that API's id, which is what its `Ref` returns. The instance is answered in
+/// the non-terminal `CREATING` status, so the resource's creation is held open until that
+/// service reports it up ([`readiness`]).
+async fn create_api_cache(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<Created, Refusal> {
+    let properties = &resource.properties;
+    let api_id = required(resource, properties, APPSYNC_API_ID_PROPERTY)?;
+    let mut request = Map::new();
+    carry(&mut request, properties, API_CACHE_MEMBERS)?;
+    carry_numbers(&mut request, properties, resource, API_CACHE_NUMBERS)?;
+    carry_flags(&mut request, properties, resource, API_CACHE_FLAGS)?;
+    call_appsync(
+        ctx,
+        region,
+        "POST",
+        &api_caches_uri(&api_id),
+        Some(&Value::Object(request)),
+    )
+    .await?;
+    Ok(Created {
+        physical_resource_id: Some(api_id),
+        attributes: BTreeMap::new(),
+    })
+}
+
+/// Create the schema type an `AWS::AppSync::Type` declares, on the API its `ApiId` names — so
+/// the API's type system really carries the type the template declared.
+///
+/// `CreateType` takes the definition and the format and answers the type AppSync read out of
+/// it: the NAME it declares, the description written in front of it and the ARN built on the
+/// API's id and that name, which is what this type's `Ref` returns and what every later call on
+/// the type is addressed by.
+async fn create_type(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<Created, Refusal> {
+    let properties = &resource.properties;
+    let api_id = required(resource, properties, APPSYNC_API_ID_PROPERTY)?;
+    let mut request = Map::new();
+    carry(&mut request, properties, TYPE_MEMBERS)?;
+    let answered = call_appsync(
+        ctx,
+        region,
+        "POST",
+        &types_uri(&api_id),
+        Some(&Value::Object(request)),
+    )
+    .await?;
+    let declared = answered.get(TYPE_MEMBER).cloned().unwrap_or(Value::Null);
+    let arn = minted(&declared, "arn", "CreateType")?;
+    Ok(Created {
+        physical_resource_id: Some(arn.clone()),
+        attributes: type_attributes(&declared, &arn),
+    })
+}
+
+/// The attributes a schema type publishes, read off what its own create — or its own update —
+/// answered: the ARN AppSync built, the name it read out of the definition, and the description
+/// that definition writes. A member the answer does not carry contributes nothing rather than
+/// an empty attribute.
+fn type_attributes(declared: &Value, arn: &str) -> BTreeMap<String, String> {
+    let mut attributes = BTreeMap::new();
+    attributes.insert("TypeArn".to_string(), arn.to_string());
+    for (attribute, member) in [("Name", "name"), ("Description", "description")] {
+        if let Some(value) = declared
+            .get(member)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+        {
+            attributes.insert(attribute.to_string(), value.to_string());
+        }
+    }
+    attributes
+}
+
 /// Whether AppSync reports the created resource ready for a client to use.
 ///
 /// Five of the six EXIST from the moment their create answers: that service reports no state an
 /// API, a data source, a resolver, a function or an API key is still coming up in. A SCHEMA is
-/// the exception — `StartSchemaCreation` "is asynchronous. Use GetSchemaCreationStatus to
+/// one exception — `StartSchemaCreation` "is asynchronous. Use GetSchemaCreationStatus to
 /// determine when it has completed" — so that arm reads the status back, and a creation AppSync
 /// reports `FAILED` fails the resource with the detail it gave rather than waiting the window
-/// out.
+/// out. A CACHE is the other: `CreateApiCache` answers the instance `CREATING` ("the instance
+/// is currently creating"), and only the status AppSync reports says when it is serving, so
+/// that arm reads it back as well and fails the resource on the status that service reports an
+/// instance it could not bring up in.
 pub(super) async fn readiness(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     kind: Kind,
     physical_resource_id: &str,
 ) -> Result<Readiness, Refusal> {
+    if kind == Kind::ApiCache {
+        return cache_readiness(ctx, region, physical_resource_id).await;
+    }
     if kind != Kind::GraphqlSchema {
         return Ok(Readiness::Ready);
     }
@@ -793,13 +958,76 @@ const SCHEMA_ACTIVE: &str = "ACTIVE";
 /// The `SchemaStatus` of a creation AppSync could not carry out.
 const SCHEMA_FAILED: &str = "FAILED";
 
+/// Whether AppSync reports the API's cache instance up and serving.
+///
+/// The cache is addressed by the API that holds it, which is this resource's own physical id.
+/// An API that holds no cache at all is one whose instance nothing can report, so the resource
+/// is failed rather than waited on.
+async fn cache_readiness(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    api_id: &str,
+) -> Result<Readiness, Refusal> {
+    let Some(cache) = read_api_cache(ctx, region, api_id).await? else {
+        return Ok(Readiness::Failed(format!(
+            "AppSync holds no cache on the API {api_id}"
+        )));
+    };
+    let status = cache
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    match status.as_str() {
+        CACHE_AVAILABLE => Ok(Readiness::Ready),
+        CACHE_FAILED => Ok(Readiness::Failed(format!(
+            "AppSync reports the cache of the API {api_id} as {status}"
+        ))),
+        _ => Ok(Readiness::Pending(status)),
+    }
+}
+
+/// The cache AppSync reports on the API `api_id`, or `None` where that API holds none — which
+/// is what a teardown that has been carried out leaves behind.
+async fn read_api_cache(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    api_id: &str,
+) -> Result<Option<Value>, Refusal> {
+    match call_appsync(ctx, region, "GET", &api_caches_uri(api_id), None).await {
+        Ok(answered) => Ok(answered.get(API_CACHE_MEMBER).cloned()),
+        Err(refusal) if refusal.code == NOT_FOUND => Ok(None),
+        Err(refusal) => Err(refusal),
+    }
+}
+
 /// Whether AppSync has finished removing a deleted resource.
 ///
-/// Nothing is asked: each of `DeleteGraphqlApi`, `DeleteDataSource`, `DeleteResolver`,
-/// `DeleteFunction` and `DeleteApiKey` takes the resource away as it answers, and that service
-/// reports no state a removed one is still being deleted in.
-pub(super) fn removal() -> Removal {
-    Removal::Gone
+/// Nothing is asked of six of the eight: each of `DeleteGraphqlApi`, `DeleteDataSource`,
+/// `DeleteResolver`, `DeleteFunction`, `DeleteApiKey` and `DeleteType` takes the resource away
+/// as it answers, and that service reports no state a removed one is still being deleted in — a
+/// SCHEMA has no delete at all and goes with its API. A CACHE is the exception:
+/// `DeleteApiCache` takes the instance DOWN, which AppSync reports in the non-terminal
+/// `DELETING` status, so that arm asks until the API holds no cache any more.
+pub(super) async fn removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    physical_resource_id: &str,
+) -> Result<Removal, Refusal> {
+    if kind != Kind::ApiCache {
+        return Ok(Removal::Gone);
+    }
+    match read_api_cache(ctx, region, physical_resource_id).await? {
+        None => Ok(Removal::Gone),
+        Some(cache) => Ok(Removal::Pending(
+            cache
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        )),
+    }
 }
 
 /// Apply a CHANGED declaration to the resource the stack already has, through the call AppSync
@@ -844,6 +1072,8 @@ pub(super) async fn update(
         Kind::Resolver => update_resolver(ctx, region, resource, declared).await,
         Kind::FunctionConfiguration => update_function(ctx, region, resource, declared).await,
         Kind::ApiKey => update_api_key(ctx, region, resource, declared).await,
+        Kind::ApiCache => update_api_cache(ctx, region, resource, declared).await,
+        Kind::SchemaType => update_type(ctx, region, resource, declared).await,
     }
     .map(Some)
 }
@@ -857,10 +1087,28 @@ pub(super) async fn update(
 /// the deployment replace such a resource before it reaches here).
 fn identity_moved(kind: Kind, resource: &StoredResource, declared: &Value) -> bool {
     let held = &resource.properties;
+    // A CACHE's identity is the API it is held on, which IS its physical id.
+    if kind == Kind::ApiCache {
+        return stated_text(declared, APPSYNC_API_ID_PROPERTY) != resource.physical_resource_id;
+    }
     // A schema's identity is the API it belongs to, which is what its physical id carries.
     if kind == Kind::GraphqlSchema {
         return stated_text(declared, APPSYNC_API_ID_PROPERTY)
             != appsync_schema_api_id(&resource.physical_resource_id);
+    }
+    // A TYPE is addressed by the API and by the NAME its definition declares, which AppSync
+    // reads off that definition rather than from a property of its own: a declaration whose
+    // definition declares another name asks for a different type, and one this emulator cannot
+    // read a name out of states no type to change at all.
+    if kind == Kind::SchemaType {
+        if stated_text(declared, APPSYNC_API_ID_PROPERTY)
+            != stated_text(held, APPSYNC_API_ID_PROPERTY)
+        {
+            return true;
+        }
+        let declared_name =
+            appsync_declared_type_name(&stated_text(declared, APPSYNC_TYPE_DEFINITION_PROPERTY));
+        return declared_name.is_none_or(|name| name != type_name_of(resource));
     }
     let bound: &[&str] = match kind {
         Kind::GraphqlApi => &[],
@@ -871,7 +1119,7 @@ fn identity_moved(kind: Kind, resource: &StoredResource, declared: &Value) -> bo
             APPSYNC_FIELD_NAME_PROPERTY,
         ],
         Kind::FunctionConfiguration | Kind::ApiKey => &[APPSYNC_API_ID_PROPERTY],
-        Kind::GraphqlSchema => &[],
+        Kind::GraphqlSchema | Kind::ApiCache | Kind::SchemaType => &[],
     };
     bound
         .iter()
@@ -1110,6 +1358,74 @@ async fn update_api_key(
     })
 }
 
+/// Apply a changed declaration of an API's cache, through `UpdateApiCache` — which addresses
+/// the instance by the API that holds it and takes the three settings that call publishes a
+/// member for. The two encryption flags are not among them ("you cannot update this setting
+/// after creation"), so a declaration restating either replaces the instance rather than
+/// reaching this arm (`crate::state::template::replacing_properties` names both).
+async fn update_api_cache(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Created, Refusal> {
+    let api_id = required(resource, declared, APPSYNC_API_ID_PROPERTY)?;
+    let mut request = Map::new();
+    carry(&mut request, declared, API_CACHE_MEMBERS)?;
+    carry_numbers(&mut request, declared, resource, API_CACHE_NUMBERS)?;
+    call_appsync(
+        ctx,
+        region,
+        "POST",
+        &format!("{}/update", api_caches_uri(&api_id)),
+        Some(&Value::Object(request)),
+    )
+    .await?;
+    Ok(Created {
+        physical_resource_id: Some(api_id),
+        attributes: BTreeMap::new(),
+    })
+}
+
+/// Apply a changed declaration of a schema type, through `UpdateType` — which addresses the
+/// type by the API and the name it was created under and takes the definition and the format a
+/// declaration states beside them.
+async fn update_type(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Created, Refusal> {
+    let mut request = Map::new();
+    carry(&mut request, declared, TYPE_MEMBERS)?;
+    let answered = call_appsync(
+        ctx,
+        region,
+        "POST",
+        &type_uri(&api_id_of(resource)?, &type_name_of(resource)),
+        Some(&Value::Object(request)),
+    )
+    .await?;
+    let updated = answered.get(TYPE_MEMBER).cloned().unwrap_or(Value::Null);
+    let arn = minted(&updated, "arn", "UpdateType")?;
+    Ok(Created {
+        physical_resource_id: Some(arn.clone()),
+        attributes: type_attributes(&updated, &arn),
+    })
+}
+
+/// The NAME of the schema type a stack created, which AppSync read out of the definition and
+/// built the type's ARN on — the attribute the create recorded, or the last segment of that ARN
+/// for a record made before the attribute was published.
+fn type_name_of(resource: &StoredResource) -> String {
+    resource
+        .attributes
+        .get("Name")
+        .filter(|name| !name.is_empty())
+        .cloned()
+        .unwrap_or_else(|| last_segment(&resource.physical_resource_id).to_string())
+}
+
 /// Delete the resource a stack created, addressed exactly as its own read is.
 ///
 /// A resource AppSync no longer holds is already in the state the delete asks for, judged on
@@ -1136,10 +1452,12 @@ pub(super) async fn delete(
 /// The resource's configuration as AppSync reports it, for drift detection: that resource's own
 /// read, under this type's property names ([`reported_properties`]).
 ///
-/// `None` is a resource AppSync no longer holds, which is a deleted one. A SCHEMA and an API
-/// KEY report nothing here: AppSync publishes no read of one schema's document in the shape a
-/// declaration states it, and none of a single key at all — so the check is reported as one
-/// this emulator does not make rather than as a difference nobody made.
+/// `None` is a resource AppSync no longer holds, which is a deleted one. A SCHEMA, an API KEY
+/// and a schema TYPE report nothing here: AppSync publishes no read of one schema's document in
+/// the shape a declaration states it, none of a single key at all, and it RE-RENDERS the
+/// definition of a type from the type system it parsed — so comparing that rendering against
+/// the text a declaration wrote would report a difference nobody made. Each is reported as a
+/// check this emulator does not make instead.
 pub(super) async fn actual_configuration(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -1161,7 +1479,12 @@ pub(super) async fn actual_configuration(
             "resolver",
         ),
         Kind::FunctionConfiguration => (function_uri(resource)?, "functionConfiguration"),
-        Kind::GraphqlSchema | Kind::ApiKey => {
+        // A cache is read off the API that holds it, which is this resource's own physical id.
+        Kind::ApiCache => (
+            api_caches_uri(&resource.physical_resource_id),
+            API_CACHE_MEMBER,
+        ),
+        Kind::GraphqlSchema | Kind::ApiKey | Kind::SchemaType => {
             return Err(Refusal {
                 code: NOT_IMPLEMENTED.to_string(),
                 message: format!(
@@ -1199,6 +1522,17 @@ fn api_uri(api_id: &str) -> String {
 /// The URI the schema of one API is created and read at.
 fn schema_creation_uri(api_id: &str) -> String {
     format!("{}/schemacreation", api_uri(api_id))
+}
+
+/// The URI the ONE cache of an API is created, read, updated and torn down at — the only
+/// address AppSync publishes for it, the API being all that identifies a cache.
+fn api_caches_uri(api_id: &str) -> String {
+    format!("{}/ApiCaches", api_uri(api_id))
+}
+
+/// The URI the types of one API are created under, which `CreateType` is bound to.
+fn types_uri(api_id: &str) -> String {
+    format!("{}/types", api_uri(api_id))
 }
 
 /// The URI that addresses one TYPE of an API, which a resolver hangs off.
@@ -1261,6 +1595,9 @@ fn addressed(kind: Kind, resource: &StoredResource) -> Result<Option<String>, Re
         Kind::Resolver => resolver_uri(resource)?,
         Kind::FunctionConfiguration => function_uri(resource)?,
         Kind::ApiKey => api_key_uri(resource)?,
+        // A cache is torn down through the API that holds it, which IS its physical id.
+        Kind::ApiCache => api_caches_uri(&resource.physical_resource_id),
+        Kind::SchemaType => type_uri(&api_id_of(resource)?, &type_name_of(resource)),
     };
     Ok(Some(uri))
 }
@@ -1293,7 +1630,7 @@ fn api_key_uri(resource: &StoredResource) -> Result<String, Refusal> {
 }
 
 /// The last `/`-separated segment of an identifier, which is the key id an API key's ARN ends
-/// in.
+/// in — and the type name a schema type's ARN ends in.
 fn last_segment(identifier: &str) -> &str {
     identifier.rsplit('/').next().unwrap_or(identifier)
 }
@@ -1322,6 +1659,8 @@ fn properties_of(kind: Kind) -> &'static [&'static str] {
         Kind::Resolver => RESOLVER_PROPERTIES,
         Kind::FunctionConfiguration => FUNCTION_PROPERTIES,
         Kind::ApiKey => API_KEY_PROPERTIES,
+        Kind::ApiCache => API_CACHE_PROPERTIES,
+        Kind::SchemaType => TYPE_PROPERTIES,
     }
 }
 
@@ -1356,7 +1695,17 @@ fn reported_properties(kind: Kind) -> &'static [&'static str] {
             "RequestMappingTemplate",
             "ResponseMappingTemplate",
         ],
-        Kind::GraphqlSchema | Kind::ApiKey => &[],
+        // A cache reports the settings its own create and update take, each named identically
+        // on both sides but for the lower-cased initial.
+        Kind::ApiCache => &[
+            CACHE_TTL,
+            CACHE_INSTANCE_TYPE,
+            CACHING_BEHAVIOR,
+            "HealthMetricsConfig",
+            "AtRestEncryptionEnabled",
+            "TransitEncryptionEnabled",
+        ],
+        Kind::GraphqlSchema | Kind::ApiKey | Kind::SchemaType => &[],
     }
 }
 

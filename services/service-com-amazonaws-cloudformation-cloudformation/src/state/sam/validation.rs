@@ -60,10 +60,10 @@ use super::*;
 /// define is a type nothing recognises.
 const SERVERLESS_NAMESPACE: &str = "AWS::Serverless::";
 
-/// The types the macro DEFINES, as the AWS SAM resource reference lists them. The seven
-/// [`super`] expands, plus the three it leaves as declared — an application resolved from the
-/// AWS Serverless Application Repository, a connector, and a GraphQL API — which are
-/// declarations the macro accepts even where this emulator expands nothing for them.
+/// The types the macro DEFINES, as the AWS SAM resource reference lists them. The eight
+/// [`super`] expands, plus the two it leaves as declared — an application resolved from the
+/// AWS Serverless Application Repository and a connector — which are declarations the macro
+/// accepts even where this emulator expands nothing for them.
 const SERVERLESS_TYPES: &[&str] = &[
     FUNCTION,
     API,
@@ -74,21 +74,28 @@ const SERVERLESS_TYPES: &[&str] = &[
     STATE_MACHINE,
     "AWS::Serverless::Application",
     CONNECTOR,
-    "AWS::Serverless::GraphQLApi",
+    graphql_api::GRAPHQL_API,
 ];
 
 /// The properties the macro cannot expand a declaration PAST being without, per type: the
 /// members the resource a declaration becomes is created from that have no value the expansion
 /// could supply, so a declaration stating none describes no resource at all.
 ///
-/// One entry today: an `AWS::Serverless::WebSocketApi` becomes a WEBSOCKET
+/// Two entries today. An `AWS::Serverless::WebSocketApi` becomes a WEBSOCKET
 /// `AWS::ApiGatewayV2::Api`, and `CreateApi$RouteSelectionExpression` — "the route selection
 /// expression for the API … This property is required for WebSocket APIs" — is the member that
 /// api could not be created without, there being no default for a protocol whose routes are
-/// matched against a message. Every other property of every type the macro expands either has
-/// a documented default, is supplied by the expansion itself, or is judged by the service that
-/// owns the resource it lands on, which is where the real macro leaves it too.
-const REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[(WEBSOCKET_API, &[ROUTE_SELECTION_EXPRESSION])];
+/// matched against a message. An `AWS::Serverless::GraphQLApi` becomes an
+/// `AWS::AppSync::GraphQLApi`, whose `authenticationType` `CreateGraphqlApi` declares required
+/// and the type publishes "Required: Yes": it is stated as that declaration's `Auth`, and there
+/// is no authorization an expansion could choose on a template's behalf. Every other property
+/// of every type the macro expands either has a documented default, is supplied by the
+/// expansion itself, or is judged by the service that owns the resource it lands on, which is
+/// where the real macro leaves it too.
+const REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
+    (WEBSOCKET_API, &[ROUTE_SELECTION_EXPRESSION]),
+    (graphql_api::GRAPHQL_API, &[graphql_api::AUTH]),
+];
 
 /// The `PackageType` a function whose code is a deployment package carries, which is also the
 /// default: "Zip".

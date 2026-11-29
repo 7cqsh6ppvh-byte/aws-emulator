@@ -91,9 +91,9 @@
 //!
 //! An `AWS::Serverless::Application` resolves its template from the AWS Serverless
 //! Application Repository, which needs an outbound connection this emulator does not make,
-//! and an `AWS::Serverless::GraphQLApi` expansion is not
-//! modelled here: those declarations are left exactly as the template spells them rather
-//! than expanded into resources nothing computed. A connector whose grant is a policy on its
+//! so such a declaration is
+//! left exactly as the template spells it rather than expanded into resources nothing
+//! computed. A connector whose grant is a policy on its
 //! DESTINATION rather than on the source's role is left as declared for the same reason, with
 //! its `Permissions` judged all the same ([`connector`]). The same
 //! holds for an event type this
@@ -144,6 +144,9 @@ mod auth;
 /// The CONNECTOR between two resources (`AWS::Serverless::Connector`): the permissions its
 /// source/destination profile publishes, and what the macro refuses that asks for more.
 mod connector;
+
+/// The AWS AppSync estate an `AWS::Serverless::GraphQLApi` declaration becomes.
+mod graphql_api;
 
 /// `Some(reason)` for a template body whose declared Serverless transform cannot be applied
 /// to it, worded as the failure the operation that submitted it records; `None` for a body
@@ -696,6 +699,18 @@ fn expanded_resources(
                     primary.insert(logical_id.clone(), declaration.clone());
                 }
             },
+            // A GRAPHQL API is the AppSync estate the declaration stands for: the API itself,
+            // under the declaration's own logical id, and the schema, keys, data sources,
+            // functions, resolvers and cache it states around it ([`graphql_api`]).
+            Some(graphql_api::GRAPHQL_API) => {
+                graphql_api::expanded(
+                    &mut primary,
+                    &mut added,
+                    logical_id,
+                    declaration,
+                    &declaration.get("Properties").cloned().unwrap_or(Value::Null),
+                );
+            }
             // A type the transform does not expand (an `AWS::Serverless::Application`,
             // whose template lives in the Serverless Application Repository) stays exactly
             // as declared, and so does every resource the template writes out itself.
