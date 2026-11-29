@@ -1,12 +1,21 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: rds.snapshot-attribute-share-restore-then-invalid-engine-upgrade-rejected rds.postgres-custom-port-is-the-published-and-listening-port rds.copy-from-stdin-bulk-load-rejects-a-malformed-row
+Issue-Trace-Ids: rds.snapshot-attribute-share-restore-then-invalid-engine-upgrade-rejected rds.copy-from-stdin-bulk-load-rejects-a-malformed-row
 Issue-Shape-Id: com.amazonaws.rds#AmazonRDSv19
 Issue-Key: rds.snapshot-attribute-share-restore-then-invalid-engine-upgrade-rejected|run#27|AssertionError|assert code == "InvalidParameterCombination", f"unexpected error code: {code!r}"
-Issue-Key: rds.postgres-custom-port-is-the-published-and-listening-port|run#6|AssertionError|assert inst["Endpoint"]["Port"] == _PORT, (
 Issue-Key: rds.copy-from-stdin-bulk-load-rejects-a-malformed-row|_poll#12|Timeout|time.sleep(interval_s)
 Issue-Commit: fce2111522b58317e3176c2e54ea70fde69108b6
+
+> _Resolution: causes 1 (ModifyDBSnapshot) and 3 (the COPY FROM STDIN bulk-load path) are
+> FIXED, and the two replay keys above pass. Cause 2 — a DB instance publishing the port its
+> core-owned listener was assigned instead of the `Port` the request named — is NOT fixed: it
+> needs a core listener API that accepts a requested port, and `vendor/` is read-only from a
+> service fix. Its trace id and its replay key
+> (`rds.postgres-custom-port-is-the-published-and-listening-port|run#6|AssertionError|assert
+> inst["Endpoint"]["Port"] == _PORT, (`) were therefore moved onto the open report that owns
+> that defect, `issues/things-that-do-not-work/20261105T090000Z-rds-a-db-instance-publishes-the-listeners-port-not-the-requested-port.md`,
+> so nothing here claims that check passes._
 
 # rds: 3 net-new behavioral causes — ModifyDBSnapshot answers 501 NotImplemented instead of refusing an invalid engine-version target, a postgres instance publishes the OS-assigned listener port instead of the requested Port, and the COPY FROM STDIN bulk-load path never settles
 

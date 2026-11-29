@@ -270,21 +270,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is therefore the modelled state fault rather than an authorization nothing would
         // honour.
         if record.is_automated() {
-            return Err(invalid_state(format!(
-                "DB snapshot {} is an automated snapshot and cannot be shared; copy it to a \
-                 manual DB snapshot and share the copy",
-                record.snapshot_identifier
+            return Err(invalid_state(crate::state::db_snapshot_is_automated_message(
+                &record.snapshot_identifier,
+                "shared",
+                "share",
             )));
         }
         // Only a finished snapshot can be shared: RDS answers the modelled state fault for
         // one still being taken or copied, which is what a caller that shares straight after
         // asking for the snapshot sees.
         if record.status != crate::state::SNAPSHOT_STATUS_AVAILABLE {
-            return Err(invalid_state(format!(
-                "DB snapshot {} is in {} state but must be {} to be shared",
-                record.snapshot_identifier,
-                record.status,
-                crate::state::SNAPSHOT_STATUS_AVAILABLE
+            return Err(invalid_state(crate::state::db_snapshot_state_message(
+                &record.snapshot_identifier,
+                &record.status,
+                "shared",
             )));
         }
 

@@ -78,6 +78,18 @@ pub const STATEMENT_TIMEOUT_CANCELLATION: &str =
 pub const ENDPOINT_DEADLINE_CANCELLATION: &str =
     "canceling statement: it ran longer than this endpoint serves";
 
+/// The wall-clock budget one BULK LOAD gets, in place of [`STATEMENT_DEADLINE`].
+///
+/// A bulk load is ONE statement carrying however many records a client streamed
+/// (`COPY <table> FROM STDIN`, an Amazon S3 import), so it is ordinary work of a size an
+/// interactive statement never has — which is why this endpoint gives it its own, wider
+/// bound rather than the one a query is held to. CHOSEN, like every other bound of this
+/// endpoint: what caps the WORK the budget admits is the bytes one load may carry
+/// ([`super::pg_copy::MAX_COPY_BYTES`]), and a session that set a `statement_timeout` is held
+/// to that instead whenever it is the earlier one ([`deadline_within`]), as PostgreSQL holds
+/// a `COPY` to the session's own timeout.
+pub const BULK_LOAD_DEADLINE: Duration = Duration::from_secs(30);
+
 /// How often the engine asks the progress handler whether to carry on.
 const PROGRESS_HANDLER_OPS: std::os::raw::c_int = 1_000;
 
@@ -770,6 +782,61 @@ impl InstanceDatabase {
         )
     }
 
+    /// Run ONE statement — the row-inserting statement of a BULK LOAD — once per record of
+    /// `rows`, and answer with how many records it loaded.
+    ///
+    /// A bulk load is ONE statement of the client's (`COPY <table> FROM STDIN`, the Amazon S3
+    /// import of the `aws_s3` extension, the MySQL `LOAD DATA FROM S3`), carrying however many
+    /// records the client streamed. So it is run as one statement here as well: the engine's
+    /// lock is taken once, the session's snapshot is taken once, the insert is PREPARED once
+    /// and each record only binds its own values to it, and the whole load runs under ONE
+    /// budget ([`BULK_LOAD_DEADLINE`], or the session's own `statement_timeout` where it set
+    /// a shorter one — the timeout PostgreSQL holds a `COPY` to, since the copy is the
+    /// statement being timed). What a record costs is therefore a row's work and not a
+    /// statement's, which is what keeps a load of many records in proportion to the records
+    /// rather than to the statements it would otherwise have been.
+    ///
+    /// `rows` is read LAZILY and each record is loaded as it is read, so a caller that reads
+    /// its records out of the format the client streamed stops on the FIRST record either it
+    /// or the engine refuses, exactly as a load that ran one statement per record did: the
+    /// `Err` a record is read as is the load's, and nothing after it is read at all.
+    ///
+    /// The records change rows of whatever transaction `session` has open, as
+    /// [`Self::execute_for`] records a statement's: a caller opens the load's transaction and
+    /// commits or rolls it back, so a load that stops leaves no record behind.
+    ///
+    /// The engine's lock is therefore held for the whole load rather than for each record —
+    /// which is what makes the load one statement — and the budget above is what bounds that:
+    /// it is checked between records as well as inside the engine's own work, so the lock is
+    /// held for at most that budget however many records the client streamed, over at most
+    /// the bytes one load may carry ([`super::pg_copy::MAX_COPY_BYTES`]).
+    ///
+    /// Holding it for the load is what a bulk load IS on this endpoint: the lock serialises
+    /// the statements of every session on the instance, so a load that took it per record
+    /// would interleave another session's statements into the middle of one statement of this
+    /// one. What the other sessions wait is therefore bounded by the two bounds above
+    /// together — the bytes one load may carry and the budget it has to carry them in — and
+    /// not by the records a client chooses to send.
+    pub fn load_for<R>(
+        &self,
+        session: u32,
+        database: &str,
+        view: &ServerView,
+        sql: &str,
+        rows: R,
+    ) -> Result<u64, EngineError>
+    where
+        R: IntoIterator<Item = Result<Vec<Option<String>>, EngineError>>,
+    {
+        self.in_one_statement(
+            Some(session),
+            database,
+            view,
+            BULK_LOAD_DEADLINE,
+            |conn, deadline| load_each_record(conn, sql, rows, deadline),
+        )
+    }
+
     /// Run a statement of the SERVER's own for the session `session`: the catalog rebuilds
     /// and the catalog rows a server command writes.
     ///
@@ -810,6 +877,32 @@ impl InstanceDatabase {
         params: &[Option<String>],
         row_ceiling: usize,
     ) -> Result<ResultSet, EngineError> {
+        self.in_one_statement(session, database, view, STATEMENT_DEADLINE, |conn, _| {
+            run_statement(conn, sql, params, row_ceiling)
+        })
+    }
+
+    /// The SCOPE one statement of this engine runs in, whatever that statement does: the one
+    /// place the engine's lock, the session's snapshots, the row recording, the budget and the
+    /// cancellation live, so no two kinds of statement can drift apart on any of them.
+    ///
+    /// `work` is handed the connection the statement runs on and the instant it must be done
+    /// by — the earlier of `endpoint_budget` from now and the session's own
+    /// `statement_timeout` ([`deadline_within`]) — which the engine's own progress handler
+    /// enforces inside the engine's work and which work that runs between engine calls (a bulk
+    /// load's reading of its records) checks for itself.
+    ///
+    /// `endpoint_budget` is this endpoint's own bound on that KIND of statement:
+    /// [`STATEMENT_DEADLINE`] for a statement a session sent, and [`BULK_LOAD_DEADLINE`] for a
+    /// bulk load, which is one statement carrying however many records a client streamed.
+    fn in_one_statement<T>(
+        &self,
+        session: Option<u32>,
+        database: &str,
+        view: &ServerView,
+        endpoint_budget: Duration,
+        work: impl FnOnce(&Connection, Instant) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
         let mut databases = self.lock();
         self.take_the_sessions_snapshot(&mut databases, session, database)?;
         // ... and, for a transaction that reads a snapshot per STATEMENT, a snapshot taken
@@ -819,7 +912,7 @@ impl InstanceDatabase {
             self.take_this_statements_snapshot(&mut databases, session, database)?;
         }
         self.transactions.recording_for(session);
-        let (deadline, timeout_first) = statement_deadline(view);
+        let (deadline, timeout_first) = deadline_within(view, endpoint_budget);
         {
             let mut current = self.view.lock().unwrap_or_else(PoisonError::into_inner);
             *current = view.clone();
@@ -835,7 +928,7 @@ impl InstanceDatabase {
         )?;
         conn.progress_handler(PROGRESS_HANDLER_OPS, Some(move || Instant::now() >= deadline))
             .map_err(from_engine)?;
-        let answer = run_statement(conn, sql, params, row_ceiling);
+        let answer = work(conn, deadline);
         // The bound is removed once the statement is over. The next statement installs its
         // own, so a failure to remove this one cannot leave anything running unbounded.
         let _ = conn.progress_handler(PROGRESS_HANDLER_OPS, None::<fn() -> bool>);
@@ -1706,7 +1799,18 @@ fn probe_the_engine_starts(view: &Arc<Mutex<ServerView>>) -> Result<(), EngineEr
 /// endpoint's own budget in force instead of failing the thread that is running the
 /// statement.
 pub fn statement_deadline(view: &ServerView) -> (Instant, bool) {
-    let endpoint_deadline = Instant::now() + STATEMENT_DEADLINE;
+    deadline_within(view, STATEMENT_DEADLINE)
+}
+
+/// [`statement_deadline`] under an endpoint budget of `endpoint_budget` rather than the
+/// interactive one, which is what a statement of ANOTHER kind is bounded by: a BULK LOAD
+/// ([`BULK_LOAD_DEADLINE`]).
+///
+/// The session's own `statement_timeout` is read here whichever budget the kind of statement
+/// carries, so a client that set one is held to it on a bulk load exactly as on a query —
+/// which is what PostgreSQL does, the `COPY` being the statement being timed.
+fn deadline_within(view: &ServerView, endpoint_budget: Duration) -> (Instant, bool) {
+    let endpoint_deadline = Instant::now() + endpoint_budget;
     // `statement_timeout` is a value the SESSION sets over the wire, and
     // `Instant + Duration` PANICS on overflow rather than saturating, so the addition is
     // checked: a timeout too large to represent cannot be smaller than this endpoint's
@@ -2392,6 +2496,56 @@ fn run_statement(
         affected: conn.changes(),
         last_insert_id: conn.last_insert_rowid(),
     })
+}
+
+/// One record as the wire reports it.
+///
+/// Placed beside [`run_statement`] because it is the same run, with the statement prepared
+/// once and stepped once per record: see [`InstanceDatabase::load_for`], its only caller.
+///
+/// The records are read as they are loaded, so the first one the caller's own reading or the
+/// engine refuses stops the load with that refusal and nothing after it is read. The budget
+/// the caller installed is also checked BETWEEN records, because the engine's progress
+/// handler only runs while the engine itself is working: a load whose records are read by
+/// code outside the engine would otherwise have no bound between them.
+fn load_each_record<R>(
+    conn: &Connection,
+    sql: &str,
+    rows: R,
+    deadline: Instant,
+) -> Result<u64, EngineError>
+where
+    R: IntoIterator<Item = Result<Vec<Option<String>>, EngineError>>,
+{
+    let mut statement = conn.prepare(sql).map_err(from_engine)?;
+    let mut loaded = 0u64;
+    for row in rows {
+        let row = row?;
+        if statement.parameter_count() != row.len() {
+            return Err(EngineError::new(
+                EngineErrorKind::Syntax,
+                format!(
+                    "bind message supplies {} parameters, but the statement requires {}",
+                    row.len(),
+                    statement.parameter_count()
+                ),
+            ));
+        }
+        for (position, value) in row.iter().enumerate() {
+            statement
+                .raw_bind_parameter(position + 1, value.as_deref())
+                .map_err(from_engine)?;
+        }
+        statement.raw_execute().map_err(from_engine)?;
+        loaded += 1;
+        if Instant::now() >= deadline {
+            return Err(EngineError::new(
+                EngineErrorKind::Cancelled,
+                ENDPOINT_DEADLINE_CANCELLATION,
+            ));
+        }
+    }
+    Ok(loaded)
 }
 
 /// One column as the wire reports it.

@@ -446,10 +446,9 @@ pub(super) fn load_rows(
             .join(", ")
     );
 
-    let mut loaded = 0u64;
     // A `COPY` the client sent INSIDE a transaction of its own loads into that transaction:
-    // the rows are the client's to commit or roll back, so each row is loaded for the
-    // SESSION and recorded against the transaction it has open. A `COPY` outside one is its
+    // the rows are the client's to commit or roll back, so the load runs for the SESSION and
+    // its rows are recorded against the transaction it has open. A `COPY` outside one is its
     // OWN transaction — one of this session's, not the engine connection's, so the rows of
     // another session running at the same time are no part of it — which is what makes "COPY
     // stops operation at the first error" leave no rows behind.
@@ -457,23 +456,19 @@ pub(super) fn load_rows(
     if !inside_the_clients_transaction {
         database.begin_transaction(facts.connection_id);
     }
-    let outcome = (|| -> Result<u64, EngineError> {
-        for row in rows {
-            // The values, with where the load would stop already on a refusal: the table, the
-            // line of the copy data and — for a field the column could not read — that
-            // column and the datum itself.
-            let values = row_values(&row.fields, &columns, &target.table, row.line)?;
-            database.execute_for(
-                facts.connection_id,
-                &facts.database,
-                &super::wire_session::server_view(facts),
-                &statement,
-                &values,
-            )?;
-            loaded += 1;
-        }
-        Ok(loaded)
-    })();
+    let outcome = database.load_for(
+        facts.connection_id,
+        &facts.database,
+        &super::wire_session::server_view(facts),
+        &statement,
+        // The values of each record, with where the load would stop already on a refusal: the
+        // table, the line of the copy data and — for a field the column could not read — that
+        // column and the datum itself. Read as the load binds them, so a record the engine
+        // refuses and one this reading refuses stop the load in the order the client streamed
+        // them.
+        rows.iter()
+            .map(|row| row_values(&row.fields, &columns, &target.table, row.line)),
+    );
     if inside_the_clients_transaction {
         // Whatever the outcome, the transaction stays the client's: a failed `COPY` leaves
         // it to be rolled back, exactly as any other failed statement inside one does.
@@ -835,22 +830,27 @@ pub fn stream_out(
 /// from being as large as the whole answer.
 const MAX_COPY_CHUNK_BYTES: usize = 64 * 1024;
 
-/// The payloads of a BINARY copy-out: its signature and header, one message per row, and its
-/// trailer.
+/// The payloads of a BINARY copy-out: its signature and header, the rows, and its trailer.
 ///
 /// Source: the `COPY` reference's "Binary Format" section — the file starts with the
 /// 11-byte signature, a 32-bit flags field and a 32-bit header-extension length; each row is
 /// a 16-bit field count followed by each field's 32-bit length (-1 for a NULL) and its bytes
 /// in the type's own binary form ([`super::pg_binary::copy_field`]); and the stream ends with
 /// a field count of -1.
+///
+/// The rows are packed into payloads of up to [`MAX_COPY_CHUNK_BYTES`], exactly as the text
+/// format's bytes are chunked: "the backend sends a CopyData message containing ... data" with
+/// no meaning on where one message ends, so a message carries as many whole rows as fit rather
+/// than one row each — a stream of many rows is then sent as a stream rather than as one
+/// message per row.
 fn binary_payloads(
     result: &super::sql_engine::ResultSet,
 ) -> Result<Vec<Vec<u8>>, EngineError> {
-    let mut payloads = Vec::with_capacity(result.rows.len() + 2);
+    let mut payloads: Vec<Vec<u8>> = Vec::new();
     let mut header = BINARY_SIGNATURE.to_vec();
     header.extend_from_slice(&0i32.to_be_bytes());
     header.extend_from_slice(&0i32.to_be_bytes());
-    payloads.push(header);
+    let mut current = header;
     for row in &result.rows {
         let mut body = Vec::new();
         body.extend_from_slice(&i16::try_from(row.len()).unwrap_or_default().to_be_bytes());
@@ -870,9 +870,15 @@ fn binary_payloads(
                 None => body.extend_from_slice(&(-1i32).to_be_bytes()),
             }
         }
-        payloads.push(body);
+        // A row is never split across two messages here: the one already being filled is sent
+        // as it stands once it would grow past the chunk, so each message carries whole rows.
+        if !current.is_empty() && current.len() + body.len() > MAX_COPY_CHUNK_BYTES {
+            payloads.push(std::mem::take(&mut current));
+        }
+        current.extend_from_slice(&body);
     }
-    payloads.push((-1i16).to_be_bytes().to_vec());
+    current.extend_from_slice(&(-1i16).to_be_bytes());
+    payloads.push(current);
     Ok(payloads)
 }
 

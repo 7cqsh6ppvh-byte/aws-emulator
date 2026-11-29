@@ -506,6 +506,36 @@ pub fn db_snapshot_not_found_message(named: &str) -> String {
     format!("DBSnapshot not found: {named}")
 }
 
+/// The sentence a DB snapshot's `InvalidDBSnapshotStateFault` carries when the snapshot's
+/// STATUS does not allow the call: the snapshot, the status it is in, the status it has to be
+/// in, and what the caller was trying to do with it (`deleted`, `shared`, `modified`).
+///
+/// Stated once here because every operation that acts on a DB snapshot refuses the same
+/// condition — `DeleteDBSnapshot` ("the DB snapshot must be in the available state to be
+/// deleted"), the attribute call and the engine-version upgrade — so none of them can word it
+/// differently from the others. The emulator's own sentence, not a recorded one: what the
+/// modelled fault requires is the status and the snapshot, and both are read from the store.
+pub fn db_snapshot_state_message(named: &str, status: &str, attempted: &str) -> String {
+    format!(
+        "DB snapshot {named} is in {status} state but must be {SNAPSHOT_STATUS_AVAILABLE} to \
+         be {attempted}"
+    )
+}
+
+/// The same fault's sentence for a snapshot the SERVICE took for an instance's automated
+/// backups: those are not the account's to act on, and the documented way to work with their
+/// data is to copy one into a manual snapshot first — so the sentence says which call to make
+/// on the copy (`share`/`shared`, `modify`/`modified`).
+///
+/// One wording for every operation that is served on a MANUAL DB snapshot only, for the
+/// reason [`db_snapshot_state_message`] gives.
+pub fn db_snapshot_is_automated_message(named: &str, attempted: &str, on_the_copy: &str) -> String {
+    format!(
+        "DB snapshot {named} is an automated snapshot and cannot be {attempted}; copy it to a \
+         manual DB snapshot and {on_the_copy} the copy"
+    )
+}
+
 /// The `DBSnapshotAttributesResult` a DB snapshot's `restore` attribute projects onto.
 ///
 /// `restore` is the one attribute AWS defines for a DB snapshot, and it is always reported:
@@ -621,6 +651,11 @@ pub struct DbSnapshotRecord {
     pub kms_key_id: Option<String>,
     pub iops: Option<i32>,
     pub license_model: Option<String>,
+    /// `OptionGroupName` — the option group the snapshot is identified with: the group the
+    /// source instance had when the snapshot was taken, which a restore of it attaches again,
+    /// and which `ModifyDBSnapshot` can point at another group when it upgrades the snapshot
+    /// ("the option group to identify with the upgraded DB snapshot").
+    pub option_group_name: Option<String>,
     pub status: String,
     pub pending_status: Option<PendingStatus>,
     /// The instant the clock makes — or made — this snapshot READY for the first time, as
@@ -724,6 +759,7 @@ impl DbSnapshotRecord {
             kms_key_id: instance.kms_key_id.clone(),
             iops: instance.iops,
             license_model: instance.license_model.clone(),
+            option_group_name: instance.option_group_name.clone(),
             status: SNAPSHOT_STATUS_CREATING.to_string(),
             pending_status: Some(pending_status),
             ready_at,
@@ -770,6 +806,7 @@ impl DbSnapshotRecord {
             master_username: self.master_username.clone(),
             engine_version: self.engine_version.clone(),
             license_model: self.license_model.clone(),
+            option_group_name: self.option_group_name.clone(),
             snapshot_type: Some(self.snapshot_type.clone()),
             iops: self.iops,
             // 0 while the snapshot is still being taken, 100 once it is available:

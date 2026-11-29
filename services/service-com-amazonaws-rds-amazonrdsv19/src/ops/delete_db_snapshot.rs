@@ -177,14 +177,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // "The DB snapshot must be in the available state to be deleted": one still being
         // taken is the modelled state fault, which is what a caller that deletes straight
-        // after asking for the snapshot sees.
+        // after asking for the snapshot sees. Worded by the one sentence every operation of
+        // this service refuses a snapshot's state with
+        // ([`crate::state::db_snapshot_state_message`]).
         if record.status != crate::state::SNAPSHOT_STATUS_AVAILABLE {
             return Err(DeleteDBSnapshotErrorModeled::InvalidDBSnapshotStateFault(
                 InvalidDBSnapshotStateFault {
-                    message: Some(format!(
-                        "DB snapshot {requested} is in {} state but must be {} to be deleted",
-                        record.status,
-                        crate::state::SNAPSHOT_STATUS_AVAILABLE
+                    message: Some(crate::state::db_snapshot_state_message(
+                        &requested,
+                        &record.status,
+                        "deleted",
                     )),
                 },
             )

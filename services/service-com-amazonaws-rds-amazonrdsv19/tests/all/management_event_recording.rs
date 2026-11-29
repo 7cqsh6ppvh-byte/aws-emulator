@@ -281,10 +281,12 @@ async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
         ),
         (
             // Still a stub in this emulator: it answers 501, so nothing was served and
-            // nothing is recorded.
+            // nothing is recorded. (`ModifyDBSnapshot` stood here until it was implemented;
+            // the row needs an operation this crate still answers 501 for —
+            // `grep -l '^//! SCAFFOLDED, NOT IMPLEMENTED:' src/ops/`.)
             "an unimplemented operation",
-            "ModifyDBSnapshot",
-            vec![("DBSnapshotIdentifier", "audit-snapshot".to_string())],
+            "ModifyDBRecommendation",
+            vec![("RecommendationId", "audit-recommendation".to_string())],
             501,
             None,
         ),

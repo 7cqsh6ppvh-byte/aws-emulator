@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyDBSnapshot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyDBSnapshot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation upgrades the manual DB snapshot the request names to the
+//! engine version it asks for, and answers with the snapshot as it now stands. An identifier
+//! that names no stored snapshot is the modelled `DBSnapshotNotFoundFault` (404); a target
+//! engine version that is no LATER release of the snapshot's engine is the Query API's
+//! `InvalidParameterCombination` (400), which leaves the snapshot untouched.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyDBSnapshot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -123,6 +121,27 @@ impl From<ModifyDBSnapshotErrorModeled> for ModifyDBSnapshotError {
     }
 }
 
+/// The modelled `DBSnapshotNotFoundFault` for a snapshot this store does not hold.
+///
+/// The message is built from the request: it names the snapshot that was looked for, in the
+/// one phrasing every operation of this service that resolves a DB snapshot answers
+/// (`crate::state::db_snapshot_not_found_message`).
+fn not_found(requested: &str) -> ModifyDBSnapshotError {
+    ModifyDBSnapshotErrorModeled::DBSnapshotNotFoundFault(DBSnapshotNotFoundFault {
+        message: Some(crate::state::db_snapshot_not_found_message(requested)),
+    })
+    .into()
+}
+
+/// The modelled `InvalidDBSnapshotStateFault` for a snapshot whose state does not allow an
+/// engine-version upgrade, carrying `why`.
+fn invalid_state(why: String) -> ModifyDBSnapshotError {
+    ModifyDBSnapshotErrorModeled::InvalidDBSnapshotStateFault(InvalidDBSnapshotStateFault {
+        message: Some(why),
+    })
+    .into()
+}
+
 /// The `ModifyDBSnapshot` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -159,18 +178,142 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyDBSnapshot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyDBSnapshotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyDBSnapshot"))
+        let region =
+            crate::state::request_region(ctx).map_err(ModifyDBSnapshotError::validation)?;
+
+        // No store means this service was mounted on an engine it has no state in,
+        // so it cannot serve the operation at all. Unreachable with the engine the
+        // router builds; 501 is the honest answer, never a fabricated success.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let mut store = state.lock();
+        store.settle_due_transitions(&region);
+
+        // RDS is regional: the snapshot is looked for in the region the request was signed
+        // for, under either the identifier it was taken as or its ARN, exactly as every
+        // other operation that addresses one resolves it.
+        let requested = &input.db_snapshot_identifier;
+        let key = store
+            .resolve_db_snapshot_key(&region, requested)
+            .ok_or_else(|| not_found(requested))?;
+        let Some(record) = store.db_snapshots.get(&(region.clone(), key.clone())) else {
+            return Err(not_found(requested));
+        };
+        let engine = record.engine.clone();
+        let current_version = record.engine_version.clone();
+        let identifier = record.snapshot_identifier.clone();
+        let automated = record.is_automated();
+        let status = record.status.clone();
+
+        // `EngineVersion` is "the engine version to upgrade the DB snapshot to", and this
+        // operation "updates a manual DB snapshot with a NEW engine version": the only
+        // movement it serves is FORWARD through the published releases of the snapshot's own
+        // engine, so a target that is no later release than the one the snapshot records is
+        // refused and the snapshot is left exactly as it stands. The two builds are compared
+        // by where each sits in the published order of that engine's releases
+        // ([`crate::ops::describe_db_engine_versions::version_rank`]), which is the one
+        // account of that order this service keeps — a build the catalogue does not publish
+        // is comparable to none of them, so nothing is refused for it.
+        let upgraded_to = match &input.engine_version {
+            Some(requested_version) => {
+                let resolved = crate::ops::describe_db_engine_versions::resolve_version(
+                    &engine,
+                    Some(requested_version.as_str()),
+                )
+                .map_err(ModifyDBSnapshotError::invalid_parameter_combination)?;
+                let target = match resolved {
+                    Some(entry) => entry.engine_version.to_string(),
+                    // An engine the catalogue publishes no available version for: there is
+                    // nothing to resolve against, so what the request named stands.
+                    None => requested_version.clone(),
+                };
+                let ranks = current_version.as_deref().and_then(|current| {
+                    let from =
+                        crate::ops::describe_db_engine_versions::version_rank(&engine, current)?;
+                    let to =
+                        crate::ops::describe_db_engine_versions::version_rank(&engine, &target)?;
+                    Some((current.to_string(), from, to))
+                });
+                if let Some((current, from, to)) = ranks {
+                    if to <= from {
+                        return Err(ModifyDBSnapshotError::invalid_parameter_combination(
+                            crate::state::cannot_upgrade_db_snapshot_message(&current, &target),
+                        ));
+                    }
+                }
+                Some(target)
+            }
+            None => None,
+        };
+
+        // This operation "updates a MANUAL DB snapshot": the snapshots the service took for
+        // an instance's automated backups are not the account's to upgrade, and the
+        // documented way to work with their data is to copy one into a manual snapshot first.
+        if automated {
+            return Err(invalid_state(crate::state::db_snapshot_is_automated_message(
+                &identifier,
+                "modified",
+                "modify",
+            )));
+        }
+        // Only a finished snapshot can be upgraded: one still being taken or copied is the
+        // modelled state fault, which is what a caller that upgrades straight after asking
+        // for the snapshot sees. Worded by the one sentence every operation of this service
+        // refuses a snapshot's state with ([`crate::state::db_snapshot_state_message`]).
+        if status != crate::state::SNAPSHOT_STATUS_AVAILABLE {
+            return Err(invalid_state(crate::state::db_snapshot_state_message(
+                &identifier,
+                &status,
+                "modified",
+            )));
+        }
+        // `OptionGroupName` is "the option group to identify with the upgraded DB snapshot",
+        // and it is resolved like every other reference a request of this service carries:
+        // against the groups the account can SEE, which are the groups a request created plus
+        // the default group AWS provides for each engine major version. A name that resolves
+        // to neither names no option group at all, and this operation models no fault for
+        // that, so it is the Query API's `InvalidParameterValue` — in the sentence every
+        // operation of this service words a missing option group with.
+        if let Some(named) = &input.option_group_name {
+            if store.resolve_visible_option_group(&region, named).is_none() {
+                return Err(ModifyDBSnapshotError::invalid_parameter_value(
+                    crate::state::option_group_not_found_message(named),
+                ));
+            }
+        }
+
+        // A key this store resolved and a lookup under it can only disagree if the record is
+        // not where the resolve said it was, which answers the same modelled 404 as a
+        // snapshot that was never there: a disagreement is a "not found", never a panic.
+        let Some(record) = store.db_snapshots.get_mut(&(region, key)) else {
+            return Err(not_found(requested));
+        };
+        if let Some(target) = upgraded_to {
+            record.engine_version = Some(target);
+            // The upgrade is work the snapshot has to go through before it can be restored
+            // again, so the snapshot leaves `available` for the status it carries while that
+            // work is outstanding and the clock puts it back. The span runs from THIS call,
+            // which is what starts the upgrade — a caller that reads the snapshot straight
+            // afterwards finds it still upgrading, as it would against the real service.
+            record.status = crate::state::SNAPSHOT_STATUS_UPGRADING.to_string();
+            // `ready_at` is the instant this snapshot first became ready, which is what a
+            // resource provisioned FROM it charges its own span from, so the upgrade leaves
+            // it as it is: the operations that provision from a snapshot are refused while
+            // it is not `available`, and the upgrade's own due instant lives on the pending
+            // change.
+            record.pending_status = Some(crate::state::PendingStatus::in_a_moment(
+                crate::state::SNAPSHOT_STATUS_AVAILABLE,
+            ));
+        }
+        if let Some(named) = input.option_group_name {
+            record.option_group_name = Some(named);
+        }
+
+        // The snapshot is reported from the record this call just wrote, so the answer and a
+        // following `DescribeDBSnapshots` cannot disagree.
+        Ok(ModifyDBSnapshotOutput {
+            db_snapshot: Some(record.to_wire()),
+        })
     }
 }

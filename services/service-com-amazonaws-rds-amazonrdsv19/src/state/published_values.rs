@@ -532,6 +532,13 @@ pub const SNAPSHOT_STATUS_AVAILABLE: &str = "available";
 /// restorable the instant the call returns.
 pub const SNAPSHOT_STATUS_CREATING: &str = "creating";
 
+/// The status a snapshot carries while its ENGINE VERSION is being upgraded —
+/// `ModifyDBSnapshot`, "updates a manual DB snapshot with a new engine version": the upgrade
+/// is work the snapshot goes through before it can be restored again, so it leaves
+/// [`SNAPSHOT_STATUS_AVAILABLE`] for this status until the clock puts it back, exactly as
+/// [`SNAPSHOT_STATUS_COPYING`] carries a copy that is still being made.
+pub const SNAPSHOT_STATUS_UPGRADING: &str = "upgrading";
+
 /// The `SnapshotType` of every snapshot a CALLER asked for, from the values
 /// [`SNAPSHOT_TYPES`] lists: AWS classes one the caller took as `manual`, reserving
 /// `automated` for the backups it schedules itself ([`SNAPSHOT_TYPE_AUTOMATED`], which the

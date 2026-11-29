@@ -502,6 +502,23 @@ pub fn cannot_upgrade_engine_version_message(engine: &str, from: &str, to: &str)
     format!("Cannot upgrade {engine} from {from} to {to}")
 }
 
+/// What a request that asks to move a DB SNAPSHOT to an engine version that is no later
+/// release than the one it records is refused with: the build the snapshot carries and the
+/// build the request named.
+///
+/// `ModifyDBSnapshot`'s `EngineVersion` is "the engine version to UPGRADE the DB snapshot
+/// to", so a target that is not an upgrade is refused — and Amazon RDS words that refusal as
+/// a sentence about the snapshot: the fixed text `You can't upgrade the DB snapshot from the
+/// engine version `, ` to ` and the closing `.`, with both builds taken from the record the
+/// request addressed and from the request itself.
+///
+/// Its own wording rather than [`cannot_upgrade_engine_version_message`]: that one is the
+/// sentence the refusal of a DB INSTANCE's downgrade carries, and the two resources are
+/// refused in different words by the real service.
+pub fn cannot_upgrade_db_snapshot_message(from: &str, to: &str) -> String {
+    format!("You can't upgrade the DB snapshot from the engine version {from} to {to}.")
+}
+
 /// Refuse a `BackupRetentionPeriod` outside the range the addressed resource accepts,
 /// whichever operation carries the member: the creates, the modifications, the restores and
 /// the promotion hold ONE rule, so none of them can drift from the others. `Err` carries the

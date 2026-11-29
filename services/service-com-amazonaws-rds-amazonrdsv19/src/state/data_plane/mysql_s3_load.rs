@@ -844,25 +844,28 @@ pub fn load(
         // so the rows another session writes while it runs are no part of it.
         database.begin_transaction(facts.connection_id);
     }
-    let outcome = (|| -> Result<u64, EngineError> {
-        let mut loaded = 0u64;
-        for (_, body) in objects {
-            for record in records(load, body)? {
-                let values = row_values(load, &record, columns.len());
-                // Loaded FOR the session, so a row this load wrote is one the client's own
-                // transaction can roll back, exactly as the other wire's bulk load does.
-                database.execute_for(
-                    facts.connection_id,
-                    &target,
-                    &super::wire_session::server_view(facts),
-                    &statement,
-                    &values,
-                )?;
-                loaded += 1;
-            }
-        }
-        Ok(loaded)
-    })();
+    // Loaded FOR the session, so a row this load wrote is one the client's own transaction
+    // can roll back — and loaded as the ONE statement it is, with the insert prepared once
+    // and each record binding its own values ([`InstanceDatabase::load_for`]), exactly as the
+    // other wire's bulk load does.
+    let outcome = database.load_for(
+        facts.connection_id,
+        &target,
+        &super::wire_session::server_view(facts),
+        &statement,
+        objects
+            .iter()
+            .map(|(_, body)| records(load, body))
+            .flat_map(|read| match read {
+                Ok(records) => records
+                    .into_iter()
+                    .map(|record| Ok(row_values(load, &record, columns.len())))
+                    .collect::<Vec<_>>(),
+                // An object whose bytes cannot be read in the declared format stops the
+                // load where it stands, as it did when each record was its own statement.
+                Err(error) => vec![Err(error)],
+            }),
+    );
     if inside_the_clients_transaction {
         return outcome;
     }
