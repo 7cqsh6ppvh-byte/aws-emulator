@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyVpnConnectionOptions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyVpnConnectionOptions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: modifies the connection-level options of the named Site-to-Site VPN connection
+//! — applying exactly the network blocks and the tunnel bandwidth the request carries, leaving
+//! every member it omits as the connection is already running it, storing each block in
+//! canonical form and only for the address family the connection's tunnels process; it reports
+//! the connection as it was stored, which is what `DescribeVpnConnections` then reports.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyVpnConnectionOptions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +148,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyVpnConnectionOptions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyVpnConnectionOptionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyVpnConnectionOptions"))
+        // The engine is reachable from `&self` (constructor-injected); `ctx` carries request
+        // metadata, which this operation reads nothing from.
+        let _ = ctx;
+        use crate::state;
+
+        // `VpnConnectionId` is modelled `@required` AND `@clientOptional`, so an EMPTY value
+        // reaches this handler rather than being refused at the boundary. A parameter with no
+        // value is a parameter the request did not give, which is EC2's `MissingParameter` — a
+        // different claim from "no such connection".
+        if input.vpn_connection_id.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter vpnConnectionId",
+            ));
+        }
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response" (`DryRun`): a question about the
+        // CALLER, answered once the request's own form has been read and before anything is
+        // resolved or written; every caller of this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // A move the clock already owed a record of this store fell due whether or not anybody
+        // called, so those moves are applied before this call reads it.
+        store.materialize_due_transitions();
+
+        // "The ID of the Site-to-Site VPN connection" (`VpnConnectionId`): an id this account
+        // holds no connection for names no connection whose options this call could move.
+        let Some(record) = store.vpn_connection(&input.vpn_connection_id) else {
+            return Err(state::invalid_vpn_connection_id_not_found(
+                &input.vpn_connection_id,
+            ));
+        };
+        // A connection that is being, or has been, torn down has no options this call could put
+        // into force, which is what EC2's `IncorrectState` says.
+        if !matches!(
+            record.state(),
+            state::VPN_STATE_PENDING | state::VPN_STATE_AVAILABLE
+        ) {
+            return Err(state::incorrect_state(format!(
+                "The VPN connection '{vpn_connection_id}' is in state '{connection_state}', \
+                 which is not a state in which its connection options can be modified",
+                vpn_connection_id = input.vpn_connection_id,
+                connection_state = record.state(),
+            )));
+        }
+
+        // The members the request names, merged onto the options the connection is already
+        // running with: each member the request carries replaces the held one, each member it
+        // leaves out stays, and a block is held to the address family the connection's tunnels
+        // process. "The VPN endpoint IP addresses on the Amazon Web Services side do not
+        // change, and the tunnel options do not change", so the tunnels come over untouched.
+        let held = record.view.options.clone().unwrap_or_default();
+        let modified = state::modified_vpn_connection_options(
+            &held,
+            &state::VpnConnectionOptionsChange {
+                local_ipv4_network_cidr: input.local_ipv4_network_cidr.as_deref(),
+                remote_ipv4_network_cidr: input.remote_ipv4_network_cidr.as_deref(),
+                local_ipv6_network_cidr: input.local_ipv6_network_cidr.as_deref(),
+                remote_ipv6_network_cidr: input.remote_ipv6_network_cidr.as_deref(),
+                tunnel_bandwidth: input.tunnel_bandwidth.as_deref(),
+            },
+        )?;
+
+        // The caller-chosen bytes this modify would leave in the store, charged against the
+        // crate's one byte budget as a REPLACEMENT: a modify stores no further record, so what
+        // the budget has to be asked about is the difference between the blocks stored and the
+        // ones they replace.
+        let refund = state::vpn_connection_network_cidr_bytes(&held);
+        let charge = state::vpn_connection_network_cidr_bytes(&modified);
+        if store.would_exceed_stored_bytes_after_refund(charge, refund) {
+            return Err(crate::scaffolded::Scaffolded::tag_limit_exceeded(format!(
+                "This emulator holds {held} of at most {max} bytes of caller-supplied data, \
+                 so it cannot store {charge} more",
+                held = store.stored_bytes(),
+                max = state::MAX_STORED_BYTES,
+            )));
+        }
+
+        // The write itself, through the one path that stores modified connection options: it
+        // moves the store's byte account by the difference.
+        let Some(record) =
+            store.put_modified_vpn_connection_options(&input.vpn_connection_id, modified)
+        else {
+            return Err(state::internal_error(
+                "the VPN connection just modified could not be read back",
+            ));
+        };
+        // The answer is the record as it was stored, so `ModifyVpnConnectionOptions` and
+        // `DescribeVpnConnections` cannot drift apart.
+        Ok(ModifyVpnConnectionOptionsOutput {
+            vpn_connection: Some(record.view.clone()),
+        })
     }
 }

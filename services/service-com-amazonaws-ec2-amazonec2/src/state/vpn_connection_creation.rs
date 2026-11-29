@@ -387,10 +387,10 @@ pub fn vpn_connection_payload_bytes(spec: &VpnConnectionSpec) -> usize {
     let text = |value: &Option<String>| value.as_deref().map_or(0, str::len);
     let options = &spec.options;
     let mut bytes = tag_list_bytes(&spec.tags)
-        .saturating_add(text(&options.local_ipv4_network_cidr))
-        .saturating_add(text(&options.remote_ipv4_network_cidr))
-        .saturating_add(text(&options.local_ipv6_network_cidr))
-        .saturating_add(text(&options.remote_ipv6_network_cidr))
+        // The four network blocks are charged by the reader a MODIFY of them reads on both
+        // sides of its replacement ([`vpn_connection_network_cidr_bytes`]), so a create and a
+        // modify cannot charge the same members differently.
+        .saturating_add(vpn_connection_network_cidr_bytes(options))
         .saturating_add(text(&options.transport_transit_gateway_attachment_id));
     for tunnel in &spec.tunnels {
         // The per-tunnel part is defined once, by the reader every tunnel's bytes go through
