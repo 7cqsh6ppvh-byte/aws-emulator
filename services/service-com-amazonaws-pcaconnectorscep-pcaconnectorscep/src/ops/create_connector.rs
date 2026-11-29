@@ -9,7 +9,7 @@
 //! ([`crate::service::private_ca`]). That service is asked only about a CA this endpoint and
 //! principal resolve at all — one the ARN places in this connector's own partition, Region and
 //! account ([`crate::state::private_ca_failure_reason`]) — and then a CA it reports it does not
-//! hold is the modelled 404 `ResourceNotFoundException` naming that input member, while a CA it
+//! hold is the modelled 404 `ResourceNotFoundException` over that reference, while a CA it
 //! holds in any status other than `ACTIVE` is the modelled 400 `ValidationException` — the CA
 //! must be in service for the connector to issue its certificate from it, which is a
 //! precondition of this call — with no record created either way. A CA the ARN places outside
@@ -250,8 +250,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // synchronously and no connector record is left behind either way:
         //
         // * a CA that service reports it does not hold is this operation's modelled
-        //   `ResourceNotFoundException`, naming the input member that referenced it — the
-        //   thing that was not found is the caller's parameter, not the resource this call
+        //   `ResourceNotFoundException` over the ARN that referenced it — the thing that was
+        //   not found is the CA the caller's parameter named, not the connector this call
         //   creates;
         // * a CA it holds in any status other than ACTIVE is the modelled
         //   `ValidationException`: a CA on its way into service cannot issue the connector's
@@ -510,23 +510,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The name of this operation's input member that references the private certificate
-/// authority the connector links (smithy_query: operation CreateConnector).
-///
-/// It is what this call's `ResourceNotFoundException` carries as its `ResourceType`, and the
-/// word its `Message` opens with, because that is the answer AWS gives this call: the
-/// resource this call creates is the connector, so the thing that was not found is not the
-/// resource it acts on but the parameter that named it, and that is what the error
-/// discriminates on — the rule this service's creates share
-/// ([`crate::state::reference_not_found`]).
-const MISSING_MEMBER_CERTIFICATE_AUTHORITY_ARN: &str = "CertificateAuthorityArn";
-
 /// Amazon Web Services Private CA holds no certificate authority under the ARN the request
-/// named — HTTP 404 `ResourceNotFoundException`, which this operation models, carrying the
-/// supplied ARN as `ResourceId` and the input member that referenced it as `ResourceType`.
+/// named — HTTP 404 `ResourceNotFoundException`, which this operation models, worded the way
+/// this service words every unresolvable reference ([`crate::state::reference_not_found`]):
+/// the supplied ARN as `ResourceId`, and a resource KIND as `ResourceType`, that member's doc
+/// stating its domain as this service's two kinds and admitting nothing else — an input
+/// member's name included.
 fn certificate_authority_not_found(certificate_authority_arn: &str) -> CreateConnectorError {
     CreateConnectorErrorModeled::ResourceNotFoundException(crate::state::reference_not_found(
-        MISSING_MEMBER_CERTIFICATE_AUTHORITY_ARN,
         certificate_authority_arn,
     ))
     .into()

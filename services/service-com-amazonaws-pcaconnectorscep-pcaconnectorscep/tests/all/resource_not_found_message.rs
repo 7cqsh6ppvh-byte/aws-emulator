@@ -10,16 +10,12 @@
 //! two facts.
 //!
 //! What the error discriminates on — `ResourceType`, and so the word the sentence opens with —
-//! follows from what the call DOES:
-//!
-//! * a call addressed AT a resource (every read and delete of this service) could not find the
-//!   resource it was asked about, so it reports that resource's KIND, in the two words that
-//!   member's own doc states its domain as ("can be either `Connector` or `Challenge`"),
-//!   whichever operation answers it and however the ARN came to name nothing;
-//! * a CREATE could not resolve a resource its input only REFERENCES — the resource that call
-//!   is about does not exist yet — so it reports the NAME of the input member that carried the
-//!   reference. `CreateChallenge`'s `ConnectorArn` is such a member, and the reads handed the
-//!   very same ARN still report the kind.
+//! is a resource KIND, in the two words that member's own doc states its whole domain as ("can
+//! be either `Connector` or `Challenge`"): the kind of the resource whose resolution failed, as
+//! the `ResourceId` ARN's own form names it. That holds whichever operation answers the error
+//! and however the ARN came to name nothing — a read, a delete and a CREATE handed a reference
+//! that resolves to nothing all report the same kind for the same ARN, and none of them reports
+//! the NAME of the input member the ARN arrived in, which is not a value the domain holds.
 //!
 //! Every case drives the service the way a client does, one HTTP request per call through the
 //! same `MultiServiceRouter` the emulator boots. The rows differ along what the rule
@@ -53,9 +49,9 @@ const RESOURCE_TYPE_CHALLENGE: &str = state::RESOURCE_TYPE_CHALLENGE;
 const RESOURCE_TYPE_DOMAIN: &[&str] = &[RESOURCE_TYPE_CONNECTOR, RESOURCE_TYPE_CHALLENGE];
 
 /// The name of `CreateChallenge`'s input member that references the connector a challenge is
-/// minted under (smithy_query: operation CreateChallenge), which is what that create's 404
-/// discriminates on and the word its sentence opens with — the create having no resource of
-/// its own to be addressed at.
+/// minted under (smithy_query: operation CreateChallenge). It is NOT a value `ResourceType`
+/// may carry — the domain above holds the two resource kinds and nothing else — so the rows
+/// assert no answer reports it.
 const MEMBER_CONNECTOR_ARN: &str = "ConnectorArn";
 
 /// Private-CA ARNs matching `CertificateAuthorityArn`'s own pattern. Rows name different CAs,
@@ -181,9 +177,10 @@ impl Op {
 const CONNECTOR_OPS: &[(Op, &str)] = &[
     (Op::GetConnector, RESOURCE_TYPE_CONNECTOR),
     (Op::ListChallengeMetadata, RESOURCE_TYPE_CONNECTOR),
-    // The create is addressed at no connector of its own, so it reports the input member that
-    // carried the ARN it could not resolve rather than the kind of resource that ARN names.
-    (Op::CreateChallenge, MEMBER_CONNECTOR_ARN),
+    // The create is handed that ARN as a REFERENCE rather than as the resource it is addressed
+    // at, and still reports the kind that ARN names: the member's domain holds the two kinds
+    // and nothing else.
+    (Op::CreateChallenge, RESOURCE_TYPE_CONNECTOR),
 ];
 
 /// Every operation a challenge ARN can be handed to that answers this error, likewise.
@@ -660,11 +657,11 @@ const DOMAIN_ROWS: &[ArnRow] = &[
     },
 ];
 
-/// Whichever operation ADDRESSED AT a resource answers this error, the `ResourceType` it
-/// carries is one of the two words the member's documented domain holds, and it is the kind
-/// the `ResourceId` ARN names — never the name of the input member that carried the ARN. The
-/// create handed that very same ARN reports that member name instead, so the two cases a
-/// client branches on stay distinguishable.
+/// Whichever operation answers this error — addressed AT a resource or handed the ARN as a
+/// REFERENCE — the `ResourceType` it carries is one of the two words the member's documented
+/// domain holds, and it is the kind the `ResourceId` ARN names, never the name of the input
+/// member that carried the ARN. So a client branching on `ResourceType` only ever reads a
+/// value the model admits.
 #[tokio::test]
 async fn resource_type_stays_inside_its_documented_domain() {
     for row in DOMAIN_ROWS {
@@ -684,45 +681,38 @@ async fn resource_type_stays_inside_its_documented_domain() {
             assert_not_found(&answer, case, &operation, &arn, reported_type);
 
             let answered = answer.body["ResourceType"].as_str().unwrap_or_default();
-            if *op == Op::CreateChallenge {
-                assert_eq!(
-                    answered, MEMBER_CONNECTOR_ARN,
-                    "case {case:?} on {operation}: expected the input member that carried the \
-                     reference, got {answered:?}"
-                );
-                assert!(
-                    !RESOURCE_TYPE_DOMAIN.contains(&answered),
-                    "case {case:?} on {operation}: a create must not report a resource kind \
-                     ({RESOURCE_TYPE_DOMAIN:?}), got {answered:?}"
-                );
-            } else {
-                assert!(
-                    RESOURCE_TYPE_DOMAIN.contains(&answered),
-                    "case {case:?} on {operation}: ResourceType must be one of \
-                     {RESOURCE_TYPE_DOMAIN:?}, got {answered:?}"
-                );
-                assert_eq!(
-                    answered, expected,
-                    "case {case:?} on {operation}: expected the kind the ARN names, got \
-                     {answered:?}"
-                );
-            }
+            assert!(
+                RESOURCE_TYPE_DOMAIN.contains(&answered),
+                "case {case:?} on {operation}: ResourceType must be one of \
+                 {RESOURCE_TYPE_DOMAIN:?}, got {answered:?}"
+            );
+            assert_eq!(
+                answered, expected,
+                "case {case:?} on {operation}: expected the kind the ARN names, got \
+                 {answered:?}"
+            );
+            assert_ne!(
+                answered, MEMBER_CONNECTOR_ARN,
+                "case {case:?} on {operation}: an input member name is outside the member's \
+                 domain, got {answered:?}"
+            );
         }
     }
 }
 
 /// The create's half of the rule, independent of everything else the request carries and of
 /// what the store holds: `CreateChallenge` handed a `ConnectorArn` that resolves to no
-/// connector reports that INPUT MEMBER as `ResourceType`, words its sentence with it, and
-/// carries the supplied ARN as `ResourceId` — while the reads and the delete handed the very
-/// same ARN in the very same store report the connector KIND.
+/// connector reports the KIND that ARN names as `ResourceType`, words its sentence with it,
+/// and carries the supplied ARN as `ResourceId` — the very same discriminator the reads and
+/// the delete handed that same ARN in that same store report, and never the name of the input
+/// member the reference arrived in.
 ///
 /// The rows differ along what the rule generalises over: the other input members the create
 /// models (a `ClientToken`, which makes the call retryable, and `Tags`), the partition, Region
 /// and id segments of the unresolvable ARN, and how many connectors and challenges are stored
-/// when the call arrives. None of them may change the member name the refusal reports.
+/// when the call arrives. None of them may change the word the refusal reports.
 #[tokio::test]
-async fn a_create_reports_the_input_member_its_unresolvable_reference_came_in_on() {
+async fn a_create_reports_the_kind_of_the_reference_it_could_not_resolve() {
     let rows: &[(&str, &str, &str, usize, serde_json::Value)] = &[
         (
             "the reference alone, empty store",
@@ -778,11 +768,17 @@ async fn a_create_reports_the_input_member_its_unresolvable_reference_came_in_on
             case,
             "CreateChallenge",
             &arn,
-            MEMBER_CONNECTOR_ARN,
+            RESOURCE_TYPE_CONNECTOR,
+        );
+        let answered = refused.body["ResourceType"].as_str().unwrap_or_default();
+        assert_ne!(
+            answered, MEMBER_CONNECTOR_ARN,
+            "case {case:?} on CreateChallenge: the input member's name is outside the \
+             documented domain {RESOURCE_TYPE_DOMAIN:?}, got {answered:?}"
         );
 
         // The same ARN, in the same store, handed to the calls that ARE addressed at that
-        // connector: those report the resource kind.
+        // connector: those report the same kind.
         for op in [Op::GetConnector, Op::ListChallengeMetadata] {
             let answer = op.call(&router, &arn).await;
             assert_not_found(
@@ -791,6 +787,14 @@ async fn a_create_reports_the_input_member_its_unresolvable_reference_came_in_on
                 &format!("{op:?}"),
                 &arn,
                 RESOURCE_TYPE_CONNECTOR,
+            );
+            assert_eq!(
+                answer.body["ResourceType"],
+                refused.body["ResourceType"],
+                "case {case:?}: {op:?} and the create must discriminate one unresolvable ARN \
+                 the same way, got {:?} and {:?}",
+                answer.body["ResourceType"],
+                refused.body["ResourceType"]
             );
         }
 
@@ -803,6 +807,76 @@ async fn a_create_reports_the_input_member_its_unresolvable_reference_came_in_on
             "case {case:?}: the refused create must register nothing, got {:?}",
             listed.body
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// No 404 of this service discriminates on the name of an input member.
+// ---------------------------------------------------------------------------
+
+/// Every input member of this service that carries a resource ARN, so every name a refusal
+/// could be tempted to report instead of a kind (smithy_query: operations CreateChallenge,
+/// CreateConnector, GetConnector, ListChallengeMetadata, GetChallengeMetadata,
+/// GetChallengePassword, ListTagsForResource / TagResource / UntagResource).
+///
+/// None of them is a value `ResourceType` may carry: its whole domain is
+/// [`RESOURCE_TYPE_DOMAIN`]. `ChallengeArn`, `CertificateAuthorityArn` and `ResourceArn` are in
+/// the catalog too, though no refusal below came in on one of them — the rule is about the
+/// member's domain, not about one member.
+const ARN_INPUT_MEMBERS: &[&str] = &[
+    "ConnectorArn",
+    "ChallengeArn",
+    "CertificateAuthorityArn",
+    "ResourceArn",
+];
+
+/// Whichever operation answers this error, and whichever ARN it was handed, the word it
+/// discriminates on is a resource kind and never the name of an input member — and the
+/// sentence opens with that same word, so a client that parses the `Message` reads what a
+/// client that branches on `ResourceType` reads.
+#[tokio::test]
+async fn no_404_discriminates_on_an_input_member_name() {
+    for row in DOMAIN_ROWS {
+        let case = row.name;
+        let arn = row.arn();
+
+        let (router, engine) = new_router();
+        // A live connector holding a live challenge, so nothing below is refused out of an
+        // empty store.
+        let live = active_connector(&router, &engine, case, CA_ARNS[1]).await;
+        new_challenge(&router, case, &live).await;
+
+        for (op, _) in row.operations() {
+            let operation = format!("{op:?}");
+            let answer = op.call(&router, &arn).await;
+            assert_eq!(
+                (answer.status, answer.error_type.as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {case:?} on {operation}: expected 404 ResourceNotFoundException for \
+                 {arn:?}, got {} / {:?}",
+                answer.status,
+                answer.body
+            );
+
+            let answered = answer.body["ResourceType"].as_str().unwrap_or_default();
+            assert!(
+                RESOURCE_TYPE_DOMAIN.contains(&answered),
+                "case {case:?} on {operation}: ResourceType must be one of \
+                 {RESOURCE_TYPE_DOMAIN:?}, got {answered:?}"
+            );
+            assert!(
+                !ARN_INPUT_MEMBERS.contains(&answered),
+                "case {case:?} on {operation}: ResourceType must not be an input member name \
+                 ({ARN_INPUT_MEMBERS:?}), got {answered:?}"
+            );
+            assert_eq!(
+                answer.message(),
+                expected_message(answered, &arn),
+                "case {case:?} on {operation}: the sentence must open with the word the error \
+                 discriminates on, got {:?}",
+                answer.message()
+            );
+        }
     }
 }
 

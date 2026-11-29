@@ -9,8 +9,8 @@
 //! therefore neither lists nor resolves it: the listing omits it, and every operation that
 //! identifies it by ARN answers as though it did not exist — a read with
 //! `ResourceNotFoundException` (HTTP 404) carrying that ARN as `ResourceId` and the kind of
-//! resource it names as `ResourceType`, a create with that same 404 naming the input member
-//! that carried the reference it could not resolve, a tagging call with the tagging layer's
+//! resource it names as `ResourceType`, a create handed that ARN as a reference with that same
+//! 404 and that same kind, a tagging call with the tagging layer's
 //! own not-found refusal, a delete with the accepted no-op its 202 output is — and writes
 //! nothing.
 //!
@@ -39,9 +39,9 @@ const RESOURCE_TYPE_CHALLENGE: &str = state::RESOURCE_TYPE_CHALLENGE;
 /// The name of `CreateChallenge`'s input member that references the connector a challenge is
 /// minted under (smithy_query operation=CreateChallenge).
 ///
-/// A create does not identify a resource of its own, so what it could not resolve is this
-/// parameter, and that is what its 404 reports — where a read or a delete handed the same ARN
-/// reports the resource KIND above.
+/// Not a value `ResourceType` may carry: its domain is the two resource kinds above, so a
+/// create handed an ARN no connector of the Region resolves reports that ARN's KIND, exactly
+/// as the reads and the delete handed the same ARN do.
 const MEMBER_CONNECTOR_ARN: &str = "ConnectorArn";
 
 /// The status a settled connector reports.
@@ -407,12 +407,21 @@ async fn every_operation_refuses_an_arn_of_another_region() {
             &connector_arn,
             RESOURCE_TYPE_CONNECTOR,
         );
+        let refused_create = create_challenge(&router, foreign, &connector_arn).await;
         assert_not_found(
-            &create_challenge(&router, foreign, &connector_arn).await,
+            &refused_create,
             case,
             "CreateChallenge",
             &connector_arn,
-            MEMBER_CONNECTOR_ARN,
+            RESOURCE_TYPE_CONNECTOR,
+        );
+        let answered = refused_create.body["ResourceType"]
+            .as_str()
+            .unwrap_or_default();
+        assert_ne!(
+            answered, MEMBER_CONNECTOR_ARN,
+            "case {case:?} on CreateChallenge: an input member name is outside ResourceType's \
+             domain, got {answered:?}"
         );
         harness::assert_tagging_not_found(
             &list_tags(&router, foreign, &connector_arn).await,
