@@ -161,11 +161,10 @@ fn patches(region: &str) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// RULE: every reader of a portal reports the one address this emulator serves that portal's
-/// site at, whatever endpoint the calls are addressed at and whatever a patch rewrites around
-/// it.
+/// RULE: every reader of a portal reports the one domain name this service generated for it,
+/// whatever endpoint the calls are addressed at and whatever a patch rewrites around it.
 #[tokio::test]
-async fn every_portal_reader_reports_the_address_the_site_is_served_at() {
+async fn every_portal_reader_reports_the_generated_domain_name() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();
@@ -176,10 +175,10 @@ async fn every_portal_reader_reports_the_address_the_site_is_served_at() {
             &published,
             &portal_id,
         );
-        // The precise defect this suite pins: the value is settled by the portal's own site,
-        // never by the endpoint the CALL happened to reach this emulator at — two portals
-        // created through one endpoint are published at two addresses, and the control-plane
-        // endpoint is not a portal's site.
+        // The precise defect this suite pins: the value is a name of the portal's own, never
+        // the authority the CALL happened to reach this emulator at — two portals created
+        // through one endpoint publish two names, and the control-plane endpoint is not a
+        // portal's name.
         assert_ne!(
             published, row.host,
             "case {case:?}: the endpoint this emulator is reached at is not the portal's own \
@@ -291,18 +290,18 @@ async fn every_portal_reader_reports_the_address_the_site_is_served_at() {
     }
 }
 
-/// RULE's other half: the address the portal publishes is one THIS service answers at — a
-/// client that dials it is refused while the portal has nothing live and is served the
+/// RULE's other half: the name the portal publishes is one THIS service answers for — a
+/// client that addresses it is refused while the portal has nothing live and is served the
 /// portal's page once a publish has settled.
 #[tokio::test]
-async fn the_published_address_is_one_this_service_answers_at() {
+async fn the_published_name_is_one_this_service_answers_for() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();
         let (portal_id, created) = portal_of_row(&emulator, &row).await;
         let published = published_name(case, "CreatePortal", &created);
 
-        // Nothing is published yet: the address is claimed by this service and answers the
+        // Nothing is published yet: the name is claimed by this service and answers the
         // refusal a site with nothing live earns, rather than a routing failure.
         let page = fetch(&emulator, &published, "/").await;
         refused(

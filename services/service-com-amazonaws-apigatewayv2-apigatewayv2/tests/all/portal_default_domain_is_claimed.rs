@@ -10,12 +10,12 @@
 //! > (`smithy_query(query="shape", shape="EndpointConfigurationResponse")`), so the service
 //! > both GENERATES the value and MANAGES what answers there: the portal's own website is
 //! > served on it. A client reads the member to address the portal's consumers at it, so the
-//! > value this emulator announces is an address this emulator is REACHED at and CLAIMS for
-//! > that portal — a request addressed there is decided by THIS service, with the refusal a
-//! > portal that has nothing live earns before a publish and that portal's own page once a
-//! > publish has settled, and never with the front door's answer for a request no service
-//! > claimed. A generated name only an AWS resolver could reach announces an address that
-//! > answers nothing.
+//! > name this emulator announces is one it CLAIMS for that portal — a request addressed
+//! > there is decided by THIS service, with the refusal a portal that has nothing live earns
+//! > before a publish and that portal's own page once a publish has settled, and never with
+//! > the front door's answer for a request no service claimed. A name in a zone no resolver
+//! > of this machine answers would announce a host that answers nothing, so the name is
+//! > minted in the zone this emulator answers in.
 //!
 //! The rows span what the rule generalises over: how many portal products the portal includes
 //! (none, the one the recorded case carried, and two), the `EndpointConfiguration` the create
@@ -38,6 +38,10 @@
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
+
+use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
+    LOCAL_ENDPOINT_PREFIX, PORTAL_ENDPOINT_LABEL,
+};
 
 use crate::api_lifecycle::{as_str, call_at_host, emulator};
 use crate::portal_data_plane::{
@@ -319,7 +323,7 @@ fn an_emulator_that_opens_no_socket_announces_the_generated_name_for_the_portal(
              got {value:?}"
         );
 
-        // Claimed there just as it is on a socket of the portal's own: the refusal before a
+        // Claimed just as it is on a socket of the portal's own: the refusal before a
         // publish, and the portal's own page once the publish has settled.
         let (host, path) = addressing(&value);
         let page = fetch(&emulator, &host, &path).await;
@@ -344,6 +348,18 @@ fn an_emulator_that_opens_no_socket_announces_the_generated_name_for_the_portal(
             "case {case:?}: expected 202 from PublishPortal, got {status} {body}"
         );
         let page = fetch_path_until_served(&emulator, case, &host, &path).await;
+        served(case, &page, &portal_id);
+
+        // And the site this emulator could open no socket for is served on its OWN endpoint,
+        // behind the portal's reserved site path — the address the portal's URL-typed members
+        // carry when the portal got no socket.
+        let page = fetch_path_until_served(
+            &emulator,
+            &format!("{case}: this emulator's own endpoint"),
+            endpoint,
+            &format!("/{LOCAL_ENDPOINT_PREFIX}/{PORTAL_ENDPOINT_LABEL}/{portal_id}/"),
+        )
+        .await;
         served(case, &page, &portal_id);
     });
 }

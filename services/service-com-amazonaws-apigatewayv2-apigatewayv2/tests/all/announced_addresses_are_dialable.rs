@@ -24,9 +24,9 @@
 //!
 //! The rows span what the rule generalises over: the resource whose address is announced (an
 //! HTTP api, a WEBSOCKET api, a portal), the operation that mints it (`CreateApi`, `ImportApi`,
-//! `CreatePortal`) and whether this emulator is SERVED on a port at all — which is what decides
-//! whether a resource gets a listener of its own or is named on the endpoint the request
-//! reached. The recorded cases are two rows.
+//! `CreatePortal` followed by `PreviewPortal`) and whether this emulator is SERVED on a port at
+//! all — which is what decides whether a resource gets a listener of its own or is named on the
+//! endpoint the request reached. The recorded cases are two rows.
 
 use std::time::Duration;
 

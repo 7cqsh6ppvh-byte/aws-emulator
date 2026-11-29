@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The default domain a portal publishes, and what this emulator answers at it.
+//! The default domain a portal publishes, and what this emulator answers for it.
 //!
 //! The rule, one level above the recorded case (one `CreatePortal` through a client
 //! configured with this emulator's loopback endpoint):
