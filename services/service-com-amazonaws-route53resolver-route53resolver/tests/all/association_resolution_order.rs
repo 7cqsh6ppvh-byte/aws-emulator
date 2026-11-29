@@ -9,8 +9,10 @@
 //!    resource its own recorded refusal names: the rule associate and the DNS
 //!    Firewall associate report the VPC the association would be made IN, so a
 //!    request naming neither is refused for the VPC, while the query-logging
-//!    associate reports the CONFIGURATION it would be made FOR, as an invalid
-//!    parameter. The DNS Firewall slice reports a VPC the account holds nothing
+//!    associate reports the CONFIGURATION it would be made FOR. An id of one of
+//!    THIS service's own resources that the store holds nothing under is a
+//!    resource the caller cannot address, so it is refused as a missing
+//!    resource. The DNS Firewall slice reports a VPC the account holds nothing
 //!    under with the one body it answers for every resource a caller cannot
 //!    address — the coded can't-find sentence naming the id the request sent,
 //!    closed with the trace clause of the request — rather than with a
@@ -205,12 +207,12 @@ async fn a_firewall_associate_reports_an_unresolvable_vpc_with_the_coded_sentenc
 ///
 /// The three writes are `AssociateResolverRule`'s `VPCId`,
 /// `AssociateResolverQueryLogConfig`'s `ResourceId` and
-/// `AssociateFirewallRuleGroup`'s `VpcId`. The first two model
-/// `InvalidParameterException`: the rule associate reports the sentence Amazon
-/// EC2 words for an id its inventory does not hold, the query-logging associate
-/// the coded sentence of the configuration that cannot be addressed. The third
-/// models no `InvalidParameterException` at all and reports the DNS Firewall
-/// slice's coded can't-find sentence.
+/// `AssociateFirewallRuleGroup`'s `VpcId`. The rule associate reports the VPC as
+/// an invalid parameter, in the sentence Amazon EC2 words for an id its
+/// inventory does not hold; the query-logging associate reports the
+/// configuration it cannot address as a MISSING RESOURCE, in that fault's coded
+/// sentence; the DNS Firewall associate reports the VPC it cannot address as a
+/// missing resource too, in that slice's coded can't-find sentence.
 #[tokio::test]
 async fn each_associate_is_refused_for_the_resource_it_resolves_first() {
     // An id of each kind that this service holds no resource under, in the form
@@ -230,7 +232,7 @@ async fn each_associate_is_refused_for_the_resource_it_resolves_first() {
             "AssociateResolverQueryLogConfig",
             json!({ "ResolverQueryLogConfigId": "rqlc-0000000000000000" }),
             "ResourceId",
-            "InvalidParameterException",
+            "ResourceNotFoundException",
             Subject::QueryLogConfig,
         ),
         (

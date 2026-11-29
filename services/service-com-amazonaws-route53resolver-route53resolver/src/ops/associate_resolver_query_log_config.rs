@@ -179,12 +179,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration that you want to associate a VPC with": the
         // configuration the association would be made FOR is resolved BEFORE
         // the VPC it would be made IN, so a request naming neither is refused
-        // for the configuration, and an id this service holds no configuration
-        // under is reported as an invalid PARAMETER
-        // (`crate::state::invalid_resolver_query_log_config_id`), which is the
-        // class this path's recorded refusal carries. The lock is released again
-        // so the write path below repeats this lookup under the lock it writes
-        // through.
+        // for the configuration. A well-formed id this service holds no
+        // configuration under is a resource the caller cannot ADDRESS, not a
+        // member whose value breaks a modelled constraint, so it is reported as
+        // the missing resource every other operation that resolves this id
+        // reports it as (`crate::state::resolver_query_log_config_not_found`).
+        // The lock is released again so the write path below repeats this lookup
+        // under the lock it writes through.
         {
             let store = state.lock();
             if !store
@@ -192,8 +193,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .contains_key(&input.resolver_query_log_config_id)
             {
                 return Err(
-                    AssociateResolverQueryLogConfigErrorModeled::InvalidParameterException(
-                        crate::state::invalid_resolver_query_log_config_id(&trace_root),
+                    AssociateResolverQueryLogConfigErrorModeled::ResourceNotFoundException(
+                        crate::state::resolver_query_log_config_not_found(&trace_root),
                     )
                     .into(),
                 );
@@ -227,8 +228,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&input.resolver_query_log_config_id)
         else {
             return Err(
-                AssociateResolverQueryLogConfigErrorModeled::InvalidParameterException(
-                    crate::state::invalid_resolver_query_log_config_id(&trace_root),
+                AssociateResolverQueryLogConfigErrorModeled::ResourceNotFoundException(
+                    crate::state::resolver_query_log_config_not_found(&trace_root),
                 )
                 .into(),
             );

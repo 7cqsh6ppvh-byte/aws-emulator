@@ -475,11 +475,11 @@ async fn a_non_ascii_domain_or_delegation_record_is_refused_and_nothing_is_creat
 /// and the association's where it resolves the association the (configuration,
 /// VPC) pair was made from.
 ///
-/// The CLASS that sentence travels as is each path's own, as its recorded
-/// refusal states it: the associate reports the id it could not resolve as a bad
-/// INPUT (`InvalidParameterException`, naming the member in `FieldName`), while
-/// the operations that ADDRESS a resource by it report a missing resource
-/// (`ResourceNotFoundException`, naming the type in `ResourceType`).
+/// The CLASS that sentence travels as is the fault's: every operation that
+/// resolves one of this service's own ids and holds no resource under it reports
+/// a missing resource (`ResourceNotFoundException`, naming the type in
+/// `ResourceType`), whether the call ADDRESSES the resource by that id or
+/// resolves it to make an association.
 ///
 /// The table spans the forms a `ResourceId` (length 1..64) takes: the form this
 /// service mints, an association's form, no Resolver form at all, and both
@@ -511,9 +511,9 @@ async fn an_unknown_query_log_config_is_refused_with_the_coded_sentence() {
                 "AssociateResolverQueryLogConfig",
                 json!({ "ResolverQueryLogConfigId": unknown, "ResourceId": vpc }),
                 CONFIG_GONE_SENTENCE,
-                "InvalidParameterException",
-                "FieldName",
-                "ResolverQueryLogConfigId",
+                "ResourceNotFoundException",
+                "ResourceType",
+                "ResolverQueryLogConfig",
             ),
             (
                 // The disassociate resolves the ASSOCIATION the (configuration,

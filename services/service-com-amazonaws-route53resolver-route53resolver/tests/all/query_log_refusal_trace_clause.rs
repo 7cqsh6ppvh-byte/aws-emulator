@@ -115,12 +115,11 @@ struct Refusal {
     body: fn(&str) -> Value,
     sentence: &'static str,
     /// The modelled error shape this path reports the fault as: a missing
-    /// resource where the call ADDRESSES one by that id, and an invalid
-    /// parameter where the path's recorded refusal reports the id as bad input.
+    /// resource, whether the call ADDRESSES the resource by that id or resolves
+    /// it to make an association.
     shape: &'static str,
     /// The body member naming what the refusal is about, and the value it
-    /// carries: the resource type of a missing resource, and the member at fault
-    /// of an invalid parameter.
+    /// carries: the resource type of the resource that is missing.
     named: (&'static str, &'static str),
 }
 
@@ -155,11 +154,12 @@ const REFUSALS: &[Refusal] = &[
         operation: "AssociateResolverQueryLogConfig",
         body: |_| json!({ "ResolverQueryLogConfigId": UNKNOWN_CONFIG, "ResourceId": HELD_VPC }),
         sentence: CONFIG_GONE_SENTENCE,
-        // The associate reports the id it could not resolve as bad INPUT, the
-        // class its own recorded refusal carries, and names the member it was
-        // asked for rather than a resource type.
-        shape: "InvalidParameterException",
-        named: ("FieldName", "ResolverQueryLogConfigId"),
+        // The associate resolves the configuration the association would be
+        // made FOR, so an id the store holds nothing under is the resource the
+        // caller cannot address, named by its type like every other path that
+        // resolves this id.
+        shape: "ResourceNotFoundException",
+        named: ("ResourceType", "ResolverQueryLogConfig"),
     },
     Refusal {
         case: "a disassociate naming a configuration the store holds nothing under",

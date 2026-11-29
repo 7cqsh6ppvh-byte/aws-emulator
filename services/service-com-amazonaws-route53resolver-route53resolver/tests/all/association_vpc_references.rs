@@ -25,7 +25,8 @@
 //! that half). Which resource a request naming NEITHER a held VPC nor a stored
 //! owner is refused for is each path's own, as its recorded refusal states it:
 //! the rule and DNS Firewall associates report the VPC, the query-logging
-//! associate the configuration it would be made FOR.
+//! associate the configuration it would be made FOR, as a resource the caller
+//! cannot address.
 //!
 //! The rows differ along what the rule generalises over: which operation makes
 //! the association, the form of the id (both of Amazon EC2's published forms and
@@ -139,6 +140,18 @@ impl Association {
             Self::QueryLogConfig => {
                 "[RSLVR-01601] The specified query logging configuration doesn't exist.".to_string()
             }
+        }
+    }
+
+    /// The modelled error such a request is refused with.
+    ///
+    /// The rule associate reports the VPC its own refusal names as an invalid
+    /// parameter; the other two report the resource they resolve first as one
+    /// the caller cannot address, which is a missing resource.
+    fn missing_owner_refusal(self) -> &'static str {
+        match self {
+            Self::ResolverRule => "InvalidParameterException",
+            Self::QueryLogConfig | Self::FirewallRuleGroup => "ResourceNotFoundException",
         }
     }
 
@@ -541,7 +554,7 @@ async fn a_request_naming_neither_resource_is_refused_for_the_one_resolved_first
             association.operation()
         );
         assert!(
-            error_type(&parsed).contains(association.refusal()),
+            error_type(&parsed).contains(association.missing_owner_refusal()),
             "{}: the resource resolved first is what the request is refused for, got {parsed}",
             association.operation()
         );
