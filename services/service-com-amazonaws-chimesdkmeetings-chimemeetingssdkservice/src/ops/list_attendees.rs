@@ -3,7 +3,9 @@
 //! @op ListAttendees
 //! Pages over the attendees PERSISTED under one meeting, in the stable `AttendeeId`
 //! order the store keeps them in, honouring `max-results` and round-tripping
-//! `next-token` so a paging client sees each attendee exactly once.
+//! `next-token` so a paging client sees each attendee exactly once — and refusing a
+//! `next-token` this listing did not issue, so no caller resumes at a boundary this
+//! listing never offered.
 //!
 //! ## Shape of an operation
 //!
@@ -164,23 +166,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .next_token
             .as_deref()
             .filter(|token| !token.is_empty());
-        let resume_at = match requested_token {
-            None => None,
-            Some(token) => match crate::state::decode_page_token(token) {
-                Some(attendee_id) => Some(attendee_id),
-                // A token this service did not issue carries no page boundary, so the
-                // request cannot be served: refuse it rather than silently restarting.
-                None => {
-                    return Err(ListAttendeesErrorModeled::BadRequestException(
-                        crate::state::bad_request(
-                            "NextToken is not a token this service issued",
-                        ),
-                    )
-                    .into());
-                }
-            },
-        };
-
         // A pure read: it returns stored records and changes nothing.
         let store = state.lock();
         let Some(meeting) = store.meetings.get(&input.meeting_id) else {
@@ -189,10 +174,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The listing this call walks, and the key this store authenticates ITS boundaries
+        // under: a `NextToken` names a position in one meeting's attendee order, so the
+        // token is read under the same pair the page that offered it was minted with.
+        let listing = crate::state::attendee_listing_scope(&input.meeting_id);
+        let page_token_key = store.page_token_key();
+        let resume_at = match requested_token {
+            None => None,
+            Some(token) => {
+                match crate::state::decode_page_token(&page_token_key, &listing, token) {
+                    Some(attendee_id) => Some(attendee_id),
+                    // A token this listing did not issue carries no boundary OF THIS
+                    // listing, so the request cannot be served: refuse it rather than
+                    // resuming at a position the caller chose, which would answer with
+                    // attendees skipped and nothing saying any were.
+                    None => {
+                        return Err(ListAttendeesErrorModeled::BadRequestException(
+                            crate::state::bad_request(
+                                "NextToken is not a token this service issued",
+                            ),
+                        )
+                        .into());
+                    }
+                }
+            }
+        };
+
         let (attendees, next_token) = crate::state::page(
             meeting.attendees.iter(),
             resume_at.as_deref(),
             crate::state::page_size(input.max_results),
+            &page_token_key,
+            &listing,
         );
         Ok(ListAttendeesOutput {
             attendees: Some(attendees),

@@ -943,6 +943,338 @@ async fn list_attendees_refuses_a_next_token_it_did_not_issue() {
     );
 }
 
+/// Every `AttendeeId` `ListAttendees` reports for `meeting_id` with `max-results` of
+/// `page_size`, in the order the pages arrive, together with every `NextToken` the listing
+/// handed out along the way.
+///
+/// The walk is bounded by `expected`, the attendee count the caller created, so a listing
+/// whose token does not advance fails here instead of looping.
+async fn pages_of(
+    emulator: &Emulator,
+    meeting_id: &str,
+    page_size: i32,
+    expected: usize,
+    case: &str,
+) -> (Vec<String>, Vec<String>) {
+    let mut seen: Vec<String> = Vec::new();
+    let mut issued: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    let mut pages = 0usize;
+    loop {
+        pages += 1;
+        assert!(
+            pages <= expected + 2,
+            "case {case:?}: paging did not terminate after {pages} pages"
+        );
+        let mut query = format!("?max-results={page_size}");
+        if let Some(token) = &token {
+            query.push_str(&format!("&next-token={token}"));
+        }
+        let reply = emulator.list_attendees(meeting_id, &query).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: ListAttendees{query} expected 200, got {} with {:?}",
+            reply.status, reply.body
+        );
+        let attendees = reply.member("Attendees");
+        let page = attendees
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: Attendees is not a list: {attendees:?}"))
+            .clone();
+        for attendee in &page {
+            seen.push(string_member(attendee, "AttendeeId"));
+        }
+        match reply.body.get("NextToken").and_then(Value::as_str) {
+            Some(next) => {
+                issued.push(next.to_string());
+                token = Some(next.to_string());
+            }
+            None => break,
+        }
+    }
+    (seen, issued)
+}
+
+/// A meeting in `emulator` holding `count` attendees, answering its `MeetingId` and the
+/// `AttendeeId`s it holds in id order — the order `ListAttendees` pages them in.
+///
+/// `label` distinguishes one such meeting's request values from another's.
+async fn meeting_with_attendees(
+    emulator: &Emulator,
+    label: &str,
+    count: usize,
+) -> (String, Vec<String>) {
+    let meeting_id = emulator
+        .meeting_id_of_new_meeting(&minimal_meeting(
+            &format!("tok-{label}"),
+            "us-east-1",
+            &format!("ext-{label}"),
+        ))
+        .await;
+    let mut created = Vec::new();
+    for user in 0..count {
+        created.push(
+            emulator
+                .attendee_id_of_new_attendee(&meeting_id, &format!("user-{label}-{user}"))
+                .await,
+        );
+    }
+    created.sort();
+    (meeting_id, created)
+}
+
+/// `token` with ONE byte changed: the hexadecimal character at `index` replaced by another
+/// one, which is a value of exactly a minted token's shape naming a different byte string.
+fn with_byte_changed(token: &str, index: usize) -> String {
+    let mut characters: Vec<char> = token.chars().collect();
+    let character = characters
+        .get_mut(index)
+        .unwrap_or_else(|| panic!("the token has a character at {index}: {token:?}"));
+    *character = if *character == '0' { '1' } else { '0' };
+    characters.into_iter().collect()
+}
+
+/// Only a `next-token` THIS listing issued names a page boundary in it: every other value
+/// is refused with the modelled `BadRequestException` (HTTP 400) instead of being read as
+/// a position, whether a caller assembled it, altered one the listing issued, or was
+/// handed it by a different listing.
+#[tokio::test]
+async fn list_attendees_refuses_every_boundary_it_did_not_issue() {
+    // How many attendees each of the three meetings below gets, and the page size that
+    // makes the listing hand out a boundary: more attendees than fit on one page.
+    const ATTENDEES: usize = 3;
+    const PAGE_SIZE: i32 = 1;
+    /// The modelled length of `ListAttendeesRequest$NextToken` / `ListAttendeesResponse$NextToken`
+    /// (`smithy_query(query="operation",operation="ListAttendees")`): what this listing
+    /// issues has to be a value a later request may carry back.
+    const MAX_NEXT_TOKEN: usize = 4096;
+
+    // Three listings of the same form: the one under test, another meeting's in the same
+    // store, and one in a store of its own (another emulator process, or a restarted one).
+    let emulator = Emulator::new();
+    let (meeting_id, created) = meeting_with_attendees(&emulator, "boundary", ATTENDEES).await;
+    let (other_meeting_id, _) =
+        meeting_with_attendees(&emulator, "boundary-other", ATTENDEES).await;
+    let elsewhere = Emulator::new();
+    let (elsewhere_meeting_id, _) =
+        meeting_with_attendees(&elsewhere, "boundary-elsewhere", ATTENDEES).await;
+
+    let (_, issued) = pages_of(&emulator, &meeting_id, PAGE_SIZE, ATTENDEES, "this listing").await;
+    let genuine = issued
+        .first()
+        .cloned()
+        .expect("a listing of three attendees one per page issues a boundary");
+    assert!(
+        genuine.len() <= MAX_NEXT_TOKEN,
+        "an issued NextToken must fit the modelled length of {MAX_NEXT_TOKEN}, got {} \
+         characters",
+        genuine.len()
+    );
+    let (_, other_issued) = pages_of(
+        &emulator,
+        &other_meeting_id,
+        PAGE_SIZE,
+        ATTENDEES,
+        "another meeting's listing",
+    )
+    .await;
+    let (_, elsewhere_issued) = pages_of(
+        &elsewhere,
+        &elsewhere_meeting_id,
+        PAGE_SIZE,
+        ATTENDEES,
+        "another store's listing",
+    )
+    .await;
+
+    // The boundary the listing's own first token names: the second attendee in id order,
+    // which is an `AttendeeId` the caller already holds from creating it.
+    let boundary = created[1].clone();
+
+    // Rows span the ways a value can fail to be a boundary of THIS listing: shapes no
+    // listing issues, values a caller assembles out of what it knows (a bare id, a tagged
+    // id, an id behind an authenticator of its own), a token of this listing altered
+    // (first byte, last byte, truncated, extended), and genuine tokens of OTHER listings —
+    // another meeting's in this store, and one from another store altogether.
+    let cases: Vec<(&str, String)> = vec![
+        ("not hexadecimal at all", "not-a-token".to_string()),
+        ("hex of an untagged payload", "6162636465".to_string()),
+        ("the bare AttendeeId of the boundary", boundary.clone()),
+        ("hex of the boundary AttendeeId", hex::encode(&boundary)),
+        (
+            "hex of a tagged boundary a caller assembled",
+            hex::encode(format!("attendee:{boundary}")),
+        ),
+        (
+            "an authenticator a caller made up over the boundary",
+            hex::encode([vec![0_u8; 32], boundary.as_bytes().to_vec()].concat()),
+        ),
+        (
+            "a token of this listing with its first byte changed",
+            with_byte_changed(&genuine, 0),
+        ),
+        (
+            "a token of this listing with its last byte changed",
+            with_byte_changed(&genuine, genuine.len() - 1),
+        ),
+        (
+            "a token of this listing with its last byte dropped",
+            genuine[..genuine.len() - 2].to_string(),
+        ),
+        (
+            "a token of this listing with a byte appended",
+            format!("{genuine}00"),
+        ),
+        (
+            "a token another meeting's listing issued",
+            other_issued
+                .first()
+                .cloned()
+                .expect("the other listing issues a boundary too"),
+        ),
+        (
+            "a token another store's listing issued",
+            elsewhere_issued
+                .first()
+                .cloned()
+                .expect("the listing in the other store issues a boundary too"),
+        ),
+    ];
+
+    for (case, token) in &cases {
+        let reply = emulator
+            .list_attendees(&meeting_id, &format!("?next-token={token}"))
+            .await;
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: expected HTTP 400 for {token:?}, got {} with {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error_code.as_deref(),
+            Some("BadRequestException"),
+            "case {case:?}: expected the modelled BadRequestException, got {:?}",
+            reply.error_code
+        );
+    }
+
+    // Nothing the refusals touched: the listing still reports every attendee it holds,
+    // and the boundary it DID issue still resumes it.
+    let (seen, _) = pages_of(
+        &emulator,
+        &meeting_id,
+        PAGE_SIZE,
+        ATTENDEES,
+        "after the refusals",
+    )
+    .await;
+    assert_eq!(
+        seen, created,
+        "after the refused tokens the listing must still report every attendee in id \
+         order, got {seen:?}"
+    );
+    let resumed = emulator
+        .list_attendees(
+            &meeting_id,
+            &format!("?max-results={PAGE_SIZE}&next-token={genuine}"),
+        )
+        .await;
+    assert_eq!(
+        resumed.status, 200,
+        "the boundary this listing issued must resume it, got {} with {:?}",
+        resumed.status, resumed.body
+    );
+    assert_eq!(
+        resumed
+            .member("Attendees")
+            .as_array()
+            .map(|page| page.iter().map(|a| string_member(a, "AttendeeId")).collect()),
+        Some(vec![created[1].clone()]),
+        "the boundary names the first attendee not yet returned, got {:?}",
+        resumed.member("Attendees")
+    );
+}
+
+/// A `next-token` resumes the listing that ISSUED it and no other, so a boundary taken in
+/// one meeting's attendees never truncates another meeting's listing — and reading a page
+/// twice with the same boundary answers the same page, because a listing reports and
+/// consumes nothing.
+#[tokio::test]
+async fn a_next_token_resumes_only_the_listing_that_issued_it() {
+    // Rows differ along what the rule generalises over: how many attendees each listing
+    // holds and how many of them a page carries, so a boundary falls at the start of a
+    // listing, inside it and at its last page.
+    let cases: &[(&str, usize, i32)] = &[
+        ("three attendees, one per page", 3, 1),
+        ("four attendees, two per page", 4, 2),
+        ("five attendees, two per page", 5, 2),
+    ];
+
+    for (index, (case, count, page_size)) in cases.iter().enumerate() {
+        let emulator = Emulator::new();
+        let (first, first_attendees) =
+            meeting_with_attendees(&emulator, &format!("cross-{index}-a"), *count).await;
+        let (second, second_attendees) =
+            meeting_with_attendees(&emulator, &format!("cross-{index}-b"), *count).await;
+
+        // The listing resumed by its OWN boundaries reports exactly what it holds, each
+        // attendee once.
+        let (seen, issued) = pages_of(&emulator, &first, *page_size, *count, case).await;
+        assert_eq!(
+            seen, first_attendees,
+            "case {case:?}: paging a listing with its own boundaries must report every \
+             attendee once, in id order, got {seen:?}"
+        );
+        assert!(
+            !issued.is_empty(),
+            "case {case:?}: a listing of {count} attendees {page_size} per page must issue \
+             a boundary"
+        );
+
+        // Not one of those boundaries names a position in the OTHER meeting's listing,
+        // whatever the ids in it sort like.
+        for token in &issued {
+            let reply = emulator
+                .list_attendees(&second, &format!("?next-token={token}"))
+                .await;
+            assert_eq!(
+                reply.status, 400,
+                "case {case:?}: a boundary of another listing must be refused, got {} with \
+                 {:?}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                reply.error_code.as_deref(),
+                Some("BadRequestException"),
+                "case {case:?}: expected the modelled BadRequestException, got {:?}",
+                reply.error_code
+            );
+        }
+
+        // And the other listing is whole: nothing of it was skipped or consumed.
+        let (seen_second, _) = pages_of(&emulator, &second, *page_size, *count, case).await;
+        assert_eq!(
+            seen_second, second_attendees,
+            "case {case:?}: the other listing must still report every attendee it holds, \
+             got {seen_second:?}"
+        );
+
+        // A boundary is a position, not a one-shot ticket: the same token asked twice
+        // answers the same page.
+        let query = format!("?max-results={page_size}&next-token={}", issued[0]);
+        let once = emulator.list_attendees(&first, &query).await;
+        let twice = emulator.list_attendees(&first, &query).await;
+        assert_eq!(
+            once.member("Attendees"),
+            twice.member("Attendees"),
+            "case {case:?}: the same boundary must answer the same page twice, got {:?} \
+             then {:?}",
+            once.member("Attendees"),
+            twice.member("Attendees")
+        );
+    }
+}
+
 /// Every READER of the loop answers the modelled `NotFoundException` (HTTP 404) for a
 /// `MeetingId` that is well formed but names nothing, and the modelled
 /// `ForbiddenException` (HTTP 403) for an `AttendeeId` that names no attendee of the LIVE

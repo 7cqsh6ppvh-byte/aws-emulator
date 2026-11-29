@@ -37,6 +37,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest as _, Sha256};
 
+use ::service_common::page_tokens::{scope_digest, PageTokenKey};
+
 use crate::ops::types::{
     Attendee, AttendeeCapabilities, BadRequestException, ForbiddenException,
     LimitExceededException, MediaPlacement, Meeting, MeetingFeaturesConfiguration,
@@ -542,6 +544,12 @@ pub struct ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState {
     /// first, so a reader can tell a meeting that ended from an id that never named one.
     /// Bounded by [`MAX_ENDED_MEETINGS`]: recording one past the bound drops the oldest.
     ended_meetings: VecDeque<String>,
+    /// The secret this store's `ListAttendees` page tokens are authenticated under, drawn
+    /// from the system's randomness when the store is created and never revealed. It is
+    /// what tells a boundary this store OFFERED from one a caller assembled: a token
+    /// carries its cursor under this key, and no caller can produce the authenticator for
+    /// a cursor of its own ([`encode_page_token`]).
+    page_token_key: PageTokenKey,
     /// Counter the minted ids and join tokens are derived from. Never an id itself.
     next_seq: u64,
 }
@@ -689,6 +697,16 @@ impl ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState {
         } else {
             meeting_not_found(meeting_id)
         }
+    }
+
+    /// The key this store's page tokens are authenticated under ([`encode_page_token`],
+    /// [`decode_page_token`]).
+    ///
+    /// Handed out by value — [`PageTokenKey`] is `Copy` — so a listing can take the key
+    /// off the store and go on to borrow the records it is about to report in the same
+    /// call.
+    pub fn page_token_key(&self) -> PageTokenKey {
+        self.page_token_key
     }
 
     /// The next value of this store's monotonic id counter.
@@ -1008,25 +1026,57 @@ pub fn page_size(max_results: Option<i32>) -> usize {
     usize::try_from(bound).unwrap_or(1)
 }
 
-/// Prefix carried inside a pagination token, so a token from somewhere else is refused
-/// rather than read as an `AttendeeId`.
-const PAGE_TOKEN_PREFIX: &str = "attendee:";
+/// The byte separating the two parts of the cursor inside a page token, and which neither
+/// part contains: the sequence ahead of it is hexadecimal ([`scope_digest`]) and the
+/// position behind it a `GuidString`.
+const CURSOR_SEPARATOR: char = '\u{1f}';
 
-/// Encode the opaque `NextToken` that resumes a listing AT `next_id`.
+/// The text naming ONE listing of this service: the collection walked, and the parent it
+/// is walked under.
 ///
-/// Opaque to the caller (hex of a tagged byte string) because the model gives `NextToken`
-/// no structure: a client must pass back what it was handed, not construct one. 2 hex
-/// characters per byte keeps it inside the modelled length 0..4096 for any `AttendeeId`.
-pub fn encode_page_token(next_id: &str) -> String {
-    hex::encode(format!("{PAGE_TOKEN_PREFIX}{next_id}"))
+/// A page boundary is a position in ONE sequence, so the sequence is part of what a token
+/// carries: this service's only paginated read walks the attendees of one meeting
+/// (`GET /meetings/{MeetingId}/attendees`), and a position in one meeting's attendee order
+/// names nothing in another's. The scope travels inside a token as the fixed-width
+/// [`scope_digest`] of this text rather than verbatim, so what an issued token costs on the
+/// wire is a property of this service and not of the request that asked for it.
+pub fn attendee_listing_scope(meeting_id: &str) -> String {
+    format!("ListAttendees/meetings/{meeting_id}/attendees")
 }
 
-/// The `AttendeeId` a page token resumes at, or `None` when the token was not one this
-/// service issued.
-pub fn decode_page_token(token: &str) -> Option<String> {
+/// The opaque `NextToken` that resumes the listing of `scope` AT `next_id`, authenticated
+/// under the issuing store's `key`.
+///
+/// Opaque to the caller because the model gives `NextToken` no structure: a client passes
+/// back what it was handed and cannot construct one. The cursor travels under
+/// [`PageTokenKey`]'s authenticator — the one way this emulator's services tell a token
+/// they ISSUED from one a caller built — so the only boundaries this service reads are the
+/// ones it offered, for the listing it offered them for. It is rendered hexadecimal, this
+/// service's spelling for every opaque value it hands out, which also travels unchanged in
+/// the `next-token` query string the operation binds the member to; 2 characters per byte
+/// keeps the result far inside the modelled length 0..4096.
+pub fn encode_page_token(key: &PageTokenKey, scope: &str, next_id: &str) -> String {
+    hex::encode(key.mint(&format!(
+        "{}{CURSOR_SEPARATOR}{next_id}",
+        scope_digest(scope)
+    )))
+}
+
+/// The position `token` resumes the listing of `scope` at, or `None` for any value that
+/// listing did not issue.
+///
+/// Three ways a value names no boundary here, which is every way one can fail to be a
+/// token of this listing: it is not hexadecimal at all; it is not a token this store
+/// minted ([`PageTokenKey::cursor_of`] answers `None` — too short, tampered with, or
+/// minted under another store's key, which is what a caller assembling its own value
+/// cannot get past); or it was minted for ANOTHER listing, whose position means nothing
+/// here. The caller refuses such a token rather than seeking its own listing to a position
+/// the caller chose.
+pub fn decode_page_token(key: &PageTokenKey, scope: &str, token: &str) -> Option<String> {
     let bytes = hex::decode(token).ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    text.strip_prefix(PAGE_TOKEN_PREFIX).map(str::to_string)
+    let cursor = key.cursor_of(&bytes)?;
+    let (minted_for, position) = cursor.split_once(CURSOR_SEPARATOR)?;
+    (minted_for == scope_digest(scope)).then(|| position.to_string())
 }
 
 /// One page of an ordered `(key, record)` sequence, plus the `NextToken` that continues
@@ -1037,18 +1087,24 @@ pub fn decode_page_token(token: &str) -> Option<String> {
 /// the token names was deleted between the two calls: the scan simply continues at the
 /// next key. Together with the stable key order of a `BTreeMap`, that is what makes a
 /// paging client see each attendee exactly once.
+///
+/// The token handed back is minted for `scope` under `key` ([`encode_page_token`]) — the
+/// same pair the caller read the incoming token with — so a listing can only be continued
+/// by the listing that offered the boundary.
 pub fn page<'a, T: Clone + 'a>(
     ordered: impl IntoIterator<Item = (&'a String, &'a T)>,
     resume_at: Option<&str>,
     page_size: usize,
+    key: &PageTokenKey,
+    scope: &str,
 ) -> (Vec<T>, Option<String>) {
     let mut records = Vec::new();
-    for (key, record) in ordered {
-        if resume_at.is_some_and(|from| key.as_str() < from) {
+    for (record_key, record) in ordered {
+        if resume_at.is_some_and(|from| record_key.as_str() < from) {
             continue;
         }
         if records.len() == page_size {
-            return (records, Some(encode_page_token(key)));
+            return (records, Some(encode_page_token(key, scope, record_key)));
         }
         records.push(record.clone());
     }

@@ -10,6 +10,8 @@ build = "build.rs"
 engine = { workspace = true }
 # `chime_family`: the request-claim rule for the six services that share the `chime`
 # SigV4 signing name, stated once rather than inlined in this service's `can_handle`.
+# `page_tokens`: the one way a service tells a continuation token it ISSUED from one a
+# caller built, which `ListAttendees` authenticates its `NextToken` with.
 service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
