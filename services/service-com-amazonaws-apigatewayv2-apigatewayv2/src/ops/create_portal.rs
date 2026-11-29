@@ -336,17 +336,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             }
         };
-        // The portal's default domain name is the address this emulator SERVES the portal's
-        // site at: "this domain name is generated and managed by API Gateway", and what a
-        // client does with the member is fetch it, so it names the address the site answers on
-        // — the `host:port` of the socket the portal was given, or this emulator's own
-        // endpoint with the portal's reserved path when no socket could be opened for it
-        // (`site_base`, settled above). AWS publishes a generated DNS name there; no resolver
-        // a client of this machine has answers for a name this emulator could mint, so a name
-        // of that form would announce an address nothing reaches, and the portal data plane
-        // claims whatever each portal RECORDS here host-style
-        // (`crate::service::portal`), so the address announced is the address served.
-        let portal_default_domain_name = site_base.clone();
+        // "The portal default domain name. This domain name is generated and managed by API
+        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`, typed
+        // `__stringMin3Max256`): the member is a DOMAIN NAME — dot-separated host labels, no
+        // scheme, no `:port` and no path — generated from the portal's own id and the Region
+        // it lives in (`crate::state::announced_portal_default_domain_name`), in the zone this
+        // emulator may announce a name of its own in. The PORT a client then connects on
+        // belongs to the portal's own socket and travels in the URL-typed members that send a
+        // client to the site (`site_base`, settled above), never in this one. The portal data
+        // plane claims whatever each portal RECORDS here host-style
+        // (`crate::service::portal`), so the name announced is a name this emulator serves the
+        // portal's site on.
+        let portal_default_domain_name = crate::state::announced_portal_default_domain_name(
+            &portal_id,
+            &region,
+            ctx.parts(),
+            ctx.endpoint().as_str(),
+        );
 
         let mut store = state.lock();
         weigh(&store, &included_portal_product_arns)?;

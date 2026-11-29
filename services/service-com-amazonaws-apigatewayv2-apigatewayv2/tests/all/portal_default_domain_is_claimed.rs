@@ -24,10 +24,11 @@
 //! addressed at (a loopback address with a port, a loopback name with a port, this service's
 //! own AWS host).
 //!
-//! The second case is the other form the announcement takes, which no suite reaches through
-//! an operation: an emulator that can open NO socket for the portal — what a host driving
-//! this emulator in process hands it — announces its OWN endpoint with the portal's reserved
-//! site path, which is an address it answers for that portal just the same.
+//! The second case is the one an emulator that can open NO socket for the portal takes —
+//! what a host driving this emulator in process hands it: the member is the portal's own
+//! generated name there too, because a NAME is what this member carries whether or not a
+//! socket could be opened for the site, and that name is claimed for the portal just the
+//! same.
 //!
 //! The sibling suites assert what the name answers (`portal_data_plane`), that the address is
 //! dialable over a real connection (`portal_published_address`,
@@ -38,15 +39,14 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
-    LOCAL_ENDPOINT_PREFIX, PORTAL_ENDPOINT_LABEL,
-};
-
 use crate::api_lifecycle::{as_str, call_at_host, emulator};
 use crate::portal_data_plane::{
     fetch, fetch_path_until_served, refused, served, FORBIDDEN, FORBIDDEN_MESSAGE,
 };
-use crate::portal_lifecycle::{assert_published_domain_name, custom_colors, portal_content};
+use crate::portal_lifecycle::{
+    assert_published_domain_name, custom_colors, portal_content, ANNOUNCED_LOOPBACK_NAME,
+    PORTAL_DOMAIN_ID_PREFIX, PORTAL_DOMAIN_LABEL,
+};
 
 /// One row: the endpoint the row's calls are addressed at, the Region they are signed for,
 /// the `EndpointConfiguration` the create names and how many portal products the portal
@@ -271,16 +271,15 @@ async fn the_announced_default_domain_is_a_host_this_emulator_claims() {
     );
 }
 
-/// RULE, on the other form the announcement takes: an emulator that can open NO socket for
-/// the portal announces its OWN endpoint with the portal's reserved site path — still a host
-/// it claims for that portal, never a generated name nothing on this machine resolves.
+/// RULE, on an emulator that can open NO socket for the portal: the announced default domain
+/// is the portal's own generated NAME there too — the member carries a name whatever address
+/// the site itself is served at — and it is a host this emulator claims for that portal.
 ///
 /// The runtime this drives the create on has no IO driver, which is what a host that embeds
-/// this emulator may hand a request: no socket can be bound at all on it, so the create takes
-/// the branch that names this emulator's own endpoint. Nothing here is timed — the runtime
-/// only decides whether a socket can exist.
+/// this emulator may hand a request: no socket can be bound at all on it, so the portal gets
+/// none. Nothing here is timed — the runtime only decides whether a socket can exist.
 #[test]
-fn an_emulator_that_opens_no_socket_announces_its_own_endpoint_for_the_portal() {
+fn an_emulator_that_opens_no_socket_announces_the_generated_name_for_the_portal() {
     let case = "a portal created on a runtime where no socket can be opened";
     let endpoint = "127.0.0.1:9297";
     let region = "us-west-2";
@@ -312,9 +311,12 @@ fn an_emulator_that_opens_no_socket_announces_its_own_endpoint_for_the_portal() 
         assert_published_domain_name(case, &value, &portal_id);
         assert_eq!(
             value,
-            format!("{endpoint}/{LOCAL_ENDPOINT_PREFIX}/{PORTAL_ENDPOINT_LABEL}/{portal_id}"),
-            "case {case:?}: expected this emulator's own endpoint with the portal's reserved \
-             site path, got {value:?}"
+            format!(
+                "{PORTAL_DOMAIN_ID_PREFIX}{portal_id}.{PORTAL_DOMAIN_LABEL}.{region}.\
+                 {ANNOUNCED_LOOPBACK_NAME}"
+            ),
+            "case {case:?}: expected the name generated from the portal's own id and Region, \
+             got {value:?}"
         );
 
         // Claimed there just as it is on a socket of the portal's own: the refusal before a

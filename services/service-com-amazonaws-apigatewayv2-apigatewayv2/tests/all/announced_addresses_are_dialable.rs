@@ -4,19 +4,23 @@
 //! REACHED at.
 //!
 //! The rule, one level above the recorded cases (an HTTP api whose `ApiEndpoint` and a portal
-//! whose `PortalDefaultDomainName` named a host the client resolved nowhere):
+//! whose announced site URL named a host the client resolved nowhere):
 //!
 //! > A member that hands a caller an address to dial — `Api$ApiEndpoint`, "The URI of the API …
 //! > The stage name is typically appended to this URI to form a complete path to a deployed API
-//! > stage", and `EndpointConfigurationResponse$PortalDefaultDomainName`, the domain "generated
-//! > and managed by API Gateway" that a portal's site is served on — is a value the caller
-//! > DIALS. So this emulator fills it with an address it is reached at: the `host:port` of the
-//! > listener serving that resource, or the endpoint the request arrived at, with whatever
-//! > cannot be carried in the host (which resource of several a shared address serves) carried
-//! > in the reserved data-plane path. A DNS name of the form AWS publishes is never announced:
-//! > no resolver a client of this machine has answers for it — not in AWS's own zone, which
-//! > leads away from this process, and not in a zone of this emulator's own — so announcing one
-//! > announces an address nothing reaches.
+//! > stage", and `Preview$PreviewUrl`, the URL a portal's own site is served at — is a value
+//! > the caller DIALS. So this emulator fills it with an address it is reached at: the
+//! > `host:port` of the listener serving that resource, or the endpoint the request arrived at,
+//! > with whatever cannot be carried in the host (which resource of several a shared address
+//! > serves) carried in the reserved data-plane path. A DNS name of the form AWS publishes is
+//! > never announced: no resolver a client of this machine has answers for it — not in AWS's
+//! > own zone, which leads away from this process, and not in a zone of this emulator's own —
+//! > so announcing one announces an address nothing reaches.
+//!
+//! A member that hands a caller a NAME rather than an address is not one of these:
+//! `EndpointConfigurationResponse$PortalDefaultDomainName` is the domain "generated and managed
+//! by API Gateway", which carries no port and is written in a `Host` header rather than dialled
+//! as it stands (`portal_domain_name_is_not_an_authority`).
 //!
 //! The rows span what the rule generalises over: the resource whose address is announced (an
 //! HTTP api, a WEBSOCKET api, a portal), the operation that mints it (`CreateApi`, `ImportApi`,
@@ -54,17 +58,24 @@ enum Announced {
     /// `CreateApi` with `ProtocolType=WEBSOCKET` -> `apiEndpoint`, whose data plane is a socket
     /// of the api's own.
     WebSocketApi,
-    /// `CreatePortal` -> `endpointConfiguration.portalDefaultDomainName`.
+    /// `CreatePortal` + `PreviewPortal` -> `GetPortal`'s `preview.previewUrl`, the URL-typed
+    /// member that sends a client to the portal's site.
     Portal,
 }
 
-/// One row: the announced member, the Region the calls are signed for, and the scheme the
-/// announced value carries (none for a member that is not a URL).
+/// One row: the announced member, the Region the calls are signed for, the scheme the
+/// announced value carries (none for a member that is not a URL), and the path of the
+/// resource's OWN site the value carries where the resource has a listener of its own.
 struct Row {
     case: &'static str,
     announced: Announced,
     region: &'static str,
     scheme: Option<&'static str>,
+    /// The path the announced value carries when the resource is reached on a listener of its
+    /// own, where no segment is needed to say WHICH resource the address serves: empty for an
+    /// api, whose endpoint is the api's root, and the preview's own segment for the portal URL
+    /// that names the portal's preview.
+    site_path: &'static str,
 }
 
 fn rows() -> Vec<Row> {
@@ -74,24 +85,28 @@ fn rows() -> Vec<Row> {
             announced: Announced::HttpApi,
             region: REGION,
             scheme: Some("https"),
+            site_path: "",
         },
         Row {
             case: "the same member on an api minted by an import, in another Region",
             announced: Announced::ImportedApi,
             region: OTHER_REGION,
             scheme: Some("https"),
+            site_path: "",
         },
         Row {
             case: "a WEBSOCKET api, whose data plane is a socket of its own",
             announced: Announced::WebSocketApi,
             region: REGION,
             scheme: Some("wss"),
+            site_path: "",
         },
         Row {
-            case: "the recorded case: a portal's default domain",
+            case: "the recorded case: the URL a portal's site is announced at",
             announced: Announced::Portal,
             region: OTHER_REGION,
-            scheme: None,
+            scheme: Some("https"),
+            site_path: "/preview",
         },
     ]
 }
@@ -192,14 +207,40 @@ async fn announced(emulator: &MultiServiceRouter, row: &Row, host: &str) -> (Str
                 status, 201,
                 "case {case:?}: CreatePortal must answer 201, got {status} {created}"
             );
-            let endpoint = created
-                .get("endpointConfiguration")
-                .cloned()
-                .unwrap_or(Value::Null);
-            (
-                as_str(&created, "portalId"),
-                as_str(&endpoint, "portalDefaultDomainName"),
+            let portal_id = as_str(&created, "portalId");
+            // The member that hands a client an ADDRESS for the portal's site is the
+            // URL-typed one: `Preview$PreviewUrl`, reported once a preview has been started.
+            // (`EndpointConfigurationResponse$PortalDefaultDomainName` is a NAME, not an
+            // address — it carries no port and nothing dials it as it stands — and its form is
+            // `portal_domain_name_is_not_an_authority`'s subject.)
+            let (status, started) = call_at_host(
+                emulator,
+                host,
+                row.region,
+                "POST",
+                &format!("/v2/portals/{portal_id}/preview"),
+                Some(serde_json::json!({})),
             )
+            .await;
+            assert_eq!(
+                status, 202,
+                "case {case:?}: PreviewPortal must answer 202, got {status} {started}"
+            );
+            let (status, read) = call_at_host(
+                emulator,
+                host,
+                row.region,
+                "GET",
+                &format!("/v2/portals/{portal_id}"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: GetPortal must answer 200, got {status} {read}"
+            );
+            let preview = read.get("preview").cloned().unwrap_or(Value::Null);
+            (portal_id, as_str(&preview, "previewUrl"))
         }
     }
 }
@@ -267,10 +308,10 @@ async fn every_announced_address_is_one_a_client_of_this_machine_can_dial() {
         // for an authority naming no port or a zero one.
         let port = crate::published_invoke_socket_front_door::dialable_port(case, &authority);
         // A shared address names WHICH resource it serves in the reserved data-plane path; a
-        // listener of the resource's own needs no such segment, and then the value carries no
-        // path at all.
+        // listener of the resource's own needs no such segment, and then the value carries only
+        // the path of that resource's own site.
         assert!(
-            path.is_empty() || path.contains(&resource_id),
+            path.is_empty() || path.contains(&resource_id) || path == row.site_path,
             "case {case:?}: expected the path of an announced address to name the resource \
              {resource_id:?}, got {announced:?}"
         );

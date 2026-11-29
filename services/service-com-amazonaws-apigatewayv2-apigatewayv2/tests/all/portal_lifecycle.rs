@@ -834,32 +834,30 @@ const DOMAIN_NAME_LENGTH: (usize, usize) = (3, 256);
 /// (`service_common::data_plane_addressing::LOOPBACK_ZONE`).
 pub(crate) const ANNOUNCED_LOOPBACK_NAME: &str = "localhost";
 
-/// The labels AWS generates a portal's default domain name from, around the portal's own id
-/// and the Region it lives in: `p-{portalId}.apigw-portal.{region}.on.aws` — the form this
-/// emulator can announce for no portal, because nothing on the machine it runs on resolves a
-/// name of that shape.
+/// The labels a portal's default domain name is generated from, around the portal's own id
+/// and the Region it lives in: `p-{portalId}.apigw-portal.{region}.{zone}` — the form AWS
+/// generates (`p-{portalId}.apigw-portal.{region}.on.aws`) with the zone this emulator may
+/// announce a name of its own in in place of AWS's.
 pub(crate) const PORTAL_DOMAIN_ID_PREFIX: &str = "p-";
 pub(crate) const PORTAL_DOMAIN_LABEL: &str = "apigw-portal";
 
-/// The reserved path segments a portal's site is served behind on an address of this
-/// emulator's own: `/_aws/portal/{portal-id}`.
-const PORTAL_SITE_PATH_PREFIX: &str = "/_aws/portal/";
-
-/// Assert `value` is the address this emulator SERVES the portal `portal_id`'s site at, which
-/// is what the portal publishes as its default domain.
+/// Assert `value` is the DOMAIN NAME this emulator generated for the portal `portal_id`,
+/// which is what the portal publishes as its default domain.
 ///
 /// `PortalDefaultDomainName` is "the portal default domain name. This domain name is
 /// generated and managed by API Gateway", typed `__stringMin3Max256`, and what a client does
-/// with the value is FETCH it — so it has to name an address this emulator is reached at.
-/// That is one of two forms: the `host:port` of the socket the portal was given, whose host is
-/// a loopback address the core bound (the address every client of this machine dials), or this
-/// emulator's own endpoint followed by the portal's own reserved site path, for a portal that
-/// got no socket of its own. A name in AWS's own zone, or one this emulator mints in a zone of
-/// its own, is neither: no resolver a client of this machine has answers for it, so announcing
-/// one announces an address nothing reaches.
+/// with the value is RESOLVE it, write it in a `Host` header and point a CNAME or a Route 53
+/// alias record at it — so it is a name and nothing else: dot-separated host labels, with no
+/// scheme, no userinfo, no `:port` and no path. The labels around the portal's own id and
+/// Region are the ones AWS generates; the ZONE is this emulator's own, because a name under
+/// API Gateway's zone leads away from this process.
 ///
-/// The Region the portal lives in is no part of any address of this process, so this takes
-/// none: a caller that wants it in its own failure message states it there.
+/// The ADDRESS a client dials — which carries the port of the socket the portal was given —
+/// is the portal's site base, what the URL-typed members that send a client to the site
+/// carry; it is never this member.
+///
+/// The Region the portal lives in is one label of the name, so this takes none: it is
+/// asserted by the suite that states which Region a row signs for.
 pub(crate) fn assert_published_domain_name(case: &str, value: &str, portal_id: &str) {
     let (min, max) = DOMAIN_NAME_LENGTH;
     let length = value.chars().count();
@@ -867,53 +865,52 @@ pub(crate) fn assert_published_domain_name(case: &str, value: &str, portal_id: &
         (min..=max).contains(&length),
         "case {case:?}: expected a value of {min}..{max} characters, got {length} in {value:?}"
     );
+    // The defect this pins: an AUTHORITY — a host with the port of a socket, and the portal's
+    // reserved site path behind it — is not a domain name at all, so no client can resolve it
+    // or alias a record to it.
     assert!(
-        !value.contains("://") && !value.contains(' ') && !value.contains('@'),
-        "case {case:?}: expected an address of this emulator with no scheme or userinfo, got \
+        !value.contains("://")
+            && !value.contains(' ')
+            && !value.contains('@')
+            && !value.contains('/')
+            && !value.contains(':'),
+        "case {case:?}: expected a bare domain name with no scheme, userinfo, port or path, \
+         got {value:?} (portal {portal_id})"
+    );
+    let labels: Vec<&str> = value.split('.').collect();
+    assert!(
+        labels.len() >= 3 && labels.iter().all(|label| !label.is_empty()),
+        "case {case:?}: expected dot-separated host labels, got {value:?} (portal {portal_id})"
+    );
+    // Generated FROM THE PORTAL: its own id behind the prefix AWS writes it with, then the
+    // endpoint label, so two portals are published under two names and the name says which
+    // portal it belongs to.
+    assert_eq!(
+        labels.first().copied().unwrap_or_default(),
+        format!("{PORTAL_DOMAIN_ID_PREFIX}{portal_id}"),
+        "case {case:?}: expected the portal's own id as the first label of {value:?}"
+    );
+    assert_eq!(
+        labels.get(1).copied().unwrap_or_default(),
+        PORTAL_DOMAIN_LABEL,
+        "case {case:?}: expected the generated endpoint label in {value:?} (portal {portal_id})"
+    );
+    assert!(
+        !value.to_ascii_lowercase().ends_with(".amazonaws.com")
+            && !value.to_ascii_lowercase().ends_with(".on.aws"),
+        "case {case:?}: a name in AWS's own zone leads away from this emulator, got {value:?} \
+         (portal {portal_id})"
+    );
+    // The ZONE is one this emulator may announce a name of its own in: every caller below
+    // reaches it at an address, at the loopback name, or at one of AWS's own hosts, and the
+    // name a resolver answers with the interface the core binds is what all three announce in
+    // (`service_common::data_plane_addressing::announced_zone_of_authority`).
+    assert_eq!(
+        labels.last().copied().unwrap_or_default(),
+        ANNOUNCED_LOOPBACK_NAME,
+        "case {case:?}: expected the name to sit in the zone this emulator announces in, got \
          {value:?} (portal {portal_id})"
     );
-    let (authority, path) = match value.find('/') {
-        Some(at) => (&value[..at], &value[at..]),
-        None => (value, ""),
-    };
-    let host = authority
-        .rsplit_once(':')
-        .map_or(authority, |(host, _port)| host)
-        .trim_matches(|character| character == '[' || character == ']');
-    // The defect this pins: the GENERATED name AWS answers with — the portal's own id and the
-    // endpoint label, in whatever zone — is a name nothing on this machine resolves, so it is
-    // never the address this emulator announces.
-    assert!(
-        !host.contains(&format!(
-            "{PORTAL_DOMAIN_ID_PREFIX}{portal_id}.{PORTAL_DOMAIN_LABEL}"
-        )),
-        "case {case:?}: expected an address this emulator is reached at, got the generated \
-         domain name {value:?} (portal {portal_id})"
-    );
-    assert!(
-        host.parse::<std::net::IpAddr>().is_ok()
-            || host.eq_ignore_ascii_case(ANNOUNCED_LOOPBACK_NAME),
-        "case {case:?}: expected the published site to be announced on an address a client of \
-         this machine dials, got the host {host:?} in {value:?} (portal {portal_id})"
-    );
-    // Either the portal's own socket, which names a port and carries no path, or this
-    // emulator's own endpoint with the portal's reserved site path behind it.
-    if path.is_empty() {
-        assert!(
-            authority
-                .rsplit_once(':')
-                .is_some_and(|(_host, port)| port.parse::<u16>().is_ok_and(|port| port != 0)),
-            "case {case:?}: a portal published on a socket of its own must name the port it \
-             landed on, got {value:?} (portal {portal_id})"
-        );
-    } else {
-        assert_eq!(
-            path,
-            format!("{PORTAL_SITE_PATH_PREFIX}{portal_id}"),
-            "case {case:?}: a portal published on this emulator's own endpoint must name its \
-             own reserved site path, got {value:?}"
-        );
-    }
 }
 
 /// The default domain name a portal body reports.

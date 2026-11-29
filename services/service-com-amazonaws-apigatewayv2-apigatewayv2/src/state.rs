@@ -4071,9 +4071,9 @@ pub fn portal_default_domain_name(portal_id: &str, region: &str, zone: &str) -> 
     )
 }
 
-/// The default domain name this emulator ANNOUNCES for a portal when it is reached at NO
-/// ADDRESS AT ALL: the portal's own labels ([`portal_default_domain_name`]) in the zone this
-/// emulator may announce a name of its own in.
+/// The default domain name this emulator ANNOUNCES for a portal: the portal's own labels
+/// ([`portal_default_domain_name`]) in the zone this emulator may announce a name of its own
+/// in.
 ///
 /// The ZONE is the workspace's one reading of that question
 /// (`service_common::data_plane_addressing::announced_zone_of_authority`): the zone of the
@@ -4087,11 +4087,12 @@ pub fn portal_default_domain_name(portal_id: &str, region: &str, zone: &str) -> 
 /// (`crate::service::portal`, which compares an addressed host against the name each portal
 /// RECORDS), so the name a portal publishes is a name this emulator serves its site on.
 ///
-/// It is the FALLBACK behind [`announced_portal_site_base`], not what a portal of a served
-/// emulator publishes: no resolver a client of this machine has answers for a name of this
-/// form, so a portal whose site is served at an address of this process publishes THAT
-/// address instead — the one its create recorded ([`Portal::site_base`]) — and a client that
-/// reads the member dials what it was given.
+/// It is settled ONCE, by the create, and stored on the record
+/// (`Portal::endpoint_configuration`), so every later reader of the portal reports that one
+/// name and no later caller's endpoint moves it. The address a client DIALS — which carries
+/// the port of the socket the portal was given, and so is no domain name — is the portal's
+/// site base ([`announced_portal_site_base`]), what the URL-typed members that send a client
+/// to the site are built on.
 pub fn announced_portal_default_domain_name(
     portal_id: &str,
     region: &str,
@@ -4129,10 +4130,12 @@ pub fn portal_preview_url(site_base: &str) -> String {
     format!("https://{site_base}/{PORTAL_PREVIEW_SEGMENT}")
 }
 
-/// The address a portal's WEBSITE is announced at — the base of every member that sends a
-/// client to the site, the URL-typed ones (`Preview$PreviewUrl`) and the default domain the
-/// portal reports — when the portal has no socket of its own to publish
-/// ([`portal_transport`]).
+/// The address a portal's WEBSITE is announced at — the base of every URL-typed member that
+/// sends a client to the site (`Preview$PreviewUrl`) — when the portal has no socket of its
+/// own to publish ([`portal_transport`]).
+///
+/// It is NOT the portal's default domain name: that member is a name, and this is an address
+/// a client dials, which may carry a port and the portal's own path.
 ///
 /// A URL a client FETCHES has to lead back to this emulator, so this names an address this
 /// process is REACHED at:

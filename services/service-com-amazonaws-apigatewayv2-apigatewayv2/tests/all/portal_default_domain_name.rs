@@ -9,19 +9,19 @@
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and a client
-//! > FETCHES the value — so this emulator publishes the address it serves that portal's site
-//! > at: the `host:port` of the socket the portal was given, or its own endpoint with the
-//! > portal's reserved site path for a portal that got no socket. It is settled once, by the
-//! > create, so every operation that reports the portal reports that one address; and it is an
-//! > address this emulator ANSWERS at, so a request addressed to it is refused while the
-//! > portal has nothing live and is answered the portal's page once a publish has settled.
+//! > RESOLVES the value and writes it in a `Host` header — so this emulator publishes the NAME
+//! > it generates for that portal from the portal's own id and the Region it lives in, in a
+//! > zone of its own rather than AWS's. It is settled once, by the create, so every operation
+//! > that reports the portal reports that one name; and it is a name this emulator ANSWERS
+//! > for, so a request addressed to it is refused while the portal has nothing live and is
+//! > answered the portal's page once a publish has settled.
 //!
 //! The rows span what the rule generalises over: the endpoint the create was addressed at
 //! (this service's own AWS host, the emulator's own endpoint as an IP literal with and
 //! without a port, a loopback name with a port) and the Region the calls are signed for,
 //! including the emulator's own default — so no row can pass on a hardcoded Region. The
-//! URL-typed members that send a client to the site carry the same address with the scheme
-//! and path a URL needs, and are `portal_published_address`'s subject.
+//! URL-typed members that send a client to the site carry the ADDRESS that name is served at,
+//! with the scheme and path a URL needs, and are `portal_published_address`'s subject.
 
 use serde_json::{json, Value};
 
@@ -81,10 +81,10 @@ fn published_name(case: &str, body: &Value) -> String {
     name
 }
 
-/// RULE: the member is the address this emulator serves THIS portal's site at, every
+/// RULE: the member is the domain name this emulator generated for THIS portal, every
 /// operation that reports the portal reports that one value, and no two portals share it.
 #[tokio::test]
-async fn every_portal_reports_the_one_address_its_site_is_served_at() {
+async fn every_portal_reports_the_one_name_generated_for_it() {
     let emulator = emulator();
     let mut seen: Vec<(String, String)> = Vec::new();
 
@@ -195,11 +195,11 @@ async fn every_portal_reports_the_one_address_its_site_is_served_at() {
     );
 }
 
-/// RULE's other half: the published address is one this emulator ANSWERS at — the portal's
+/// RULE's other half: the published name is one this emulator ANSWERS for — the portal's
 /// site is refused there while nothing is published and served there once a publish has
 /// settled.
 #[tokio::test]
-async fn the_published_address_is_one_this_emulator_answers_at() {
+async fn the_published_name_is_one_this_emulator_answers_for() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();

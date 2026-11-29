@@ -53,9 +53,9 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::ops::types::{
     PREVIEW_STATUS_VALUES, PUBLISH_STATUS_VALUES,
 };
 use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
-    PORTAL_BUILD, PREVIEW_STATUS_PREVIEW_IN_PROGRESS, PREVIEW_STATUS_PREVIEW_READY,
-    PUBLISH_STATUS_DISABLED, PUBLISH_STATUS_DISABLE_IN_PROGRESS, PUBLISH_STATUS_PUBLISHED,
-    PUBLISH_STATUS_PUBLISH_IN_PROGRESS,
+    PORTAL_BUILD, PORTAL_PREVIEW_SEGMENT, PREVIEW_STATUS_PREVIEW_IN_PROGRESS,
+    PREVIEW_STATUS_PREVIEW_READY, PUBLISH_STATUS_DISABLED, PUBLISH_STATUS_DISABLE_IN_PROGRESS,
+    PUBLISH_STATUS_PUBLISHED, PUBLISH_STATUS_PUBLISH_IN_PROGRESS,
 };
 
 use crate::api_lifecycle::{as_str, call, carries_nothing, emulator, error_code, instant};
@@ -559,16 +559,26 @@ async fn preview_portal_builds_a_preview_without_changing_what_the_portal_publis
              {expected_url:?}"
         );
         // The preview URL carries the dialable ADDRESS this emulator serves the site at (the
-        // `host:port` asserted just above), which is the SAME address the portal publishes as
-        // its default domain: both send a client to one site, so the one address this emulator
-        // serves it at is what both name, the URL adding the scheme and the preview's own path
-        // that a URL carries. The form of that member is
-        // `portal_domain_name_is_not_an_authority`'s subject.
-        assert_eq!(
+        // `host:port` asserted just above) under the preview's own path. The portal's default
+        // domain is a NAME, which carries no port, so it is NOT that authority: the name is
+        // what a client resolves and writes in a `Host` header, the URL what it fetches. The
+        // form of that member is `portal_domain_name_is_not_an_authority`'s subject, and the
+        // site served at both is `portal_published_address`'s.
+        assert!(
+            expected_url.ends_with(&format!("/{PORTAL_PREVIEW_SEGMENT}")),
+            "case {case:?}: expected the preview's own path on the preview URL, got \
+             {expected_url:?}"
+        );
+        assert!(
+            !default_domain.contains(':') && !default_domain.contains('/'),
+            "case {case:?}: the portal's default domain is a name, not an authority, got \
+             {default_domain:?}"
+        );
+        assert_ne!(
             expected_url,
-            format!("https://{default_domain}/preview"),
-            "case {case:?}: expected the preview URL on the address the portal publishes its \
-             site at, got {expected_url:?} beside {default_domain:?}"
+            format!("https://{default_domain}/{PORTAL_PREVIEW_SEGMENT}"),
+            "case {case:?}: expected the preview URL on the address the site is served at \
+             rather than on the name the portal publishes, got {expected_url:?}"
         );
         assert_eq!(
             publish_status(case, &building),

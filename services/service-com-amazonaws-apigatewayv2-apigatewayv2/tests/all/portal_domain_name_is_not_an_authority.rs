@@ -3,23 +3,26 @@
 //! The FORM of the default domain a portal publishes, on every operation that reports a
 //! portal.
 //!
-//! The rule, one level above the recorded cases that filed the issue (a `GetPortal` and an
-//! `UpdatePortal` whose `endpointConfiguration.portalDefaultDomainName` was asserted by shape
-//! rather than by value):
+//! The rule, one level above the recorded cases that filed the issue (a `CreatePortal`, a
+//! `GetPortal` and an `UpdatePortal` whose `endpointConfiguration.portalDefaultDomainName` was
+//! asserted by shape rather than by value):
 //!
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and what a client
-//! > does with the value is FETCH it — so this emulator publishes the address it SERVES that
-//! > portal's site at: the `host:port` of the socket the portal was given, or its own endpoint
-//! > with the portal's reserved site path for a portal that got no socket. AWS's generated
-//! > name resolves nowhere near this process, and neither does one this emulator could mint in
-//! > a zone of its own, so neither is ever announced. The value is settled ONCE, by the
-//! > create, so every operation that reports the portal reports that one address, no later
-//! > caller's endpoint moves it; and it is an address this service ANSWERS at, so a request
-//! > addressed to it is refused while the portal has nothing live and is served the portal's
-//! > page once a publish has settled.
+//! > does with the value is RESOLVE it, write it in a `Host` header and point a CNAME or a
+//! > Route 53 alias record at it — so the value is a DOMAIN NAME and nothing else:
+//! > dot-separated host labels, with no scheme, no userinfo, no `:port` and no path. The name
+//! > is GENERATED from the portal's own id and the Region it lives in, in the zone this
+//! > emulator may announce a name of its own in — never in AWS's, which leads away from this
+//! > process. The value is settled ONCE, by the create, so every operation that reports the
+//! > portal reports that one name and no later caller's endpoint moves it; and it is a name
+//! > this service ANSWERS for, so a request addressed to it is refused while the portal has
+//! > nothing live and is served the portal's page once a publish has settled. The ADDRESS a
+//! > client dials — which carries the port of the socket the portal's site was given — travels
+//! > in the URL-typed members instead (`Preview$PreviewUrl`, asserted by
+//! > `announced_addresses_are_dialable` and `portal_published_address`).
 //!
 //! The rows span what the rule generalises over: the endpoint the create was addressed at
 //! (this service's own AWS host, the emulator's own endpoint as an IP literal with and without

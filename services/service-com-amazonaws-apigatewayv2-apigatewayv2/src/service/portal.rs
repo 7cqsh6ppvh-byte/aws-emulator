@@ -208,10 +208,10 @@ fn resolve<'s, 'r>(
 /// The portal whose own domain `host` is, or `None` for a host no portal of this service
 /// records.
 ///
-/// Both domains a portal reports are its own: the default one it publishes — the address this
-/// emulator serves that portal's site at, which is the `host:port` of the socket it was given
-/// or this emulator's own endpoint with the portal's reserved path
-/// ([`crate::state::announced_portal_site_base`]) — and the `DomainName` the account brought
+/// Both domains a portal reports are its own: the default one it publishes — the name
+/// generated from the portal's own id and the Region it lives in, in the zone this emulator
+/// announces its own names in ([`crate::state::announced_portal_default_domain_name`]) — and
+/// the `DomainName` the account brought
 /// ("You can provide a custom domain to override this value").
 ///
 /// A host is compared case-insensitively (RFC 4343) and without its userinfo, BOTH as the
