@@ -54,6 +54,12 @@ use smithy_server_runtime::MultiServiceRouter;
 #[path = "neptune_data_plane/index_rebuild.rs"]
 mod index_rebuild;
 
+/// The Gremlin query endpoint as the WRITER of the stored graph — what a write traversal
+/// commits, and the registry record the answer's id names — is a suite of its own beside
+/// this one, declared the same way and for the same reason.
+#[path = "neptune_data_plane/gremlin_query.rs"]
+mod gremlin_query;
+
 /// A SigV4 credential scope naming this service. `neptune-db` is neptunedata's sigv4
 /// signing name, and it is what routes a request to this service.
 const SIGNED_FOR_NEPTUNE_DB: &str = "AWS4-HMAC-SHA256 \

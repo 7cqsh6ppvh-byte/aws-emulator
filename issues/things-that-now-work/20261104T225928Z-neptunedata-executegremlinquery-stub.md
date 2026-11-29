@@ -32,3 +32,30 @@ botocore.exceptions.ClientError: An error occurred (NotImplemented) when calling
 Boot the neptunedata emulator
 Call ExecuteGremlinQuery and observe HTTP 501 with no state persisted
 Replay any of the blocked units above and observe it fail on that refusal
+
+## Resolution
+
+`ExecuteGremlinQuery` is implemented: the handler
+(`services/service-com-amazonaws-neptunedata-amazonneptunedataplane/src/ops/execute_gremlin_query.rs`)
+carries no `SCAFFOLDED, NOT IMPLEMENTED` census line, READS the submitted query
+(`src/state/gremlin_plan.rs`), EVALUATES the traversal against the one property graph this
+engine stores (`src/state/gremlin_eval.rs`), commits what the traversal wrote, records the
+query it answered in the Gremlin registry under the id it reports as `requestId`, and
+answers HTTP 501 naming the step only for a traversal step the evaluation does not cover.
+A replay of this issue's three units reports the key
+`neptunedata|ExecuteGremlinQuery|NotImplemented` as fixed.
+
+Pinned by `tests/all/neptune_data_plane/gremlin_query.rs`, which drives the write/read
+round trip over a table of writing traversals (every writing step, a labelled and an
+unlabelled vertex, each kind of property value, no/one/several elements reached, a
+terminal action), the id-to-registry-record mapping over a set of traversals, and several
+writers at once.
+
+The three units still do not pass, for a cause this issue does not own and no change to
+this operation can reach: nothing serves the host and port the Neptune control plane
+publishes for a cluster, so every neptunedata call fails at connect
+(`EndpointConnectionError` against `https://<Endpoint>:8182/<path>`). That is the open
+issue `20261119T200025Z-neptunedata-is-still-unreachable-nothing-serves-the-cluster.md`,
+which owns all 19 neptunedata behavioral checks including these three. The timing-metrics
+unit additionally needs `ExecuteGremlinProfileQuery`, still a scaffold stub and owned by
+`20261125T021411Z-neptunedata-executegremlinprofilequery-stub.md`.
