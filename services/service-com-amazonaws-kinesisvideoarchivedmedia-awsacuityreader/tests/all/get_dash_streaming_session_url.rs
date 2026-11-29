@@ -17,8 +17,9 @@ use archived_media::state::{
 };
 
 use crate::archived_media_read_path::{
-    body_json, fragment_number, media, register_stream, seeded, Harness, EMULATOR_ENDPOINT,
-    LIVE_FRAGMENTS, LIVE_STREAM, NO_RETENTION_STREAM, STREAM, T0_SECS,
+    body_json, fixture_record, fragment_number, media, recorded_sessions, register_stream, seeded,
+    with_members, Harness, MkvFragment, EMULATOR_ENDPOINT, LIVE_FRAGMENTS, LIVE_STREAM,
+    NO_RETENTION_STREAM, STREAM, T0_SECS, UNSUPPORTED_MEDIA_TYPE,
 };
 
 /// The route this suite drives.
@@ -1567,5 +1568,370 @@ async fn the_documented_end_timestamp_span_bounds_every_dash_session_range() {
             "case {case}: expected {expected_sessions} recorded session(s), held {:?}",
             state.sessions.keys().collect::<Vec<_>>()
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The media requirements the session is minted over.
+// ---------------------------------------------------------------------------
+
+/// The codec id the documentation offers a producer as the OTHER codec its video
+/// may be encoded with — "the codec ID of track 1 should be V_MPEG/ISO/AVC (for
+/// h.264) or V_MPEGH/ISO/HEVC (for H.265)"
+/// (`smithy_query(query="doc",shape="GetDASHStreamingSessionURL")`) — which this
+/// read path reads no track from, so media declaring it is media whose type
+/// could not be determined from its codec ids.
+const HEVC_CODEC_ID: &str = "V_MPEGH/ISO/HEVC";
+
+/// A fragment of the fixture's coded video, which meets both requirements.
+fn playable_media(first: usize) -> Vec<u8> {
+    MkvFragment::of(first, 2).bytes()
+}
+
+/// A fragment whose video track is `track` and declares no codec private data.
+fn media_without_codec_private(track: u64) -> Vec<u8> {
+    MkvFragment {
+        track,
+        codec_private: None,
+        ..MkvFragment::of(0, 2)
+    }
+    .bytes()
+}
+
+/// A fragment whose codec private data is not a decoder configuration record at
+/// all.
+fn media_with_unreadable_codec_private() -> Vec<u8> {
+    MkvFragment {
+        codec_private: Some(b"not-a-decoder-configuration-record".to_vec()),
+        ..MkvFragment::of(0, 2)
+    }
+    .bytes()
+}
+
+/// A fragment whose record states a parameter set that runs past its own bytes.
+fn media_with_truncated_record() -> Vec<u8> {
+    MkvFragment {
+        codec_private: Some(fixture_record()[..8].to_vec()),
+        ..MkvFragment::of(0, 2)
+    }
+    .bytes()
+}
+
+/// A fragment whose track declares `codec_id` rather than the H.264 one.
+fn media_declaring_codec_id(codec_id: &str) -> Vec<u8> {
+    MkvFragment {
+        codec_id: codec_id.to_string(),
+        ..MkvFragment::of(0, 2)
+    }
+    .bytes()
+}
+
+/// What a session request over the row's archive must be answered with.
+#[derive(Debug)]
+enum MediaOutcome {
+    /// The modelled refusal (HTTP 400) the broken requirement raises, with the
+    /// sentence it carries.
+    Refused {
+        /// The modelled error code.
+        code: &'static str,
+        /// Its message.
+        message: String,
+    },
+    /// A session, whose recorded selection starts at the seeded fragment of
+    /// this index.
+    Minted {
+        /// The index of the fragment the session's manifest starts from.
+        first_index: u64,
+    },
+}
+
+/// How a row builds its request body from the epoch seconds its fragments are
+/// stamped with.
+type SessionRequestBuilder = Box<dyn Fn(&[i64]) -> serde_json::Value>;
+
+/// One row of the media-requirement table.
+struct MediaRow {
+    /// What this row is about, named in every assertion.
+    case: &'static str,
+    /// The media each archived fragment carries, oldest first.
+    fragments: Vec<Vec<u8>>,
+    /// The request members that decide WHICH of those fragments the session
+    /// starts from, built from the epoch seconds the fragments are stamped
+    /// with.
+    request: SessionRequestBuilder,
+    /// The answer the rule gives for this archive and request.
+    outcome: MediaOutcome,
+}
+
+/// Seed `stream` with one fragment per entry of `fragments`, stamped on whole
+/// seconds ending a second before now — recent enough for a LIVE session over
+/// the stream to exist — and answer the epoch second each one carries as both of
+/// its timestamps.
+fn seed_recent_media(harness: &Harness, stream: &str, fragments: &[Vec<u8>]) -> Vec<i64> {
+    let now_secs = i64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("an instant after the epoch")
+            .as_secs(),
+    )
+    .expect("an epoch second that fits");
+    let count = i64::try_from(fragments.len()).expect("a small fragment count");
+    let stamps: Vec<i64> = (0..count).map(|offset| now_secs - count + offset).collect();
+
+    let state = service_state(&*harness.engine).expect("the service store");
+    let mut state = state.lock();
+    let archived = ArchivedStream::new(stream, REGION, from_epoch_millis(T0_SECS * 1000), 24);
+    register_stream(&harness.engine, &archived);
+    state.put_stream(archived);
+    for ((index, bytes), stamp) in fragments.iter().enumerate().zip(stamps.iter().copied()) {
+        let at = from_epoch_millis(stamp * 1000);
+        let number = fragment_number(u64::try_from(index).expect("a small fragment count"));
+        assert!(
+            state.append_fragment(stream, StoredFragment::new(number, at, at, 1000, bytes.clone())),
+            "case seed {stream} fragment {index}: the seeded stream must exist"
+        );
+    }
+    stamps
+}
+
+/// RULE: a streaming session exists only over media that meets the requirements
+/// its operation documents — the codec ids of the fragment the session STARTS
+/// from must name the H.264 video track this plane reads, and that track must
+/// carry codec private data that reads as an AVC decoder configuration record —
+/// so media breaking one of them is the modelled refusal for that requirement
+/// (HTTP 400) and mints nothing, whatever the playback mode, the fragment
+/// maximum and the selector made the first fragment of the session, and media
+/// meeting them is minted however a LATER fragment of the same selection is
+/// encoded.
+///
+/// The rows differ along what the rule generalises over: the playback mode and
+/// with it which fragment of the archive the session starts from (the stream
+/// head for LIVE, the start of the range for LIVE_REPLAY and ON_DEMAND), the
+/// fragment maximum that moves that head, the timestamp the selector reads, the
+/// requirement the media breaks, the track it breaks it on, and the position in
+/// the archive of the fragment that breaks it.
+#[tokio::test]
+async fn a_dash_session_is_minted_only_over_media_meeting_the_codec_requirements() {
+    let missing_private = |track: u64| MediaOutcome::Refused {
+        code: "MissingCodecPrivateDataException",
+        message: format!("Missing codec private data in fragment for track {track}."),
+    };
+    let invalid_private = |track: u64| MediaOutcome::Refused {
+        code: "InvalidCodecPrivateDataException",
+        message: format!("Invalid codec private data in fragment for track {track}."),
+    };
+    let unsupported_media = || MediaOutcome::Refused {
+        code: "UnsupportedStreamMediaTypeException",
+        message: UNSUPPORTED_MEDIA_TYPE.to_string(),
+    };
+
+    let rows: Vec<MediaRow> = vec![
+        MediaRow {
+            case: "LIVE, whose default maximum of five starts the playlist at the third of \
+                   seven fragments, and that one declares no codec private data",
+            fragments: vec![
+                playable_media(0),
+                playable_media(2),
+                media_without_codec_private(3),
+                playable_media(4),
+                playable_media(6),
+                playable_media(8),
+                playable_media(10),
+            ],
+            request: Box::new(|_| serde_json::json!({ "PlaybackMode": "LIVE" })),
+            outcome: missing_private(3),
+        },
+        MediaRow {
+            case: "LIVE over an archive whose unreadable fragments have slid out in front of \
+                   the playlist",
+            fragments: vec![
+                media_declaring_codec_id(HEVC_CODEC_ID),
+                media_with_unreadable_codec_private(),
+                playable_media(0),
+                playable_media(2),
+                playable_media(4),
+                playable_media(6),
+                playable_media(8),
+            ],
+            request: Box::new(|_| serde_json::json!({ "PlaybackMode": "LIVE" })),
+            outcome: MediaOutcome::Minted { first_index: 2 },
+        },
+        MediaRow {
+            case: "LIVE capped at one fragment, so the playlist is the stream head alone and \
+                   its codec private data is not a record",
+            fragments: vec![
+                playable_media(0),
+                playable_media(2),
+                media_with_unreadable_codec_private(),
+            ],
+            request: Box::new(|_| {
+                serde_json::json!({ "PlaybackMode": "LIVE", "MaxManifestFragmentResults": 1 })
+            }),
+            outcome: invalid_private(1),
+        },
+        MediaRow {
+            case: "LIVE_REPLAY from the start of an open-ended range, where the media declares \
+                   the H.265 codec id this read path reads no track from",
+            fragments: vec![
+                media_declaring_codec_id(HEVC_CODEC_ID),
+                playable_media(2),
+                playable_media(4),
+                playable_media(6),
+            ],
+            request: Box::new(|stamps: &[i64]| {
+                serde_json::json!({
+                    "PlaybackMode": "LIVE_REPLAY",
+                    "DASHFragmentSelector": {
+                        "FragmentSelectorType": "PRODUCER_TIMESTAMP",
+                        "TimestampRange": { "StartTimestamp": stamps[0] },
+                    },
+                })
+            }),
+            outcome: unsupported_media(),
+        },
+        MediaRow {
+            case: "LIVE_REPLAY over a range that starts PAST the fragment declaring that codec \
+                   id",
+            fragments: vec![
+                media_declaring_codec_id(HEVC_CODEC_ID),
+                playable_media(2),
+                playable_media(4),
+                playable_media(6),
+            ],
+            request: Box::new(|stamps: &[i64]| {
+                serde_json::json!({
+                    "PlaybackMode": "LIVE_REPLAY",
+                    "DASHFragmentSelector": {
+                        "FragmentSelectorType": "PRODUCER_TIMESTAMP",
+                        "TimestampRange": { "StartTimestamp": stamps[1] },
+                    },
+                })
+            }),
+            outcome: MediaOutcome::Minted { first_index: 1 },
+        },
+        MediaRow {
+            case: "ON_DEMAND over producer timestamps, from a fragment whose record states a \
+                   parameter set running past its own bytes",
+            fragments: vec![
+                playable_media(0),
+                media_with_truncated_record(),
+                playable_media(4),
+            ],
+            request: Box::new(|stamps: &[i64]| {
+                serde_json::json!({
+                    "PlaybackMode": "ON_DEMAND",
+                    "DASHFragmentSelector": {
+                        "FragmentSelectorType": "PRODUCER_TIMESTAMP",
+                        "TimestampRange": {
+                            "StartTimestamp": stamps[1],
+                            "EndTimestamp": stamps[2],
+                        },
+                    },
+                })
+            }),
+            outcome: invalid_private(1),
+        },
+        MediaRow {
+            case: "ON_DEMAND over server timestamps, over a range whose first fragment is \
+                   playable and whose second is not",
+            fragments: vec![
+                playable_media(0),
+                playable_media(2),
+                media_without_codec_private(1),
+            ],
+            request: Box::new(|stamps: &[i64]| {
+                serde_json::json!({
+                    "PlaybackMode": "ON_DEMAND",
+                    "DASHFragmentSelector": {
+                        "FragmentSelectorType": "SERVER_TIMESTAMP",
+                        "TimestampRange": {
+                            "StartTimestamp": stamps[0],
+                            "EndTimestamp": stamps[2],
+                        },
+                    },
+                })
+            }),
+            outcome: MediaOutcome::Minted { first_index: 0 },
+        },
+        MediaRow {
+            case: "ON_DEMAND over a range starting at a fragment whose fourth track declares \
+                   no codec private data",
+            fragments: vec![
+                playable_media(0),
+                media_without_codec_private(4),
+                playable_media(4),
+            ],
+            request: Box::new(|stamps: &[i64]| {
+                serde_json::json!({
+                    "PlaybackMode": "ON_DEMAND",
+                    "DASHFragmentSelector": {
+                        "FragmentSelectorType": "PRODUCER_TIMESTAMP",
+                        "TimestampRange": {
+                            "StartTimestamp": stamps[1],
+                            "EndTimestamp": stamps[2],
+                        },
+                    },
+                })
+            }),
+            outcome: missing_private(4),
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        // A harness of its own per row, so the session count below is this
+        // row's alone.
+        let harness = seeded();
+        let stream = format!("dash-media-probe-{index}");
+        let stamps = seed_recent_media(&harness, &stream, &row.fragments);
+        let body = with_members(
+            &(row.request)(&stamps),
+            &serde_json::json!({ "StreamName": stream }),
+        );
+        let case = row.case;
+        let response = harness.post(PATH, &body).await;
+
+        match &row.outcome {
+            MediaOutcome::Refused {
+                code: expected_code,
+                message: expected_message,
+            } => {
+                assert_eq!(
+                    response.status().as_u16(),
+                    400,
+                    "case {case}: expected HTTP 400, got {} with body {:?}",
+                    response.status(),
+                    String::from_utf8_lossy(response.body())
+                );
+                let code = error_code(&response);
+                let message = error_message(&response);
+                assert_eq!(
+                    (code.as_str(), message.as_str()),
+                    (*expected_code, expected_message.as_str()),
+                    "case {case}: expected ({expected_code:?}, {expected_message:?}), got \
+                     ({code:?}, {message:?})"
+                );
+                assert_eq!(
+                    recorded_sessions(&harness),
+                    0,
+                    "case {case}: media the session cannot be played over mints no session"
+                );
+            }
+            MediaOutcome::Minted { first_index } => {
+                let url = minted_url(case, &response, "DASHStreamingSessionURL");
+                let session = recorded_session(&harness, &url);
+                let expected = fragment_number(*first_index);
+                assert_eq!(
+                    session.fragment_numbers.first().map(String::as_str),
+                    Some(expected.as_str()),
+                    "case {case}: expected the session to start from {expected:?}, got {:?}",
+                    session.fragment_numbers
+                );
+                assert_eq!(
+                    recorded_sessions(&harness),
+                    1,
+                    "case {case}: exactly the one session its URL names is recorded"
+                );
+            }
+        }
     }
 }

@@ -2096,7 +2096,7 @@ enum SpanExpectation {
 }
 
 /// How many sessions the service holds.
-fn recorded_sessions(harness: &Harness) -> usize {
+pub(crate) fn recorded_sessions(harness: &Harness) -> usize {
     let state = service_state(&*harness.engine).expect("the service store");
     let state = state.lock();
     state.sessions.len()
@@ -2671,7 +2671,7 @@ async fn get_clip_refuses_archived_media_it_cannot_mux() {
 
 /// The sentence a clip of media whose codec ids name no H.264 video track is
 /// refused with: the modelled description of `UnsupportedStreamMediaTypeException`.
-const UNSUPPORTED_MEDIA_TYPE: &str =
+pub(crate) const UNSUPPORTED_MEDIA_TYPE: &str =
     "The type of the media (for example, h.264 or h.265 video or ACC or G.711 audio) could not \
      be determined from the codec IDs of the tracks in the first fragment for a playback session.";
 
