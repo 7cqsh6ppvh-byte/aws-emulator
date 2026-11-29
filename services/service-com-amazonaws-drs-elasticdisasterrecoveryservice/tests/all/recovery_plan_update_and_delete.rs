@@ -76,11 +76,10 @@ async fn delete(router: &MultiServiceRouter, region: &str, plan_arn: &str) -> An
 /// `value` as the INSTANT it denotes, which is what an order comparison between two
 /// timestamps reads.
 ///
-/// The modelled `ISO8601DatetimeString` renders fractional seconds with trailing zeros
-/// trimmed, so two instants of the same second carry fractions of different widths and
-/// their TEXT does not order them: `…:47.513Z` is the same instant as `…:47.513000Z` and
-/// precedes `…:47.513364Z`, while comparing the two strings puts it after. Parsed with
-/// the same reader [`is_iso8601`] admits the value with.
+/// This service renders an instant with one fixed fractional-second width, so the TEXT
+/// of two timestamps already orders them the way the instants they name do; the instant
+/// is read here all the same, so that what the assertion compares is the instant and
+/// not its rendering. Parsed with the same reader [`is_iso8601`] admits the value with.
 fn instant(value: &str) -> (i64, u32) {
     let parsed = ::aws_smithy_types::DateTime::from_str(
         value,
