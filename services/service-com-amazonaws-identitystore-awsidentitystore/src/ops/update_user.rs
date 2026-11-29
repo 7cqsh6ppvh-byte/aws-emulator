@@ -281,14 +281,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The revision of the user after the requested update is applied."
             revision: updated.revision(),
         };
-        // The `UserName` index follows the name: the old claim is released and the new
-        // one taken, so a later create or update can reuse the name this user dropped.
+        // The `UserName` index follows the name: the claim this user gives up is
+        // released and the new one taken, so a later create or update can reuse the name
+        // this user dropped. Both go through the store's one claim/release pair, so the
+        // old entry is dropped only while the index still records THIS user as that
+        // name's holder — a request must never drop another user's uniqueness claim —
+        // and the new entry is keyed by the user's own id, the spelling the ownership
+        // test above and every other claim of this store compare against.
         if updated.user_name != stored.user_name {
             if let Some(released) = stored.user_name.as_deref() {
-                store.user_name_index.remove(released);
+                crate::state::release_unique_name(
+                    &mut store.user_name_index,
+                    released,
+                    &updated.user_id,
+                );
             }
             if let Some(claimed) = updated.user_name.clone() {
-                store.user_name_index.insert(claimed, user_key.clone());
+                crate::state::take_unique_name(
+                    &mut store.user_name_index,
+                    claimed,
+                    &updated.user_id,
+                );
             }
         }
         store.users.insert(user_key, updated);

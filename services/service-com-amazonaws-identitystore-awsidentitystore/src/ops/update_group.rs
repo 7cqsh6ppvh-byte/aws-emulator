@@ -408,22 +408,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         updated.updated_by = Some(updated_by);
 
         if previous_display_name != updated.display_name {
-            // Released only when the index still records THIS group as the name's
-            // owner, mirroring the ownership test the claim above makes: a request
-            // must never drop another group's uniqueness claim.
-            if let Some(released) = previous_display_name {
-                if store
-                    .group_display_name_index
-                    .get(&released)
-                    .is_some_and(|owner| *owner == updated.group_id)
-                {
-                    store.group_display_name_index.remove(&released);
-                }
+            // Released and taken through the store's one claim/release pair: the old
+            // entry is dropped only while the index still records THIS group as the
+            // name's owner, mirroring the ownership test the claim above makes — a
+            // request must never drop another group's uniqueness claim.
+            if let Some(released) = previous_display_name.as_deref() {
+                crate::state::release_unique_name(
+                    &mut store.group_display_name_index,
+                    released,
+                    &updated.group_id,
+                );
             }
             if let Some(claimed) = updated.display_name.clone() {
-                store
-                    .group_display_name_index
-                    .insert(claimed, updated.group_id.clone());
+                crate::state::take_unique_name(
+                    &mut store.group_display_name_index,
+                    claimed,
+                    &updated.group_id,
+                );
             }
         }
 

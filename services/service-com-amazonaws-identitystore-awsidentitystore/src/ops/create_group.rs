@@ -267,9 +267,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             revision: group.revision(),
         };
         if let Some(display_name) = group.display_name.clone() {
-            store
-                .group_display_name_index
-                .insert(display_name, group_id.clone());
+            crate::state::take_unique_name(
+                &mut store.group_display_name_index,
+                display_name,
+                &group_id,
+            );
         }
         store.groups.insert(group_id, group);
         Ok(output)

@@ -21,8 +21,16 @@
 //! The wire harness (`emulator`, `ok`, `refused`, …) is [`crate::harness`]'s, shared
 //! rather than copied: every call still goes through the production
 //! [`MultiServiceRouter`] front door and nothing reaches into the state struct.
+//!
+//! One suite — [`a_released_user_name_claim_is_only_ever_this_users_own`] — SEEDS a
+//! store state the API itself cannot reach (an index entry recording a user other than
+//! the one holding the name) before driving the operation; everything it then asserts
+//! still goes over the wire. Its own doc says why.
+
+use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
@@ -1702,6 +1710,233 @@ async fn the_update_and_the_delete_read_one_revision_value_the_same_way() {
                 "case {case:?}: expected both refusals to leave the user at revision \
                  {current}, got {stored:?}"
             );
+        }
+    }
+}
+
+/// Who the store's `UserName` index records as the holder of the name a write gives up,
+/// at the moment that write is made.
+#[derive(Clone, Copy, Debug)]
+enum Holder {
+    /// The user making the write: the state every sequence of API calls leaves behind.
+    TheWritingUser,
+    /// Another user of the same identity store — a claim this write must leave alone.
+    AnotherUser,
+    /// Nobody: the index records no holder for that name.
+    Nobody,
+}
+
+/// How a user gives its `UserName` up. Three writes, one rule: each releases the claim
+/// the writing user holds on the name it had.
+#[derive(Clone, Copy, Debug)]
+enum Release {
+    /// `UpdateUser` sets `userName` to a name nothing holds.
+    RenamedTo(&'static str),
+    /// `UpdateUser` removes the `userName` attribute altogether.
+    NameRemoved,
+    /// `DeleteUser` removes the user, and with it the name it held.
+    UserDeleted,
+}
+
+/// Which user the identity store resolves `user_name` to, as `GetUserId` answers it over
+/// the wire: the store's `UserName` index is what that lookup reads, so this is the
+/// claim as a client can see it. `None` when the store resolves no user by the name.
+async fn holder_of_user_name(
+    router: &MultiServiceRouter,
+    user_name: &str,
+    case: &str,
+) -> Option<String> {
+    let (status, code, body) = call(
+        router,
+        "GetUserId",
+        json!({
+            "IdentityStoreId": STORE,
+            "AlternateIdentifier": {
+                "UniqueAttribute": {
+                    "AttributePath": "userName",
+                    "AttributeValue": user_name,
+                },
+            },
+        }),
+    )
+    .await;
+    match status {
+        200 => Some(string(&body, "UserId", case)),
+        NOT_FOUND => {
+            assert!(
+                code.ends_with("ResourceNotFoundException"),
+                "case {case:?}: expected a name no user holds to answer \
+                 ResourceNotFoundException, got {code:?} with {body}"
+            );
+            None
+        }
+        other => panic!(
+            "case {case:?}: expected GetUserId to answer 200 or {NOT_FOUND}, \
+             got {other} {code} with {body}"
+        ),
+    }
+}
+
+/// A router that keeps a handle on the engine it was built on.
+///
+/// [`crate::harness::emulator`] hands out none on purpose, and every other case in this
+/// file drives the service through its front door alone. The table below needs ONE
+/// precondition no sequence of API calls produces — a `UserName` index entry recording a
+/// user other than the one that holds the name — which is exactly the state a claim
+/// release has to defend against, so it is seeded through this service's own public
+/// state module and everything asserted afterwards goes over the wire.
+fn emulator_keeping_its_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(identitystore::EmulatedService::new(Arc::clone(&engine)));
+    (router, engine)
+}
+
+/// Record `holder` as the holder of the store's claim on `user_name`, or drop the claim
+/// when `holder` is `None`.
+fn record_user_name_holder(
+    engine: &engine::InMemoryEngine,
+    user_name: &str,
+    holder: Option<&str>,
+    case: &str,
+) {
+    let state = identitystore::state::service_state(engine)
+        .unwrap_or_else(|| panic!("case {case:?}: the engine holds this service's state"));
+    let mut state = state.lock();
+    let store = state
+        .resolve_recorded_store_mut(STORE)
+        .unwrap_or_else(|| panic!("case {case:?}: the store has a record once a user exists"));
+    match holder {
+        Some(holder) => {
+            store
+                .user_name_index
+                .insert(user_name.to_string(), holder.to_string());
+        }
+        None => {
+            store.user_name_index.remove(user_name);
+        }
+    }
+}
+
+/// A write that gives a `UserName` up releases the claim the WRITING user holds on it
+/// and never another user's: the index entry is dropped only while it still records that
+/// user as the name's holder, so a store can never end up with two users holding one
+/// name — nor with a name nothing holds while a user still stores it.
+///
+/// The rows differ along what that rule generalises over: which write gives the name up
+/// (a rename, a removal of the attribute, a delete of the user) and who the index
+/// records as the released name's holder when it does (the writing user, another user of
+/// the same store, nobody).
+#[tokio::test]
+async fn a_released_user_name_claim_is_only_ever_this_users_own() {
+    let releases = [
+        ("renamed", Release::RenamedTo("renamed-ada-lovelace")),
+        // A second rename row whose new name is of another character class: the modelled
+        // `UserName` pattern admits letters, marks, symbols, numbers and punctuation
+        // (`smithy_query(query="shape",shape="UserName")`).
+        (
+            "renamed to digits and punctuation",
+            Release::RenamedTo("0123456789.!-renamed"),
+        ),
+        ("the name removed", Release::NameRemoved),
+        ("the user deleted", Release::UserDeleted),
+    ];
+    let holders = [
+        ("this user holds the claim", Holder::TheWritingUser),
+        ("another user holds the claim", Holder::AnotherUser),
+        ("nobody holds the claim", Holder::Nobody),
+    ];
+
+    for (release_case, release) in releases {
+        for (holder_case, holder) in holders {
+            let case = format!("{release_case}, {holder_case}");
+            let (router, engine) = emulator_keeping_its_engine();
+            let held = user_name(&case, 0);
+            // The user that gives the name up, and a second user of the same store
+            // created WITHOUT a `UserName`, so it claims nothing of its own.
+            let writer = create_user(&router, json!({ "UserName": held }), &case).await;
+            let other = create_user(&router, json!({ "DisplayName": "Charles" }), &case).await;
+
+            match holder {
+                Holder::TheWritingUser => {}
+                Holder::AnotherUser => {
+                    record_user_name_holder(&engine, &held, Some(&other), &case);
+                }
+                Holder::Nobody => record_user_name_holder(&engine, &held, None, &case),
+            }
+
+            match release {
+                Release::RenamedTo(renamed) => {
+                    update(&router, &writer, set("userName", json!(renamed)), &case).await;
+                    assert_member(
+                        &describe(&router, &writer, &case).await,
+                        "UserName",
+                        &json!(renamed),
+                        &case,
+                    );
+                    // The claim the rename TAKES is keyed by the user's own id, so the
+                    // new name resolves to the user that now holds it.
+                    assert_eq!(
+                        holder_of_user_name(&router, renamed, &case).await.as_deref(),
+                        Some(writer.as_str()),
+                        "case {case:?}: expected the new name to resolve to the renamed user"
+                    );
+                }
+                Release::NameRemoved => {
+                    update(
+                        &router,
+                        &writer,
+                        json!([{ "AttributePath": "userName" }]),
+                        &case,
+                    )
+                    .await;
+                    assert_absent(&describe(&router, &writer, &case).await, "UserName", &case);
+                }
+                Release::UserDeleted => {
+                    ok(
+                        &router,
+                        "DeleteUser",
+                        json!({ "IdentityStoreId": STORE, "UserId": writer.clone() }),
+                        &case,
+                    )
+                    .await;
+                }
+            }
+
+            // The claim on the released name: another user's survives the write, and the
+            // writing user's own is freed by it.
+            let resolved = holder_of_user_name(&router, &held, &case).await;
+            let expected = match holder {
+                Holder::AnotherUser => Some(other.clone()),
+                Holder::TheWritingUser | Holder::Nobody => None,
+            };
+            assert_eq!(
+                resolved, expected,
+                "case {case:?}: expected the released name to resolve to {expected:?}, \
+                 got {resolved:?}"
+            );
+
+            // And the claim is what a later create is held to: a name still claimed
+            // conflicts, a name truly released can be taken.
+            let request = json!({ "IdentityStoreId": STORE, "UserName": held });
+            if expected.is_some() {
+                let refusal =
+                    refused(&router, "CreateUser", request, 409, "ConflictException", &case).await;
+                assert_eq!(
+                    refusal.get("Reason").and_then(Value::as_str),
+                    Some("UNIQUENESS_CONSTRAINT_VIOLATION"),
+                    "case {case:?}: expected the modelled ConflictExceptionReason, got {refusal}"
+                );
+            } else {
+                let created = ok(&router, "CreateUser", request, &case).await;
+                let taken = string(&created, "UserId", &case);
+                assert_eq!(
+                    holder_of_user_name(&router, &held, &case).await.as_deref(),
+                    Some(taken.as_str()),
+                    "case {case:?}: expected the freed name to resolve to the user that took it"
+                );
+            }
         }
     }
 }

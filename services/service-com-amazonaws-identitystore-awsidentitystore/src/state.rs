@@ -509,6 +509,32 @@ impl GroupMembershipRecord {
     }
 }
 
+/// Record `holder` as the holder of the name `name` in one of a store's uniqueness
+/// indexes ([`IdentityStoreData::user_name_index`],
+/// [`IdentityStoreData::group_display_name_index`]).
+///
+/// `holder` is the record's OWN id (`User::user_id`, `Group::group_id`), so every write
+/// to an index — a create's first claim and an update's new one — keys the entry the one
+/// way [`release_unique_name`] and the conflict tests compare against.
+pub fn take_unique_name(index: &mut HashMap<String, String>, name: String, holder: &str) {
+    index.insert(name, holder.to_string());
+}
+
+/// Release `holder`'s claim on `name`, and only `holder`'s.
+///
+/// An index entry IS the store's uniqueness claim on a name, so a record that gives a
+/// name up frees it for a later create or update. The entry is dropped only while the
+/// index still records `holder` as that name's holder: a request must never drop ANOTHER
+/// record's claim, which is what would let two records end up holding one name. Every
+/// release of a name this service keeps unique — an update that renames a record, a
+/// delete that removes one — goes through here, so the rule has one implementation
+/// instead of a copy per call site.
+pub fn release_unique_name(index: &mut HashMap<String, String>, name: &str, holder: &str) {
+    if index.get(name).is_some_and(|recorded| recorded == holder) {
+        index.remove(name);
+    }
+}
+
 /// One identity store: its identity plus the users, groups and memberships it holds.
 #[derive(Debug, Default)]
 pub struct IdentityStoreData {
@@ -686,16 +712,11 @@ impl IdentityStoreData {
     /// group index would keep the deleted id alive in `ListGroupMemberships`.
     pub fn remove_group(&mut self, group_id: &str) -> Option<Group> {
         let group = self.groups.remove(group_id)?;
-        // The index IS the store's uniqueness claim on the name, so dropping the
-        // holder frees the name for a later create. Guarded on the holder's id in case
-        // the entry has since been re-pointed at another group.
-        let claimed_name = group.display_name.clone().filter(|display_name| {
-            self.group_display_name_index
-                .get(display_name)
-                .is_some_and(|holder| holder == group_id)
-        });
-        if let Some(display_name) = claimed_name {
-            self.group_display_name_index.remove(&display_name);
+        // The index IS the store's uniqueness claim on the name, so dropping the holder
+        // frees the name for a later create — through the one release the crate has, so
+        // an entry since re-pointed at another group keeps that group's claim.
+        if let Some(display_name) = group.display_name.as_deref() {
+            release_unique_name(&mut self.group_display_name_index, display_name, group_id);
         }
         // Taking the group's membership list out first means `remove_membership` finds
         // no `memberships_by_group` entry to prune — harmless re-entry, the same way
@@ -722,19 +743,11 @@ impl IdentityStoreData {
     /// indexes would keep the deleted id alive in `ListGroupMemberships`.
     pub fn remove_user(&mut self, user_id: &str) -> Option<User> {
         let user = self.users.remove(user_id)?;
-        // The index IS the store's uniqueness claim on the name, so dropping the
-        // holder frees the name for a later create. Guarded on the holder's id in case
-        // the entry has since been re-pointed at another user.
-        let claimed_name = user
-            .user_name
-            .clone()
-            .filter(|user_name| {
-                self.user_name_index
-                    .get(user_name)
-                    .is_some_and(|holder| holder == user_id)
-            });
-        if let Some(user_name) = claimed_name {
-            self.user_name_index.remove(&user_name);
+        // The index IS the store's uniqueness claim on the name, so dropping the holder
+        // frees the name for a later create — through the one release the crate has, so
+        // an entry since re-pointed at another user keeps that user's claim.
+        if let Some(user_name) = user.user_name.as_deref() {
+            release_unique_name(&mut self.user_name_index, user_name, user_id);
         }
         let membership_ids = self
             .memberships_by_member

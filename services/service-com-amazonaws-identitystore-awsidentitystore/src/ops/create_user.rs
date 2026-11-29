@@ -329,7 +329,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             revision: user.revision(),
         };
         if let Some(user_name) = user.user_name.clone() {
-            store.user_name_index.insert(user_name, user_id.clone());
+            crate::state::take_unique_name(&mut store.user_name_index, user_name, &user_id);
         }
         store.users.insert(user_id, user);
         Ok(output)
