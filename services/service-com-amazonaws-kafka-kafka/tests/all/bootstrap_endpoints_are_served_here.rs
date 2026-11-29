@@ -36,7 +36,10 @@ use crate::kafka_harness::{ClusterRequest, Emulator};
 /// Whether a member names one of the ENCRYPTED access methods, which is the wire a client
 /// dials it over: every SASL method of Amazon MSK runs over TLS, as does the TLS method
 /// itself, while the plaintext member is reached in the clear.
-fn encrypted(member: &str) -> bool {
+///
+/// `pub(crate)` because the suites that open a session on a published member share this one
+/// reading of which wire it is served over rather than each keeping a copy.
+pub(crate) fn encrypted(member: &str) -> bool {
     member.contains("Tls") || member.contains("Sasl")
 }
 
