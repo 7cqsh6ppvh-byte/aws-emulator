@@ -6,20 +6,29 @@
 //!
 //! # The rules
 //!
-//! * The NAMES this plane addresses a resource by are its own identity rules, and it states
-//!   each of them in its own fixed sentence rather than in a diagnostic about a constraint
-//!   walk:
+//! * The ROUTE a request was sent to states a refusal of the names it ADDRESSES a resource by
+//!   and of the values it WEIGHS for itself, rather than a diagnostic about a constraint walk:
 //!   - a `clientId` outside what the model admits is refused `InvalidRequestException`
 //!     (HTTP 400) with the one client-id sentence ([`crate::state::CLIENT_ID_NOT_VALID`]),
 //!     which states both rules a client id has to satisfy whichever of them the value broke;
-//!   - a `thingName` outside what the model admits names no thing this plane can resolve, and
-//!     a shadow request resolves the thing before it looks at the shadow — so an operation the
-//!     model gives a not-found error ([`THING_NOT_FOUND_OPERATIONS`]) reports it as the ABSENT
-//!     resource the request addressed, `ResourceNotFoundException`, with the one thing-name
-//!     sentence ([`crate::state::INVALID_THING_NAME`]). `UpdateThingShadow`, the fourth
-//!     operation addressing a thing, declares no not-found error at all, so for it such a name
-//!     stays the front door's bad request.
-//! * Every other front-door refusal is this plane's one terse sentence
+//!   - a shadow-DOCUMENT request (`/things/{thingName}/shadow`) resolves the thing before it
+//!     looks at the shadow, so a `thingName` outside what the model admits names no thing it
+//!     can resolve and an operation of that route the model gives a not-found error
+//!     ([`THING_NOT_FOUND_OPERATIONS`]) reports it as the ABSENT resource the request
+//!     addressed, `ResourceNotFoundException`, with the one thing-name sentence
+//!     ([`crate::state::INVALID_THING_NAME`]). `UpdateThingShadow`, the document-route
+//!     operation that declares no not-found error at all, has no absent resource to report
+//!     one in, so for it such a name stays the front door's bad request;
+//!   - the named-shadow LISTING route (`/api/things/shadow/…/{thingName}`) addresses no
+//!     resource: it WEIGHS the thing it is asked about and the page it is asked for
+//!     ([`LISTING_STATED_MEMBERS`]), so a value outside the model's bounds is the malformed
+//!     request it is — `InvalidRequestException` (HTTP 400) naming the value the request
+//!     carried ([`crate::state::malformed_thing_name`],
+//!     [`crate::state::invalid_page_size`]), whichever of that member's modelled bounds the
+//!     value broke.
+//! * Each of those sentences states ONE member's rules, so it is stated only where that member
+//!   is the one thing at fault. Every other front-door refusal is this plane's one terse
+//!   sentence
 //!   ([`crate::state::BAD_REQUEST`]) under the client-input error its model binds to every
 //!   operation, carrying nothing of the request — not the member, not the bound it crossed and
 //!   not the value the caller sent.
@@ -96,16 +105,41 @@ const CLIENT_ID_MEMBER: &str = "clientId";
 /// The member the shadow operations bind the thing name as, as a violation's path spells it.
 const THING_NAME_MEMBER: &str = "thingName";
 
+/// The operation that lists a thing's named shadows, which is the one route of this plane
+/// that weighs the values a request carries without addressing a resource by them.
+const NAMED_SHADOW_LISTING: &str = "ListNamedShadowsForThing";
+
+/// The member the named-shadow listing binds its page size as, as a violation's path spells
+/// it: the lowerCamel of its `@httpQuery` `pageSize`.
+const PAGE_SIZE_MEMBER: &str = "pageSize";
+
 /// The operations whose `thingName` is resolved to a thing and whose model gives them a
 /// not-found error to report one they cannot resolve with.
 ///
-/// Source: `smithy_query(query="digest")` — of the four operations binding a `thingName`
-/// label, these three declare `ResourceNotFoundException` and `UpdateThingShadow` does not.
-const THING_NOT_FOUND_OPERATIONS: &[&str] = &[
-    "DeleteThingShadow",
-    "GetThingShadow",
-    "ListNamedShadowsForThing",
+/// Source: `smithy_query(query="digest")` — three operations are bound to
+/// `/things/{thingName}/shadow`, the route that addresses a thing's shadow DOCUMENT and so
+/// resolves the thing first, and of those these two declare `ResourceNotFoundException` while
+/// `UpdateThingShadow` does not. `ListNamedShadowsForThing` is bound to
+/// `/api/things/shadow/ListNamedShadowsForThing/{thingName}`, which addresses no resource at
+/// all ([`LISTING_STATED_MEMBERS`]).
+const THING_NOT_FOUND_OPERATIONS: &[&str] = &["DeleteThingShadow", "GetThingShadow"];
+
+/// The members the named-shadow listing WEIGHS for itself, each with the sentence it states a
+/// value of that member outside the model's bounds in.
+///
+/// That route addresses no resource, so nothing it is given is reported as an absent one: a
+/// value the model does not admit is the malformed request it is, and the sentence names the
+/// value the request carried so the caller knows which one to change. The listing's third
+/// member, `nextToken`, carries no bound the model states, so the handler weighs it instead
+/// ([`crate::state::INVALID_NEXT_TOKEN`]).
+const LISTING_STATED_MEMBERS: &[StatedMember] = &[
+    (THING_NAME_MEMBER, crate::state::malformed_thing_name),
+    (PAGE_SIZE_MEMBER, crate::state::invalid_page_size),
 ];
+
+/// One member a route states for itself: the member a violation's path spells, and the
+/// sentence a value of it outside the model's bounds is refused in.
+type StatedMember = (&'static str, fn(&str) -> String);
 
 /// The lowest status a response carries an error envelope under; below it a response is a
 /// success and carries no `message` for a `traceId` to sit beside.
@@ -126,59 +160,99 @@ pub static REFUSAL_ENVELOPE: RestatedRefusalOperation =
 /// How this service states a refusal the framework raised before any handler ran — the whole
 /// `Service::override_refusal` body.
 ///
-/// A refusal about one of the NAMES this plane addresses a resource by is stated in that name's
-/// own sentence; every other one is the terse front-door sentence. A caller request
-/// authentication refused is not a refusal about the request's values at all and keeps the
-/// framework's own 403 code and wording: this service models `ForbiddenException` with that
-/// status for exactly that case.
+/// A refusal about one member the ROUTE the request was sent to states for itself is stated in
+/// that member's own sentence ([`stated_member_refusal`]); every other one is the terse
+/// front-door sentence. A caller request authentication refused is not a refusal about the
+/// request's values at all and keeps the framework's own 403 code and wording: this service
+/// models `ForbiddenException` with that status for exactly that case.
 #[must_use]
 pub fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
     Some(
-        addressed_name_refusal(violations, served_operation().as_deref()).unwrap_or(Refused {
+        stated_member_refusal(violations, served_operation().as_deref()).unwrap_or(Refused {
             code: INVALID_REQUEST_EXCEPTION.to_string(),
             message: crate::state::BAD_REQUEST.to_string(),
         }),
     )
 }
 
-/// The refusal of a NAME this plane addresses a resource by, where every violation of the
-/// refusal is about that one member, and `None` for anything else — a refusal even partly about
-/// another member is the front door's, since these sentences each state ONE name's rules.
+/// The refusal the ROUTE the request was sent to states, and `None` where it has none of its
+/// own, which is the terse front-door sentence.
 ///
-/// `operation` is the operation the request was routed to, which decides only whether the
-/// thing-name refusal has a not-found error to be reported in (see the module docs).
-fn addressed_name_refusal(violations: &[Violation], operation: Option<&str>) -> Option<Refused> {
-    match sole_member(violations)? {
-        CLIENT_ID_MEMBER => Some(Refused {
+/// Every one of these sentences states ONE member's rules, so each is stated only where that
+/// member is the one thing at fault: a refusal even partly about another member is the front
+/// door's. A route that ADDRESSES a resource by a name reports a name it cannot resolve as the
+/// absent resource ([`THING_NOT_FOUND_OPERATIONS`]); a route that WEIGHS the value instead
+/// refuses it as the malformed request it is, naming the value ([`LISTING_STATED_MEMBERS`]).
+fn stated_member_refusal(violations: &[Violation], operation: Option<&str>) -> Option<Refused> {
+    let member = sole_member(violations)?;
+    if member == CLIENT_ID_MEMBER {
+        return Some(Refused {
             code: INVALID_REQUEST_EXCEPTION.to_string(),
             message: crate::state::CLIENT_ID_NOT_VALID.to_string(),
-        }),
-        THING_NAME_MEMBER if operation.is_some_and(reports_an_absent_thing) => Some(Refused {
+        });
+    }
+    if member == THING_NAME_MEMBER && operation.is_some_and(reports_an_absent_thing) {
+        return Some(Refused {
             code: RESOURCE_NOT_FOUND_EXCEPTION.to_string(),
             message: crate::state::INVALID_THING_NAME.to_string(),
-        }),
-        _ => None,
+        });
     }
+    if operation != Some(NAMED_SHADOW_LISTING) {
+        return None;
+    }
+    let sentence = listing_sentence(member)?;
+    Some(Refused {
+        code: INVALID_REQUEST_EXCEPTION.to_string(),
+        message: sentence(refused_value(violations, member)?),
+    })
 }
 
-/// The ONE member every violation of a refusal sits at, and `None` when they sit at more than
-/// one or at none. The member is the last segment of a violation's path, which for a member of
-/// the operation's own input is the whole path.
-fn sole_member(violations: &[Violation]) -> Option<&str> {
-    let mut members = violations
+/// The sentence the named-shadow listing states a value of `member` outside the model's bounds
+/// in, and `None` for a member it is not the route's own to word
+/// ([`LISTING_STATED_MEMBERS`]).
+fn listing_sentence(member: &str) -> Option<fn(&str) -> String> {
+    LISTING_STATED_MEMBERS
         .iter()
-        .map(|violation| violation.path.split('.').next_back().unwrap_or_default());
-    let first = members.next()?;
-    members.all(|member| member == first).then_some(first)
+        .find(|(named, _sentence)| *named == member)
+        .map(|(_named, sentence)| *sentence)
 }
+
 
 /// Whether `operation` reports a thing name it cannot resolve as an absent resource
 /// ([`THING_NOT_FOUND_OPERATIONS`]).
 fn reports_an_absent_thing(operation: &str) -> bool {
     THING_NOT_FOUND_OPERATIONS.contains(&operation)
+}
+
+/// The value the request carried for `member`, as the violation about it reports one — and
+/// `None` when no violation sits at that member, or the one that does holds no value, which is
+/// a member that was ABSENT or `@sensitive` and so has none to state.
+///
+/// The framework has already bounded what it echoes
+/// (`vendor/smithy-schema-server/src/constraints.rs`), so a sentence built from it is bounded
+/// too however long the value the caller sent.
+fn refused_value<'a>(violations: &'a [Violation], member: &str) -> Option<&'a str> {
+    violations
+        .iter()
+        .find(|violation| member_at_fault(violation) == member)
+        .and_then(|violation| violation.value.as_deref())
+}
+
+/// The ONE member every violation of a refusal sits at, and `None` when they sit at more than
+/// one or at none.
+fn sole_member(violations: &[Violation]) -> Option<&str> {
+    let mut members = violations.iter().map(member_at_fault);
+    let first = members.next()?;
+    members.all(|member| member == first).then_some(first)
+}
+
+/// The member a violation sits at: the last segment of its path, which for a member of the
+/// operation's own input is the whole path.
+fn member_at_fault(violation: &Violation) -> &str {
+    violation.path.split('.').next_back().unwrap_or_default()
 }
 
 /// The [`::service_common::restated_refusal::Restatement`] [`REFUSAL_ENVELOPE`] answers
@@ -267,12 +341,15 @@ mod tests {
     use ::aws_smithy_schema_server::constraints::ViolationKind;
     use ::serde_json::Value;
 
+    /// The value [`violation`] reports as the one the caller sent.
+    const SENT_VALUE: &str = "whatever the caller sent";
+
     /// A violation of `kind` at `path`, as the framework's constraint walk reports one.
     fn violation(path: &str, kind: ViolationKind) -> Violation {
         Violation {
             path: path.to_string(),
             kind,
-            value: Some("whatever the caller sent".to_string()),
+            value: Some(SENT_VALUE.to_string()),
             sensitive: false,
         }
     }
@@ -284,15 +361,20 @@ mod tests {
         /// The operation the request was routed to, as the wrapper's scope reports it.
         operation: Option<&'static str>,
         code: &'static str,
-        message: &'static str,
+        message: String,
+        /// Whether the sentence STATES the value the request carried: true only where the
+        /// route weighed the name rather than addressed it, and naming the value is what
+        /// tells the caller which name to change.
+        states_the_value: bool,
     }
 
-    /// RULE: a refusal about one of the names this plane addresses a resource by is stated in
-    /// that name's own fixed sentence, under the class the model gives it; every other front
-    /// door refusal is the terse sentence. The rows span the member, the constraint class
-    /// (length, pattern, range, absence) and, for a thing name, the operation.
+    /// RULE: a refusal is stated by the route the request was sent to: the name it addresses a
+    /// resource by in that name's own sentence, the first value it weighs for itself in that
+    /// member's own sentence naming the value, and everything else in the terse front-door
+    /// sentence. The rows span the member, the constraint class (length, pattern, range,
+    /// absence), the operation, and how many members one request broke.
     #[test]
-    fn each_addressed_name_is_refused_in_its_own_sentence() {
+    fn each_route_states_the_refusal_it_owns() {
         let rows: Vec<StatedCase> = vec![
             StatedCase {
                 name: "a client id outside its pattern",
@@ -302,14 +384,16 @@ mod tests {
                 )],
                 operation: Some("GetConnection"),
                 code: INVALID_REQUEST_EXCEPTION,
-                message: crate::state::CLIENT_ID_NOT_VALID,
+                message: crate::state::CLIENT_ID_NOT_VALID.to_string(),
+                states_the_value: false,
             },
             StatedCase {
                 name: "a client id past its length",
                 violations: vec![violation(CLIENT_ID_MEMBER, ViolationKind::MaxLength(128))],
                 operation: Some("SendDirectMessage"),
                 code: INVALID_REQUEST_EXCEPTION,
-                message: crate::state::CLIENT_ID_NOT_VALID,
+                message: crate::state::CLIENT_ID_NOT_VALID.to_string(),
+                states_the_value: false,
             },
             StatedCase {
                 name: "a thing name outside its pattern on a read",
@@ -319,14 +403,27 @@ mod tests {
                 )],
                 operation: Some("GetThingShadow"),
                 code: RESOURCE_NOT_FOUND_EXCEPTION,
-                message: crate::state::INVALID_THING_NAME,
+                message: crate::state::INVALID_THING_NAME.to_string(),
+                states_the_value: false,
             },
             StatedCase {
-                name: "a thing name past its length on a listing",
+                name: "a thing name outside its pattern on the listing route",
+                violations: vec![violation(
+                    THING_NAME_MEMBER,
+                    ViolationKind::Pattern("^[a-zA-Z0-9:_-]+$".to_string()),
+                )],
+                operation: Some("ListNamedShadowsForThing"),
+                code: INVALID_REQUEST_EXCEPTION,
+                message: crate::state::malformed_thing_name(SENT_VALUE),
+                states_the_value: true,
+            },
+            StatedCase {
+                name: "a thing name past its length on the listing route",
                 violations: vec![violation(THING_NAME_MEMBER, ViolationKind::MaxLength(128))],
                 operation: Some("ListNamedShadowsForThing"),
-                code: RESOURCE_NOT_FOUND_EXCEPTION,
-                message: crate::state::INVALID_THING_NAME,
+                code: INVALID_REQUEST_EXCEPTION,
+                message: crate::state::malformed_thing_name(SENT_VALUE),
+                states_the_value: true,
             },
             StatedCase {
                 name: "a thing name on a delete",
@@ -336,14 +433,16 @@ mod tests {
                 )],
                 operation: Some("DeleteThingShadow"),
                 code: RESOURCE_NOT_FOUND_EXCEPTION,
-                message: crate::state::INVALID_THING_NAME,
+                message: crate::state::INVALID_THING_NAME.to_string(),
+                states_the_value: false,
             },
             StatedCase {
                 name: "a thing name on the operation with no not-found error",
                 violations: vec![violation(THING_NAME_MEMBER, ViolationKind::MaxLength(128))],
                 operation: Some("UpdateThingShadow"),
                 code: INVALID_REQUEST_EXCEPTION,
-                message: crate::state::BAD_REQUEST,
+                message: crate::state::BAD_REQUEST.to_string(),
+                states_the_value: false,
             },
             StatedCase {
                 name: "a shadow name outside its pattern",
@@ -353,24 +452,51 @@ mod tests {
                 )],
                 operation: Some("GetThingShadow"),
                 code: INVALID_REQUEST_EXCEPTION,
-                message: crate::state::BAD_REQUEST,
+                message: crate::state::BAD_REQUEST.to_string(),
+                states_the_value: false,
             },
             StatedCase {
-                name: "a page size outside its range",
+                name: "a page size above its range on the listing route",
                 violations: vec![violation(
-                    "pageSize",
+                    PAGE_SIZE_MEMBER,
                     ViolationKind::MaxValue("100".to_string()),
                 )],
                 operation: Some("ListNamedShadowsForThing"),
                 code: INVALID_REQUEST_EXCEPTION,
-                message: crate::state::BAD_REQUEST,
+                message: crate::state::invalid_page_size(SENT_VALUE),
+                states_the_value: true,
+            },
+            StatedCase {
+                name: "a page size below its range on the listing route",
+                violations: vec![violation(
+                    PAGE_SIZE_MEMBER,
+                    ViolationKind::MinValue("1".to_string()),
+                )],
+                operation: Some("ListNamedShadowsForThing"),
+                code: INVALID_REQUEST_EXCEPTION,
+                message: crate::state::invalid_page_size(SENT_VALUE),
+                states_the_value: true,
+            },
+            StatedCase {
+                // Another operation's paging member is not this one's: it keeps the terse
+                // sentence until its own wording is recorded.
+                name: "a max results outside its range on a retained-message listing",
+                violations: vec![violation(
+                    "maxResults",
+                    ViolationKind::MaxValue("200".to_string()),
+                )],
+                operation: Some("ListRetainedMessages"),
+                code: INVALID_REQUEST_EXCEPTION,
+                message: crate::state::BAD_REQUEST.to_string(),
+                states_the_value: false,
             },
             StatedCase {
                 name: "a required member that was absent",
                 violations: vec![violation("topic", ViolationKind::MissingRequiredMember)],
                 operation: Some("SendDirectMessage"),
                 code: INVALID_REQUEST_EXCEPTION,
-                message: crate::state::BAD_REQUEST,
+                message: crate::state::BAD_REQUEST.to_string(),
+                states_the_value: false,
             },
             StatedCase {
                 name: "a client id refused beside another member",
@@ -380,22 +506,56 @@ mod tests {
                 ],
                 operation: Some("ListSubscriptions"),
                 code: INVALID_REQUEST_EXCEPTION,
-                message: crate::state::BAD_REQUEST,
+                message: crate::state::BAD_REQUEST.to_string(),
+                states_the_value: false,
             },
             StatedCase {
-                // The scope reports no operation only outside a served request, where there
-                // is no not-found error to report a name in either.
+                // Two members at fault at once: no ONE member's rules were broken, so the
+                // terse front-door sentence is what states it, on this route as on any other.
+                name: "a page size and a thing name both outside their bounds",
+                violations: vec![
+                    violation(THING_NAME_MEMBER, ViolationKind::MaxLength(128)),
+                    violation(
+                        PAGE_SIZE_MEMBER,
+                        ViolationKind::MinValue("1".to_string()),
+                    ),
+                ],
+                operation: Some("ListNamedShadowsForThing"),
+                code: INVALID_REQUEST_EXCEPTION,
+                message: crate::state::BAD_REQUEST.to_string(),
+                states_the_value: false,
+            },
+            StatedCase {
+                // Nothing to state the name with: the walk reports no value for a member it
+                // found ABSENT, so the route that names the value falls back to the terse
+                // sentence rather than quoting an empty one.
+                name: "a thing name the walk reports no value for",
+                violations: vec![Violation {
+                    path: THING_NAME_MEMBER.to_string(),
+                    kind: ViolationKind::MissingRequiredMember,
+                    value: None,
+                    sensitive: false,
+                }],
+                operation: Some("ListNamedShadowsForThing"),
+                code: INVALID_REQUEST_EXCEPTION,
+                message: crate::state::BAD_REQUEST.to_string(),
+                states_the_value: false,
+            },
+            StatedCase {
+                // The scope reports no operation only outside a served request, where the
+                // route that weighed the name is unknown too.
                 name: "a thing name with no operation in scope",
                 violations: vec![violation(THING_NAME_MEMBER, ViolationKind::MaxLength(128))],
                 operation: None,
                 code: INVALID_REQUEST_EXCEPTION,
-                message: crate::state::BAD_REQUEST,
+                message: crate::state::BAD_REQUEST.to_string(),
+                states_the_value: false,
             },
         ];
 
         for case in rows {
             let stated =
-                addressed_name_refusal(&case.violations, case.operation).unwrap_or(Refused {
+                stated_member_refusal(&case.violations, case.operation).unwrap_or(Refused {
                     code: INVALID_REQUEST_EXCEPTION.to_string(),
                     message: crate::state::BAD_REQUEST.to_string(),
                 });
@@ -409,11 +569,14 @@ mod tests {
                 "case {:?}: expected the sentence {:?}, got {:?}",
                 case.name, case.message, stated.message
             );
-            // No sentence of this front door carries anything of the request.
-            assert!(
-                !stated.message.contains("whatever the caller sent"),
-                "case {:?}: the refusal echoes the caller's value: {:?}",
+            // Only the refusal of a name the route WEIGHED states the value; every other
+            // sentence of this front door carries nothing of the request.
+            assert_eq!(
+                stated.message.contains(SENT_VALUE),
+                case.states_the_value,
+                "case {:?}: expected the value to be stated: {}, got {:?}",
                 case.name,
+                case.states_the_value,
                 stated.message
             );
         }

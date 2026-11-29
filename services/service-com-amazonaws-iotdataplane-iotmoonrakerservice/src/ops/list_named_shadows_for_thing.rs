@@ -7,7 +7,11 @@
 //! shadow — never written to, holding only a classic shadow, or with every named shadow
 //! deleted — is answered with 200, an EMPTY `results`, no `nextToken` and the response
 //! `timestamp`. `ResourceNotFoundException` is reserved for a request that addresses a
-//! resource, which this listing never does.
+//! resource, which this listing never does: a `thingName`, a `pageSize` or a `nextToken`
+//! this listing will not read is the malformed request it is, refused
+//! `InvalidRequestException` (HTTP 400) in the sentence that names the value the request
+//! carried — see [`crate::service::input_validation`] for the two the model bounds, and
+//! [`crate::state::INVALID_NEXT_TOKEN`] for the opaque cursor it weighs here.
 //!
 //! ## Shape of an operation
 //!
@@ -162,12 +166,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `nextToken` is this service's own offset into the thing's ordered shadow
         // names, so a token that is not one is an invalid request rather than an
-        // empty page.
+        // empty page, stated in this listing's own sentence for a token it did not
+        // issue — which carries nothing of the caller's opaque cursor.
         let offset = match input.next_token.as_deref() {
             None => 0usize,
             Some(token) => token.parse::<usize>().map_err(|_| {
                 ListNamedShadowsForThingErrorModeled::InvalidRequestException(
-                    InvalidRequestException::new(format!("the nextToken '{token}' is not valid")),
+                    InvalidRequestException::new(crate::state::INVALID_NEXT_TOKEN),
                 )
             })?,
         };

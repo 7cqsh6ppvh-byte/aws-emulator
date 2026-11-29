@@ -423,6 +423,27 @@ pub const MAX_SUBSCRIPTION_PAGE_SIZE: usize = 200;
 /// stored shadows. It is the top of the modelled `pageSize` range (1..100).
 pub const DEFAULT_SHADOW_PAGE_SIZE: usize = 100;
 
+/// The service's refusal of a page size the named-shadow listing will not page by, naming
+/// the page size the request asked for — the one thing the caller has to change.
+///
+/// The bound is the model's own on that member (`range 1..100`,
+/// `smithy_query(query="operation", operation="ListNamedShadowsForThing")`), and the listing
+/// weighs the value it is given rather than addressing a resource by it, so the sentence
+/// names the value instead of withholding it. Fixed text apart from the value:
+/// `Invalid pageSize: `.
+pub fn invalid_page_size(page_size: &str) -> String {
+    format!("Invalid pageSize: {page_size}")
+}
+
+/// The service's refusal of a page token the named-shadow listing did not issue.
+///
+/// `nextToken` carries no bound the model can state — it is this listing's own opaque cursor
+/// into the thing's ordered shadow names — so the listing weighs it itself and refuses one it
+/// cannot read as a cursor it issued. Entirely fixed text: the token the caller sent is the
+/// caller's own opaque value and is not reflected back.
+pub const INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
+
+
 /// The largest page `ListRetainedMessages` answers with, which is also the page size it
 /// uses when a request names no `maxResults`: the top of that member's modelled range.
 ///
@@ -732,11 +753,24 @@ pub const CLIENT_ID_NOT_VALID: &str = "This client ID isn't valid. Client IDs mu
 /// (`length 1..128`, `pattern ^[a-zA-Z0-9:_-]+$`,
 /// `smithy_query(query="shape", shape="ThingName")`).
 ///
-/// A shadow request resolves the thing before it looks at the shadow, so a name that
-/// resolves to no thing is reported as the ABSENT resource it addresses rather than as a
-/// malformed request — see `crate::service::input_validation`. Fixed text: nothing of the
+/// A SHADOW DOCUMENT request resolves the thing before it looks at the shadow, so a name
+/// that resolves to no thing is reported as the ABSENT resource it addresses rather than as
+/// a malformed request — see `crate::service::input_validation`. Fixed text: nothing of the
 /// request is in it.
 pub const INVALID_THING_NAME: &str = "Invalid thing name specified in request";
+
+/// The service's refusal of a thing name on the route that weighs the NAME ITSELF before it
+/// addresses anything — the named-shadow listing — naming the thing name the request
+/// carried, which is the one thing the caller has to change.
+///
+/// The bounds are the model's own on `ThingName` (`length 1..128`,
+/// `pattern ^[a-zA-Z0-9:_-]+$`, `smithy_query(query="shape", shape="ThingName")`), and a
+/// name outside any of them is the malformed request it is rather than an absent thing, so
+/// this sentence names the name instead of withholding it. Fixed text apart from the name:
+/// `Invalid ThingName: ` and the double quotes around it.
+pub fn malformed_thing_name(thing_name: &str) -> String {
+    format!("Invalid ThingName: \"{thing_name}\"")
+}
 
 /// The service's answer when a `SendDirectMessage` asked for delivery confirmation and the
 /// addressed client holds no connection that could give one.

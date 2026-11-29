@@ -15,20 +15,31 @@
 //!   - a `clientId` outside what the model admits — too long, or in the reserved `$`
 //!     namespace — is `InvalidRequestException` (HTTP 400) with the one client-id sentence,
 //!     which states both rules whichever of them the value broke;
-//!   - a `thingName` outside what the model admits names no thing this plane can resolve, so
-//!     every shadow operation the model gives a not-found error reports it as the ABSENT
-//!     resource the request addressed: `ResourceNotFoundException` (HTTP 404) with the one
-//!     thing-name sentence. `UpdateThingShadow` declares no not-found error
-//!     (`smithy_query(query="digest")`), so for it such a name stays a bad request.
-//! * Every other front-door refusal — a `shadowName`, a `qos`, a `maxResults`, a `pageSize`,
-//!   an absent member — is this data plane's one terse sentence, the same for every member of
-//!   every operation.
-//! * No refusal carries anything of the request: not the member at fault, not the bound it
-//!   crossed, and not the value the caller sent. Every one of them carries the `traceId`
-//!   member beside `message`. That absence is asserted on the members the service COMPOSED,
-//!   not on the whole body: `traceId` is minted per call out of 32 hexadecimal characters,
-//!   and every decimal digit is one, so a short value looked for in the whole body is also
-//!   being looked for in an id that is different on every call.
+//!   - a `thingName` outside what the model admits names no thing the shadow-DOCUMENT route
+//!     (`/things/{thingName}/shadow`) can resolve, since that route resolves the thing before
+//!     it looks at the shadow, so every operation of it the model gives a not-found error
+//!     reports such a name as the ABSENT resource the request addressed:
+//!     `ResourceNotFoundException` (HTTP 404) with the one thing-name sentence.
+//!     `UpdateThingShadow` declares no not-found error (`smithy_query(query="digest")`), so
+//!     for it such a name stays a bad request. The named-shadow LISTING route
+//!     (`/api/things/shadow/…/{thingName}`) addresses no resource at all — it weighs the name
+//!     itself — so there such a name is the malformed request it is: `InvalidRequestException`
+//!     (HTTP 400) with the fixed text `Invalid ThingName: ` and the name the request carried
+//!     in double quotes, whichever of the name's modelled bounds the value broke.
+//! * Every other front-door refusal — a `shadowName`, a `qos`, a `maxResults`, an absent
+//!   member — is this data plane's one terse sentence, the same for every member of every
+//!   operation. The named-shadow listing's `pageSize` is not one of them: that route weighs
+//!   the page size it is given rather than addressing a resource by it, so it states its own
+//!   sentence naming the value the request asked for, as it does for the page token it is
+//!   asked to continue from.
+//! * No refusal that states one of this plane's own FIXED sentences carries anything of the
+//!   request: not the member at fault, not the bound it crossed, and not the value the caller
+//!   sent. The one exception is the sentence that names the thing name the listing route
+//!   weighed, where the name is what the caller has to change. Every refusal carries the
+//!   `traceId` member beside `message`. That absence is asserted on the members the service
+//!   COMPOSED, not on the whole body: `traceId` is minted per call out of 32 hexadecimal
+//!   characters, and every decimal digit is one, so a short value looked for in the whole body
+//!   is also being looked for in an id that is different on every call.
 //!
 //! The table spans what the rules generalise over — which operation, which member, how the
 //! member is bound (path label, query parameter), and which kind of constraint (length,
@@ -252,29 +263,6 @@ fn refused_cases() -> Vec<RefusedCase> {
             value: Some("201".to_string()),
         },
         RefusedCase {
-            name: "a pageSize above its modelled range",
-            method: "GET",
-            uri: "/api/things/shadow/ListNamedShadowsForThing/refusalThing?pageSize=101"
-                .to_string(),
-            body: Vec::new(),
-            status: 400,
-            code: INVALID_REQUEST,
-            expected: BAD_REQUEST,
-            member: "pageSize",
-            value: Some("101".to_string()),
-        },
-        RefusedCase {
-            name: "a pageSize below its modelled range",
-            method: "GET",
-            uri: "/api/things/shadow/ListNamedShadowsForThing/refusalThing?pageSize=0".to_string(),
-            body: Vec::new(),
-            status: 400,
-            code: INVALID_REQUEST,
-            expected: BAD_REQUEST,
-            member: "pageSize",
-            value: None,
-        },
-        RefusedCase {
             // The boundary refusal is decided before the handler, so this answers 400
             // and not the 404 an unknown client id would otherwise get.
             name: "a maxResults above its modelled range on a client id with no session",
@@ -365,8 +353,8 @@ fn refused_cases() -> Vec<RefusedCase> {
         });
     }
 
-    // The thing-name rows: every shadow operation the model gives a not-found error, and
-    // both rules a thing name has to satisfy. Each reports the thing as absent.
+    // The thing-name rows: every shadow-DOCUMENT operation the model gives a not-found
+    // error, and both rules a thing name has to satisfy. Each reports the thing as absent.
     for (name, method, uri, value) in [
         (
             "a thingName outside its modelled pattern on GetThingShadow",
@@ -393,18 +381,9 @@ fn refused_cases() -> Vec<RefusedCase> {
             "bad!thing".to_string(),
         ),
         (
-            "a thingName outside its modelled pattern on ListNamedShadowsForThing",
-            "GET",
-            "/api/things/shadow/ListNamedShadowsForThing/bad%21thing".to_string(),
-            "bad!thing".to_string(),
-        ),
-        (
-            "a thingName past its maximum on ListNamedShadowsForThing",
-            "GET",
-            format!(
-                "/api/things/shadow/ListNamedShadowsForThing/{}",
-                over_long_thing_name()
-            ),
+            "a thingName past its modelled maximum on DeleteThingShadow",
+            "DELETE",
+            format!("/things/{}/shadow", over_long_thing_name()),
             over_long_thing_name(),
         ),
     ] {
@@ -640,4 +619,415 @@ async fn a_request_at_each_modelled_bound_is_not_refused() {
             );
         }
     }
+}
+
+// =============================================================================
+// The named-shadow LISTING route's own refusals: the values it weighs for itself
+// =============================================================================
+
+/// The published maximum length of a `thingName`, as the model's `ThingName` states it
+/// (`length {min: 1, max: 128}`, `smithy_query(query="shape", shape="ThingName")`).
+const THING_NAME_MAX: usize = 128;
+
+/// One thing name the model does not admit, as the listing route is asked for it.
+struct IllegalThingName {
+    case: &'static str,
+    /// The name as a request path carries it, percent-encoded where a character of it is
+    /// not path-legal.
+    encoded: String,
+    /// The same name as the service reads it, which is what its refusal must state.
+    thing: String,
+}
+
+fn illegal(case: &'static str, encoded: &str, thing: &str) -> IllegalThingName {
+    IllegalThingName {
+        case,
+        encoded: encoded.to_string(),
+        thing: thing.to_string(),
+    }
+}
+
+/// Rows differing in which character puts the name outside the modelled pattern, how far
+/// past the modelled maximum length it is, and whether both bounds are broken at once. The
+/// recorded case (a name carrying `!`) is one row among them.
+fn illegal_thing_names() -> Vec<IllegalThingName> {
+    let mut rows = vec![
+        illegal("an exclamation mark", "verb%21thing", "verb!thing"),
+        illegal("a full stop, which a path carries as it is", "bad.thing", "bad.thing"),
+        illegal("a space", "two%20words", "two words"),
+        illegal("a number sign", "thing%231", "thing#1"),
+        illegal("a plus sign", "thing%2B1", "thing+1"),
+        illegal("an asterisk", "thing%2A", "thing*"),
+        illegal("a non-ASCII letter", "thing%C3%A9", "thingé"),
+        illegal("an at sign and a dollar sign", "a%40b%24c", "a@b$c"),
+    ];
+    // Past the maximum length, with the pattern itself satisfied.
+    for (case, length) in [
+        ("one character past the maximum length", THING_NAME_MAX + 1),
+        ("far past the maximum length", THING_NAME_MAX + 72),
+    ] {
+        let thing = "t".repeat(length);
+        rows.push(illegal(case, &thing, &thing));
+    }
+    // Both bounds broken by one name.
+    rows.push(illegal(
+        "past the maximum length AND outside the pattern",
+        &format!("{}%21", "u".repeat(THING_NAME_MAX)),
+        &format!("{}!", "u".repeat(THING_NAME_MAX)),
+    ));
+    rows
+}
+
+/// Thing names the model DOES admit, which the listing must answer rather than refuse:
+/// the published length bounds, and each character class the pattern admits.
+fn legal_thing_names() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "a single character, at the bottom of the modelled length",
+            "a".to_string(),
+        ),
+        ("exactly the maximum length", "t".repeat(THING_NAME_MAX)),
+        (
+            "one short of the maximum length",
+            "t".repeat(THING_NAME_MAX - 1),
+        ),
+        (
+            "every character class the pattern admits",
+            "Fleet:9_edge-A".to_string(),
+        ),
+        ("digits alone", "20261128".to_string()),
+        (
+            "a leading colon, which the pattern admits anywhere",
+            ":leading-colon".to_string(),
+        ),
+    ]
+}
+
+/// The named-shadow listing route, for a thing name already encoded for a path.
+fn listing_uri(encoded: &str) -> String {
+    format!("/api/things/shadow/ListNamedShadowsForThing/{encoded}")
+}
+
+/// The `results` of a listing that must have succeeded.
+fn listed_names(case: &str, answer: &Answer) -> Vec<String> {
+    assert_eq!(
+        answer.status,
+        200,
+        "case {case:?}: expected a name the model admits to be listed, got {} with body {}",
+        answer.status,
+        String::from_utf8_lossy(&answer.body)
+    );
+    answer
+        .json()
+        .get("results")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a results list, got body {}",
+                String::from_utf8_lossy(&answer.body)
+            )
+        })
+        .iter()
+        .map(|value| value.as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_listing_route_refuses_an_illegal_thing_name_as_a_malformed_request() {
+    let harness = Harness::new();
+
+    for row in illegal_thing_names() {
+        let answer = harness
+            .send("GET", &listing_uri(&row.encoded), &[], Vec::new())
+            .await;
+        assert_eq!(
+            answer.status,
+            400,
+            "case {:?}: expected 400 for a thing name the model does not admit, got {} with \
+             body {}",
+            row.case,
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            answer.error_code(),
+            INVALID_REQUEST,
+            "case {:?}: expected the error class {INVALID_REQUEST:?}, got body {}",
+            row.case,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            answer.error_type.as_deref().unwrap_or_default(),
+            INVALID_REQUEST,
+            "case {:?}: expected x-amzn-errortype {INVALID_REQUEST:?}, got {:?}",
+            row.case,
+            answer.error_type
+        );
+        let expected = format!("Invalid ThingName: \"{}\"", row.thing);
+        assert_eq!(
+            message(&answer),
+            expected,
+            "case {:?}: expected the sentence {expected:?}, got {:?}",
+            row.case,
+            message(&answer)
+        );
+        assert!(
+            is_uuid_shaped(&trace_id(&answer)),
+            "case {:?}: expected a UUID-shaped traceId on the refusal, got body {}",
+            row.case,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert!(
+            !answer.body_without_trace_id().contains("ValidationException"),
+            "case {:?}: ValidationException is not a shape this service returns, got {}",
+            row.case,
+            answer.body_without_trace_id()
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_shadow_document_route_still_reports_the_same_name_as_an_absent_thing() {
+    let harness = Harness::new();
+
+    // The same names, on the route that resolves the thing before it looks at the shadow:
+    // the 400-versus-404 split is the whole signal, so the listing route's refusal must
+    // leave this one where it was.
+    for row in illegal_thing_names() {
+        for method in ["GET", "DELETE"] {
+            let answer = harness
+                .send(method, &format!("/things/{}/shadow", row.encoded), &[], Vec::new())
+                .await;
+            assert_eq!(
+                answer.status,
+                404,
+                "case {:?} ({method}): expected the document route to report the thing absent, \
+                 got {} with body {}",
+                row.case,
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            assert_eq!(
+                answer.error_code(),
+                NOT_FOUND,
+                "case {:?} ({method}): expected the error class {NOT_FOUND:?}, got body {}",
+                row.case,
+                String::from_utf8_lossy(&answer.body)
+            );
+            assert_eq!(
+                message(&answer),
+                INVALID_THING_NAME,
+                "case {:?} ({method}): expected this plane's thing-name sentence, got {:?}",
+                row.case,
+                message(&answer)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_thing_name_the_model_admits_is_listed_and_never_refused() {
+    let harness = Harness::new();
+
+    for (case, thing) in legal_thing_names() {
+        // Nothing written for it yet: a name inside the bounds is a listing with no items,
+        // never a refusal of the name.
+        let empty = harness.send("GET", &listing_uri(&thing), &[], Vec::new()).await;
+        assert!(
+            listed_names(case, &empty).is_empty(),
+            "case {case:?}: expected an empty listing before any write, got body {}",
+            String::from_utf8_lossy(&empty.body)
+        );
+
+        // And the same name, written to, lists the shadow back: the name was addressed,
+        // not merely let through.
+        let written = harness.update(&thing, Some("cfg"), state_document()).await;
+        assert_eq!(
+            written.status,
+            200,
+            "case {case:?}: expected the setup write to be accepted, got {} with body {}",
+            written.status,
+            String::from_utf8_lossy(&written.body)
+        );
+        let listed = harness.send("GET", &listing_uri(&thing), &[], Vec::new()).await;
+        assert_eq!(
+            listed_names(case, &listed),
+            vec!["cfg".to_string()],
+            "case {case:?}: expected the written shadow name to be listed, got body {}",
+            String::from_utf8_lossy(&listed.body)
+        );
+    }
+}
+
+/// The published bounds of the listing's page size, as
+/// `smithy_query(query="operation", operation="ListNamedShadowsForThing")` states it
+/// (`pageSize` carries `range {min: 1, max: 100}`).
+const PAGE_SIZE_FLOOR: i64 = 1;
+const PAGE_SIZE_CEILING: i64 = 100;
+
+#[tokio::test]
+async fn the_listing_route_states_the_page_size_it_will_not_page_by() {
+    let harness = Harness::new();
+    harness.update("refusalThing", None, state_document()).await;
+
+    // Rows one step outside each published bound, and far outside each.
+    for (case, page_size) in [
+        ("one below the floor", PAGE_SIZE_FLOOR - 1),
+        ("far below the floor", -7),
+        ("one above the ceiling", PAGE_SIZE_CEILING + 1),
+        ("far above the ceiling", 10_000),
+    ] {
+        let answer = harness
+            .send(
+                "GET",
+                &format!("{}?pageSize={page_size}", listing_uri("refusalThing")),
+                &[],
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(
+            answer.status,
+            400,
+            "case {case:?} (pageSize={page_size}): expected 400, got {} with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            answer.error_code(),
+            INVALID_REQUEST,
+            "case {case:?}: expected the error class {INVALID_REQUEST:?}, got body {}",
+            String::from_utf8_lossy(&answer.body)
+        );
+        let expected = format!("Invalid pageSize: {page_size}");
+        assert_eq!(
+            message(&answer),
+            expected,
+            "case {case:?}: expected the sentence {expected:?}, got {:?}",
+            message(&answer)
+        );
+        assert!(
+            is_uuid_shaped(&trace_id(&answer)),
+            "case {case:?}: expected a UUID-shaped traceId on the refusal, got body {}",
+            String::from_utf8_lossy(&answer.body)
+        );
+    }
+
+    // Each published bound itself, and a size between them, is paged by rather than refused.
+    for (case, page_size) in [
+        ("the floor", PAGE_SIZE_FLOOR),
+        ("between the bounds", 50),
+        ("the ceiling", PAGE_SIZE_CEILING),
+    ] {
+        let answer = harness
+            .send(
+                "GET",
+                &format!("{}?pageSize={page_size}", listing_uri("refusalThing")),
+                &[],
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {case:?} (pageSize={page_size}): expected the bound itself to be paged by, \
+             got {} with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_listing_route_states_a_page_token_it_did_not_issue() {
+    let harness = Harness::new();
+    harness.update("refusalThing", None, state_document()).await;
+
+    // `nextToken` carries no bound the model states — it is the listing's own opaque cursor —
+    // so the listing weighs it itself. The rows span the forms a token can take that are not
+    // a cursor this listing issued.
+    for (case, token) in [
+        ("not a number at all", "not-a-token"),
+        ("a forged base64-looking cursor", "YzJsdGNtVmhiQzFtYjNKbg"),
+        ("negative", "-1"),
+        ("fractional", "1.5"),
+        ("empty", ""),
+        ("a number with trailing text", "3rd"),
+    ] {
+        let answer = harness
+            .send(
+                "GET",
+                &format!("{}?nextToken={token}", listing_uri("refusalThing")),
+                &[],
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(
+            answer.status,
+            400,
+            "case {case:?}: expected 400 for a token this listing never issued, got {} with \
+             body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            answer.error_code(),
+            INVALID_REQUEST,
+            "case {case:?}: expected the error class {INVALID_REQUEST:?}, got body {}",
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            message(&answer),
+            "Invalid nextToken",
+            "case {case:?}: expected the listing's page-token sentence, got {:?}",
+            message(&answer)
+        );
+        // The cursor is the caller's own opaque value: the refusal reflects none of it back.
+        if token.len() > 3 {
+            assert!(
+                !answer.body_without_trace_id().contains(token),
+                "case {case:?}: the refusal must not echo the token, got {}",
+                answer.body_without_trace_id()
+            );
+        }
+    }
+
+    // A token this listing DID issue still continues the page it was issued for.
+    harness.update("refusalThing", Some("aa"), state_document()).await;
+    harness.update("refusalThing", Some("bb"), state_document()).await;
+    let first = harness
+        .send(
+            "GET",
+            &format!("{}?pageSize={PAGE_SIZE_FLOOR}", listing_uri("refusalThing")),
+            &[],
+            Vec::new(),
+        )
+        .await;
+    let token = first
+        .json()
+        .get("nextToken")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !token.is_empty(),
+        "expected a continuation token on a partial page, got body {}",
+        String::from_utf8_lossy(&first.body)
+    );
+    let second = harness
+        .send(
+            "GET",
+            &format!(
+                "{}?pageSize={PAGE_SIZE_FLOOR}&nextToken={token}",
+                listing_uri("refusalThing")
+            ),
+            &[],
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        listed_names("a token this listing issued", &second),
+        vec!["bb".to_string()],
+        "expected the issued token to continue the listing, got body {}",
+        String::from_utf8_lossy(&second.body)
+    );
 }
