@@ -21,14 +21,13 @@
 //! listing reports the EXISTENCE of nothing, which an empty list states exactly; a read of
 //! ONE record has nothing to report, which is why only the read refuses.
 //!
-//! What PUTS a record here is a window's tasks being picked up and run, which is the
-//! Systems Manager service's own work on the nodes a task targets and which this emulator
-//! runs no agent for — the same reading its sibling store takes of a window's runs
-//! ([`super::maintenance_window_executions`]) and Run Command takes of a command's
-//! invocations ([`super::commands`]). So no task execution is invented for work that did
-//! not happen: a record admitted here is reported from what it holds and from nothing else,
-//! and every read is free of side effects, so two callers see the same task executions
-//! whether or not either of them called.
+//! What PUTS a record here is a window's tasks being dispatched by one of its scheduled runs
+//! ([`super::maintenance_window_runs`]): a run records one task execution per task
+//! registered with the window it is a run of. So a run nothing opened — including an
+//! execution id nothing was ever recorded under — holds none, and nothing is recorded for a
+//! task no window was registered with. A record admitted here is reported from what it holds
+//! and from the clock that carries its run along, so two callers see the same task
+//! executions whether or not either of them called.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;

@@ -200,7 +200,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of a task of a run of it is resolved against that Region's records — the signed
         // credential scope's Region, never one from the request body.
         let region = crate::state::request_region(ctx.parts());
-        let store = state.lock();
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The runs a window's schedule has opened by now, and how far each of them has got,
+        // were owed at the same instant whether or not anybody called, so they are
+        // materialised before this read resolves anything
+        // (`crate::state::maintenance_window_runs`).
+        store.materialize_due(now);
         let Some(invocation) = store.maintenance_window_execution_task_invocation(
             &region,
             &input.window_execution_id,

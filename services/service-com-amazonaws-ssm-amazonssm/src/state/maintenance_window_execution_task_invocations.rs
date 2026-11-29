@@ -17,10 +17,12 @@
 //! none, the reading its sibling listing takes
 //! ([`super::maintenance_window_execution_tasks`]).
 //!
-//! What PUTS a record here is a maintenance window task running against a target, which is
-//! the Systems Manager service's own work on the nodes that task targets and which this
-//! emulator runs no agent for — so nothing is invented for work that did not happen, and
-//! every read of this store is free of side effects.
+//! What PUTS a record here is one task execution of a scheduled run of a window being
+//! dispatched against one target ([`super::maintenance_window_runs`]): a registered target
+//! the task names by id is one invocation of its own, and a task naming node criteria or no
+//! target at all is one dispatch carrying no `WindowTargetId`. Nothing is recorded for a
+//! dispatch no run made, and a read reports what the record holds as the clock has carried
+//! its run along.
 
 use std::time::SystemTime;
 

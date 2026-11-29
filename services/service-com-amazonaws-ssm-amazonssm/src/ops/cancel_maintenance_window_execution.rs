@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelMaintenanceWindowExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelMaintenanceWindowExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelMaintenanceWindowExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Stops ONE run of a maintenance window: the run this endpoint holds under the
+//! `WindowExecutionId` the request names is asked to stop at the instant the call arrives,
+//! and what that means for each level of it — the run, its task executions and their
+//! invocations — is settled by the component that runs a window
+//! ([`crate::state::maintenance_window_runs`]): the run reports `CANCELLING` while it stops
+//! what it dispatched and `CANCELLED` once it has, and every task execution and invocation
+//! it had not finished by that instant is `CANCELLED` too, while one that had already
+//! finished keeps the outcome it finished with. Work a task had already started on a node
+//! "will continue to completion" — the run simply stops reporting it as its own. A run that
+//! had already finished is left exactly as it finished. An id this endpoint holds no run
+//! under names no run to stop, which is what the modelled `DoesNotExistException` reports.
 //!
 //! ## Shape of an operation
 //!
@@ -145,18 +148,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelMaintenanceWindowExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelMaintenanceWindowExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelMaintenanceWindowExecution"))
+        // `WindowExecutionId`'s length and pattern are MODELLED constraints the centralized
+        // walk has already refused anything outside of. What is left is whether this endpoint
+        // holds a run under that id.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CancelMaintenanceWindowExecutionErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some(
+                        "the maintenance window execution store is unavailable".to_string(),
+                    ),
+                },
+            )
+        })?;
+
+        // A maintenance window is reached through the endpoint of ONE Region, so a run of it
+        // is stopped through that same endpoint — the signed credential scope's Region, never
+        // one from the request body.
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The cancel reaches the run as the clock has left it: the runs a window's schedule
+        // already owed, and how far each has got, are materialised inside the cancel itself,
+        // so a run that had finished by now is one this call leaves alone.
+        if !store.cancel_maintenance_window_run(&region, &input.window_execution_id, now) {
+            return Err(
+                CancelMaintenanceWindowExecutionErrorModeled::DoesNotExistException(
+                    DoesNotExistException {
+                        message: Some(
+                            crate::state::maintenance_window_executions::WINDOW_EXECUTION_DOES_NOT_EXIST
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "The ID of the maintenance window execution that has been stopped": the run this
+        // call reached, which is the id it was asked for.
+        Ok(CancelMaintenanceWindowExecutionOutput {
+            window_execution_id: Some(input.window_execution_id),
+        })
     }
 }

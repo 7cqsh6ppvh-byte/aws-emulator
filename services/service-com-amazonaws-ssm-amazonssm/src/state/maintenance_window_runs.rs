@@ -1,0 +1,1186 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! What RUNS a maintenance window: the clock-driven scheduler that opens a window execution
+//! at each instant the window's schedule names, dispatches the tasks registered with it, and
+//! drives the execution, its task executions and their invocations to a terminal status.
+//!
+//! "A maintenance window […] defines a schedule for performing potentially disruptive
+//! actions on your nodes" (`smithy_query(query="doc",shape="CreateMaintenanceWindow")`), and
+//! the schedule is what makes those actions happen: at each occurrence the schedule names
+//! inside the interval the window is active over, Systems Manager opens ONE run of the window
+//! and runs every task registered with it. The three record levels those runs are read back
+//! through — the run ([`super::maintenance_window_executions`]), one record per task the run
+//! reached ([`super::maintenance_window_execution_tasks`]) and one per target such a task ran
+//! against ([`super::maintenance_window_execution_task_invocations`]) — are written HERE and
+//! nowhere else, so every read of that surface projects what a run of the window actually
+//! recorded.
+//!
+//! WHEN a run happens is the window's own statement rather than this module's: the instants
+//! come from the stored schedule, the stored activation interval, the stored
+//! `ScheduleTimezone` and `ScheduleOffset` and the stored `Enabled`, read through the one
+//! series a window reports its upcoming executions from
+//! ([`super::maintenance_windows::MaintenanceWindowRecord::scheduled_executions`]) — so a
+//! window's next execution, its reported schedule and the runs it opens can never disagree,
+//! and a window that is disabled, outside its activation interval or on a schedule naming no
+//! instant this emulator can place opens no run at all. A window with no registered task has
+//! nothing to run, so an occurrence of it opens no run either.
+//!
+//! HOW FAR a run has got is the CLOCK's, not a caller's: the whole progression is computed
+//! from the instant the run opened at and the priority groups its tasks fall into
+//! ([`RunPhases`]), one span per level — the run's highest-priority tasks are dispatched a
+//! span after it opens, each invocation runs for a span, each priority group settles a span
+//! after its invocations have (which is when the next group is dispatched) and the run itself
+//! settles a span after its last group. Nothing is slept on and nothing is advanced by a
+//! call: a read materialises what the clock already owed at the instant it was asked
+//! ([`super::ComAmazonawsSsmAmazonssmState::materialize_due`]), so two callers see the same
+//! runs whether or not either of them called, and a run is where it would be even if nobody
+//! ever read it. The clock carries a record FORWARD and never back
+//! ([`carried_forward`]), so a record that has reached an outcome keeps it.
+//!
+//! What this module does NOT invent: the work a task would do on a node. A run records that
+//! its registered tasks were dispatched and what became of each dispatch; it reports no
+//! `ExecutionId` for an action in another service, because nothing in this emulator ran a
+//! Lambda function, a Step Functions state machine or an Automation runbook on a window's
+//! behalf. The window's own `Cutoff` is read by the schedule series that places a run inside
+//! the window's open period; it stops no task here, because the whole of a run's progression
+//! (a handful of seconds) falls inside the shortest window the model admits (`Duration`
+//! 1..24 hours), so no task of it is ever still waiting when the cutoff is reached.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+
+use super::maintenance_window_execution_task_invocations::MaintenanceWindowExecutionTaskInvocationRecord;
+use super::maintenance_window_execution_tasks::MaintenanceWindowExecutionTaskRecord;
+use super::maintenance_window_executions::{
+    MaintenanceWindowExecutionRecord, EXECUTION_STATUS_PENDING,
+};
+use super::maintenance_window_tasks::{MaintenanceWindowTaskRecord, WINDOW_TARGET_IDS_KEY};
+use super::ComAmazonawsSsmAmazonssmState;
+
+/// The span this emulator gives ONE level of a run of a maintenance window: how long a run
+/// waits before its tasks are dispatched, how long an invocation runs for, and how long each
+/// level above it takes to settle once what it holds has finished.
+///
+/// Three seconds, the span this emulator gives a transition nobody documents — the same one
+/// a State Manager association's run is dispatched after
+/// ([`super::associations::ASSOCIATION_DISPATCH_DELAY`]) and a command's invocation completes
+/// after ([`super::commands::INVOCATION_COMPLETES_AFTER`]). The real service's figure is
+/// whatever the tasks themselves take on the nodes they reach, which nothing documents and
+/// nothing here runs; what matters for a caller is that the span is never zero, so a caller
+/// polling right after a run opens still sees it `PENDING` and then `IN_PROGRESS` before it
+/// settles.
+pub const RUN_STEP: Duration = Duration::from_secs(3);
+
+/// How many runs of ONE window this store keeps.
+///
+/// This is the EMULATOR's own ceiling rather than a retention Systems Manager publishes: a
+/// window on a short schedule opens a run per occurrence for as long as the process runs, so
+/// without a ceiling the three stores would grow without bound. Past it the OLDEST run of
+/// that window is dropped, with the task executions and invocations it holds, so what a
+/// listing reports is the window's most recent history.
+pub const MAX_RUNS_PER_WINDOW: usize = 10;
+
+/// How many occurrences of one window are opened in a single materialisation.
+///
+/// A window whose schedule names an occurrence a minute has as many runs owed as minutes
+/// have passed, so the catch-up is bounded per pass and resumes on the next one: each pass
+/// does a bounded amount of work however long ago the window was created.
+pub const MAX_RUNS_OPENED_PER_PASS: usize = 4;
+
+/// How many invocations one task execution of a run holds.
+///
+/// A task names its targets as criteria, and the registered targets it may name are bounded
+/// by the window's own ceiling; this bounds what ONE dispatch records whatever a task names.
+pub const MAX_INVOCATIONS_PER_TASK: usize = 20;
+
+/// The `MaintenanceWindowExecutionStatus` of a run, task execution or invocation that is
+/// running, from the modelled enum
+/// (`crate::ops::types::MAINTENANCE_WINDOW_EXECUTION_STATUS_VALUES`).
+pub const EXECUTION_STATUS_IN_PROGRESS: &str = "IN_PROGRESS";
+
+/// The status of one that finished without a failure, from the same enum.
+pub const EXECUTION_STATUS_SUCCESS: &str = "SUCCESS";
+
+/// The status of one that failed, from the same enum — what a run holds when a task
+/// execution it dispatched failed.
+pub const EXECUTION_STATUS_FAILED: &str = "FAILED";
+
+/// The status of one that ran out of the time it was allowed, from the same enum.
+pub const EXECUTION_STATUS_TIMED_OUT: &str = "TIMED_OUT";
+
+/// The status of a run that a cancel has reached and that is still winding down: "stops a
+/// maintenance window execution that is already in progress and cancels any tasks in the
+/// window that haven't already starting running"
+/// (`smithy_query(query="doc",shape="CancelMaintenanceWindowExecution")`) — the run is
+/// stopping what it dispatched, which is what a caller that has just cancelled it reads.
+pub const EXECUTION_STATUS_CANCELLING: &str = "CANCELLING";
+
+/// The status of one a cancel stopped, from the same enum: every dispatch of the run that
+/// had not finished when the cancel arrived reaches it, and so does the run once it has
+/// stopped them.
+pub const EXECUTION_STATUS_CANCELLED: &str = "CANCELLED";
+
+/// The instants one run of a maintenance window passes through, all read off the instant it
+/// opened at and the PRIORITY GROUPS its tasks fall into.
+///
+/// "The priority of the task in the maintenance window, with 1 being the highest priority.
+/// Tasks in a maintenance window are scheduled in priority order, with tasks that have the
+/// same priority scheduled in parallel" (`MaintenanceWindowTask$Priority`): the tasks sharing
+/// a priority are ONE group, dispatched together, and the next group is dispatched only once
+/// the group before it has finished — so a lower-priority task of a run is still waiting
+/// while a higher-priority one runs.
+///
+/// One [`RUN_STEP`] per level: the run is opened at the occurrence its window's schedule
+/// named, its first priority group is dispatched a step later, each invocation of a group
+/// runs for a step, the group's task executions settle a step after their invocations have —
+/// which is when the next group is dispatched — and the run itself settles a step after its
+/// last group has. A composite reaches its terminal status only once what it holds has
+/// reached one, which is what makes the levels successive rather than simultaneous.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunPhases {
+    /// The occurrence the window's schedule named, which is when the run opened and the
+    /// `StartTime` it reports.
+    pub opened_at: SystemTime,
+    /// How many priority groups the run's tasks fall into, at least one.
+    pub groups: usize,
+}
+
+impl RunPhases {
+    /// The phases of a run that opened at `opened_at` and dispatches `groups` priority groups
+    /// of tasks.
+    #[must_use]
+    pub fn of(opened_at: SystemTime, groups: usize) -> Self {
+        Self {
+            opened_at,
+            groups: groups.max(1),
+        }
+    }
+
+    /// `steps` steps after the instant the run opened at.
+    ///
+    /// An instant so late that the step falls outside the span a clock reading can hold stops
+    /// where it is rather than ending the process: such a run never leaves the phase it is in,
+    /// which is what a `SystemTime` that cannot be advanced means.
+    #[must_use]
+    fn after(&self, steps: u32) -> SystemTime {
+        self.opened_at
+            .checked_add(RUN_STEP.saturating_mul(steps))
+            .unwrap_or(self.opened_at)
+    }
+
+    /// How many steps into the run the priority group at `group` is dispatched: the groups
+    /// before it each take two steps — one for their invocations and one for the task
+    /// executions holding them to settle.
+    #[must_use]
+    fn steps_to(group: usize) -> u32 {
+        let group = u32::try_from(group).unwrap_or(u32::MAX);
+        1u32.saturating_add(group.saturating_mul(2))
+    }
+
+    /// When the priority group at `group` was dispatched.
+    #[must_use]
+    pub fn dispatched_at(&self, group: usize) -> SystemTime {
+        self.after(Self::steps_to(group))
+    }
+
+    /// When each invocation of that group's task executions finished.
+    #[must_use]
+    pub fn invocations_end_at(&self, group: usize) -> SystemTime {
+        self.after(Self::steps_to(group).saturating_add(1))
+    }
+
+    /// When that group's task executions settled, once their invocations had — which is when
+    /// the group after it is dispatched.
+    #[must_use]
+    pub fn tasks_end_at(&self, group: usize) -> SystemTime {
+        self.after(Self::steps_to(group).saturating_add(2))
+    }
+
+    /// When the run itself settled, once its last priority group had.
+    #[must_use]
+    pub fn execution_end_at(&self) -> SystemTime {
+        self.after(Self::steps_to(self.groups.saturating_sub(1)).saturating_add(3))
+    }
+}
+
+/// Where one dispatched thing — an invocation, or the task execution that holds it — stands
+/// at `now`, as `(status, when it ended)`.
+///
+/// `ends_at` is when the dispatch finishes, `cancelled_at` the instant a cancel of the run
+/// reached it. A cancel STOPS every dispatch of the run that had not finished by the instant
+/// it arrived — the ones it caught before they started, which never run, and the ones it
+/// caught running, which stop where they stood — so each of them ends `CANCELLED` at that
+/// instant. One that had already finished keeps the outcome it finished with, so a cancel
+/// arriving after it changes nothing about it.
+///
+/// The terminal status this answers is the status of a dispatch that finished without a
+/// failure; a level that holds others reads its own terminal status off what it holds
+/// ([`rolled_up_status`]) rather than from here.
+#[must_use]
+fn dispatch_progress(
+    now: SystemTime,
+    dispatched_at: SystemTime,
+    ends_at: SystemTime,
+    cancelled_at: Option<SystemTime>,
+) -> (&'static str, Option<SystemTime>) {
+    if let Some(cancelled_at) = cancelled_at {
+        if cancelled_at < ends_at {
+            return (EXECUTION_STATUS_CANCELLED, Some(cancelled_at));
+        }
+    }
+    if now < dispatched_at {
+        return (EXECUTION_STATUS_PENDING, None);
+    }
+    if now < ends_at {
+        return (EXECUTION_STATUS_IN_PROGRESS, None);
+    }
+    (EXECUTION_STATUS_SUCCESS, Some(ends_at))
+}
+
+/// Where the RUN itself stands at `now`, as `(status, when it ended)`.
+///
+/// A cancel that reaches a run before it has finished takes it through `CANCELLING` — it is
+/// still stopping what it dispatched — to `CANCELLED` one step later, once everything it
+/// dispatched has stopped. A cancel that arrives once the run is over changes nothing about
+/// it.
+#[must_use]
+fn run_progress(
+    now: SystemTime,
+    phases: RunPhases,
+    cancelled_at: Option<SystemTime>,
+) -> (&'static str, Option<SystemTime>) {
+    if let Some(cancelled_at) = cancelled_at {
+        if cancelled_at < phases.execution_end_at() {
+            // The run is stopping for at least one step, so a caller that cancels and then
+            // reads sees it `CANCELLING` rather than a run that was never in progress.
+            let stopped_at = cancelled_at.checked_add(RUN_STEP).unwrap_or(cancelled_at);
+            if now < stopped_at {
+                return (EXECUTION_STATUS_CANCELLING, None);
+            }
+            return (EXECUTION_STATUS_CANCELLED, Some(stopped_at));
+        }
+    }
+    if now < phases.dispatched_at(0) {
+        return (EXECUTION_STATUS_PENDING, None);
+    }
+    if now < phases.execution_end_at() {
+        return (EXECUTION_STATUS_IN_PROGRESS, None);
+    }
+    (EXECUTION_STATUS_SUCCESS, Some(phases.execution_end_at()))
+}
+
+/// The terminal status a level holding `held` reaches: the worst outcome among them.
+///
+/// A run is as good as the task executions it dispatched and a task execution as good as its
+/// invocations, so a failure, a timeout or a cancellation of one of them is what the level
+/// above it reports; a level holding nothing that failed reports the success its own
+/// progression reached. Ordered by how much a caller has to act on: a failure first, then a
+/// timeout, then a cancellation.
+#[must_use]
+pub fn rolled_up_status<'a>(
+    held: impl IntoIterator<Item = &'a str>,
+    settled: &'static str,
+) -> &'static str {
+    let mut failed = false;
+    let mut timed_out = false;
+    let mut cancelled = false;
+    for status in held {
+        match status {
+            EXECUTION_STATUS_FAILED => failed = true,
+            EXECUTION_STATUS_TIMED_OUT => timed_out = true,
+            EXECUTION_STATUS_CANCELLED | EXECUTION_STATUS_CANCELLING => cancelled = true,
+            _ => {}
+        }
+    }
+    if failed {
+        return EXECUTION_STATUS_FAILED;
+    }
+    if timed_out {
+        return EXECUTION_STATUS_TIMED_OUT;
+    }
+    if cancelled {
+        return EXECUTION_STATUS_CANCELLED;
+    }
+    settled
+}
+
+/// How far along a status stands, so the CLOCK only ever carries a record forward.
+///
+/// `PENDING` is where a dispatch starts, `IN_PROGRESS` where it runs, `CANCELLING` where it
+/// is stopping and every other value of the modelled enum is an outcome it has reached, which
+/// nothing moves it off.
+#[must_use]
+fn progress_rank(status: &str) -> u8 {
+    match status {
+        EXECUTION_STATUS_PENDING => 0,
+        EXECUTION_STATUS_IN_PROGRESS => 1,
+        EXECUTION_STATUS_CANCELLING => 2,
+        _ => 3,
+    }
+}
+
+/// Carry one record forward to `status`, ending it at `ended_at`, and answer the status it
+/// now stands at.
+///
+/// A record the clock would place EARLIER than where it already stands is left exactly where
+/// it stands: materialising what the clock owes moves a run along and never back, so two
+/// reads in a row leave the same record and a record that has reached an outcome keeps it.
+fn carried_forward(
+    held_status: &mut String,
+    held_end: &mut Option<SystemTime>,
+    status: &'static str,
+    ended_at: Option<SystemTime>,
+) -> String {
+    if status == held_status.as_str() || progress_rank(status) > progress_rank(held_status) {
+        *held_status = status.to_string();
+        *held_end = ended_at;
+    }
+    held_status.clone()
+}
+
+/// How many PRIORITY GROUPS the priorities `held` fall into: the distinct priorities among
+/// them, and at least one.
+///
+/// "Tasks in a maintenance window are scheduled in priority order, with tasks that have the
+/// same priority scheduled in parallel" (`MaintenanceWindowTask$Priority`), so the tasks
+/// sharing a priority are one group and the groups run one after another.
+#[must_use]
+fn priority_groups(held: impl IntoIterator<Item = i32>) -> usize {
+    let distinct: ::std::collections::BTreeSet<i32> = held.into_iter().collect();
+    distinct.len().max(1)
+}
+
+/// Which group `priority` falls into among the priorities `held`: its place in the ascending
+/// order of the distinct ones, counted from zero — "with 1 being the highest priority", so a
+/// lower number is dispatched first.
+#[must_use]
+fn priority_group_of(priority: i32, held: impl IntoIterator<Item = i32>) -> usize {
+    let distinct: ::std::collections::BTreeSet<i32> = held.into_iter().collect();
+    distinct
+        .iter()
+        .position(|held| *held == priority)
+        .unwrap_or_default()
+}
+
+/// The targets ONE dispatch of `task` records an invocation for.
+///
+/// Each registered target of the window the task names by id
+/// ([`WINDOW_TARGET_IDS_KEY`]) is one invocation of its own, because "the maintenance window
+/// target ID" is what such an invocation is reported against
+/// (`MaintenanceWindowExecutionTaskInvocationIdentity$WindowTargetId`). Everything else a
+/// task may name — node criteria, or no target at all, which is what
+/// `AllowUnassociatedTargets` admits — is ONE dispatch against no registered target, so it
+/// records one invocation carrying no `WindowTargetId`.
+///
+/// Bounded by [`MAX_INVOCATIONS_PER_TASK`] however many targets a task names.
+#[must_use]
+fn invocation_targets(task: &MaintenanceWindowTaskRecord) -> Vec<Option<String>> {
+    let mut targets: Vec<Option<String>> = Vec::new();
+    let mut names_nodes = false;
+    for criterion in &task.targets {
+        let names_registered_target = criterion
+            .key
+            .as_deref()
+            .is_some_and(|key| key.eq_ignore_ascii_case(WINDOW_TARGET_IDS_KEY));
+        if !names_registered_target {
+            names_nodes = true;
+            continue;
+        }
+        for value in criterion.values.as_deref().unwrap_or_default() {
+            if targets.len() < MAX_INVOCATIONS_PER_TASK {
+                targets.push(Some(value.clone()));
+            }
+        }
+    }
+    if (names_nodes || targets.is_empty()) && targets.len() < MAX_INVOCATIONS_PER_TASK {
+        targets.push(None);
+    }
+    targets
+}
+
+impl ComAmazonawsSsmAmazonssmState {
+    /// Materialise everything the clock owes every maintenance window at `now`: the runs its
+    /// schedule has already opened, and how far each of those runs has got.
+    ///
+    /// Both halves were owed at `now` whether or not anybody called, which is why a read
+    /// materialises them before it resolves anything ([`Self::materialize_due`]): a window
+    /// whose occurrence has passed has run, and a run that opened long enough ago has
+    /// finished, however long it is before a caller asks.
+    pub fn advance_maintenance_windows(&mut self, now: SystemTime) {
+        self.open_due_maintenance_window_runs(now);
+        self.settle_maintenance_window_runs(now);
+    }
+
+    /// Open the run every window owes at `now`: one per occurrence its schedule named that
+    /// the clock has reached and that no run of that window has been opened for yet.
+    ///
+    /// The occurrences come from the window's own series, so the activation interval, the
+    /// zone, the offset and `Enabled` are read exactly as a report of the window's upcoming
+    /// executions reads them, and the search resumes at the LAST occurrence this store
+    /// already holds a run for — so one occurrence opens one run however often this is
+    /// materialised.
+    fn open_due_maintenance_window_runs(&mut self, now: SystemTime) {
+        let windows: Vec<(String, String)> = self.maintenance_windows.keys().cloned().collect();
+        for (region, window_id) in windows {
+            let (occurrences, tasks) = {
+                let Some(window) = self.maintenance_window(&region, &window_id) else {
+                    continue;
+                };
+                let opened_through = self
+                    .maintenance_window_executions_of(&region, &window_id)
+                    .last()
+                    .map(|run| run.started_at)
+                    .unwrap_or(window.created_date);
+                let occurrences: Vec<SystemTime> = window
+                    .scheduled_executions(opened_through, None, MAX_RUNS_OPENED_PER_PASS)
+                    .into_iter()
+                    .filter(|at| *at <= now)
+                    .collect();
+                if occurrences.is_empty() {
+                    continue;
+                }
+                // A run exists to run the window's tasks, so a window registered with none
+                // has nothing to open a run for.
+                let mut tasks: Vec<MaintenanceWindowTaskRecord> = self
+                    .maintenance_window_tasks_of(&region, &window_id)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                if tasks.is_empty() {
+                    continue;
+                }
+                // "The priority of the task in the maintenance window […] the lower the
+                // number the higher the priority" (`MaintenanceWindowTask$Priority`), with
+                // the order they were registered in breaking a tie.
+                tasks.sort_by(|left, right| {
+                    left.priority
+                        .cmp(&right.priority)
+                        .then_with(|| left.registered_at.cmp(&right.registered_at))
+                        .then_with(|| left.window_task_id.cmp(&right.window_task_id))
+                });
+                (occurrences, tasks)
+            };
+            for opened_at in occurrences {
+                self.open_maintenance_window_run(&region, &window_id, &tasks, opened_at);
+            }
+            self.retain_recent_maintenance_window_runs(&region, &window_id);
+        }
+    }
+
+    /// Open ONE run of `window_id` at `opened_at`, dispatching `tasks`.
+    ///
+    /// Every record the run is read back through is written here: the run, one task execution
+    /// per task dispatched — carrying what that registered task states, so a read of the task
+    /// execution reports the task that ran rather than anything made up for it — and one
+    /// invocation per target that dispatch reached ([`invocation_targets`]). The statuses are
+    /// the ones the run holds AT `opened_at`; how far it has got from there is settled by the
+    /// clock ([`Self::settle_maintenance_window_runs`]).
+    fn open_maintenance_window_run(
+        &mut self,
+        region: &str,
+        window_id: &str,
+        tasks: &[MaintenanceWindowTaskRecord],
+        opened_at: SystemTime,
+    ) {
+        let phases = RunPhases::of(opened_at, priority_groups(tasks.iter().map(|task| task.priority)));
+        let window_execution_id =
+            self.mint_maintenance_window_run_id(super::ID_KIND_MAINTENANCE_WINDOW_EXECUTION);
+        let mut task_execution_ids: Vec<String> = Vec::new();
+        for task in tasks {
+            // The priority group this task falls into is what decides WHEN it was
+            // dispatched: the groups run one after another, highest priority first.
+            let group = priority_group_of(task.priority, tasks.iter().map(|held| held.priority));
+            let dispatched_at = phases.dispatched_at(group);
+            let task_execution_id = self
+                .mint_maintenance_window_run_id(super::ID_KIND_MAINTENANCE_WINDOW_EXECUTION_TASK);
+            for window_target_id in invocation_targets(task) {
+                let invocation_id = self.mint_maintenance_window_run_id(
+                    super::ID_KIND_MAINTENANCE_WINDOW_EXECUTION_TASK_INVOCATION,
+                );
+                // "User-provided value to be included in any Amazon CloudWatch Events […]
+                // events raised while running tasks for these targets in this maintenance
+                // window" is the REGISTERED target's, so it is read off that registration
+                // rather than invented for the invocation.
+                let owner_information = window_target_id
+                    .as_deref()
+                    .and_then(|target_id| {
+                        self.maintenance_window_target(region, window_id, target_id)
+                    })
+                    .and_then(|target| target.owner_information.clone());
+                self.insert_maintenance_window_execution_task_invocation(
+                    MaintenanceWindowExecutionTaskInvocationRecord {
+                        region: region.to_string(),
+                        window_execution_id: window_execution_id.clone(),
+                        task_execution_id: task_execution_id.clone(),
+                        invocation_id,
+                        // Nothing in this emulator ran an action in the service the task
+                        // names, so the invocation reports no id for one.
+                        execution_id: None,
+                        task_type: task.task_type.clone(),
+                        parameters: None,
+                        status: EXECUTION_STATUS_PENDING.to_string(),
+                        status_details: None,
+                        started_at: dispatched_at,
+                        ended_at: None,
+                        owner_information,
+                        window_target_id,
+                    },
+                );
+            }
+            self.insert_maintenance_window_execution_task(MaintenanceWindowExecutionTaskRecord {
+                region: region.to_string(),
+                window_execution_id: window_execution_id.clone(),
+                task_execution_id: task_execution_id.clone(),
+                window_task_id: Some(task.window_task_id.clone()),
+                task_arn: task.task_arn.clone(),
+                task_type: task.task_type.clone(),
+                service_role: Some(task.service_role_arn.clone()),
+                task_parameters: if task.task_parameters.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![task.task_parameters.clone()]
+                },
+                priority: task.priority,
+                max_concurrency: task.max_concurrency.clone(),
+                max_errors: task.max_errors.clone(),
+                status: EXECUTION_STATUS_PENDING.to_string(),
+                status_details: None,
+                started_at: dispatched_at,
+                ended_at: None,
+                alarm_configuration: task.alarm_configuration.clone(),
+                // No alarm was evaluated for this dispatch, so none was invoked by it.
+                triggered_alarms: Vec::new(),
+            });
+            task_execution_ids.push(task_execution_id);
+        }
+        self.insert_maintenance_window_execution(MaintenanceWindowExecutionRecord {
+            window_execution_id,
+            window_id: window_id.to_string(),
+            region: region.to_string(),
+            started_at: opened_at,
+            ended_at: None,
+            status: EXECUTION_STATUS_PENDING.to_string(),
+            status_details: None,
+            task_execution_ids,
+            cancelled_at: None,
+        });
+    }
+
+    /// Settle every run this store holds at `now`: the status and end instant each of its
+    /// three levels has reached.
+    ///
+    /// Read off the instant the run opened at ([`RunPhases`]) and the instant a cancel of it
+    /// arrived, so a run is exactly as far along as the clock has carried it however often
+    /// this is materialised, and the level above reads its terminal status off what it holds
+    /// ([`rolled_up_status`]) rather than deciding one of its own. The clock only ever carries
+    /// a record FORWARD ([`carried_forward`]): a record already further along than the
+    /// instant it opened at would place it is left where it stands.
+    fn settle_maintenance_window_runs(&mut self, now: SystemTime) {
+        let runs: Vec<(String, String)> = self
+            .maintenance_window_executions
+            .keys()
+            .cloned()
+            .collect();
+        for key in runs {
+            let (region, window_execution_id) = key.clone();
+            let Some(run) = self.maintenance_window_executions.get(&key) else {
+                continue;
+            };
+            let opened_at = run.started_at;
+            let cancelled_at = run.cancelled_at;
+
+            // Which priority group each of the run's task executions falls into, and so when
+            // it was dispatched: the groups run one after another, highest priority first.
+            let priorities: Vec<i32> = self
+                .maintenance_window_execution_tasks_of(&region, &window_execution_id)
+                .into_iter()
+                .map(|task| task.priority)
+                .collect();
+            let phases = RunPhases::of(opened_at, priority_groups(priorities.iter().copied()));
+            let groups: BTreeMap<String, usize> = self
+                .maintenance_window_execution_tasks_of(&region, &window_execution_id)
+                .into_iter()
+                .map(|task| {
+                    (
+                        task.task_execution_id.clone(),
+                        priority_group_of(task.priority, priorities.iter().copied()),
+                    )
+                })
+                .collect();
+
+            // The invocations first: each one is a dispatch against one target, and nothing
+            // below it reports anything.
+            let mut invocation_statuses: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for ((held_region, held_run, task_execution_id, _), invocation) in self
+                .maintenance_window_execution_task_invocations
+                .iter_mut()
+            {
+                if held_region != &region || held_run != &window_execution_id {
+                    continue;
+                }
+                let group = groups.get(task_execution_id).copied().unwrap_or_default();
+                let (status, ended_at) = dispatch_progress(
+                    now,
+                    phases.dispatched_at(group),
+                    phases.invocations_end_at(group),
+                    cancelled_at,
+                );
+                let reached = carried_forward(
+                    &mut invocation.status,
+                    &mut invocation.ended_at,
+                    status,
+                    ended_at,
+                );
+                invocation_statuses
+                    .entry(task_execution_id.clone())
+                    .or_default()
+                    .push(reached);
+            }
+
+            // Then the task executions, each as good as the invocations it holds.
+            let mut task_statuses: Vec<String> = Vec::new();
+            for ((held_region, held_run, task_execution_id), task) in
+                self.maintenance_window_execution_tasks.iter_mut()
+            {
+                if held_region != &region || held_run != &window_execution_id {
+                    continue;
+                }
+                let group = groups.get(task_execution_id).copied().unwrap_or_default();
+                let (progress, ended_at) = dispatch_progress(
+                    now,
+                    phases.dispatched_at(group),
+                    phases.tasks_end_at(group),
+                    cancelled_at,
+                );
+                let held: Vec<String> = invocation_statuses
+                    .get(task_execution_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let status = if ended_at.is_some() {
+                    rolled_up_status(held.iter().map(String::as_str), progress)
+                } else {
+                    progress
+                };
+                task_statuses.push(carried_forward(
+                    &mut task.status,
+                    &mut task.ended_at,
+                    status,
+                    ended_at,
+                ));
+            }
+
+            // And the run itself, as good as the task executions it dispatched.
+            let Some(run) = self.maintenance_window_executions.get_mut(&key) else {
+                continue;
+            };
+            let (progress, ended_at) = run_progress(now, phases, cancelled_at);
+            let status = if ended_at.is_some() {
+                rolled_up_status(task_statuses.iter().map(String::as_str), progress)
+            } else {
+                progress
+            };
+            carried_forward(&mut run.status, &mut run.ended_at, status, ended_at);
+        }
+    }
+
+    /// Record that a cancel of `window_execution_id` arrived at `now`, answering whether this
+    /// endpoint holds a run under that id at all.
+    ///
+    /// "Stops a maintenance window execution that is already in progress": a run that had
+    /// already finished is left exactly as it finished, so a cancel of it changes nothing a
+    /// later caller sees. A run still going is stopped from `now`, and what that means for
+    /// each level of it is settled from this instant
+    /// ([`Self::settle_maintenance_window_runs`]) rather than written here.
+    pub fn cancel_maintenance_window_run(
+        &mut self,
+        region: &str,
+        window_execution_id: &str,
+        now: SystemTime,
+    ) -> bool {
+        // Everything the clock already owed is materialised first, so the cancel reaches the
+        // run as it stands at `now` rather than as the last reader left it.
+        self.advance_maintenance_windows(now);
+        let key = (region.to_string(), window_execution_id.to_string());
+        let Some(run) = self.maintenance_window_executions.get_mut(&key) else {
+            return false;
+        };
+        if run.ended_at.is_none() && run.cancelled_at.is_none() {
+            run.cancelled_at = Some(now);
+        }
+        // So the read that follows this call reports the run as the cancel left it.
+        self.settle_maintenance_window_runs(now);
+        true
+    }
+
+    /// Mint the id of one record of a run of a maintenance window.
+    ///
+    /// `kind` names which of the three id spaces the id is for
+    /// ([`super::ID_KIND_MAINTENANCE_WINDOW_EXECUTION`] and its siblings), so a run's id
+    /// names no task execution and a task execution's id no invocation, each being a
+    /// different kind of record reached through its own operation. Through this service's one
+    /// minter of a UUID-shaped identifier ([`super::minted_uuid`]), from the store's own
+    /// creation instant and its mint counter: nothing of any request is in it.
+    pub fn mint_maintenance_window_run_id(&mut self, kind: &str) -> String {
+        self.minted_maintenance_window_run_ids += 1;
+        let since_epoch = self
+            .created_at
+            .duration_since(::std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        super::minted_uuid(
+            kind,
+            since_epoch.as_nanos(),
+            self.minted_maintenance_window_run_ids,
+        )
+    }
+
+    /// Keep the most recent [`MAX_RUNS_PER_WINDOW`] runs of `window_id`, dropping the oldest
+    /// ones with the task executions and invocations they hold — so this store is bounded
+    /// however long a window keeps opening runs.
+    fn retain_recent_maintenance_window_runs(&mut self, region: &str, window_id: &str) {
+        let held: Vec<String> = self
+            .maintenance_window_executions_of(region, window_id)
+            .into_iter()
+            .map(|run| run.window_execution_id.clone())
+            .collect();
+        let dropped = held.len().saturating_sub(MAX_RUNS_PER_WINDOW);
+        for window_execution_id in held.into_iter().take(dropped) {
+            self.maintenance_window_execution_task_invocations
+                .retain(|(held_region, held_run, _, _), _| {
+                    held_region != region || held_run != &window_execution_id
+                });
+            self.maintenance_window_execution_tasks
+                .retain(|(held_region, held_run, _), _| {
+                    held_region != region || held_run != &window_execution_id
+                });
+            self.maintenance_window_executions
+                .remove(&(region.to_string(), window_execution_id));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The rules this module owns, over a SET of inputs rather than one run. What the whole
+    //! surface answers over the wire — a window's schedule producing a run, the three levels
+    //! it is read back through and a cancel of one — is driven through real requests in
+    //! `tests/all/maintenance_window_schedule_runs.rs`.
+
+    use super::*;
+
+    /// A clock reading `seconds` after the epoch.
+    fn epoch(seconds: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    /// RULE: a run's levels settle one span apart, each level only once what it holds has
+    /// finished — so a caller reading at any instant sees the phase the clock has carried the
+    /// run to. The rows differ along how long after the run opened the read happens.
+    #[test]
+    fn a_run_settles_one_span_per_level() {
+        let opened_at = epoch(1_893_456_000);
+        let phases = RunPhases::of(opened_at, 1);
+        let step = RUN_STEP.as_secs();
+
+        // (case, seconds after the run opened, the invocation's status, the run's status)
+        let rows: [(&str, u64, &str, &str); 6] = [
+            (
+                "the instant it opened",
+                0,
+                EXECUTION_STATUS_PENDING,
+                EXECUTION_STATUS_PENDING,
+            ),
+            (
+                "one step in, the tasks dispatched",
+                step,
+                EXECUTION_STATUS_IN_PROGRESS,
+                EXECUTION_STATUS_IN_PROGRESS,
+            ),
+            (
+                "two steps in, the invocations finished",
+                2 * step,
+                EXECUTION_STATUS_SUCCESS,
+                EXECUTION_STATUS_IN_PROGRESS,
+            ),
+            (
+                "three steps in, the task executions finished",
+                3 * step,
+                EXECUTION_STATUS_SUCCESS,
+                EXECUTION_STATUS_IN_PROGRESS,
+            ),
+            (
+                "four steps in, the run finished",
+                4 * step,
+                EXECUTION_STATUS_SUCCESS,
+                EXECUTION_STATUS_SUCCESS,
+            ),
+            (
+                "long after it finished",
+                4 * step + 3_600,
+                EXECUTION_STATUS_SUCCESS,
+                EXECUTION_STATUS_SUCCESS,
+            ),
+        ];
+
+        for (case, after, invocation, run) in rows {
+            let now = opened_at + Duration::from_secs(after);
+            let (reported_invocation, _) = dispatch_progress(
+                now,
+                phases.dispatched_at(0),
+                phases.invocations_end_at(0),
+                None,
+            );
+            assert_eq!(
+                reported_invocation, invocation,
+                "case {case:?}: expected the invocation {invocation}, got {reported_invocation}"
+            );
+            let (reported_run, ended_at) = run_progress(now, phases, None);
+            assert_eq!(
+                reported_run, run,
+                "case {case:?}: expected the run {run}, got {reported_run}"
+            );
+            assert_eq!(
+                ended_at.is_some(),
+                reported_run == EXECUTION_STATUS_SUCCESS,
+                "case {case:?}: a run reports an end once it has settled, got {ended_at:?}"
+            );
+        }
+    }
+
+    /// RULE: a cancel stops every dispatch of a run that had not finished when it arrived —
+    /// the ones it caught before they started and the ones it caught running alike — while a
+    /// dispatch that had already finished keeps the outcome it finished with; the run itself
+    /// goes through `CANCELLING` to `CANCELLED`. The rows differ along when the cancel
+    /// arrived.
+    #[test]
+    fn a_cancel_stops_what_had_not_finished() {
+        let opened_at = epoch(1_893_456_000);
+        let phases = RunPhases::of(opened_at, 1);
+        let step = RUN_STEP.as_secs();
+
+        // (case, seconds after the run opened that the cancel arrived, the invocation's
+        // status a long time later, the run's status a long time later)
+        let rows: [(&str, u64, &str, &str); 4] = [
+            (
+                "before the tasks were dispatched",
+                0,
+                EXECUTION_STATUS_CANCELLED,
+                EXECUTION_STATUS_CANCELLED,
+            ),
+            (
+                "while the invocations were running",
+                step,
+                EXECUTION_STATUS_CANCELLED,
+                EXECUTION_STATUS_CANCELLED,
+            ),
+            (
+                "once the invocations had finished but the run had not",
+                3 * step,
+                EXECUTION_STATUS_SUCCESS,
+                EXECUTION_STATUS_CANCELLED,
+            ),
+            (
+                "once the run was over",
+                5 * step,
+                EXECUTION_STATUS_SUCCESS,
+                EXECUTION_STATUS_SUCCESS,
+            ),
+        ];
+
+        for (case, at, invocation, run) in rows {
+            let cancelled_at = Some(opened_at + Duration::from_secs(at));
+            let later = opened_at + Duration::from_secs(10 * step);
+            let (reported_invocation, _) = dispatch_progress(
+                later,
+                phases.dispatched_at(0),
+                phases.invocations_end_at(0),
+                cancelled_at,
+            );
+            assert_eq!(
+                reported_invocation, invocation,
+                "case {case:?}: expected the invocation {invocation}, got {reported_invocation}"
+            );
+            let (reported_run, _) = run_progress(later, phases, cancelled_at);
+            assert_eq!(
+                reported_run, run,
+                "case {case:?}: expected the run {run}, got {reported_run}"
+            );
+        }
+
+        // A cancel of a run that had not finished is observable as `CANCELLING` for a step,
+        // so a caller that cancels and reads back sees the run stopping.
+        let cancelled_at = opened_at + Duration::from_secs(step);
+        let (stopping, _) = run_progress(cancelled_at, phases, Some(cancelled_at));
+        assert_eq!(
+            stopping, EXECUTION_STATUS_CANCELLING,
+            "a cancel is observable: expected {EXECUTION_STATUS_CANCELLING}, got {stopping}"
+        );
+    }
+
+    /// RULE: the tasks sharing a priority are dispatched together and the next priority is
+    /// dispatched only once the one before it has finished — so a lower-priority task of a run
+    /// is still waiting while a higher-priority one runs. The rows differ along the priorities
+    /// registered and which of them is asked about.
+    #[test]
+    fn a_lower_priority_task_waits_for_the_one_before_it() {
+        let opened_at = epoch(1_893_456_000);
+        let step = RUN_STEP.as_secs();
+
+        // (case, the priorities the run's tasks carry, the priority asked about, the group it
+        // falls into, how many groups the run has)
+        let rows: [(&str, &[i32], i32, usize, usize); 5] = [
+            ("one task", &[1], 1, 0, 1),
+            ("two tasks of one priority", &[1, 1], 1, 0, 1),
+            ("the highest of two priorities", &[1, 10], 1, 0, 2),
+            ("the lowest of two priorities", &[1, 10], 10, 1, 2),
+            (
+                "the middle of three priorities, registered out of order",
+                &[10, 1, 5],
+                5,
+                1,
+                3,
+            ),
+        ];
+
+        for (case, held, priority, group, groups) in rows {
+            let reported_groups = priority_groups(held.iter().copied());
+            assert_eq!(
+                reported_groups, groups,
+                "case {case:?}: expected {groups} priority group(s), got {reported_groups}"
+            );
+            let reported_group = priority_group_of(priority, held.iter().copied());
+            assert_eq!(
+                reported_group, group,
+                "case {case:?}: expected group {group}, got {reported_group}"
+            );
+
+            // The group's own phases follow from where it stands: it is dispatched once every
+            // group before it has finished, and the run settles a step after the last one.
+            let phases = RunPhases::of(opened_at, groups);
+            let dispatched_after = phases
+                .dispatched_at(reported_group)
+                .duration_since(opened_at)
+                .expect("the dispatch stands after the run opened")
+                .as_secs();
+            assert_eq!(
+                dispatched_after,
+                (1 + 2 * group as u64) * step,
+                "case {case:?}: expected the group dispatched after the ones before it, got \
+                 {dispatched_after}s"
+            );
+            let settled_after = phases
+                .execution_end_at()
+                .duration_since(opened_at)
+                .expect("the run settles after it opened")
+                .as_secs();
+            assert_eq!(
+                settled_after,
+                (2 * groups as u64 + 2) * step,
+                "case {case:?}: expected the run to settle after its last group, got \
+                 {settled_after}s"
+            );
+        }
+    }
+
+    /// RULE: materialising what the clock owes carries a record FORWARD and never back, so a
+    /// record that has reached an outcome keeps it and two materialisations in a row leave the
+    /// same record. The rows differ along where the record stands and where the clock would
+    /// place it.
+    #[test]
+    fn the_clock_carries_a_record_forward_only() {
+        let ended_at = epoch(1_893_456_000);
+
+        // (case, the status held, the status the clock computes, the status it stands at)
+        let rows: [(&str, &str, &'static str, &str); 6] = [
+            (
+                "a record the clock has started",
+                EXECUTION_STATUS_PENDING,
+                EXECUTION_STATUS_IN_PROGRESS,
+                EXECUTION_STATUS_IN_PROGRESS,
+            ),
+            (
+                "a record already further along than the clock would place it",
+                EXECUTION_STATUS_IN_PROGRESS,
+                EXECUTION_STATUS_PENDING,
+                EXECUTION_STATUS_IN_PROGRESS,
+            ),
+            (
+                "a record that has reached an outcome",
+                EXECUTION_STATUS_SUCCESS,
+                EXECUTION_STATUS_PENDING,
+                EXECUTION_STATUS_SUCCESS,
+            ),
+            (
+                "one outcome is never traded for another",
+                EXECUTION_STATUS_CANCELLED,
+                EXECUTION_STATUS_SUCCESS,
+                EXECUTION_STATUS_CANCELLED,
+            ),
+            (
+                "a running record a cancel has reached",
+                EXECUTION_STATUS_IN_PROGRESS,
+                EXECUTION_STATUS_CANCELLING,
+                EXECUTION_STATUS_CANCELLING,
+            ),
+            (
+                "a record the clock leaves where it is",
+                EXECUTION_STATUS_PENDING,
+                EXECUTION_STATUS_PENDING,
+                EXECUTION_STATUS_PENDING,
+            ),
+        ];
+
+        for (case, held, computed, expected) in rows {
+            let mut status = held.to_string();
+            let mut end = None;
+            let reached = carried_forward(&mut status, &mut end, computed, Some(ended_at));
+            assert_eq!(
+                reached, expected,
+                "case {case:?}: expected {expected}, got {reached}"
+            );
+            assert_eq!(
+                status, expected,
+                "case {case:?}: the record stands at what it answers, got {status}"
+            );
+        }
+    }
+
+    /// RULE: a level holding others reports the worst outcome among them, and the success its
+    /// own progression reached when none of them is worse. The rows differ along what the
+    /// level holds.
+    #[test]
+    fn a_level_reports_the_worst_outcome_it_holds() {
+        // (case, the statuses held, the status reported)
+        let rows: [(&str, &[&str], &str); 6] = [
+            ("nothing held", &[], EXECUTION_STATUS_SUCCESS),
+            (
+                "every one succeeded",
+                &[EXECUTION_STATUS_SUCCESS, EXECUTION_STATUS_SUCCESS],
+                EXECUTION_STATUS_SUCCESS,
+            ),
+            (
+                "one failed",
+                &[EXECUTION_STATUS_SUCCESS, EXECUTION_STATUS_FAILED],
+                EXECUTION_STATUS_FAILED,
+            ),
+            (
+                "one timed out",
+                &[EXECUTION_STATUS_SUCCESS, EXECUTION_STATUS_TIMED_OUT],
+                EXECUTION_STATUS_TIMED_OUT,
+            ),
+            (
+                "one was cancelled",
+                &[EXECUTION_STATUS_CANCELLED, EXECUTION_STATUS_SUCCESS],
+                EXECUTION_STATUS_CANCELLED,
+            ),
+            (
+                "a failure beside a cancellation",
+                &[EXECUTION_STATUS_CANCELLED, EXECUTION_STATUS_FAILED],
+                EXECUTION_STATUS_FAILED,
+            ),
+        ];
+
+        for (case, held, expected) in rows {
+            let reported = rolled_up_status(held.iter().copied(), EXECUTION_STATUS_SUCCESS);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected {expected}, got {reported}"
+            );
+        }
+    }
+
+    /// RULE: one dispatch of a task records one invocation per registered target it names by
+    /// id, and one invocation for a task that names node criteria or no target at all. The
+    /// rows differ along what the task's targets name and how many of them there are.
+    #[test]
+    fn a_dispatch_records_one_invocation_per_target_it_names() {
+        use crate::ops::types::Target;
+
+        /// One row: what a failing assertion calls it, the task's targets, and the registered
+        /// target ids the invocations of one dispatch of it carry.
+        type TargetRow = (&'static str, Vec<Target>, Vec<Option<&'static str>>);
+
+        let target = |key: &str, values: &[&str]| Target {
+            key: Some(key.to_string()),
+            values: Some(values.iter().map(|value| value.to_string()).collect()),
+        };
+
+        // (case, the task's targets, the registered target ids the invocations carry)
+        let rows: [TargetRow; 6] = [
+            ("a task with no target at all", Vec::new(), vec![None]),
+            (
+                "a task naming nodes by id",
+                vec![target("InstanceIds", &["i-0123456789abcdef0"])],
+                vec![None],
+            ),
+            (
+                "a task naming nodes by tag",
+                vec![target("tag:Patch Group", &["prod"])],
+                vec![None],
+            ),
+            (
+                "a task naming one registered target",
+                vec![target("WindowTargetIds", &["1a2b3c4d-0000-0000-0000-000000000000"])],
+                vec![Some("1a2b3c4d-0000-0000-0000-000000000000")],
+            ),
+            (
+                "a task naming two registered targets",
+                vec![target(
+                    "WindowTargetIds",
+                    &[
+                        "1a2b3c4d-0000-0000-0000-000000000000",
+                        "5e6f7a8b-0000-0000-0000-000000000000",
+                    ],
+                )],
+                vec![
+                    Some("1a2b3c4d-0000-0000-0000-000000000000"),
+                    Some("5e6f7a8b-0000-0000-0000-000000000000"),
+                ],
+            ),
+            (
+                "a task naming a registered target beside nodes",
+                vec![
+                    target("WindowTargetIds", &["1a2b3c4d-0000-0000-0000-000000000000"]),
+                    target("InstanceIds", &["i-0123456789abcdef0"]),
+                ],
+                vec![Some("1a2b3c4d-0000-0000-0000-000000000000"), None],
+            ),
+        ];
+
+        for (case, targets, expected) in rows {
+            let mut task = task_record();
+            task.targets = targets;
+            let reported = invocation_targets(&task);
+            let reported_ids: Vec<Option<&str>> =
+                reported.iter().map(|held| held.as_deref()).collect();
+            assert_eq!(
+                reported_ids, expected,
+                "case {case:?}: expected {expected:?}, got {reported_ids:?}"
+            );
+        }
+    }
+
+    /// A registered task, so a row can differ from it in its targets alone.
+    fn task_record() -> MaintenanceWindowTaskRecord {
+        MaintenanceWindowTaskRecord {
+            window_task_id: "11111111-2222-3333-4444-555555555555".to_string(),
+            region: "us-west-2".to_string(),
+            window_id: "mw-0123456789abcdef0".to_string(),
+            task_arn: "AWS-RunShellScript".to_string(),
+            task_type: "RUN_COMMAND".to_string(),
+            targets: Vec::new(),
+            task_parameters: BTreeMap::new(),
+            task_invocation_parameters: None,
+            priority: 1,
+            max_concurrency: None,
+            max_errors: None,
+            logging_info: None,
+            service_role_arn: String::new(),
+            name: None,
+            description: None,
+            cutoff_behavior: None,
+            alarm_configuration: None,
+            client_token: None,
+            registered_at: epoch(1_893_456_000),
+        }
+    }
+}

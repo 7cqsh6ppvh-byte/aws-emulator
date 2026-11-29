@@ -16,9 +16,9 @@
 //! `all/parameter_store.rs` ([`call`], [`call_in_region`], [`error_code`], [`error_message`],
 //! [`router_with_engine`]) dispatches `POST /` with `X-Amz-Target: AmazonSSM.<Operation>`
 //! through the multi-service router. The ONE thing seeded through the engine is a run of a
-//! window, because nothing in this emulator picks up a maintenance window's tasks — the same
-//! reading Run Command takes of a command's invocations — so no call of this service records
-//! one.
+//! window, so a row can hold runs at the statuses and instants it is about without waiting
+//! for a schedule to open them — what a window's own schedule opens is driven through real
+//! requests in `all/maintenance_window_schedule_runs.rs`.
 //!
 //! The suites are tables: the rows differ along what the account holds, the window asked for,
 //! the Region asked through, how many runs a listing walks, how large a page it asks for,
@@ -88,8 +88,8 @@ struct SeededRun<'a> {
 /// Record one run of `window_id` in `region`, the way the service picking the window's tasks
 /// up would.
 ///
-/// Seeded through the engine because no call of this service records a run; every member a
-/// listing reports is set here, so a listing that invents one is visible.
+/// Seeded through the engine so a row can hold runs at the statuses and instants it is about;
+/// every member a listing reports is set here, so a listing that invents one is visible.
 fn seed_run(
     engine: &Arc<engine::InMemoryEngine>,
     region: &str,
@@ -106,6 +106,7 @@ fn seed_run(
         status: run.status.to_string(),
         status_details: run.status_details.map(str::to_string),
         task_execution_ids: Vec::new(),
+        cancelled_at: None,
     };
     engine
         .state::<ComAmazonawsSsmAmazonssmState>()
@@ -195,8 +196,9 @@ async fn a_window_holding_no_run_is_listed_empty() {
         );
     }
 
-    // Holding a window — tasks and all — records no run of it: a window is a schedule, and the
-    // executions this listing reports are the runs something picked up.
+    // Holding a window whose schedule has reached no occurrence records no run of it: a window
+    // is a schedule, and the executions this listing reports are the runs that schedule has
+    // opened.
     let window = create_window(&router, "execution-listing-window").await;
     let (status, registered) = call(
         &router,
@@ -219,7 +221,8 @@ async fn a_window_holding_no_run_is_listed_empty() {
     let (status, response) = listing(&router, REGION, &json!({ "WindowId": window })).await;
     assert_eq!(
         status, 200,
-        "a window records no run, got {status} {response}"
+        "a window whose schedule has reached no occurrence records no run, got {status} \
+         {response}"
     );
     assert!(
         listed_ids(&response).is_empty(),

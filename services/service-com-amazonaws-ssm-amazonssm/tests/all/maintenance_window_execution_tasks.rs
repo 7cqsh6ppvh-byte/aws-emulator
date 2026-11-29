@@ -22,9 +22,9 @@
 //! `all/parameter_store.rs` ([`call`], [`call_in_region`], [`error_code`], [`error_message`],
 //! [`router_with_engine`]) dispatches `POST /` with `X-Amz-Target: AmazonSSM.<Operation>`
 //! through the multi-service router. The ONE thing seeded through the engine is a task
-//! execution of a run, because nothing in this emulator picks up a maintenance window's tasks
-//! — the same reading Run Command takes of a command's invocations — so no call of this
-//! service records one.
+//! execution of a run, so a row can hold one at the status it is about without waiting for a
+//! schedule to carry it there — what a window's own schedule dispatches is driven through real
+//! requests in `all/maintenance_window_schedule_runs.rs`.
 //!
 //! The rows span what each rule generalises over: the form of the ids asked for, the Region
 //! asked through, which part of a composite key is wrong, how many records a listing walks,
@@ -74,7 +74,8 @@ fn epoch(seconds: u64) -> SystemTime {
 
 /// Record one task execution of `run` in `region`, the way a run of the window would.
 ///
-/// Seeded through the engine because no call of this service records a run; every member a
+/// Seeded through the engine so a row can hold a task execution at the status it is about;
+/// every member a
 /// read reports is set here, so a read that invents one is visible.
 fn seed_task(
     engine: &Arc<engine::InMemoryEngine>,
@@ -386,7 +387,8 @@ async fn a_run_holding_no_record_is_listed_empty() {
         );
     }
 
-    // Holding a maintenance window records no run of it, so the listing stays empty.
+    // Holding a maintenance window whose schedule has reached no occurrence records no run of
+    // it, so the listing stays empty.
     let (status, created) = call(
         &router,
         "CreateMaintenanceWindow",
@@ -411,7 +413,8 @@ async fn a_run_holding_no_record_is_listed_empty() {
     .await;
     assert_eq!(
         status, 200,
-        "a window records no run, got {status} {response}"
+        "a window whose schedule has reached no occurrence records no run, got {status} \
+         {response}"
     );
     assert!(
         listed_tasks(&response).is_empty(),

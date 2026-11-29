@@ -11,13 +11,13 @@
 //! sentence is worded for the data store the id was looked for in and carries no part of the
 //! request.
 //!
-//! Nothing in this emulator picks up a maintenance window's tasks — the same reading Run
-//! Command takes of a command's invocations, which nothing picks up either — so no run of a
-//! window is recorded and nothing is invented for one: creating a window, registering a task
-//! with it and reading it back leave the execution store exactly as empty as it was, and
-//! every id a caller can name is refused. The records themselves, and what a read reports
-//! from one, are driven in the owning module's own tests
-//! (`state::maintenance_window_executions`).
+//! A run of a window is recorded by its own SCHEDULE reaching an occurrence
+//! (`state::maintenance_window_runs`), which a window whose next occurrence is still ahead has
+//! not reached: creating such a window, registering a task with it and reading it back leave
+//! the execution store exactly as empty as it was, and every id a caller can name is refused.
+//! The records themselves, and what a read reports from one, are driven in the owning
+//! module's own tests (`state::maintenance_window_executions`), and a schedule that HAS opened
+//! a run in `tests/all/maintenance_window_schedule_runs.rs`.
 //!
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` ([`router`], [`call`], [`call_in_region`], [`error_code`])
@@ -156,10 +156,10 @@ async fn a_value_shaped_like_no_execution_id_is_refused_by_the_boundary() {
     }
 }
 
-/// Holding a maintenance window — tasks and all — records no run of it: a window is a
-/// schedule, and the executions this read resolves are the runs something picked up. So the
-/// refusal is the same before and after a window exists, and the window's own reads are
-/// unaffected by the refused ones.
+/// Holding a maintenance window whose schedule has reached no occurrence records no run of
+/// it: a window is a schedule, and the executions this read resolves are the runs that
+/// schedule has opened. So the refusal is the same before and after such a window exists, and
+/// the window's own reads are unaffected by the refused ones.
 #[tokio::test]
 async fn a_window_and_its_tasks_record_no_execution() {
     let router = router();

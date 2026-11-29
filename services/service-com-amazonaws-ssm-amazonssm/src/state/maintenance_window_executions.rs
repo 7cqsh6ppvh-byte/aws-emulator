@@ -27,15 +27,15 @@
 //! nothing, which an empty list states exactly, while a read of ONE record has nothing to
 //! report, which is why only the read refuses.
 //!
-//! What PUTS a record here is a window's tasks being picked up and run. Running them is the
-//! Systems Manager service's own work on the nodes a task targets, and this emulator runs
-//! no agent on any node — the same reading Run Command takes of a command's invocations,
-//! which are minted `Pending` and stay there because nothing picks them up
-//! ([`super::commands`]) — so no run of a window is recorded here and nothing is invented
-//! for one: an account whose windows have never run holds no execution, and every id a
-//! caller can name is refused, exactly as a Region that has never run a window answers. A
-//! record admitted here is reported from what it holds, and from nothing derived about work
-//! that did not happen.
+//! What PUTS a record here is the window's own SCHEDULE reaching an occurrence: at each
+//! instant a window is scheduled to open at, the service opens one run of it and dispatches
+//! the tasks registered with it, which is the one component that writes here
+//! ([`super::maintenance_window_runs`]). So a window that has not been scheduled to open
+//! yet, one that is disabled or outside its activation interval, and one with no registered
+//! task to run hold no execution — as does every `WindowId` nothing created — and every id a
+//! caller can name is refused until that window's schedule has opened a run. A record
+//! admitted here is reported from what it holds and from the clock that carries its run
+//! along, and from nothing derived about work nothing dispatched.
 
 use std::time::SystemTime;
 
@@ -127,9 +127,10 @@ pub fn execution_filter_value_rejection(
 ///
 /// The record is the whole of what a read of the execution reports: its id, the window it
 /// is a run of, when it started and — once the run is over — when it ended, the status it
-/// has reached and the task executions it carries. Nothing is derived from the clock here,
-/// because a run's progress is reported by the work that runs it rather than by how long
-/// ago it started.
+/// has reached and the task executions it carries. How far the run has GOT is settled from
+/// the instant it opened at and the instant a cancel of it arrived, by the one component
+/// that runs a window ([`super::maintenance_window_runs`]), so a read projects this record
+/// rather than working anything out about the run itself.
 #[derive(Debug, Clone)]
 pub struct MaintenanceWindowExecutionRecord {
     /// "The ID of the maintenance window execution"
@@ -156,6 +157,14 @@ pub struct MaintenanceWindowExecutionRecord {
     /// "The ID of the task executions from the maintenance window execution"
     /// (`GetMaintenanceWindowExecutionResult$TaskIds`), in the order the run reached them.
     pub task_execution_ids: Vec<String>,
+    /// When a `CancelMaintenanceWindowExecution` of this run arrived, or `None` for a run
+    /// nothing has asked to stop.
+    ///
+    /// Not a member any read reports: it is what the run's own statuses are settled against
+    /// ([`super::maintenance_window_runs`]), since "tasks already in progress will continue
+    /// to completion" while the ones the cancel caught before they started do not run at
+    /// all — so WHEN the cancel arrived is what decides which of the two each of them was.
+    pub cancelled_at: Option<SystemTime>,
 }
 
 impl MaintenanceWindowExecutionRecord {
@@ -303,6 +312,7 @@ mod tests {
             status: EXECUTION_STATUS_PENDING.to_string(),
             status_details: None,
             task_execution_ids: Vec::new(),
+            cancelled_at: None,
         }
     }
 

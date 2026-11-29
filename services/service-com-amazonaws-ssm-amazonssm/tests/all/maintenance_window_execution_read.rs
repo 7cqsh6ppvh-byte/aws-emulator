@@ -17,9 +17,10 @@
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` ([`call_in_region`], [`error_code`], [`router_with_engine`])
 //! dispatches `POST /` with `X-Amz-Target: AmazonSSM.<Operation>` through the multi-service
-//! router. The ONE thing seeded through the engine is a run of a window, because nothing in
-//! this emulator picks up a maintenance window's tasks — the same reading Run Command takes of
-//! a command's invocations — so no call of this service records one.
+//! router. The ONE thing seeded through the engine is a run of a window, so a row can hold a
+//! run at any status a run reaches without waiting for a schedule to carry one there — what a
+//! window's own schedule opens is driven through real requests in
+//! `all/maintenance_window_schedule_runs.rs`.
 //!
 //! The suites are tables: the rows differ along the status a run reached, whether it has
 //! finished, how long a detail its status carries, how many task executions it reached and the
@@ -104,8 +105,8 @@ struct SeededRun<'a> {
 
 /// Record one run of [`WINDOW`], the way the service picking the window's tasks up would.
 ///
-/// Seeded through the engine because no call of this service records a run; every member the
-/// read reports is set here, so a read that invents one is visible.
+/// Seeded through the engine so a row can hold a run at any status a run reaches; every member
+/// the read reports is set here, so a read that invents one is visible.
 fn seed_run(
     engine: &Arc<engine::InMemoryEngine>,
     window_execution_id: &str,
@@ -120,6 +121,7 @@ fn seed_run(
         status: run.status.to_string(),
         status_details: run.status_details.clone(),
         task_execution_ids: run.task_execution_ids.clone(),
+        cancelled_at: None,
     };
     engine
         .state::<ComAmazonawsSsmAmazonssmState>()

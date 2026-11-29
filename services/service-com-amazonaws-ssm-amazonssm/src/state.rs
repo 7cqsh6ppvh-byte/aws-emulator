@@ -481,6 +481,11 @@ pub mod maintenance_window_execution_tasks;
 /// as, and how a read addresses one within its task execution.
 pub mod maintenance_window_execution_task_invocations;
 
+/// What RUNS a maintenance window: the clock-driven scheduler that opens a run at each
+/// instant the window's schedule names, dispatches the tasks registered with it and drives
+/// the run, its task executions and their invocations to a terminal status.
+pub mod maintenance_window_runs;
+
 /// What an update that takes a `Replace` flag leaves behind: the one reading of an omitted
 /// member every such operation of this service holds to.
 pub mod replacing_update;
@@ -2641,6 +2646,12 @@ pub struct ComAmazonawsSsmAmazonssmState {
     /// two windows of one store never carry one id.
     pub maintenance_window_sequence: u64,
 
+    /// How many ids this store has minted for the records of a RUN of a maintenance window,
+    /// which is what the next mint of one is drawn from
+    /// ([`ComAmazonawsSsmAmazonssmState::mint_maintenance_window_run_id`]) — so no two
+    /// records of the runs this store opens carry one id. See [`maintenance_window_runs`].
+    pub minted_maintenance_window_run_ids: u64,
+
     /// Every target registered with a maintenance window, keyed by
     /// `(region, window target id)`: a target is registered through the endpoint of the
     /// Region its window lives in and is identified there by the id the register minted,
@@ -2760,6 +2771,7 @@ impl Default for ComAmazonawsSsmAmazonssmState {
             access_request_sequence: 0,
             maintenance_windows: BTreeMap::new(),
             maintenance_window_sequence: 0,
+            minted_maintenance_window_run_ids: 0,
             maintenance_window_targets: BTreeMap::new(),
             maintenance_window_tasks: BTreeMap::new(),
             maintenance_window_executions: BTreeMap::new(),
@@ -2819,6 +2831,10 @@ impl ComAmazonawsSsmAmazonssmState {
         // just started settles its own targets in the same pass.
         self.dispatch_due_associations(now);
         self.settle_due_association_targets();
+        // And so was the run a maintenance window's schedule opened at an occurrence the clock
+        // has reached, and how far each run it has already opened has got
+        // ([`Self::advance_maintenance_windows`]).
+        self.advance_maintenance_windows(now);
     }
 
     /// The command `command_id` names in `region`, or `None` when that Region holds none.
@@ -4090,6 +4106,19 @@ pub const ID_KIND_OPS_ITEM_EVENT: &str = "ops-item-event";
 
 /// The kind an OpsItem related-item association's id identifies ([`ID_KIND_COMMAND`]).
 pub const ID_KIND_OPS_ITEM_RELATED_ITEM: &str = "ops-item-related-item";
+
+/// The kind a maintenance window execution's `WindowExecutionId` identifies
+/// ([`ID_KIND_COMMAND`]). See [`maintenance_window_runs`].
+pub const ID_KIND_MAINTENANCE_WINDOW_EXECUTION: &str = "maintenance-window-execution";
+
+/// The kind the `TaskExecutionId` of one task execution of such a run identifies
+/// ([`ID_KIND_COMMAND`]).
+pub const ID_KIND_MAINTENANCE_WINDOW_EXECUTION_TASK: &str = "maintenance-window-execution-task";
+
+/// The kind the `InvocationId` of one invocation of such a task execution identifies
+/// ([`ID_KIND_COMMAND`]).
+pub const ID_KIND_MAINTENANCE_WINDOW_EXECUTION_TASK_INVOCATION: &str =
+    "maintenance-window-execution-task-invocation";
 
 /// This service's ONE minter of an opaque, UUID-shaped identifier: the Sha256 of the kind
 /// of resource being identified, an instant and a mint counter, rendered as a UUID.

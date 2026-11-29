@@ -215,7 +215,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A window — and so every run of it — lives in the Region its endpoint names, which is
         // the signed credential scope's.
         let region = crate::state::request_region(ctx.parts());
-        let store = state.lock();
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The runs this window's schedule has opened by now, and how far each of them has
+        // got, were owed at the same instant whether or not anybody called, so they are
+        // materialised before this listing resolves anything
+        // (`crate::state::maintenance_window_runs`).
+        store.materialize_due(now);
         let matching: Vec<&MaintenanceWindowExecutionRecord> = store
             .maintenance_window_executions_of(&region, &input.window_id)
             .into_iter()
