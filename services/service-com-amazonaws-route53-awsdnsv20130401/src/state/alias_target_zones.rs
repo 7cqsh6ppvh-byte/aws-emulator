@@ -151,6 +151,28 @@ fn target_not_in_zone(target: &str, rr_type: &str, zone_id: &str) -> String {
     )
 }
 
+/// The problem a change that writes an alias to a name the target zone does NOT
+/// HOLD a record set of the alias's own type at is refused with.
+///
+/// An alias into a hosted zone whose contents this store holds routes to a
+/// record set in that zone — `AliasTarget$DNSName` for such a target is "the
+/// value of the `Name` element for a resource record set in the current hosted
+/// zone" — so a target naming no such record set routes nowhere, and a record
+/// set of ANOTHER type at that name is not the one the alias answers from: an
+/// alias answers a query for its own type from the target's record set of that
+/// same type.
+///
+/// REQUEST-DERIVED: the sentence names the target, the record type and the zone
+/// the change asked for, and nothing else.
+#[must_use]
+pub fn alias_target_not_found(target: &str, rr_type: &str, zone_id: &str) -> String {
+    format!(
+        "Tried to create an alias that targets {target}, type {rr_type} in zone {}, but that \
+         target was not found",
+        normalize_zone_id(zone_id)
+    )
+}
+
 /// Why the alias target `(target, zone_id)` does not lie within the hosted zone
 /// it names, or `None` when it does — and `None` as well for an id that names no
 /// zone whose contents are known here, which there is nothing to hold a target

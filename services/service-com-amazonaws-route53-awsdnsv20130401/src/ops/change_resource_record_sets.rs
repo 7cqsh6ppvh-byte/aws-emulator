@@ -108,12 +108,12 @@ use super::types::*;
 
 use crate::state::vpc_association_authority::caller_arn;
 use crate::state::{
-    alias_target_zone_problem, canonical_dns_name, change_history, change_ledger, dns_name_fault,
-    dns_name_fault_clause, dns_sort_key, name_is_in_zone, name_not_permitted_in_zone_message,
-    no_such_health_check, no_such_hosted_zone, normalize_zone_id, record_set_already_exists_message,
-    record_set_label, record_set_protection, reported_target_dns_name,
-    zone_record_set_limit_message, DnsNameKey, RecordKey, MAX_CHANGES_PER_BATCH,
-    MAX_RECORD_SETS_PER_ZONE, MAX_REPORTED_CHANGE_PROBLEMS,
+    alias_target_not_found, alias_target_zone_problem, canonical_dns_name, change_history,
+    change_ledger, dns_name_address, dns_name_fault, dns_name_fault_clause, dns_name_fault_subject,
+    dns_sort_key, name_is_in_zone, name_not_permitted_in_zone_message, no_such_health_check,
+    no_such_hosted_zone, normalize_zone_id, record_set_already_exists_message, record_set_label,
+    record_set_protection, reported_target_dns_name, zone_record_set_limit_message, DnsNameKey,
+    RecordKey, MAX_CHANGES_PER_BATCH, MAX_RECORD_SETS_PER_ZONE, MAX_REPORTED_CHANGE_PROBLEMS,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -128,6 +128,78 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 const CHANGE_ACTION_CREATE: &str = "CREATE";
 const CHANGE_ACTION_DELETE: &str = "DELETE";
 const CHANGE_ACTION_UPSERT: &str = "UPSERT";
+
+/// The most `ResourceRecord` elements one change batch may carry.
+///
+/// Route 53's documented limit on this request: "A request cannot contain more
+/// than 1,000 `ResourceRecord` elements. When the value of the `Action` element
+/// is `UPSERT`, each `ResourceRecord` element is counted twice." The budget is
+/// therefore spent by the record DATA a batch carries rather than by its number
+/// of changes ([`MAX_CHANGES_PER_BATCH`]), and an `UPSERT` spends twice as much
+/// of it as the same elements under another action
+/// ([`UPSERT_ELEMENT_WEIGHT`]).
+const MAX_RECORD_ELEMENTS_PER_BATCH: usize = 1_000;
+
+/// What one `ResourceRecord` element of an `UPSERT` counts for against
+/// [`MAX_RECORD_ELEMENTS_PER_BATCH`], from the same documented sentence: an
+/// `UPSERT` both removes what is there and writes what the change carries, so
+/// each of its elements is counted twice.
+const UPSERT_ELEMENT_WEIGHT: usize = 2;
+
+/// The most record data values one record set may carry.
+///
+/// Route 53's documented per-record-set maximum ("Records: 400 per record set"):
+/// one name and type are answered from one record set, so the data that record
+/// set carries is what this bounds.
+const MAX_RECORDS_PER_RRSET: usize = 400;
+
+/// The most octets one character string may carry.
+///
+/// A `TXT` (and the `SPF` type it replaced) carries DNS character strings, and a
+/// character string is a length octet followed by at most 255 octets of data —
+/// the wire format cannot carry a longer one, which is why Route 53 refuses it
+/// rather than storing a value it could not serve.
+const MAX_CHARACTER_STRING_OCTETS: usize = 255;
+
+/// The widest value a 16-bit record data field may carry.
+///
+/// The preference of an `MX` record is a 16-bit unsigned field of the DNS wire
+/// format, so a value above this names no preference the record could be served
+/// with.
+const MAX_SIXTEEN_BIT_FIELD: u32 = 65_535;
+
+/// The record types whose data is a COMPOUND of fixed fields, with how many
+/// fields the type's syntax carries and the fault a value with another number
+/// of them is reported as.
+///
+/// Every record type fixes the syntax of the data it carries (`Type`'s own
+/// documentation points at *Supported DNS Resource Record Types* for it), and
+/// for these two that syntax is a fixed number of whitespace-separated fields:
+/// an `MX` is a preference and a mail exchange, an `SRV` is a priority, a
+/// weight, a port and a target. A value with another number of fields is no
+/// record data of its type at all, and the service names that fault by the
+/// field count the type expects.
+const COMPOUND_RECORD_FIELDS: &[(&str, usize, &str)] = &[
+    (
+        "MX",
+        2,
+        "MXRRDATANotTwoFields (MX record doesn't have 2 fields)",
+    ),
+    (
+        "SRV",
+        4,
+        "SRVRRDATANotFourFields (SRV record doesn't have 4 fields)",
+    ),
+];
+
+/// The record types one name is answered from exactly ONE record of.
+///
+/// A `CNAME` says that its name IS another name, and a name has one canonical
+/// name, so a `CNAME` record set carries one record; a zone has one authority,
+/// so its `SOA` record set carries one as well. Either type with several
+/// records could not be answered: there would be no rule to choose between
+/// them.
+const SINGLE_RECORD_TYPES: &[&str] = &["CNAME", "SOA"];
 
 /// An `InvalidChangeBatch` naming one problem per refused change.
 ///
@@ -497,14 +569,35 @@ fn shape_problem(action: &str, record: &ResourceRecordSet) -> Option<String> {
 /// DNS Resource Record Types", `Type`'s own documentation), so a submitted
 /// value is parsed against the syntax of ITS type and the batch is refused when
 /// it does not parse. The refusal names the syntax rule that was broken and
-/// quotes the value that broke it, so it is built wholly from the request.
-///
-/// Judged here are the types whose record data is ONE literal of a documented
-/// syntax: an address (`A`, `AAAA`), a character string (`TXT`, `SPF`) or a
-/// domain name (`CNAME`, `NS`, `PTR`). A type whose data is a compound of
-/// several fields is left to the record-set rules above it, which do not depend
-/// on its internal syntax.
+/// quotes what broke it, so it is built wholly from the request.
 fn record_value_problem(rr_type: &str, value: &str) -> Option<String> {
+    let (fault, subject) = record_value_fault(rr_type, value)?;
+    Some(format!(
+        "Invalid Resource Record: 'FATAL problem: {fault} encountered with '{subject}''"
+    ))
+}
+
+/// The syntax rule `value` breaks when read as record data of `rr_type`, with
+/// the part of the value the rule was ENCOUNTERED WITH — the whole value, or
+/// the one character string of it a per-string rule is about.
+///
+/// Judged here are the types whose syntax is decidable from the value alone:
+/// one literal of a documented form — an address (`A`, `AAAA`), a character
+/// string (`TXT`, `SPF`) or a domain name (`CNAME`, `NS`, `PTR`) — or a compound
+/// of fixed fields ([`COMPOUND_RECORD_FIELDS`]). A type whose data this service
+/// publishes no fault code for is left to the record-set rules above it, which
+/// do not depend on its internal syntax.
+fn record_value_fault<'a>(rr_type: &str, value: &'a str) -> Option<(&'static str, &'a str)> {
+    if let Some(&(_, fields, not_n_fields)) = COMPOUND_RECORD_FIELDS
+        .iter()
+        .find(|(compound, _, _)| *compound == rr_type)
+    {
+        return compound_value_fault(rr_type, fields, not_n_fields, value)
+            .map(|fault| (fault, value));
+    }
+    if matches!(rr_type, "TXT" | "SPF") {
+        return character_strings_fault(value);
+    }
     let fault = match rr_type {
         "A" => value
             .parse::<Ipv4Addr>()
@@ -514,20 +607,56 @@ fn record_value_problem(rr_type: &str, value: &str) -> Option<String> {
             .parse::<Ipv6Addr>()
             .is_err()
             .then_some("AAAARRDATAIllegalIPv6Address (Value is not a valid IPv6 address)"),
-        "TXT" | "SPF" => (!is_quoted_character_strings(value))
-            .then_some("InvalidCharacterString (Value should be enclosed in quotation marks)"),
         // A domain name's own rules are the service's, stated in the one
         // vocabulary every path that judges a submitted name uses
         // (`dns_name_fault_clause`).
         "CNAME" | "NS" | "PTR" => dns_name_fault(value).map(dns_name_fault_clause),
         _ => None,
     }?;
-    Some(format!(
-        "Invalid Resource Record: 'FATAL problem: {fault} encountered with '{value}''"
-    ))
+    Some((fault, value))
 }
 
-/// Whether a value is a sequence of quoted character strings.
+/// Which rule of a COMPOUND type's syntax `value` breaks, if it breaks one.
+///
+/// Two rules, both read off the wire format the type's data is encoded in: the
+/// value carries the `fields` whitespace-separated fields the type's syntax has,
+/// and a field the format encodes as a 16-bit unsigned integer carries a value
+/// that fits in one. The preference of an `MX` is such a field, and a value
+/// that is not a number in that range names no preference at all, so it is out
+/// of the bounds the field has either way.
+///
+/// The numeric fields of an `SRV` are 16-bit fields of the same wire format,
+/// but this service states each record-data fault by a fault CODE of its own
+/// ([`COMPOUND_RECORD_FIELDS`]), and the vocabulary it publishes names the
+/// field-count rule for `SRV` and the range rule only for the `MX` preference —
+/// so an `SRV` value with its four fields passes this stage rather than being
+/// refused under a code the service does not publish.
+fn compound_value_fault(
+    rr_type: &str,
+    fields: usize,
+    not_n_fields: &'static str,
+    value: &str,
+) -> Option<&'static str> {
+    let written: Vec<&str> = value.split_whitespace().collect();
+    if written.len() != fields {
+        return Some(not_n_fields);
+    }
+    let sixteen_bit_field = |field: Option<&&str>| {
+        field.is_some_and(|written| {
+            written
+                .parse::<u32>()
+                .is_ok_and(|value| value <= MAX_SIXTEEN_BIT_FIELD)
+        })
+    };
+    if rr_type == "MX" && !sixteen_bit_field(written.first()) {
+        return Some("MXRRDATAPriorityOutOfBounds (MX record priority value is out of bounds)");
+    }
+    None
+}
+
+/// Each quoted character string `value` carries, as the span it was written
+/// with (its quotation marks included), or `None` when the value is not a
+/// sequence of quoted character strings.
 ///
 /// The record data of a `TXT` (and of the `SPF` type it replaced) is one or
 /// more character strings, and Route 53's API takes each of them enclosed in
@@ -536,37 +665,124 @@ fn record_value_problem(rr_type: &str, value: &str) -> Option<String> {
 /// mark inside a string is escaped with a backslash, so the string ends at the
 /// first UNESCAPED one. A value that carries no string at all is no character
 /// string either.
-fn is_quoted_character_strings(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    let mut at = 0;
-    let mut strings = 0;
-    while at < bytes.len() {
-        if bytes[at].is_ascii_whitespace() {
-            at += 1;
+fn quoted_character_strings(value: &str) -> Option<Vec<&str>> {
+    let mut strings: Vec<&str> = Vec::new();
+    let mut characters = value.char_indices().peekable();
+    while let Some(&(opened, character)) = characters.peek() {
+        if character.is_whitespace() {
+            characters.next();
             continue;
         }
-        if bytes[at] != b'"' {
-            return false;
+        if character != '"' {
+            return None;
         }
-        at += 1;
-        let mut closed = false;
-        while at < bytes.len() {
-            match bytes[at] {
-                b'\\' => at += 2,
-                b'"' => {
-                    at += 1;
-                    closed = true;
+        characters.next();
+        let mut closed = None;
+        let mut escaped = false;
+        for (at, character) in characters.by_ref() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match character {
+                '\\' => escaped = true,
+                // A quotation mark is one octet, so the string ends after it.
+                '"' => {
+                    closed = Some(at + 1);
                     break;
                 }
-                _ => at += 1,
+                _ => {}
             }
         }
-        if !closed {
-            return false;
-        }
-        strings += 1;
+        strings.push(&value[opened..closed?]);
     }
-    strings > 0
+    (!strings.is_empty()).then_some(strings)
+}
+
+/// Which rule of the character-string form `value` breaks, with the string it
+/// was encountered with, if it breaks one.
+///
+/// The value is a sequence of quoted character strings, and EACH of those
+/// strings is one DNS character string, so each is held to the length one can
+/// carry ([`MAX_CHARACTER_STRING_OCTETS`]) on its own: that is what a caller
+/// splitting a long payload over several strings relies on, and the offending
+/// string is the one the refusal quotes.
+fn character_strings_fault(value: &str) -> Option<(&'static str, &str)> {
+    let Some(strings) = quoted_character_strings(value) else {
+        return Some((
+            "InvalidCharacterString (Value should be enclosed in quotation marks)",
+            value,
+        ));
+    };
+    strings
+        .into_iter()
+        .find(|quoted| character_string_octets(quoted) > MAX_CHARACTER_STRING_OCTETS)
+        .map(|quoted| ("CharacterStringTooLong (Value is too long)", quoted))
+}
+
+/// How many octets a quoted character string carries.
+///
+/// The enclosing quotation marks are the API's own delimiters rather than data,
+/// and a backslash spells the character after it, so an escaped quotation mark
+/// or backslash is the one octet it stands for — which is what the length limit
+/// counts, since that is what the wire format would carry.
+fn character_string_octets(quoted: &str) -> usize {
+    let content = quoted
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(quoted);
+    let mut octets = 0;
+    let mut escaped = false;
+    for character in content.chars() {
+        if !escaped && character == '\\' {
+            escaped = true;
+            continue;
+        }
+        escaped = false;
+        octets += character.len_utf8();
+    }
+    octets
+}
+
+/// Why the NUMBER of record data values a record set carries is not one its
+/// type can be answered from, if it is not.
+///
+/// Two rules over the same count, both about the record set rather than about
+/// one value. A record set is the data one name and type are answered from, so
+/// it carries at most [`MAX_RECORDS_PER_RRSET`] values; and a type a name is
+/// answered from exactly one record of ([`SINGLE_RECORD_TYPES`]) carries exactly
+/// one. A record set with no record data of its own — an alias, or one a traffic
+/// policy instance generated — is answered from what it REFERENCES rather than
+/// from values it carries, so neither rule is about it.
+fn record_count_problem(record: &ResourceRecordSet) -> Option<String> {
+    let count = record.resource_records.iter().flatten().count();
+    if count == 0 {
+        return None;
+    }
+    if count > MAX_RECORDS_PER_RRSET {
+        return Some(format!(
+            "Cannot have more than {MAX_RECORDS_PER_RRSET} records in a RRSet."
+        ));
+    }
+    (count != 1 && SINGLE_RECORD_TYPES.contains(&record.r#type.as_str())).then(|| {
+        format!(
+            "RRSet of type {} with DNS name {} does not contain exactly one resource record.",
+            record.r#type, record.name
+        )
+    })
+}
+
+/// How much of the batch's element budget one change spends.
+///
+/// The budget is spent by the `ResourceRecord` elements a change carries, with
+/// an `UPSERT`'s counted [`UPSERT_ELEMENT_WEIGHT`] times
+/// ([`MAX_RECORD_ELEMENTS_PER_BATCH`]).
+fn record_elements_of(action: &str, record: &ResourceRecordSet) -> usize {
+    let elements = record.resource_records.iter().flatten().count();
+    match action {
+        CHANGE_ACTION_UPSERT => elements * UPSERT_ELEMENT_WEIGHT,
+        _ => elements,
+    }
 }
 
 /// What a DELETE that does not restate the stored record set's values is
@@ -708,6 +924,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let zone_id = normalize_zone_id(&input.hosted_zone_id).to_string();
 
+        // THE BATCH'S ELEMENT BUDGET, which the record DATA the batch carries
+        // spends rather than its number of changes: a batch carries at most
+        // `MAX_RECORD_ELEMENTS_PER_BATCH` `ResourceRecord` elements, and an
+        // `UPSERT`'s count twice. Decided from the request alone, so it is
+        // settled with the batch length above, and a batch over the budget
+        // changes nothing.
+        let record_elements: usize = input
+            .change_batch
+            .changes
+            .iter()
+            .map(|change| record_elements_of(&change.action, &change.resource_record_set))
+            .sum();
+        if record_elements > MAX_RECORD_ELEMENTS_PER_BATCH {
+            return Err(ChangeResourceRecordSetsErrorModeled::InvalidChangeBatch(
+                invalid_change_batch(vec![format!(
+                    "Number of records limit of {MAX_RECORD_ELEMENTS_PER_BATCH} exceeded."
+                )]),
+            )
+            .into());
+        }
+
         // THE REQUEST'S OWN SHAPE FIRST, before any zone is read: a change that
         // is not a well-formed change at all is a fault in the request, so it
         // answers `InvalidInput` and names the FIRST change that carries one,
@@ -723,6 +960,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(ChangeResourceRecordSetsErrorModeled::InvalidInput(
                 InvalidInput {
                     message: Some(problem),
+                },
+            )
+            .into());
+        }
+
+        // THE NAME A RECORD SET STANDS AT must be a usable domain name: the
+        // format `Name`'s own documentation points at fixes what a name may be
+        // made of, and a name that breaks it names nothing the DNS wire format
+        // could carry. It is read off the change alone, so it is settled here,
+        // and it is reported as the ONE rule that was broken and the part of the
+        // name that broke it — not as one problem among the ones a batch
+        // evaluation collects, because no zone was consulted to find it.
+        if let Some((name, fault)) = input
+            .change_batch
+            .changes
+            .iter()
+            .find_map(|change| {
+                let name = change.resource_record_set.name.as_str();
+                dns_name_fault(name).map(|fault| (name, fault))
+            })
+        {
+            return Err(ChangeResourceRecordSetsErrorModeled::InvalidChangeBatch(
+                InvalidChangeBatch {
+                    message: Some(format!(
+                        "FATAL problem: {} encountered with '{}'",
+                        dns_name_fault_clause(fault),
+                        dns_name_fault_subject(name, fault)
+                    )),
+                    messages: None,
                 },
             )
             .into());
@@ -872,6 +1138,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
 
+            // HOW MANY VALUES the record set carries, before any one of them is
+            // read: the count is a property of the record set rather than of a
+            // value, so a record set carrying more data than its name and type
+            // can be answered from is refused whatever that data is.
+            if let Some(problem) = record_count_problem(&record) {
+                problems.push(problem);
+                continue;
+            }
+
             // THE RECORD DATA'S OWN SYNTAX, value by value: a value that is no
             // record data of the type it was submitted for is refused whatever
             // the batch would otherwise do with it. The first offending value
@@ -1013,6 +1288,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 routing_conflict(&zone.records, &staged, key, record, &zone_name)
             {
                 problems.push(problem);
+            }
+        }
+
+        // WHAT AN ALIAS ROUTES TO HAS TO BE THERE: an alias into a hosted zone
+        // this store holds routes to a record set IN that zone, of the alias's
+        // own type ("the value of the `Name` element for a resource record set
+        // in the current hosted zone"), so a target naming no such record set
+        // routes nowhere and the batch is refused. Judged over the state the
+        // batch would LEAVE, so an alias and the record set it targets may be
+        // written in one batch whatever order their changes are in, and checked
+        // per record set rather than per group, because each member of a routing
+        // group names its own target.
+        //
+        // Only a zone THIS STORE holds can be asked what names it holds: a
+        // target under a zone AWS publishes the id of names a resource of
+        // another service, which the alias-target rule above holds against that
+        // zone's domain and which nothing here can resolve to a record set.
+        for record in staged.values().flatten() {
+            let Some(alias) = record.alias_target.as_ref() else {
+                continue;
+            };
+            // An endpoint this emulator serves is published as the ADDRESS a
+            // client dials rather than as a name in the owning service's zone,
+            // so a target that names one names no record set of that zone.
+            if dns_name_address(&alias.dns_name).is_some() {
+                continue;
+            }
+            let target_zone_id = normalize_zone_id(&alias.hosted_zone_id);
+            let Some(target_zone) = store.zones.get(target_zone_id) else {
+                continue;
+            };
+            let target_key = RecordKey {
+                name_sort_key: dns_sort_key(&alias.dns_name),
+                rr_type: record.r#type.clone(),
+                set_identifier: None,
+            };
+            // The overlay belongs to the zone the batch is CHANGING, so only
+            // that zone's state is read through it; another zone of the account
+            // is read as it stands.
+            let found = if target_zone_id == zone_id {
+                surviving_group(&zone.records, &staged, &target_key)
+                    .next()
+                    .is_some()
+            } else {
+                group_members(&target_zone.records, &target_key)
+                    .next()
+                    .is_some()
+            };
+            if !found {
+                problems.push(alias_target_not_found(
+                    &alias.dns_name,
+                    &record.r#type,
+                    target_zone_id,
+                ));
             }
         }
 

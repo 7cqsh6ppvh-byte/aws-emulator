@@ -920,19 +920,39 @@ async fn an_alias_walk_is_bounded_whatever_the_zone_holds() {
         &Rrset::new("self.example.com", "A").alias(&zone_id, "self.example.com"),
     )
     .await;
-    // Two record sets that alias each other.
+    // Two record sets that alias each other. An alias is only writable once
+    // the record set it targets is there, so the cycle is CLOSED over a record
+    // set that already answered: `pong` is created with record data of its own,
+    // `ping` aliases it, and `pong` is then UPSERTed into the alias back to
+    // `ping`.
+    seed(
+        &router,
+        &zone_id,
+        &Rrset::new("pong.example.com", "A")
+            .ttl(60)
+            .values(&["192.0.2.97"]),
+    )
+    .await;
     seed(
         &router,
         &zone_id,
         &Rrset::new("ping.example.com", "A").alias(&zone_id, "pong.example.com"),
     )
     .await;
-    seed(
+    let closed = submit(
         &router,
         &zone_id,
-        &Rrset::new("pong.example.com", "A").alias(&zone_id, "ping.example.com"),
+        &change(
+            "UPSERT",
+            &Rrset::new("pong.example.com", "A").alias(&zone_id, "ping.example.com"),
+        ),
     )
     .await;
+    assert_eq!(
+        closed.status, 200,
+        "closing the two-record alias cycle: expected 200, got {} with body {}",
+        closed.status, closed.body
+    );
     // A multivalue answer group of eight alias members, every one of them
     // aliasing the group's own name: the shape whose fan-out would multiply.
     for member in 0..8 {
@@ -946,8 +966,19 @@ async fn an_alias_walk_is_bounded_whatever_the_zone_holds() {
         )
         .await;
     }
-    // A chain of twelve aliases, longer than the hop bound, ending nowhere.
-    for hop in 0..12 {
+    // A chain of twelve aliases, longer than the hop bound, whose record data
+    // sits past the far end of it. Each hop targets the next, and an alias is
+    // only writable once its target is there, so the chain is written from its
+    // far end backwards.
+    seed(
+        &router,
+        &zone_id,
+        &Rrset::new("hop12.example.com", "A")
+            .ttl(60)
+            .values(&["192.0.2.98"]),
+    )
+    .await;
+    for hop in (0..12).rev() {
         seed(
             &router,
             &zone_id,
@@ -979,8 +1010,19 @@ async fn an_alias_walk_is_bounded_whatever_the_zone_holds() {
         );
     }
 
+    // The chain is longer than the hop bound, so the walk gives up before it
+    // reaches the record data at the far end: the bound is what cuts it off, not
+    // the chain running out of hops.
+    let past_bound = ask_for(&router, &zone_id, "hop0.example.com", "A").await;
+    assert!(
+        record_data(&past_bound).is_empty(),
+        "a chain longer than the hop bound must answer with no record data, got {:?}",
+        record_data(&past_bound)
+    );
+
     // A chain exactly at the bound still answers, so the bound is not a cap on
-    // ordinary use: eight hops to a record set with values.
+    // ordinary use: eight hops to a record set with values, written from the
+    // target backwards like the chain above.
     seed(
         &router,
         &zone_id,
@@ -989,7 +1031,7 @@ async fn an_alias_walk_is_bounded_whatever_the_zone_holds() {
             .values(&["192.0.2.99"]),
     )
     .await;
-    for hop in 0..8 {
+    for hop in (0..8).rev() {
         let target = if hop == 7 {
             "end.example.com".to_string()
         } else {

@@ -101,7 +101,7 @@ pub mod change_ledger;
 /// applied to that set.
 pub mod change_guardrails;
 
-pub use alias_target_zones::alias_target_zone_problem;
+pub use alias_target_zones::{alias_target_not_found, alias_target_zone_problem};
 
 use crate::ops::types::change_cidr_collection_types::{
     CidrBlockInUseException, CidrCollectionVersionMismatchException,
@@ -3566,6 +3566,29 @@ pub fn dns_name_fault_clause(fault: DnsNameFault) -> &'static str {
         DnsNameFault::EmptyLabel => "DomainLabelEmpty (Domain label is empty)",
         DnsNameFault::LabelTooLong(_) => "DomainLabelTooLong (Domain label is too long)",
         DnsNameFault::NameTooLong(_) => "DomainTooLong (Domain name is too long)",
+    }
+}
+
+/// The part of `name` a [`DnsNameFault`] was ENCOUNTERED WITH: the one label
+/// that breaks a label rule, and the whole name for a rule the whole name
+/// breaks.
+///
+/// A fault is reported beside the thing that broke it, and for a rule about one
+/// LABEL that thing is the label: a name may carry many labels, so quoting the
+/// whole name would leave the caller to find which of them was meant. A rule
+/// about the whole name — its total length, or a name with no labels to spell a
+/// component with — is broken by the name itself, so the name is what is quoted.
+///
+/// The label is reported in the OCTETS it spells ([`dns_labels`]), so a label
+/// written with presentation escape codes is quoted as the label it spells.
+pub fn dns_name_fault_subject(name: &str, fault: DnsNameFault) -> String {
+    match fault {
+        DnsNameFault::LabelTooLong(_) => dns_labels(name)
+            .into_iter()
+            .find(|label| label.len() > MAX_DNS_LABEL_OCTETS)
+            .map(|label| String::from_utf8_lossy(&label).into_owned())
+            .unwrap_or_else(|| name.to_string()),
+        DnsNameFault::NameTooLong(_) | DnsNameFault::EmptyLabel => name.to_string(),
     }
 }
 

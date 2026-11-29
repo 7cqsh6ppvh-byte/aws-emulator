@@ -32,6 +32,17 @@
 //!    target zones AWS publishes ONE ID PER REGION for (the Amazon S3 website
 //!    endpoints), read from both sides of the pair, and a hosted zone of the
 //!    account's own.
+//! 8. A type whose record data is a COMPOUND of fixed fields is parsed against
+//!    those fields — their number and each numeric field's range — and a
+//!    character string against the octets one can carry.
+//! 9. A record set carries at most the documented number of records, and
+//!    exactly one for a type a name is answered from one record of.
+//! 10. The name a record set stands at is held to the domain-name format, and a
+//!     name that breaks it is refused naming the part that broke it.
+//! 11. An alias into a hosted zone whose contents this service holds routes to
+//!     a record set in that zone of the alias's own type.
+//! 12. A change batch carries at most the documented number of `ResourceRecord`
+//!     elements, with an `UPSERT`'s counted twice.
 //!
 //! Every test drives the service through the real router, using the SAME
 //! harness `hosted_zone_records` uses, so what is asserted is the HTTP/restXml
@@ -405,8 +416,9 @@ async fn record_data_is_parsed_against_the_syntax_of_its_type() {
             fault: None,
         },
         ValueCase {
-            // A type whose record data is a COMPOUND of several fields is not
-            // judged value by value, so its data passes this stage.
+            // A compound type's data is judged by the FIELDS its syntax fixes
+            // rather than as one literal, which this preference-and-exchange
+            // pair satisfies (see the compound-syntax suite below).
             label: "an MX record holding a preference and an exchange",
             rr_type: "MX",
             value: "10 mail.example.net.".to_string(),
@@ -1513,6 +1525,25 @@ async fn an_alias_target_must_lie_within_the_callers_own_hosted_zone() {
     let zone_id = create_zone_ok(&router, ZONE, "own-zone-alias").await;
     let other_zone_id = create_zone_ok(&router, "example.net", "own-zone-alias-other").await;
 
+    // An alias into the account's own zone routes to a record set IN that zone,
+    // so the names the accepted rows target hold one: the rows below are about
+    // WHERE a target lies, and a target that lies inside the zone but names no
+    // record set there is the next rule's business.
+    for target in ["www.example.com", APEX, "blue.www.example.com"] {
+        let held = submit_one(
+            &router,
+            &zone_id,
+            "CREATE",
+            &Rrset::new(target, "A").ttl(60).values(&["192.0.2.40"]),
+        )
+        .await;
+        assert_eq!(
+            held.status, 200,
+            "seeding the alias target {target:?}: expected 200, got {} with body {}",
+            held.status, held.body
+        );
+    }
+
     let rows: &[OwnZoneCase] = &[
         OwnZoneCase {
             label: "a name inside the zone",
@@ -1585,4 +1616,860 @@ async fn an_alias_target_must_lie_within_the_callers_own_hosted_zone() {
         &crossed.canonical(),
     )
     .await;
+}
+
+// ---------------------------------------------------------------------------
+// 8. A compound type's data carries the fields its syntax fixes, and a
+//    character string the octets one can carry
+// ---------------------------------------------------------------------------
+
+/// One record data value of a type whose syntax is a compound of fixed fields
+/// or a sequence of character strings.
+struct DataCase {
+    label: String,
+    rr_type: &'static str,
+    value: String,
+    /// The syntax rule the value breaks, or `None` when it breaks none.
+    fault: Option<&'static str>,
+    /// The part of the value the refusal quotes, or `None` for the whole value.
+    subject: Option<String>,
+}
+
+impl DataCase {
+    /// A value of `rr_type` that is record data of its type.
+    fn served(label: &str, rr_type: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            label: label.to_string(),
+            rr_type,
+            value: value.into(),
+            fault: None,
+            subject: None,
+        }
+    }
+
+    /// A value of `rr_type` that breaks `fault`, quoted whole.
+    fn refused(
+        label: &str,
+        rr_type: &'static str,
+        value: impl Into<String>,
+        fault: &'static str,
+    ) -> Self {
+        Self {
+            label: label.to_string(),
+            rr_type,
+            value: value.into(),
+            fault: Some(fault),
+            subject: None,
+        }
+    }
+
+    /// The same, where the refusal quotes one part of the value.
+    fn quoting(mut self, subject: impl Into<String>) -> Self {
+        self.subject = Some(subject.into());
+        self
+    }
+
+    /// What the refusal quotes.
+    fn quoted(&self) -> String {
+        self.subject.clone().unwrap_or_else(|| self.value.clone())
+    }
+}
+
+/// A quoted character string carrying `octets` octets of data.
+fn character_string(octets: usize) -> String {
+    format!("\"{}\"", "a".repeat(octets))
+}
+
+#[tokio::test]
+async fn compound_record_data_is_parsed_against_the_fields_its_type_fixes() {
+    // The rule: record data is parsed against the syntax of the type it was
+    // submitted for, and for a type whose syntax is a COMPOUND that means the
+    // number of whitespace-separated fields the type has and the range of each
+    // numeric field — an MX is a 16-bit preference and a mail exchange, an SRV
+    // is a priority, a weight, a port and a target — while for a character
+    // string type it means the octets one string can carry. A value that does
+    // not parse refuses the batch (`InvalidChangeBatch`), naming the rule and
+    // quoting what broke it, and changes nothing.
+    //
+    // The rows span what the rule generalises over: both compound types, too
+    // few and too many fields of each, a preference at both published bounds
+    // and one past the upper one, a preference that names no number at all, a
+    // character string at the limit and one past it, the string a value carries
+    // several of that is over it, and the escape codes the octets are counted
+    // through. The field counts and the 16-bit range are the wire format's own,
+    // the character-string limit the DNS one; the types come from the modelled
+    // `RRType` value set (`smithy_query(query="shape",shape="RRType")`).
+    const MX_FIELDS: &str = "MXRRDATANotTwoFields (MX record doesn't have 2 fields)";
+    const MX_PRIORITY: &str =
+        "MXRRDATAPriorityOutOfBounds (MX record priority value is out of bounds)";
+    const SRV_FIELDS: &str = "SRVRRDATANotFourFields (SRV record doesn't have 4 fields)";
+    const TOO_LONG: &str = "CharacterStringTooLong (Value is too long)";
+
+    let long = character_string(300);
+    let rows = vec![
+        DataCase::refused(
+            "an MX preference above the 16-bit field",
+            "MX",
+            "70000 mail.example.net.",
+            MX_PRIORITY,
+        ),
+        DataCase::refused(
+            "an MX preference one past the bound",
+            "MX",
+            "65536 mail.example.net.",
+            MX_PRIORITY,
+        ),
+        DataCase::served(
+            "an MX preference at the bound",
+            "MX",
+            "65535 mail.example.net.",
+        ),
+        DataCase::served("an MX preference of zero", "MX", "0 mail.example.net."),
+        DataCase::refused(
+            "an MX preference that names no number",
+            "MX",
+            "ten mail.example.net.",
+            MX_PRIORITY,
+        ),
+        DataCase::refused(
+            "an MX preference below zero",
+            "MX",
+            "-1 mail.example.net.",
+            MX_PRIORITY,
+        ),
+        DataCase::refused(
+            "an MX value with only the exchange",
+            "MX",
+            "mail.example.net.",
+            MX_FIELDS,
+        ),
+        DataCase::refused(
+            "an MX value with a third field",
+            "MX",
+            "10 mail.example.net. 20",
+            MX_FIELDS,
+        ),
+        DataCase::served(
+            "an SRV value with all four fields",
+            "SRV",
+            "10 60 5060 sip.example.net.",
+        ),
+        DataCase::refused(
+            "an SRV value with two fields",
+            "SRV",
+            "10 sip.example.net.",
+            SRV_FIELDS,
+        ),
+        DataCase::refused(
+            "an SRV value with three fields",
+            "SRV",
+            "10 60 5060",
+            SRV_FIELDS,
+        ),
+        DataCase::refused(
+            "an SRV value with five fields",
+            "SRV",
+            "10 60 5060 sip.example.net. extra",
+            SRV_FIELDS,
+        ),
+        DataCase::served(
+            "a TXT string at the character-string limit",
+            "TXT",
+            character_string(255),
+        ),
+        DataCase::refused(
+            "a TXT string one octet past the limit",
+            "TXT",
+            character_string(256),
+            TOO_LONG,
+        ),
+        DataCase::refused(
+            "a TXT string well past the limit",
+            "TXT",
+            character_string(1_000),
+            TOO_LONG,
+        ),
+        DataCase::refused(
+            "the second of two TXT strings is over the limit",
+            "TXT",
+            format!("\"short\" {long}"),
+            TOO_LONG,
+        )
+        .quoting(long.clone()),
+        DataCase::served(
+            "two TXT strings whose total is over the limit but neither string is",
+            "TXT",
+            format!("{} {}", character_string(200), character_string(200)),
+        ),
+        DataCase::served(
+            "a TXT string whose escaped quotation mark is one octet",
+            "TXT",
+            format!("\"{}\\\"\"", "a".repeat(254)),
+        ),
+        DataCase::refused(
+            "an SPF string past the limit",
+            "SPF",
+            character_string(256),
+            TOO_LONG,
+        ),
+    ];
+
+    let router = router();
+    let zone_id = create_zone_ok(&router, ZONE, "ref-compound-rdata").await;
+
+    for (index, row) in rows.iter().enumerate() {
+        let record = Rrset::new(&format!("d{index}.{ZONE}"), row.rr_type)
+            .ttl(300)
+            .values(&[row.value.as_str()]);
+        let reply = submit_one(&router, &zone_id, "CREATE", &record).await;
+        match row.fault {
+            Some(fault) => {
+                let expected = format!(
+                    "[Invalid Resource Record: 'FATAL problem: {fault} encountered with '{}'']",
+                    row.quoted()
+                );
+                assert_refused(
+                    &router,
+                    &zone_id,
+                    &row.label,
+                    &reply,
+                    "InvalidChangeBatch",
+                    &expected,
+                    &record.canonical(),
+                )
+                .await;
+            }
+            None => {
+                assert_eq!(
+                    reply.status, 200,
+                    "case {:?}: expected 200, got {} with body {}",
+                    row.label, reply.status, reply.body
+                );
+                let listed = list(&router, &zone_id).await;
+                assert!(
+                    listed
+                        .all("ResourceRecord/Value")
+                        .contains(&row.value.as_str()),
+                    "case {:?}: expected the stored value in the listing, got {:?}",
+                    row.label,
+                    listed.all("ResourceRecord/Value")
+                );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 9. How many records one record set carries
+// ---------------------------------------------------------------------------
+
+/// One record set carrying `records` values of one type.
+struct CountCase {
+    label: &'static str,
+    rr_type: &'static str,
+    records: usize,
+    /// Whether the batch must be refused.
+    refused: bool,
+}
+
+/// `count` record data values of `rr_type`, all different.
+fn values_of(rr_type: &str, count: usize) -> Vec<String> {
+    (0..count)
+        .map(|index| match rr_type {
+            "A" => format!("10.0.{}.{}", index / 256, index % 256),
+            "TXT" => format!("\"value {index}\""),
+            "CNAME" | "SOA" => format!("t{index}.example.net."),
+            other => panic!("no value generator for {other}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_record_set_carries_no_more_records_than_its_name_and_type_can_answer_from() {
+    // The rule: a record set is the data one name and type are answered from,
+    // so it carries at most Route 53's documented per-record-set maximum of 400
+    // records, and a type a name is answered from exactly ONE record of — a
+    // CNAME, which says its name IS another name, and the SOA that states a
+    // zone's authority — carries exactly one. A record set past either is
+    // refused (`InvalidChangeBatch`) and changes nothing.
+    //
+    // The rows span both rules: either side of the documented 400 and well past
+    // it, the same count for another type, and the single-record types with one
+    // record and with two.
+    const RRSET_LIMIT: usize = 400;
+    let rows: &[CountCase] = &[
+        CountCase {
+            label: "one under the per-record-set maximum",
+            rr_type: "A",
+            records: RRSET_LIMIT - 1,
+            refused: false,
+        },
+        CountCase {
+            label: "at the per-record-set maximum",
+            rr_type: "A",
+            records: RRSET_LIMIT,
+            refused: false,
+        },
+        CountCase {
+            label: "one past the per-record-set maximum",
+            rr_type: "A",
+            records: RRSET_LIMIT + 1,
+            refused: true,
+        },
+        CountCase {
+            label: "well past the per-record-set maximum",
+            rr_type: "A",
+            records: RRSET_LIMIT + 50,
+            refused: true,
+        },
+        CountCase {
+            label: "a TXT record set past the per-record-set maximum",
+            rr_type: "TXT",
+            records: RRSET_LIMIT + 1,
+            refused: true,
+        },
+        CountCase {
+            label: "a CNAME with one record",
+            rr_type: "CNAME",
+            records: 1,
+            refused: false,
+        },
+        CountCase {
+            label: "a CNAME with two records",
+            rr_type: "CNAME",
+            records: 2,
+            refused: true,
+        },
+        CountCase {
+            label: "a CNAME with three records",
+            rr_type: "CNAME",
+            records: 3,
+            refused: true,
+        },
+        CountCase {
+            label: "an SOA with one record",
+            rr_type: "SOA",
+            records: 1,
+            refused: false,
+        },
+        CountCase {
+            label: "an SOA with two records",
+            rr_type: "SOA",
+            records: 2,
+            refused: true,
+        },
+    ];
+
+    let router = router();
+    let zone_id = create_zone_ok(&router, ZONE, "ref-rrset-size").await;
+
+    for (index, row) in rows.iter().enumerate() {
+        let values = values_of(row.rr_type, row.records);
+        let borrowed: Vec<&str> = values.iter().map(String::as_str).collect();
+        let record = Rrset::new(&format!("n{index}.{ZONE}"), row.rr_type)
+            .ttl(300)
+            .values(&borrowed);
+        let reply = submit_one(&router, &zone_id, "CREATE", &record).await;
+        if !row.refused {
+            assert_eq!(
+                reply.status, 200,
+                "case {:?}: expected 200, got {} with body {}",
+                row.label,
+                reply.status,
+                reply.body.chars().take(400).collect::<String>()
+            );
+            assert!(
+                holds(&router, &zone_id, &record.canonical()).await,
+                "case {:?}: the accepted record set must be listed",
+                row.label
+            );
+            continue;
+        }
+        let expected = if row.records > RRSET_LIMIT {
+            format!("[Cannot have more than {RRSET_LIMIT} records in a RRSet.]")
+        } else {
+            format!(
+                "[RRSet of type {} with DNS name {} does not contain exactly one resource \
+                 record.]",
+                row.rr_type,
+                record.canonical()
+            )
+        };
+        assert_refused(
+            &router,
+            &zone_id,
+            row.label,
+            &reply,
+            "InvalidChangeBatch",
+            &expected,
+            &record.canonical(),
+        )
+        .await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. The name a record set stands at is a usable domain name
+// ---------------------------------------------------------------------------
+
+/// One record set name, and the rule of the domain-name format it breaks.
+struct NameCase {
+    label: &'static str,
+    name: String,
+    /// The fault clause and the part of the name the refusal quotes, or `None`
+    /// when the name breaks no rule.
+    fault: Option<(&'static str, String)>,
+}
+
+#[tokio::test]
+async fn a_record_sets_name_must_be_a_usable_domain_name() {
+    // The rule: the name a record set stands at is held to the domain-name
+    // format `Name`'s own documentation points at — each label at most 63
+    // octets, the whole name at most 255, and no label without octets — and a
+    // name that breaks it is refused (`InvalidChangeBatch`), naming the rule
+    // that was broken and quoting what broke it: the offending label for a rule
+    // about one label, the name itself for one about the whole name.
+    //
+    // The rows span the published bounds and one past each, the position of the
+    // offending label in the name, and the empty label; the bounds are the
+    // format's own ("The maximum length of each label is 63 characters", "The
+    // total DNS name can't exceed 255 characters").
+    const LABEL_TOO_LONG: &str = "DomainLabelTooLong (Domain label is too long)";
+    const NAME_TOO_LONG: &str = "DomainTooLong (Domain name is too long)";
+    const LABEL_EMPTY: &str = "DomainLabelEmpty (Domain label is empty)";
+
+    let at_bound = "b".repeat(63);
+    let past_bound = "b".repeat(64);
+    // Four labels at the bound plus the zone's own name: 268 octets with the
+    // dot after each label counted, so no label breaks its own bound and the
+    // whole name breaks the name bound.
+    let long_name = format!("{at_bound}.{at_bound}.{at_bound}.{at_bound}.{ZONE}");
+    let rows = vec![
+        NameCase {
+            label: "a label at the label bound",
+            name: format!("{at_bound}.{ZONE}"),
+            fault: None,
+        },
+        NameCase {
+            label: "a first label one octet past the bound",
+            name: format!("{past_bound}.{ZONE}"),
+            fault: Some((LABEL_TOO_LONG, past_bound.clone())),
+        },
+        NameCase {
+            label: "an inner label one octet past the bound",
+            name: format!("host.{past_bound}.{ZONE}"),
+            fault: Some((LABEL_TOO_LONG, past_bound.clone())),
+        },
+        NameCase {
+            label: "a whole name past the name bound",
+            name: long_name.clone(),
+            fault: Some((NAME_TOO_LONG, long_name.clone())),
+        },
+        NameCase {
+            label: "a name with a label of no octets",
+            name: format!("host..{ZONE}"),
+            fault: Some((LABEL_EMPTY, format!("host..{ZONE}"))),
+        },
+    ];
+
+    let router = router();
+    let zone_id = create_zone_ok(&router, ZONE, "ref-record-name").await;
+
+    for row in &rows {
+        let record = Rrset::new(&row.name, "A").ttl(300).values(&["192.0.2.60"]);
+        let reply = submit_one(&router, &zone_id, "CREATE", &record).await;
+        match &row.fault {
+            Some((fault, quoted)) => {
+                // Stated as the one rule that was broken, which no zone was
+                // read to find: the problem list a batch evaluation collects is
+                // not what carries it.
+                assert_refused(
+                    &router,
+                    &zone_id,
+                    row.label,
+                    &reply,
+                    "InvalidChangeBatch",
+                    &format!("FATAL problem: {fault} encountered with '{quoted}'"),
+                    &record.canonical(),
+                )
+                .await;
+            }
+            None => {
+                assert_eq!(
+                    reply.status, 200,
+                    "case {:?}: expected 200, got {} with body {}",
+                    row.label, reply.status, reply.body
+                );
+                assert!(
+                    holds(&router, &zone_id, &record.canonical()).await,
+                    "case {:?}: the accepted record set must be listed",
+                    row.label
+                );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. An alias into a zone this service holds routes to a record set in it
+// ---------------------------------------------------------------------------
+
+/// One alias into a hosted zone of the account's own, and whether the target it
+/// names is a record set that zone holds of the alias's own type.
+struct AliasTargetCase {
+    label: &'static str,
+    /// The alias record set's own type.
+    rr_type: &'static str,
+    /// The `AliasTarget.DNSName` the change names.
+    target: &'static str,
+    /// Whether the batch must be refused.
+    refused: bool,
+}
+
+#[tokio::test]
+async fn an_in_zone_alias_target_must_name_a_record_set_of_the_aliass_own_type() {
+    // The rule: an alias into a hosted zone whose contents this service holds
+    // routes to a record set IN that zone — `AliasTarget$DNSName` is then "the
+    // value of the `Name` element for a resource record set in the current
+    // hosted zone" — and it is answered from that record set's data of the
+    // alias's OWN type, so a target naming no such record set is refused
+    // (`InvalidChangeBatch`) and changes nothing.
+    //
+    // The rows span what the rule generalises over: a target that is there, one
+    // that is not, one that is there with ANOTHER type (both ways round), the
+    // zone apex, which holds records of neither type, and both alias types that
+    // can name a record set of the zone.
+    let router = router();
+    let zone_id = create_zone_ok(&router, ZONE, "alias-target-exists").await;
+    let other_zone_id = create_zone_ok(&router, "example.net", "alias-target-exists-other").await;
+
+    for (name, rr_type, value) in [
+        ("ipv4.example.com", "A", "192.0.2.70"),
+        ("ipv6.example.com", "AAAA", "2001:db8::70"),
+    ] {
+        let seeded = submit_one(
+            &router,
+            &zone_id,
+            "CREATE",
+            &Rrset::new(name, rr_type).ttl(60).values(&[value]),
+        )
+        .await;
+        assert_eq!(
+            seeded.status, 200,
+            "seeding {name}: expected 200, got {} with body {}",
+            seeded.status, seeded.body
+        );
+    }
+
+    let rows: &[AliasTargetCase] = &[
+        AliasTargetCase {
+            label: "an A alias to a name holding an A record set",
+            rr_type: "A",
+            target: "ipv4.example.com",
+            refused: false,
+        },
+        AliasTargetCase {
+            label: "an AAAA alias to a name holding an AAAA record set",
+            rr_type: "AAAA",
+            target: "ipv6.example.com",
+            refused: false,
+        },
+        AliasTargetCase {
+            label: "an A alias to a name the zone holds nothing at",
+            rr_type: "A",
+            target: "missing.example.com",
+            refused: true,
+        },
+        AliasTargetCase {
+            label: "an AAAA alias to a name holding only an A record set",
+            rr_type: "AAAA",
+            target: "ipv4.example.com",
+            refused: true,
+        },
+        AliasTargetCase {
+            label: "an A alias to a name holding only an AAAA record set",
+            rr_type: "A",
+            target: "ipv6.example.com",
+            refused: true,
+        },
+        AliasTargetCase {
+            label: "an A alias to the zone apex, which holds no A record set",
+            rr_type: "A",
+            target: APEX,
+            refused: true,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let record =
+            Rrset::new(&format!("a{index}.{ZONE}"), row.rr_type).alias(&zone_id, row.target);
+        let reply = submit_one(&router, &zone_id, "CREATE", &record).await;
+        let reported = format!("{}.", row.target.trim_end_matches('.'));
+        if row.refused {
+            assert_refused(
+                &router,
+                &zone_id,
+                row.label,
+                &reply,
+                "InvalidChangeBatch",
+                &format!(
+                    "[Tried to create an alias that targets {reported}, type {} in zone \
+                     {zone_id}, but that target was not found]",
+                    row.rr_type
+                ),
+                &record.canonical(),
+            )
+            .await;
+            continue;
+        }
+        assert_eq!(
+            reply.status, 200,
+            "case {:?}: expected the alias to be accepted, got {} with body {}",
+            row.label, reply.status, reply.body
+        );
+        assert!(
+            holds(&router, &zone_id, &record.canonical()).await,
+            "case {:?}: the accepted alias must be listed",
+            row.label
+        );
+    }
+
+    // The rule is about what a change WRITES, not about the action it writes
+    // with.
+    let upserted =
+        Rrset::new(&format!("upserted.{ZONE}"), "A").alias(&zone_id, "nowhere.example.com");
+    let reply = submit_one(&router, &zone_id, "UPSERT", &upserted).await;
+    assert_refused(
+        &router,
+        &zone_id,
+        "an UPSERT aliasing a name the zone holds nothing at",
+        &reply,
+        "InvalidChangeBatch",
+        &format!(
+            "[Tried to create an alias that targets nowhere.example.com., type A in zone \
+             {zone_id}, but that target was not found]"
+        ),
+        &upserted.canonical(),
+    )
+    .await;
+
+    // Judged over the state the batch would LEAVE, so the target and the alias
+    // that routes to it may be written by one batch, whichever order the
+    // changes are in.
+    let together = format!(
+        "{}{}",
+        change(
+            "CREATE",
+            &Rrset::new(&format!("paired.{ZONE}"), "A").alias(&zone_id, &format!("fresh.{ZONE}"))
+        ),
+        change(
+            "CREATE",
+            &Rrset::new(&format!("fresh.{ZONE}"), "A")
+                .ttl(60)
+                .values(&["192.0.2.71"])
+        )
+    );
+    let batched = submit(&router, &zone_id, &together).await;
+    assert_eq!(
+        batched.status, 200,
+        "an alias written beside the record set it targets must be accepted, got {} with body {}",
+        batched.status, batched.body
+    );
+
+    // Another hosted zone of the account is read as it STANDS: the overlay
+    // belongs to the zone the batch is changing.
+    let seeded = submit_one(
+        &router,
+        &other_zone_id,
+        "CREATE",
+        &Rrset::new("www.example.net", "A")
+            .ttl(60)
+            .values(&["192.0.2.72"]),
+    )
+    .await;
+    assert_eq!(
+        seeded.status, 200,
+        "seeding the other zone: expected 200, got {} with body {}",
+        seeded.status, seeded.body
+    );
+    let across =
+        Rrset::new(&format!("across.{ZONE}"), "A").alias(&other_zone_id, "www.example.net");
+    let reply = submit_one(&router, &zone_id, "CREATE", &across).await;
+    assert_eq!(
+        reply.status, 200,
+        "an alias to a record set another zone of the account holds must be accepted, got {} \
+         with body {}",
+        reply.status, reply.body
+    );
+    let dangling =
+        Rrset::new(&format!("dangling.{ZONE}"), "A").alias(&other_zone_id, "absent.example.net");
+    let reply = submit_one(&router, &zone_id, "CREATE", &dangling).await;
+    assert_refused(
+        &router,
+        &zone_id,
+        "an alias to a name the other zone holds nothing at",
+        &reply,
+        "InvalidChangeBatch",
+        &format!(
+            "[Tried to create an alias that targets absent.example.net., type A in zone \
+             {other_zone_id}, but that target was not found]"
+        ),
+        &dangling.canonical(),
+    )
+    .await;
+
+    // A target under a hosted zone AWS publishes the id of names a resource of
+    // another service, which no record set of this store answers for, so there
+    // is nothing to resolve and the alias stands.
+    let published = Rrset::new(&format!("published.{ZONE}"), "A")
+        .alias(CLOUDFRONT_ZONE, "d111111abcdef8.cloudfront.net");
+    let reply = submit_one(&router, &zone_id, "CREATE", &published).await;
+    assert_eq!(
+        reply.status, 200,
+        "an alias to a published target zone must be accepted, got {} with body {}",
+        reply.status, reply.body
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 12. The change batch's record-element budget
+// ---------------------------------------------------------------------------
+
+/// One change batch, by the elements its changes carry.
+struct BudgetCase {
+    label: &'static str,
+    action: &'static str,
+    changes: usize,
+    /// How many `ResourceRecord` elements each change carries.
+    values: usize,
+    /// Whether the batch must be refused.
+    refused: bool,
+}
+
+#[tokio::test]
+async fn a_change_batch_spends_its_record_element_budget_with_upserts_counted_twice() {
+    // The rule: "A request cannot contain more than 1,000 ResourceRecord
+    // elements. When the value of the Action element is UPSERT, each
+    // ResourceRecord element is counted twice." So the budget is spent by the
+    // record data a batch carries rather than by its number of changes, a batch
+    // over it is refused (`InvalidChangeBatch`) and changes nothing, and one at
+    // it is applied.
+    //
+    // The rows span what the rule generalises over: both weights, either side
+    // of the budget under each, and the same element count reached with
+    // different numbers of changes and values per change.
+    const BUDGET: usize = 1_000;
+    let rows: &[BudgetCase] = &[
+        BudgetCase {
+            label: "upserts at the budget",
+            action: "UPSERT",
+            changes: BUDGET / 2,
+            values: 1,
+            refused: false,
+        },
+        BudgetCase {
+            label: "one upsert past the budget",
+            action: "UPSERT",
+            changes: BUDGET / 2 + 1,
+            values: 1,
+            refused: true,
+        },
+        BudgetCase {
+            label: "creates at the budget",
+            action: "CREATE",
+            changes: BUDGET,
+            values: 1,
+            refused: false,
+        },
+        BudgetCase {
+            label: "creates carrying two values each, at the budget",
+            action: "CREATE",
+            changes: BUDGET / 2,
+            values: 2,
+            refused: false,
+        },
+        BudgetCase {
+            label: "creates carrying two values each, one change past the budget",
+            action: "CREATE",
+            changes: BUDGET / 2 + 1,
+            values: 2,
+            refused: true,
+        },
+        BudgetCase {
+            label: "upserts carrying two values each, at the budget",
+            action: "UPSERT",
+            changes: BUDGET / 4,
+            values: 2,
+            refused: false,
+        },
+        BudgetCase {
+            label: "upserts carrying two values each, one change past the budget",
+            action: "UPSERT",
+            changes: BUDGET / 4 + 1,
+            values: 2,
+            refused: true,
+        },
+    ];
+
+    let router = router();
+    for (index, row) in rows.iter().enumerate() {
+        let zone_id = create_zone_ok(&router, ZONE, &format!("ref-budget-{index}")).await;
+        let changes: String = (0..row.changes)
+            .map(|change_index| {
+                let values: Vec<String> = (0..row.values)
+                    .map(|value| {
+                        format!("10.{value}.{}.{}", change_index / 256, change_index % 256)
+                    })
+                    .collect();
+                let borrowed: Vec<&str> = values.iter().map(String::as_str).collect();
+                change(
+                    row.action,
+                    &Rrset::new(&format!("e{change_index}.{ZONE}"), "A")
+                        .ttl(60)
+                        .values(&borrowed),
+                )
+            })
+            .collect();
+        let reply = submit(&router, &zone_id, &changes).await;
+        if !row.refused {
+            assert_eq!(
+                reply.status, 200,
+                "case {:?}: expected 200, got {} with body {}",
+                row.label,
+                reply.status,
+                reply.body.chars().take(400).collect::<String>()
+            );
+            continue;
+        }
+        assert_eq!(
+            reply.status, 400,
+            "case {:?}: expected 400, got {} with body {}",
+            row.label,
+            reply.status,
+            reply.body.chars().take(400).collect::<String>()
+        );
+        assert_eq!(
+            reply.error_code(),
+            "InvalidChangeBatch",
+            "case {:?}: expected InvalidChangeBatch, got {}",
+            row.label,
+            reply.body.chars().take(400).collect::<String>()
+        );
+        let actual = message(&reply);
+        let expected = format!("[Number of records limit of {BUDGET} exceeded.]");
+        assert_eq!(
+            actual, expected,
+            "case {:?}: expected the refusal {expected:?}, got {actual:?}",
+            row.label
+        );
+        // A refused batch changes nothing: the zone holds only the records it
+        // was created with.
+        let listed = list(&router, &zone_id).await;
+        assert_eq!(
+            listed.all("ResourceRecordSet/Type"),
+            vec!["NS", "SOA"],
+            "case {:?}: a refused batch must leave the zone unchanged",
+            row.label
+        );
+    }
 }
