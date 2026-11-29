@@ -2574,6 +2574,23 @@ pub(crate) fn return_values(
             attributes.insert("SpendingLimitArn".to_string(), arn.clone());
             (arn, attributes)
         }
+        // Amazon Polly's own control plane: the pronunciation lexicon an
+        // `AWS::Polly::Lexicon` declares. "Ref returns the lexicon ARN" (the type's primary
+        // identifier), and `Fn::GetAtt` reads the type's one read-only value, `Id`, which is
+        // that same ARN. Amazon Polly mints NEITHER: a lexicon is stored under the name the
+        // declaration states and is addressed by that name alone, so the ARN is built around
+        // it here exactly as that service reports it
+        // (`LexiconAttributes$LexiconArn`) and `super::provisioning` re-points nothing
+        // ([`super::provisioner::Provisioner::PollyLexicon`]).
+        POLLY_LEXICON => {
+            let arn = ::emulator_server::emulator_arn(
+                POLLY_ARN_NAMESPACE,
+                region,
+                &format!("{POLLY_LEXICON_ARN_PATH}/{name}"),
+            );
+            attributes.insert(POLLY_LEXICON_ID_ATTRIBUTE.to_string(), arn.clone());
+            (arn, attributes)
+        }
         // AWS HealthLake's own control plane: the FHIR data store an
         // `AWS::HealthLake::FHIRDatastore` declares. "Ref returns the DatastoreId";
         // Fn::GetAtt reads `DatastoreArn`, `DatastoreEndpoint`, `DatastoreId` and

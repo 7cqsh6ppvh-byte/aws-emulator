@@ -479,6 +479,19 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // (Service: NeptuneGraph, Status Code: 400, Request ID: …) (SDK Attempt Count: …)"
     // (RequestToken: …, HandlerErrorCode: InvalidRequest)`).
     ("neptune-graph", "NeptuneGraph", SdkDiagnostic::Attempts),
+    // Amazon Polly's SDK names it by that model's own `sdkId` (`Polly`,
+    // `smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` the type name of its lexicon carries, and words its diagnostic with
+    // the refused OPERATION and that service's error code in it, as the recorded
+    // `ResourceStatusReason` of a failed `AWS::Polly::Lexicon` carries it (in the behavioral
+    // corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__polly.cfn-polly-lexicon-invalid-pls-content-rejected`, whose reason
+    // reads `Resource handler returned message: "<the service's sentence> (Service: Polly;
+    // Operation: PutLexicon; Status Code: 400; Error Code: InvalidLexiconException; Request ID:
+    // …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). The one resource type this
+    // emulator provisions over this signing name is that service's
+    // ([`crate::state::provisioner::polly_lexicons`]).
+    ("polly", "Polly", SdkDiagnostic::Operation),
     // Amazon RDS's SDK names it by that model's own `sdkId` (`RDS`) written as one word with
     // a capital initial, and words the ATTEMPT-counting shape — the envelope and then how many
     // attempts the SDK made at the call — which is what the recorded `ResourceStatusReason` of

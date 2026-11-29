@@ -679,6 +679,10 @@ impl Provisioner {
             // `CreatePipe`'s own `Tags` member takes, so a pipe a stack creates carries the
             // tags CloudFormation gives it beside the ones the declaration asks for.
             Self::PipesPipe => event_pipes::create_pipe(ctx, region, resource, propagated).await,
+            // `AWS::Polly::Lexicon` publishes no `Tags` property at all — the type carries
+            // only the lexicon's `Name` and its PLS `Content` — so CloudFormation propagates
+            // no tag to one and the put carries the declared document alone.
+            Self::PollyLexicon => create_polly_lexicon(ctx, region, resource).await,
             // `AWS::ResourceGroups::Group` publishes `Tags` as the `[{Key, Value}]` list most
             // types do, which `CreateGroup` takes as its own `Tags` MAP, so a group a stack
             // creates carries the tags CloudFormation gives it beside the ones the

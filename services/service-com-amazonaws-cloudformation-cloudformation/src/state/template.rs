@@ -3148,6 +3148,10 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     "AWS::BedrockAgentCore::WorkloadIdentity",
     // The Clean Rooms ML training dataset, publishing the ARN that service mints for it.
     CLEANROOMSML_TRAINING_DATASET,
+    // The Amazon Polly PRONUNCIATION LEXICON, publishing the one read-only value its type
+    // carries: the `Id` a client reads the lexicon back by, which is the lexicon's ARN — the
+    // value its `Ref` returns too.
+    POLLY_LEXICON,
     // The CloudHSM cluster, publishing the ARN built around the id that service mints for it
     // and the read-only values it reports for the cluster.
     CLOUDHSM_CLUSTER,

@@ -431,6 +431,12 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // from here, exactly as a spending limit's `CreatedAt` does.
         AIOPS_INVESTIGATION_GROUP => &["Arn"],
         BRAKET_SPENDING_LIMIT => &["SpendingLimitArn"],
+        // An Amazon Polly lexicon publishes the one read-only value its type carries, which
+        // is the handle the lexicon is read back by — its ARN, which that service reports for
+        // the lexicon and which this type's `Ref` returns too. It is built from the name the
+        // declaration states rather than minted by Amazon Polly, so the naming rules compute
+        // it from the declaration itself.
+        POLLY_LEXICON => POLLY_LEXICON_ATTRIBUTES,
         // An Amazon GameLift Servers build and a Realtime script each publish the id that
         // service minted and the ARN built around it, which are the two return values these
         // naming rules compute a stand-in for before the resource exists.

@@ -130,6 +130,7 @@ use super::template::{
     NEPTUNE_GRAPH_GRAPH_SNAPSHOT,
     NETWORK_SECURITY_MANAGER_POLICY, NETWORK_SECURITY_MANAGER_RULE,
     NETWORK_SECURITY_MANAGER_SCOPE, NETWORK_SECURITY_MANAGER_TEMPLATE,
+    POLLY_LEXICON,
     RBIN_RULE, SES_EMAIL_IDENTITY, SSM_QUICKSETUP_CONFIGURATION_MANAGER,
     SES_MAILMANAGER_ADDRESS_LIST, SES_MAILMANAGER_ARCHIVE, SES_MAILMANAGER_RELAY,
     SES_MAILMANAGER_RULE_SET, SES_MAILMANAGER_TRAFFIC_POLICY,
@@ -946,6 +947,9 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Pinpoint::Segment",
     // Amazon EventBridge Pipes
     "AWS::Pipes::Pipe",
+    // Amazon Polly. A lexicon is the PLS pronunciation document that service's own
+    // `PutLexicon` stores under a name, which `super::provisioner` stores there.
+    POLLY_LEXICON,
     // Amazon QLDB
     "AWS::QLDB::Ledger",
     "AWS::QLDB::Stream",

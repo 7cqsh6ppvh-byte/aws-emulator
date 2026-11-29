@@ -478,6 +478,42 @@ pub const BRAKET_ARN_NAMESPACE: &str = "braket";
 /// for it, from that same pattern.
 pub(super) const BRAKET_SPENDING_LIMIT_PATH: &str = "spending-limit";
 
+/// The `AWS::<cloudFormationName>::<Resource>` type of an Amazon Polly PRONUNCIATION
+/// LEXICON: the PLS document that service's own `PutLexicon` stores under a name. The middle
+/// segment is that model's own `awsService.cloudFormationName` (`Polly`).
+///
+/// The type declares two properties — the lexicon's `Name` and the PLS `Content` — and
+/// publishes ONE read-only value, `Id`, which is its primary identifier: the lexicon's ARN,
+/// which is what `Ref` returns and what `Fn::GetAtt` reads. That ARN is also the handle Amazon
+/// Polly reports the lexicon under (`LexiconAttributes$LexiconArn`), so a client comparing the
+/// value a stack publishes with the one that service answers for the same lexicon reads ONE
+/// identifier.
+///
+/// It is built from the NAME the declaration states, which is what Amazon Polly keys a lexicon
+/// by — `PutLexicon`, `GetLexicon` and `DeleteLexicon` each address one by that `Name` alone
+/// (`smithy_query(query="operation", operation="PutLexicon,GetLexicon,DeleteLexicon",
+/// model_path="services/service-com-amazonaws-polly-parrot-v1/smithy-model/\
+/// com-amazonaws-polly-parrot-v1.json")`, whose `Name` is the `@httpLabel` of all three) — so
+/// the whole identity is a function of the declaration and [`identity_is_service_assigned`]
+/// does NOT name this type: nothing of it is minted by Amazon Polly.
+pub const POLLY_LEXICON: &str = "AWS::Polly::Lexicon";
+
+/// Amazon Polly's ARN namespace, which that model carries as `awsService.arnNamespace`
+/// (`polly`) and a lexicon's ARN is named under.
+pub const POLLY_ARN_NAMESPACE: &str = "polly";
+
+/// The resource path a lexicon's ARN carries before the name it is stored under, from the
+/// `LexiconArn` that service reports for one
+/// (`arn:aws:polly:<region>:<account>:lexicon/<name>`).
+pub(crate) const POLLY_LEXICON_ARN_PATH: &str = "lexicon";
+
+/// The read-only value an `AWS::Polly::Lexicon` publishes, which is the type's primary
+/// identifier: the lexicon's ARN ([`POLLY_LEXICON`]).
+pub(super) const POLLY_LEXICON_ID_ATTRIBUTE: &str = "Id";
+
+/// Every `Fn::GetAtt` attribute the type publishes, which is that one value.
+pub(super) const POLLY_LEXICON_ATTRIBUTES: &[&str] = &[POLLY_LEXICON_ID_ATTRIBUTE];
+
 /// The `AWS::<cloudFormationName>::<Resource>` types of the two AWS HealthLake resources a
 /// template declares. The middle segment is that model's own `awsService.cloudFormationName`
 /// (`HealthLake`).

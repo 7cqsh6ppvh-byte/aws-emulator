@@ -407,6 +407,10 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         }
         // A secret is identified by its ARN, which that type publishes as `Id`.
         "AWS::SecretsManager::Secret" => "Id",
+        // An Amazon Polly lexicon is identified by the `Id` its own type publishes, which is
+        // the lexicon's ARN — the handle that service reports one under — built around the
+        // name it is stored by rather than minted by Amazon Polly.
+        POLLY_LEXICON => "Id",
         // The types whose own service assigns an opaque id: an experiment template, a
         // GuardDuty detector and IP set, a hosted zone, a health check, a KMS key, an
         // Amazon MQ broker and either kind of Amazon MSK cluster.

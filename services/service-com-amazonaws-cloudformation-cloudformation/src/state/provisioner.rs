@@ -546,7 +546,7 @@ use super::template::{
     DIRECTORY_SERVICE_MICROSOFT_AD, DIRECTORY_SERVICE_SIMPLE_AD,
     NETWORK_SECURITY_MANAGER_POLICY, NETWORK_SECURITY_MANAGER_RULE,
     NETWORK_SECURITY_MANAGER_SCOPE, NETWORK_SECURITY_MANAGER_TEMPLATE,
-    OPENSEARCH_DOMAIN, PIPES_PIPE, RBIN_RULE,
+    OPENSEARCH_DOMAIN, PIPES_PIPE, POLLY_LEXICON, POLLY_LEXICON_ARN_PATH, RBIN_RULE,
     REDSHIFT_CLUSTER,
     REDSHIFT_CLUSTER_SUBNET_GROUP, RESOURCE_GROUPS_GROUP, ROUTE53RESOLVER_ENDPOINT,
     ROUTE53RESOLVER_FIREWALL_DOMAIN_LIST, ROUTE53RESOLVER_FIREWALL_RULE_GROUP,
@@ -1193,6 +1193,13 @@ pub(super) enum Provisioner {
     /// resource's creation is held open until that service reports it resting in the state
     /// its `DesiredState` asked for.
     PipesPipe,
+    /// `AWS::Polly::Lexicon`: a pronunciation lexicon of Amazon Polly, which `PutLexicon`
+    /// stores under the name the template states — the one handle every lexicon call takes —
+    /// and `DeleteLexicon` removes. The type's `Ref` returns the lexicon's ARN, built around
+    /// that name, so each call this provisioner makes is addressed by the name inside it
+    /// ([`polly_lexicons`]). That one call is documented to OVERWRITE a lexicon of the same
+    /// name in the Region, so it is this type's update as well as its create.
+    PollyLexicon,
     SsmParameter,
     /// `AWS::ResourceGroups::Group`: a resource group of Resource Groups, which
     /// `CreateGroup` creates under the name the template states — the name this type's `Ref`
@@ -2050,6 +2057,7 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         EVENTS_EVENT_BUS => Some(Provisioner::EventsEventBus),
         EVENTS_EVENT_BUS_POLICY => Some(Provisioner::EventsEventBusPolicy),
         PIPES_PIPE => Some(Provisioner::PipesPipe),
+        POLLY_LEXICON => Some(Provisioner::PollyLexicon),
         RESOURCE_GROUPS_GROUP => Some(Provisioner::ResourceGroupsGroup),
         APPLICATION_INSIGHTS_APPLICATION => Some(Provisioner::ApplicationInsightsApplication),
         SSM_PARAMETER => Some(Provisioner::SsmParameter),
@@ -3162,6 +3170,11 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 delete_braket_spending_limit(ctx, region, physical_resource_id).await
             }
+            // The delete addresses the lexicon by the name it was stored under, which is this
+            // resource's physical id and the one handle Amazon Polly addresses a lexicon by.
+            Self::PollyLexicon => {
+                delete_polly_lexicon(ctx, region, physical_resource_id).await
+            }
             // Each delete addresses the resource by this resource's physical id: the name the
             // declaration resolved to, the identifier that service minted, or the ARN a
             // policy is attached to.
@@ -3485,6 +3498,9 @@ mod bedrock_inference_profiles;
 /// the return-value catalogue key their entries for those types by.
 pub(crate) mod sagemaker_resources;
 mod braket_spending_limits;
+/// The Amazon Polly pronunciation lexicon an `AWS::Polly::Lexicon` declares: the one type of
+/// that service a template deploys, stored under the name the declaration states.
+mod polly_lexicons;
 /// The Amazon CloudWatch investigations INVESTIGATION GROUP arms: the group an
 /// `AWS::AIOps::InvestigationGroup` declares, created in the service that owns it so a
 /// client's own `GetInvestigationGroup` and `ListInvestigationGroups` resolve the ARN the
@@ -3876,6 +3892,7 @@ use sagemaker_resources::*;
 mod directconnect_resources;
 use directconnect_resources::*;
 use braket_spending_limits::*;
+use polly_lexicons::*;
 use aiops_investigation_groups::*;
 /// The AWS HealthLake arms: the FHIR data store an `AWS::HealthLake::FHIRDatastore` declares
 /// and the data transformation profile an `AWS::HealthLake::DataTransformationProfile`

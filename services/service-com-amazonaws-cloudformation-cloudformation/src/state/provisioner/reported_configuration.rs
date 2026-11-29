@@ -842,6 +842,11 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 describe_braket_spending_limit(ctx, region, physical_resource_id).await
             }
+            // `GetLexicon` reads the lexicon back by the name it was stored under, which is
+            // this resource's physical id.
+            Self::PollyLexicon => {
+                describe_polly_lexicon(ctx, region, physical_resource_id).await
+            }
             // That service's own read of the resource this physical id names: each of the six
             // resources out of its own listing narrowed to the one identifier, and a resource
             // policy through `GetResourcePolicy` on the ARN it is attached to. Boxed, as the

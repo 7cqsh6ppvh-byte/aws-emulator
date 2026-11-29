@@ -240,6 +240,14 @@ impl Provisioner {
             // service publishes no modify for one — so the arm decides whether the change is
             // one the grant the stack has can take at all.
             Self::RedshiftSnapshotCopyGrant => update_snapshot_copy_grant(resource, declared),
+            // `PutLexicon` is documented "Stores a pronunciation lexicon in an Amazon Web
+            // Services Region. If a lexicon with the same name already exists in the region,
+            // it is overwritten by the new lexicon", so the call that stored the lexicon is
+            // the call that applies a changed declaration to it — under the name it was
+            // stored by, which is this resource's physical id.
+            Self::PollyLexicon => update_polly_lexicon(ctx, region, resource, declared)
+                .await
+                .map(Some),
             // Everything an event subscription carries beside its name and its tags is a
             // member of `ModifyEventSubscription`, so a changed declaration is applied to the
             // subscription the stack created rather than replacing it
