@@ -28,7 +28,8 @@
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. EDITED HERE: a refusal of a value outside an enumerated
 //!   type lists that type's admissible values in the order this plane lists them
-//!   ([`enum_value_sets`]); every other refusal keeps the framework's wording.
+//!   ([`enum_value_sets`]), and a pattern clause quotes the expression this plane states
+//!   ([`stated_refusal`]); every other refusal keeps the framework's wording.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -46,6 +47,7 @@
 mod enum_value_sets;
 mod error_type_locator;
 mod refusal_shape;
+mod stated_refusal;
 
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
@@ -106,18 +108,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // The ONE thing this plane states differently HERE is the ORDER an enumerated type's
-        // admissible values are listed in ([`enum_value_sets`]), which is a property of the
-        // values themselves rather than of the model's declaration. The counted envelope,
-        // the member paths, the value each clause echoes and every other requirement stay
-        // the framework's, and a refusal carrying no enum clause — an absent required
-        // member, a length or pattern bound, an unauthenticated caller — is declined whole
-        // so the framework words it.
+        // The things this plane states differently HERE are the ORDER an enumerated type's
+        // admissible values are listed in ([`enum_value_sets`]) and the EXPRESSION a pattern
+        // clause quotes, where the expression this plane publishes for the violated shape is
+        // not the text the model writes ([`stated_refusal`]) — each a property of what the
+        // violated constraint carries rather than of the operation addressed. The counted
+        // envelope, the member paths, the value each clause echoes and every other
+        // requirement stay the framework's, and a refusal carrying neither — an absent
+        // required member, a length bound, an unauthenticated caller — is declined whole so
+        // the framework words it.
         //
         // The error SHAPE such a refusal is named under is not decided here: this seam is
         // handed the violations alone, so the shape the operation being served declares is
         // restated on the way out, in [`refusal_shape`].
-        enum_value_sets::stated_refusal(refusal)
+        stated_refusal::stated_refusal(refusal)
     }
 
     fn override_routing_error(

@@ -20,12 +20,18 @@
 //!    sentence it states names the member and the rejected value and no bound — the same
 //!    sentence from both operations that accept the member, whatever each of them admits.
 //!
+//! 3. An `executionNumber` that names no execution ordinal is such a refusal too, and it is
+//!    decided from the REQUEST alone: it runs ahead of the thing/job lookup, so the same
+//!    400 answers it whether or not the request names an execution that exists, and the
+//!    sentence it states is fixed text that carries nothing of the request at all.
+//!
 //! Every request goes over the wire (restJson1 through the multi-service router), so what is
 //! asserted is the status, the body and the header a device agent or an SDK actually reads.
 
 use serde_json::{json, Value};
 use service_common::validation_message::hashed_enum_order;
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::ops::types::JOB_EXECUTION_STATUS_VALUES;
+use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::FIRST_EXECUTION_NUMBER;
 
 use crate::support::{Answered, Emulator, COMMAND_ARN};
 
@@ -440,6 +446,417 @@ async fn a_modelled_shape_this_plane_answers_from_the_store_is_left_alone() {
             Some(expected_shape),
             "case {case:?}: expected {expected_shape:?} in the header, got {:?}",
             answered.error_type
+        );
+    }
+}
+
+/// The sentence a request-level refusal of `executionNumber` states, written out here so
+/// the wire text is pinned independently of the code that answers it. It is entirely fixed:
+/// it names the member that is out of range and carries no value of the request and nothing
+/// of the store, so one string covers every rejected value.
+const EXECUTION_NUMBER_OUT_OF_RANGE: &str = "executionNumber is out of range";
+
+/// `DescribeJobExecution` for `job_id` on `thing` with `executionNumber`, answered as the
+/// wire carried it.
+async fn described_with_number(
+    emulator: &Emulator,
+    thing: &str,
+    job_id: &str,
+    number: i64,
+) -> Answered {
+    emulator
+        .answer(
+            "GET",
+            &format!("/things/{thing}/jobs/{job_id}?executionNumber={number}"),
+            None,
+        )
+        .await
+}
+
+/// `UpdateJobExecution` of `job_id` on `thing` carrying `executionNumber` beside the
+/// required `status`, answered as the wire carried it.
+async fn updated_with_number(
+    emulator: &Emulator,
+    thing: &str,
+    job_id: &str,
+    number: i64,
+) -> Answered {
+    emulator
+        .answer(
+            "POST",
+            &format!("/things/{thing}/jobs/{job_id}"),
+            Some(json!({"status": "IN_PROGRESS", "executionNumber": number})),
+        )
+        .await
+}
+
+/// RULE: an `executionNumber` below the first ordinal an execution can carry names no
+/// execution at all, so it is refused from the REQUEST alone — 400 under the
+/// `InvalidRequestException` the operation declares, in the body and the header alike, with
+/// the fixed sentence above — ahead of any thing/job lookup, by every operation of this
+/// plane that accepts the member.
+///
+/// The rows span what the rule generalises over: the MAGNITUDE of the rejected value (the
+/// ordinal one below the first, further below it, the extreme a `long` admits), WHICH
+/// operation carries the member (a read taking it in the query string, an update taking it
+/// in the body), and WHETHER the request names anything the store holds — a thing with the
+/// execution, a job id it holds no execution for, and a thing with no executions at all —
+/// since the refusal is decided before the lookup and must not depend on it.
+#[tokio::test]
+async fn an_execution_number_below_the_first_ordinal_is_refused_before_any_lookup() {
+    let emulator = Emulator::new();
+    let thing = "laser-execution-number";
+    let job_id = emulator.start_command_on(thing, None).await;
+
+    // Below the first ordinal: one below it, zero, further below, and the smallest value
+    // the `long` the member is modelled as can carry.
+    let rejected = [
+        ("one below the first ordinal", FIRST_EXECUTION_NUMBER - 1),
+        ("two below the first ordinal", FIRST_EXECUTION_NUMBER - 2),
+        ("far below the first ordinal", -4_294_967_296),
+        ("the smallest long", i64::MIN),
+    ];
+    // (case, thing, job id) — what the request names, from an execution that exists down
+    // to a thing the store has never heard of.
+    let named = [
+        ("an execution that exists", thing, job_id.as_str()),
+        ("a job the thing holds no execution for", thing, "no-such-job"),
+        ("a thing that holds nothing", "laser-no-executions", "no-such-job"),
+    ];
+
+    for (value_case, number) in rejected {
+        for (where_case, named_thing, named_job) in named {
+            for (operation, answered) in [
+                (
+                    "DescribeJobExecution",
+                    described_with_number(&emulator, named_thing, named_job, number).await,
+                ),
+                (
+                    "UpdateJobExecution",
+                    updated_with_number(&emulator, named_thing, named_job, number).await,
+                ),
+            ] {
+                let case = format!("{operation} / {value_case} ({number}) / {where_case}");
+                assert_eq!(
+                    answered.status, 400,
+                    "case {case:?}: expected 400, got {} {}",
+                    answered.status, answered.body
+                );
+                assert_eq!(
+                    shape_of(&answered), INVALID_REQUEST,
+                    "case {case:?}: expected the body to name {INVALID_REQUEST:?}, got {}",
+                    answered.body
+                );
+                assert_eq!(
+                    message_of(&answered), EXECUTION_NUMBER_OUT_OF_RANGE,
+                    "case {case:?}: unexpected refusal text, got {}",
+                    answered.body
+                );
+                assert_eq!(
+                    answered.error_type.as_deref(),
+                    Some(INVALID_REQUEST),
+                    "case {case:?}: expected {INVALID_REQUEST:?} in the header, got {:?}",
+                    answered.error_type
+                );
+            }
+        }
+
+        // The `$next` label resolves to an execution of the device, and the refusal runs
+        // ahead of that resolution too, so it answers the same way through it.
+        let answered = described_with_number(&emulator, thing, "$next", number).await;
+        assert_eq!(
+            (answered.status, message_of(&answered)),
+            (400, EXECUTION_NUMBER_OUT_OF_RANGE),
+            "case {value_case:?} ({number}) / the $next label: expected the same refusal, got {} {}",
+            answered.status,
+            answered.body
+        );
+    }
+
+    // None of those requests read or wrote anything: the execution the rows named is still
+    // queued at the version its creation gave it.
+    let stored = emulator.stored_execution(thing, &job_id);
+    assert_eq!(
+        (stored.status.as_str(), stored.version_number),
+        ("QUEUED", 1),
+        "a refused request must leave the execution exactly as it was, got {stored:?}"
+    );
+}
+
+/// RULE (the other side of the one above): an `executionNumber` AT or above the first
+/// ordinal is a selector the store resolves, so the refusal is the request-level one alone
+/// and not a blanket one — the first ordinal reads and updates the execution carrying it,
+/// and a higher number no execution carries is the store's own 404 and not a 400.
+#[tokio::test]
+async fn an_execution_number_from_the_first_ordinal_up_is_resolved_from_the_store() {
+    let emulator = Emulator::new();
+    let thing = "laser-execution-number-ok";
+    let job_id = emulator.start_command_on(thing, None).await;
+
+    let answered = described_with_number(&emulator, thing, &job_id, FIRST_EXECUTION_NUMBER).await;
+    assert_eq!(
+        (
+            answered.status,
+            answered.body["execution"]["executionNumber"].as_i64()
+        ),
+        (200, Some(FIRST_EXECUTION_NUMBER)),
+        "case the first ordinal: expected the execution carrying it reported, got {} {}",
+        answered.status,
+        answered.body
+    );
+
+    // A number the store holds no execution for is a lookup that misses, at every
+    // magnitude up to the largest the modelled long can carry.
+    for (case, number) in [
+        ("one past the first ordinal", FIRST_EXECUTION_NUMBER + 1),
+        ("far past the first ordinal", 4_294_967_296),
+        ("the largest long", i64::MAX),
+    ] {
+        for (operation, answered) in [
+            (
+                "DescribeJobExecution",
+                described_with_number(&emulator, thing, &job_id, number).await,
+            ),
+            (
+                "UpdateJobExecution",
+                updated_with_number(&emulator, thing, &job_id, number).await,
+            ),
+        ] {
+            assert_eq!(
+                (answered.status, shape_of(&answered)),
+                (404, "ResourceNotFoundException"),
+                "case {operation} / {case:?} ({number}): expected the store's 404, got {} {}",
+                answered.status,
+                answered.body
+            );
+        }
+    }
+
+    // The first ordinal is accepted by the WRITE path as well: the update it selects is
+    // applied, so the stored execution moved and nothing above refused it.
+    let answered = updated_with_number(&emulator, thing, &job_id, FIRST_EXECUTION_NUMBER).await;
+    assert_eq!(
+        answered.status, 200,
+        "case the first ordinal on the update: expected 200, got {} {}",
+        answered.status, answered.body
+    );
+    let stored = emulator.stored_execution(thing, &job_id);
+    assert_eq!(
+        (stored.status.as_str(), stored.version_number),
+        ("IN_PROGRESS", 2),
+        "the accepted update must have been applied, got {stored:?}"
+    );
+}
+
+/// The expression a `jobId` refusal quotes, as the recorded service states it: the same
+/// expression the model writes as `^[a-zA-Z0-9_-]+|^\$next$`, grouped and anchored at both
+/// ends. Written out here so the wire text is pinned independently of the code that answers
+/// it.
+const DESCRIBE_JOB_ID_PATTERN: &str = r"^([a-zA-Z0-9_-]+|\$next)$";
+
+/// The whole message a refusal of `value` at the `jobId` member states: the
+/// request-validation layer's counted envelope and clause, quoting the member, the value the
+/// request carried and the expression it had to satisfy.
+fn job_id_refusal_message(value: &str) -> String {
+    format!(
+        "{ONE_FINDING}Value '{value}' at 'jobId' failed to satisfy constraint: \
+         Member must satisfy regular expression pattern: {DESCRIBE_JOB_ID_PATTERN}"
+    )
+}
+
+/// RULE: the `jobId` label of a read is admitted only as a WHOLE value its member's pattern
+/// matches — a job id of alphanumerics, `_` and `-`, or the `$next` label exactly — so a
+/// value outside it is refused 400 in the request-validation layer's counted envelope, from
+/// the request alone, and is never looked up and reported as a missing resource. The model
+/// writes that pattern with each alternative anchored only at its start, which does not make
+/// a value carrying an admissible PREFIX admissible.
+///
+/// The rows span what the rule generalises over: WHERE the inadmissible character sits (in
+/// the middle, at the end, at the start), WHICH character it is (one of the separators the
+/// sibling IoT name shapes do admit, punctuation no name shape admits, the `$` that only the
+/// label carries), and whether the request names a thing the store holds executions for —
+/// since the refusal precedes the lookup. The admissible rows beside them are the same
+/// member's values the pattern DOES match, which reach the lookup and are answered from the
+/// store.
+#[tokio::test]
+async fn a_job_id_outside_its_pattern_is_refused_before_any_lookup() {
+    let emulator = Emulator::new();
+    let thing = "laser-job-id-pattern";
+    emulator.start_command_on(thing, None).await;
+
+    for (case, rejected) in [
+        ("a dot in the middle", "not.a.job"),
+        ("several dots", "job.id.with.dots"),
+        ("a trailing dot", "job-id."),
+        ("a colon, which only a thing name admits", "job:id"),
+        ("a plus", "job+id"),
+        ("the label with a suffix", "$nextra"),
+        ("the label's sigil alone", "$"),
+    ] {
+        for (where_case, named_thing) in [
+            ("a thing that holds executions", thing),
+            ("a thing that holds nothing", "laser-no-job-id"),
+        ] {
+            let answered = emulator
+                .answer(
+                    "GET",
+                    &format!("/things/{named_thing}/jobs/{rejected}"),
+                    None,
+                )
+                .await;
+            assert_eq!(
+                answered.status, 400,
+                "case {case:?} / {where_case:?}: expected 400, got {} {}",
+                answered.status, answered.body
+            );
+            assert_eq!(
+                shape_of(&answered), INVALID_REQUEST,
+                "case {case:?} / {where_case:?}: expected the body to name {INVALID_REQUEST:?}, got {}",
+                answered.body
+            );
+            assert_eq!(
+                message_of(&answered),
+                job_id_refusal_message(rejected),
+                "case {case:?} / {where_case:?}: unexpected refusal text, got {}",
+                answered.body
+            );
+            assert_eq!(
+                answered.error_type.as_deref(),
+                Some(INVALID_REQUEST),
+                "case {case:?} / {where_case:?}: expected the header {INVALID_REQUEST:?}, got {:?}",
+                answered.error_type
+            );
+        }
+    }
+
+    // The values the pattern DOES match are left to the lookup: each reaches the store and
+    // is answered 404 for the thing that holds no such execution, not refused as malformed.
+    for (case, admitted) in [
+        ("the label itself", "$next"),
+        ("alphanumerics alone", "job9"),
+        ("the separators the member admits", "a_job-id-9"),
+    ] {
+        let answered = emulator
+            .answer(
+                "GET",
+                &format!("/things/laser-no-job-id/jobs/{admitted}"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (answered.status, shape_of(&answered)),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: the member admits this value, so expected the store's 404, got {} {}",
+            answered.status,
+            answered.body
+        );
+    }
+}
+
+/// One pattern refusal and the expression its clause must quote.
+struct Quoted {
+    case: &'static str,
+    method: &'static str,
+    path: String,
+    body: Option<Value>,
+    member: &'static str,
+    value: &'static str,
+    expression: &'static str,
+}
+
+/// RULE: a `@pattern` clause quotes the expression this plane PUBLISHES for the violated
+/// shape, which is not always the text the model writes — the thing name as the unanchored
+/// run the model wrapped, the read's `jobId` with its alternatives grouped inside one pair of
+/// anchors — and the clause, the value it echoes and the counted envelope around it stay the
+/// request-validation layer's.
+///
+/// The rows span what the rule generalises over: WHICH shape was violated (the two whose
+/// published expression differs from the model's text, and one whose does not), which
+/// OPERATION was addressed, and which BINDING carried the value (a URI label, a body member)
+/// — the expression belongs to the shape, so every member targeting it is quoted alike.
+#[tokio::test]
+async fn a_pattern_refusal_quotes_the_expression_this_plane_publishes() {
+    let emulator = Emulator::new();
+    let thing = "laser-published-patterns";
+    emulator.start_command_on(thing, None).await;
+
+    // The expressions this plane publishes, as the recorded refusals of this plane state
+    // them. `ThingName` and `DetailsKey` declare one text; the read's `jobId` the other.
+    const THING_NAME_EXPRESSION: &str = "[a-zA-Z0-9:_-]+";
+    // `ClientRequestTokenV2`'s declared text, which this plane publishes as the model writes
+    // it (`smithy_query(query="shape", shape="ClientRequestTokenV2")`).
+    const CLIENT_TOKEN_EXPRESSION: &str = r"^[\x21-\x7E]+$";
+
+    for quoted in [
+        Quoted {
+            case: "a thing name on the read, in a URI label",
+            method: "GET",
+            path: "/things/not.a.thing/jobs/job9".to_string(),
+            body: None,
+            member: "thingName",
+            value: "not.a.thing",
+            expression: THING_NAME_EXPRESSION,
+        },
+        Quoted {
+            case: "a thing name on the pending listing",
+            method: "GET",
+            path: "/things/not.a.thing/jobs".to_string(),
+            body: None,
+            member: "thingName",
+            value: "not.a.thing",
+            expression: THING_NAME_EXPRESSION,
+        },
+        Quoted {
+            case: "a thing name on the start of the next execution",
+            method: "PUT",
+            path: "/things/not.a.thing/jobs/$next".to_string(),
+            body: Some(json!({})),
+            member: "thingName",
+            value: "not.a.thing",
+            expression: THING_NAME_EXPRESSION,
+        },
+        Quoted {
+            case: "a job id the label's own alternative does not admit",
+            method: "GET",
+            path: format!("/things/{thing}/jobs/$nextra"),
+            body: None,
+            member: "jobId",
+            value: "$nextra",
+            expression: DESCRIBE_JOB_ID_PATTERN,
+        },
+        Quoted {
+            case: "a client token, whose expression is published as declared",
+            method: "POST",
+            path: "/command-executions".to_string(),
+            body: Some(json!({
+                "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
+                "commandArn": COMMAND_ARN,
+                "clientToken": "a token with spaces",
+            })),
+            member: "clientToken",
+            value: "a token with spaces",
+            expression: CLIENT_TOKEN_EXPRESSION,
+        },
+    ] {
+        let case = quoted.case;
+        let answered = emulator
+            .answer(quoted.method, &quoted.path, quoted.body)
+            .await;
+        assert_eq!(
+            answered.status, 400,
+            "case {case:?}: expected 400, got {} {}",
+            answered.status, answered.body
+        );
+        let expected = format!(
+            "{ONE_FINDING}Value '{}' at '{}' failed to satisfy constraint: \
+             Member must satisfy regular expression pattern: {}",
+            quoted.value, quoted.member, quoted.expression
+        );
+        assert_eq!(
+            message_of(&answered),
+            expected,
+            "case {case:?}: unexpected refusal text, got {}",
+            answered.body
         );
     }
 }

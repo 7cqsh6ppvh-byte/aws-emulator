@@ -14,10 +14,13 @@
 //! A FINISHED execution is refused rather than reported: an execution in a terminal
 //! status answers the model's `TerminalStateException` (410), which is what
 //! distinguishes "this execution finished" from the 404 `ResourceNotFoundException`
-//! of a thing/job pair that has no execution at all. `InvalidRequestException` (400)
-//! is still not produced here: the request combinations the real service refuses are
-//! filed as their own issue along with the rest of the long tail (certificate
-//! validation, throttling).
+//! of a thing/job pair that has no execution at all. Two refusals run ahead of both of
+//! those, from the request alone, as `InvalidRequestException` (400): an `executionNumber`
+//! that names no execution ordinal, and a `jobId` outside what its member admits (whose
+//! pattern the model writes with each alternative anchored only at the start, so the
+//! shared constraint walk lets a value with an admissible prefix through). The rest of the
+//! request combinations the real service refuses (certificate validation, throttling) are
+//! filed as their own issue.
 //!
 //! ## Shape of an operation
 //!
@@ -167,6 +170,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `ctx` carries request metadata only; this operation needs none of it.
         let _ = ctx;
+
+        // A `jobId` outside what its member admits is a request-validation refusal, and
+        // it is applied here because the model writes that member's pattern with each
+        // alternative anchored only at the START, so the shared walk ahead of this
+        // handler admits any value carrying an admissible prefix. The label is what
+        // ADDRESSES the execution, so a value the member does not admit names no
+        // execution anywhere and is refused 400 — in the layer's own counted envelope —
+        // rather than looked up and reported as a missing resource.
+        if let Err(reason) = crate::state::check_describe_job_id(&input.job_id) {
+            return Err(DescribeJobExecutionErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(reason),
+                },
+            )
+            .into());
+        }
+
+        // `executionNumber` is refused from the REQUEST alone, ahead of every lookup:
+        // the member names an execution ordinal, and an ordinal no execution can carry
+        // is a malformed request and not a missing resource, so it is the modelled
+        // `InvalidRequestException` (400) rather than the `ResourceNotFoundException`
+        // (404) below — and the answer is the same whether or not the named job has an
+        // execution on the named thing.
+        if let Err(reason) = crate::state::check_execution_number(input.execution_number) {
+            return Err(DescribeJobExecutionErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(reason),
+                },
+            )
+            .into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DescribeJobExecutionErrorModeled::ServiceUnavailableException(
                 ServiceUnavailableException {

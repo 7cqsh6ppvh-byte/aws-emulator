@@ -16,9 +16,14 @@
 //! number of the execution `$next` would have taken anyway, the number of another
 //! pending one (queued, and the second queued one further down the queue), a number
 //! only a FINISHED execution carries (`$next` serves no finished execution, so that
-//! is a 404 and not a 410), a number no execution carries at all, and the edges of
-//! the `long` the member is modelled as. The named-id rows beside them are the same
-//! member doing the same job through the other label.
+//! is a 404 and not a 410), a number no execution carries at all, and the largest
+//! number the `long` the member is modelled as can carry. The named-id rows beside
+//! them are the same member doing the same job through the other label.
+//!
+//! A number BELOW the first ordinal an execution can carry is not a lookup at all: it
+//! is refused from the request alone (400), which is a rule about how this plane words
+//! and names a refused REQUEST and is therefore swept in
+//! `validation_refusal_wire_form.rs` and not here.
 //!
 //! Every row drives the real wire path — restJson1 through the multi-service router.
 
@@ -145,12 +150,6 @@ async fn the_execution_number_selects_through_the_next_label_too() {
             "$next with a number no execution of the device carries",
             NEXT,
             "?executionNumber=4".to_string(),
-            Expected::NotFound,
-        ),
-        (
-            "$next with zero",
-            NEXT,
-            "?executionNumber=0".to_string(),
             Expected::NotFound,
         ),
         (
@@ -307,8 +306,10 @@ async fn next_never_reports_an_execution_number_the_request_did_not_name() {
     );
 
     // One below the lowest number the device holds, through one past the highest,
-    // plus the edges of the modelled long.
-    let swept: Vec<i64> = (1..=8).chain([i64::MIN, -1, 0, i64::MAX]).collect();
+    // plus the largest number the modelled long can carry. The numbers below the
+    // first ordinal an execution can carry are refused rather than resolved, so they
+    // are swept by `validation_refusal_wire_form.rs` instead.
+    let swept: Vec<i64> = (1..=8).chain([i64::MAX]).collect();
     for number in swept {
         let (status, body) = emulator
             .describe(thing, NEXT, &format!("?executionNumber={number}"))

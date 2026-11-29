@@ -5,9 +5,10 @@
 //! Applies the device's `status` (plus `statusDetails` and the step timeout) to
 //! the persisted execution, increments `versionNumber` and stamps
 //! `lastUpdatedAt`. An `expectedVersion` that does not match the stored version
-//! is refused with 400 `InvalidRequestException` and changes nothing, and a status
-//! that would carry the execution BACKWARD through its lifecycle with 409
-//! `InvalidStateTransitionException`.
+//! is refused with 400 `InvalidRequestException` and changes nothing, an
+//! `executionNumber` that names no execution ordinal with the same 400 ahead of any
+//! lookup, and a status that would carry the execution BACKWARD through its lifecycle
+//! with 409 `InvalidStateTransitionException`.
 //!
 //! A device reporting `SUCCEEDED` also makes the job's PACKAGE VERSION REPORTING due:
 //! the job named "the package version ARNs that are installed on the device when the job
@@ -253,6 +254,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             // A bound on the request's own member: no stored execution has been
             // read yet, so this refusal reports none.
+            return Err(UpdateJobExecutionErrorModeled::InvalidRequestException(
+                RefusalDocument::message_only(InvalidRequestException {
+                    message: Some(reason),
+                }),
+            )
+            .into());
+        }
+
+        // `executionNumber` is refused from the REQUEST alone, ahead of every lookup,
+        // for the same reason and with the same sentence as on this plane's read of an
+        // execution: the member names an execution ordinal, and an ordinal no execution
+        // can carry is a malformed request rather than a missing resource, so it is the
+        // modelled `InvalidRequestException` (400) and not the 404 below.
+        if let Err(reason) = crate::state::check_execution_number(input.execution_number) {
+            // A bound on the request's own member: no stored execution has been read
+            // yet, so this refusal reports none.
             return Err(UpdateJobExecutionErrorModeled::InvalidRequestException(
                 RefusalDocument::message_only(InvalidRequestException {
                     message: Some(reason),

@@ -21,6 +21,8 @@
 
 use crate::ops::types::{JobExecution, JobExecutionState, JobExecutionSummary};
 
+use ::smithy_server_runtime::{Violation, ViolationKind};
+
 pub use service_common::iot_job_executions::{
     check_command_parameter_names, check_status_details, check_step_timeout_minutes,
     is_pending_status, is_terminal_status, now_epoch_seconds, step_timeout_refusal,
@@ -82,6 +84,100 @@ pub const TERMINAL_STATE_MESSAGE: &str =
 /// service builds the message from the request it refused.
 pub fn not_found_message(job_id: &str, thing_name: &str) -> String {
     format!("Job {job_id} not found for {thing_name}")
+}
+
+/// The fixed message a request-level refusal of `executionNumber` carries, as the
+/// modelled `InvalidRequestException` (HTTP 400) states it: it names the member that is
+/// out of range and nothing else, so no part of it comes from the request or from the
+/// store and it is one string rather than a template.
+pub const EXECUTION_NUMBER_OUT_OF_RANGE_MESSAGE: &str = "executionNumber is out of range";
+
+/// Check an `executionNumber` a request carries against the ordinals an execution can
+/// carry: a device's executions of a job are numbered from [`FIRST_EXECUTION_NUMBER`]
+/// upward ("a number that identifies a particular job execution on a particular
+/// device"), so a value below the first one names no execution ordinal at all. `Err`
+/// carries [`EXECUTION_NUMBER_OUT_OF_RANGE_MESSAGE`], which the caller answers with its
+/// modelled 400 request-validation error.
+///
+/// It is decided from the REQUEST alone — nothing of the store enters it — so a caller
+/// runs it ahead of the thing/job lookup and the answer does not depend on whether the
+/// named job has an execution on the named thing. An absent member selects no execution
+/// at all ("If not specified, the latest job execution is returned") and is therefore
+/// always acceptable.
+///
+/// Nothing bounds the member from ABOVE: the ordinals count up without a published
+/// ceiling, so a number higher than any execution of the named job carries is a lookup
+/// that misses (404) and not a malformed request.
+///
+/// The model declares no `range` on `ExecutionNumber`, so the constraint walk ahead of a
+/// handler reports nothing about the value and the bound is the handler's to apply — the
+/// same division of labour as [`check_step_timeout_minutes`].
+pub fn check_execution_number(execution_number: Option<i64>) -> Result<(), String> {
+    match execution_number {
+        Some(number) if number < FIRST_EXECUTION_NUMBER => {
+            Err(EXECUTION_NUMBER_OUT_OF_RANGE_MESSAGE.to_string())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `DescribeJobExecution$jobId`'s pattern as a refusal quotes it: the model writes the
+/// same expression as `^[a-zA-Z0-9_-]+|^\$next$`, which anchors only the START of each
+/// alternative, and this is that expression GROUPED and anchored at both ends — the form
+/// the recorded service states, and the one that says what the member means: the whole
+/// value is either a job id of those characters or the literal `$next` label.
+pub const DESCRIBE_JOB_ID_PATTERN: &str = r"^([a-zA-Z0-9_-]+|\$next)$";
+
+/// The member a `jobId` refusal names, as the model spells it on the wire
+/// (`DescribeJobExecution$jobId`).
+const JOB_ID_MEMBER: &str = "jobId";
+
+/// Whether `job_id` is a value `DescribeJobExecutionJobId` admits: the `$next` label
+/// ([`NEXT_JOB_ID`]), or one or more alphanumerics, `_` and `-` and NOTHING else.
+///
+/// The test is over the WHOLE value. The model's own expression leaves each alternative
+/// unanchored at the end, so a walk that looks for a match anywhere in the value admits
+/// anything carrying an admissible PREFIX (`a.b` through `^[a-zA-Z0-9_-]+`) — which is
+/// not a job id the plane can ever hold, since the label is what addresses the execution.
+pub fn is_modeled_describe_job_id(job_id: &str) -> bool {
+    job_id == NEXT_JOB_ID
+        || (!job_id.is_empty()
+            && job_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+}
+
+/// Check a read's `jobId` against what its member admits
+/// ([`is_modeled_describe_job_id`]) and answer `Err` with the message a request-validation
+/// refusal carries: the framework's own counted envelope and clause over this member and
+/// the value the request sent, quoting [`DESCRIBE_JOB_ID_PATTERN`].
+///
+/// It states the constraint the MODEL declares, so it is worded by the layer that reports
+/// every other declared constraint rather than in a sentence of this plane's own, and it is
+/// decided from the request alone — ahead of any thing/job lookup, like the constraints the
+/// walk does report.
+pub fn check_describe_job_id(job_id: &str) -> Result<(), String> {
+    if is_modeled_describe_job_id(job_id) {
+        return Ok(());
+    }
+    Err(pattern_refusal(
+        JOB_ID_MEMBER,
+        DESCRIBE_JOB_ID_PATTERN,
+        job_id,
+    ))
+}
+
+/// One `@pattern` violation in the envelope the request-validation layer words every
+/// refusal of a declared constraint in, so a constraint a handler applies reads exactly
+/// like one the layer reported itself.
+fn pattern_refusal(member: &str, pattern: &str, value: &str) -> String {
+    ::aws_smithy_schema_server::constraints::envelope(&[Violation {
+        path: member.to_string(),
+        kind: ViolationKind::Pattern(pattern.to_string()),
+        value: Some(value.to_string()),
+        sensitive: false,
+    }])
+    .unwrap_or_default()
 }
 
 /// The message of an `InvalidStateTransitionException` (HTTP 409) for an update of an
