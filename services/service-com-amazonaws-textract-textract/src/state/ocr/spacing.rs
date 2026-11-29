@@ -120,12 +120,28 @@ fn space() -> Option<f32> {
 /// reference face's, and the floor that tells ink from ground takes a column off the edge of
 /// every stroke. So the boundary sits between the gap a pair leaves set together and the gap
 /// it leaves with a space between them rather than at either end of that range.
-const SPACE_SHARE: f32 = 0.45;
+///
+/// Past the middle of that range, because the two ends are not equally far: what a space
+/// leaves is a whole advance of the face's own, which no pair of bearings comes near, while
+/// what a pair leaves set together is the two letterforms' own bearings — and those are the
+/// ones the table holds for ANOTHER face. A letter whose hook or tail the page's face sets
+/// further inside its advance than the reference face does leaves a gap a good part of a
+/// space wide with no space in it, so a boundary at the middle reads that bearing as a space
+/// and breaks a word in two.
+const SPACE_SHARE: f32 = 0.6;
 
-/// How much of a capital height a line's own marks may have lost off their letterforms'
-/// ink, in capital heights: the anti-aliased edge of a stroke that fell under the floor
-/// telling ink from ground, which widens EVERY gap of the line by the same column or two.
-const MAX_INK_EROSION: f32 = 0.15;
+/// How much of what a WORD SPACE covers a line's own marks may have lost off their
+/// letterforms' ink: the anti-aliased edge of every stroke that fell under the floor telling
+/// ink from ground, which widens EVERY gap of the line by the same column or two.
+///
+/// Held as a share of the space advance rather than of a capital height, because that is what
+/// the bound is FOR: the gap a space leaves is the space's own advance give or take that same
+/// erosion, so the width a gap has to cover to be a space ([`SPACE_SHARE`] of a space past the
+/// allowance) has to stay under it. Half leaves it there whatever the page's own ink lost,
+/// which is as many columns as the page was enlarged by: a page drawn a handful of pixels to
+/// the line and resampled larger carries every stroke as a ramp pixels wide, and the floor
+/// takes the foot of that ramp off both sides of every mark on it.
+const MAX_INK_EROSION: f32 = 0.5;
 
 /// Which of a line's own gaps measure what its marks lost off their letterforms: a low
 /// quantile of them, since most neighbouring pairs of a line of text stand INSIDE a word.
@@ -187,7 +203,7 @@ impl Letterforms {
         }
         let allowance = super::quantile(&excesses, EROSION_QUANTILE)
             .unwrap_or(0.0)
-            .clamp(0.0, MAX_INK_EROSION * line.cap);
+            .clamp(0.0, MAX_INK_EROSION * space);
         Some(Self {
             cap: line.cap,
             space,

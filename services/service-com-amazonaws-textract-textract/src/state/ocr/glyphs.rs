@@ -132,6 +132,28 @@ pub(super) const MIN_MATCH: f32 = 0.52;
 /// filled in, or a stroke that broke, is read as another character.
 const SHAPE_APART: f32 = 0.05;
 
+/// What a stroke or a counter a character HAS and a mark's ink has not costs that character,
+/// as a share of what one the mark has and the character has not costs it ([`Shape::apart`]).
+///
+/// Half: a page's rendering takes detail away from the characters it draws and adds none, so
+/// the ink of a mark one stroke or one counter short of a character is that character as the
+/// page drew it — a stroke thinner than one pixel of its raster, a counter a pixel across
+/// that filled in — as often as it is the character the bank draws with that stroke missing.
+/// Not nothing, since the counts are what tells those two characters apart at all.
+const STROKE_LOST: f32 = 0.5;
+
+/// What a capital height of difference between where a mark stands on its line and where a
+/// template stands on its own costs that template ([`Mark::stands_apart`]).
+///
+/// A fraction, because what the two numbers measure is already a fraction of a capital
+/// height: a template a tenth of a capital shorter than the mark, which is the cell the blur
+/// and the one-cell search cover between them, is held a hair back, while one a quarter of a
+/// capital shorter — the x-height of a small letter against the capital height of the capital
+/// it is shaped like — is held back by about what one stroke of a letterform is worth. Not so
+/// much that a mark whose own height the page left short — a character whose thin stroke
+/// broke, an apex the anti-aliasing rounded off — is read as another character.
+const STANDS_APART: f32 = 0.15;
+
 /// How close two characters' agreements must stand for the BLURRED grids to have left which
 /// of them a mark is undecided, so that the ink as each of them draws it settles the answer
 /// ([`settled`]).
@@ -474,9 +496,21 @@ struct Shape {
 }
 
 impl Shape {
-    /// How far this shape stands from `other`'s: a stroke or a hole of difference each.
+    /// How far this shape stands from `other`'s: a stroke or a hole of difference each, and
+    /// HALF a one that `other` has and this shape has not ([`STROKE_LOST`]).
+    ///
+    /// Half, because a page's own rendering takes detail AWAY from the characters it draws and
+    /// adds none: a stroke thinner than one pixel of the raster it was drawn on breaks or
+    /// vanishes, a counter the size of a pixel fills in, two strokes a pixel apart merge — so
+    /// a mark that is one stroke or one counter SHORT of a character is that character as the
+    /// page drew it as often as it is another character, while a mark carrying one MORE than a
+    /// character has carries ink that character's own strokes do not account for.
     fn apart(&self, other: &Self) -> f32 {
-        (self.strokes.abs_diff(other.strokes) + self.holes.abs_diff(other.holes)) as f32
+        let gained = (self.strokes.saturating_sub(other.strokes)
+            + self.holes.saturating_sub(other.holes)) as f32;
+        let lost = (other.strokes.saturating_sub(self.strokes)
+            + other.holes.saturating_sub(self.holes)) as f32;
+        gained + STROKE_LOST * lost
     }
 }
 
@@ -548,20 +582,20 @@ impl Mark {
         self.fine.best_shifted_above(&other.fine, floor)
     }
 
-    /// The same over the grids BEFORE they were blurred: how much of the two marks' ink is
-    /// the same ink exactly where each lays it down.
+    /// How much of this mark's ink and `other`'s is the same ink over the grids BEFORE they
+    /// were blurred and WHERE THEY STAND, or at most `floor`.
     ///
-    /// What the blur hides, since what it is for is to let a stroke that lands half a cell
-    /// off its template's still meet it: the crossbar of a `t` beside the bare stem of an
-    /// `l`, the flat side of a `D` beside the bowl of an `O`, the one counter of a `6`
-    /// beside the two of an `8`. Two characters whose blurred grids a mark agrees with
-    /// equally are told apart on this ([`settled`]).
-    fn sharp_agreement_above(&self, other: &Self, floor: f32) -> f32 {
-        self.sharp.best_shifted_above(&other.sharp, floor)
+    /// What the blur and the one-cell search hide between them, since what they are for is to
+    /// let a stroke that lands half a cell off its template's still meet it: the crossbar of a
+    /// `t` beside the bare stem of an `l`, the flat side of a `D` beside the bowl of an `O`,
+    /// the one counter of a `6` beside the two of an `8`. Two characters whose blurred grids a
+    /// mark agrees with equally are told apart on this ([`sharp_against`], [`settled`]).
+    fn standing_agreement_above(&self, other: &Self, floor: f32) -> f32 {
+        self.sharp.dice_above(&other.sharp, floor)
     }
 
-    /// The same measure without that search: what narrows the shortlist to the characters
-    /// worth taking it over.
+    /// The same measure over the BLURRED grids: what narrows the shortlist to the characters
+    /// worth taking the one-cell search over.
     fn unshifted_agreement_above(&self, other: &Self, floor: f32) -> f32 {
         self.fine.dice_above(&other.fine, floor)
     }
@@ -570,6 +604,22 @@ impl Mark {
     /// [`shape_of`].
     fn shape_apart(&self, other: &Self) -> f32 {
         self.shape.apart(&other.shape)
+    }
+
+    /// How far this mark stands from `other` in WHERE IT STANDS on its line: how tall each
+    /// is and how far the top of each reaches above the baseline, in capital heights.
+    ///
+    /// Both measured off the pixels rather than off the grid, and both in the frame of the
+    /// line that sets them, so the two numbers say the same thing about a mark of a page and
+    /// about a template: how much of the band between a descender's foot and an ascender's
+    /// top that character's own ink fills, and where in that band it sits. It is what a
+    /// capital and the small letter of the same shape — a `W` and a `w`, an `S` and an `s` —
+    /// differ by and nothing else does, and the grid cannot be asked for it: a cell of the
+    /// frame is a tenth of a capital, the blur spreads every stroke over its neighbours and
+    /// the one-cell search slides the whole template, which between them cover the very
+    /// difference these two numbers measure.
+    fn stands_apart(&self, other: &Self) -> f32 {
+        (self.height - other.height).abs() + (self.top - other.top).abs()
     }
 
     /// Whether this mark's ink is nothing but a STEM: one upright stroke, no counter inside
@@ -1294,7 +1344,8 @@ fn agreed_against(
         .into_iter()
         .chain(glyph.faces.iter())
     {
-        let apart = SHAPE_APART * mark.shape_apart(&cut.ink);
+        let apart = SHAPE_APART * mark.shape_apart(&cut.ink)
+            + STANDS_APART * mark.stands_apart(&cut.ink);
         // What this face has to beat is the best found so far and the shapes' own distance
         // on top of it, and the answer is raised only where it really was beaten: a floor a
         // face failed to reach is reported as the floor itself rather than as what adding
@@ -1308,13 +1359,25 @@ fn agreed_against(
     (best, found)
 }
 
-/// The same on the grids BEFORE they were blurred: how much of the mark's ink and the
-/// character's is the same ink exactly where each lays it down, over that character's own
-/// closest face, or `floor` where no face of it shares more than that.
+/// How much of the mark's ink and the character's is the same ink exactly where each lays it
+/// down, over that character's own closest face, or `floor` where no face of it shares more
+/// than that: the measure a reading the blurred grids left undecided is settled by
+/// ([`settled`]).
+///
+/// Taken on the grids before they were blurred and WHERE THEY STAND, because both the blur
+/// and the search over the shifts are what left the reading undecided. Blurring a grid a cell
+/// wide spreads a stroke over its neighbours, and sliding a template a cell over the frame
+/// moves every stroke of it that far: between them, a template whose strokes stand a cell
+/// from the mark's — the crossbar of a `t` against the bare stem of an `l`, the arms of a
+/// bracket against the bars of an `E`, the x-height of a small letter against the capital
+/// height of its own capital — agrees with that mark as closely as the character it really is.
+/// The frame is anchored on the line the mark stands on and scaled by that line's own
+/// capitals, so where a character lays its ink inside that frame is what tells two such
+/// characters apart, and that is what this measures.
 fn sharp_against(mark: &Mark, glyph: &Glyph, floor: f32) -> f32 {
     let mut best = floor;
     for cut in &glyph.faces {
-        best = best.max(mark.sharp_agreement_above(&cut.ink, best));
+        best = best.max(mark.standing_agreement_above(&cut.ink, best));
     }
     best
 }
@@ -1328,7 +1391,9 @@ fn sharp_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
         .faces
         .iter()
         .find(|cut| cut.face == face)
-        .map_or(floor, |cut| mark.sharp_agreement_above(&cut.ink, floor))
+        .map_or(floor, |cut| {
+            mark.standing_agreement_above(&cut.ink, floor)
+        })
 }
 
 /// Which of `candidates` a mark is named as: the character its ink agrees with most, and
@@ -1475,13 +1540,33 @@ fn named_from(mark: &Mark, named: &[Candidate], in_face: Option<usize>) -> Optio
     // where the mark is a stem the shape may not tell the stems apart — the face draws two of
     // them as the one bar the ink is, or the best of the others it could be agrees with the ink
     // as closely.
+    //
+    // So does a mark whose ink agrees best with a mark of PUNCTUATION where a letter or a
+    // figure agrees as closely as the blurred grids and the ink as drawn can tell the two
+    // apart ([`TIED`]): the words of a page are set with letters and figures, and the
+    // punctuation it really sets inside one — the point of an amount, the hyphen of an
+    // identifier, the colon after a label — is a mark of a cell or two that no letter of its
+    // line is shaped anything like, while the brackets, braces and solidi a letter whose own
+    // stroke the page drew thin or short comes out as stand within a hair of it. Which of the
+    // two it is, is then read off the word the mark stands in ([`super::settle_stems`]), and a
+    // mark standing in no word at all is left as the comparison named it.
+    let letters = || {
+        named
+            .iter()
+            .filter(|candidate| {
+                candidate.ch.is_ascii_alphanumeric() && candidate.score >= MIN_MATCH
+            })
+            .map(|candidate| candidate.score)
+            .fold(0.0f32, f32::max)
+    };
     let open = best.ch == '|'
         || stems.beside(best.ch)
         || (STEMS.contains(&best.ch)
             && named
                 .iter()
                 .filter(|candidate| candidate.ch != best.ch && STEMS.contains(&candidate.ch))
-                .any(|candidate| best.score - candidate.score <= STEM_MARGIN));
+                .any(|candidate| best.score - candidate.score <= STEM_MARGIN))
+        || (!best.ch.is_ascii_alphanumeric() && best.score - letters() <= TIED);
     // The best LETTER OR FIGURE the same ink could be, for an open reading inside a word to
     // be settled by: a mark whose ink agrees best with a bar, or with one bare stem over
     // another, may be a character whose own ink is nearly a stem — the `t` of a face whose

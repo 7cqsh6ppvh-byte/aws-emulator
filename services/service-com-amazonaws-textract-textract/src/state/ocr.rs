@@ -2316,7 +2316,26 @@ fn settle(
 ) -> Result<Vec<Settled>, Unreadable> {
     // How wide one mark of THIS line is: a run several times that holds more than one
     // character, whatever the line's capitals measure.
-    let typical = median(band.glyphs.iter().map(GlyphBox::width)).unwrap_or(1.0);
+    //
+    // Measured over the runs that CAN be one character — the ones no wider than the widest
+    // glyph the recogniser holds a template for, over this line's own capitals
+    // ([`glyphs::widest_glyph`]) — because a run of ink wider than that holds more than one
+    // character and says nothing about how wide ONE of them stands. A line whose letters
+    // mostly ran together with their neighbours would otherwise set this ceiling at the
+    // width of a merged PAIR, and a run of three characters would then stand inside what one
+    // character of the line may measure and never be looked into at all. Where no run of the
+    // line is that narrow the line's own runs are all there is to measure, which is what they
+    // then are.
+    let single = (glyphs::widest_glyph() * line.cap).ceil() as usize;
+    let widths = |keep: bool| {
+        median(
+            band.glyphs
+                .iter()
+                .map(GlyphBox::width)
+                .filter(|width| !keep || *width <= single),
+        )
+    };
+    let typical = widths(true).or_else(|| widths(false)).unwrap_or(1.0);
     let too_wide = (MAX_MARK_WIDTH * line.cap).max(MAX_MARK_PITCH * typical);
     // Every run named as it stands, which is what the pieces of a cut are weighed against.
     let whole: Vec<Settled> = band
@@ -2348,7 +2367,16 @@ fn settle(
         // ground into the punctuation its pieces are shaped like. A run whose name is a clear
         // margin worse than its line's ([`WEAK_MARK_MATCH`]) is read by its own connected
         // regions too, since ink that is not joined is evidence of two marks.
-        let short = whole.named.is_none_or(|found| found.score < matched);
+        //
+        // And so is a run that names NO CHARACTER OF A WORD however well it names it: the
+        // words of a page are set with letters and figures, so a run of ink whose own name is
+        // a brace, a solidus or a percent sign is no reading of one character of a word, and
+        // two letters whose strokes ran together are shaped like exactly such a mark as often
+        // as not. Its pieces are then held to what the line's own marks match at
+        // ([`WEAK_MARK_MATCH`]) rather than to the run's own score, since that score is the
+        // agreement of a character the line's words are not set with.
+        let character = names_a_character_of_a_word(&whole);
+        let short = !character || whole.named.is_none_or(|found| found.score < matched);
         let weak = whole
             .named
             .is_none_or(|found| found.score < matched - WEAK_MARK_MATCH);
@@ -2369,9 +2397,11 @@ fn settle(
             // and is cut on the width.
             floor: if wide {
                 0.0
-            } else {
+            } else if character {
                 (matched - WEAK_MARK_MATCH)
                     .max(whole.named.map_or(0.0, |found| found.score) + CUT_PIECE_GAIN)
+            } else {
+                matched - WEAK_MARK_MATCH
             },
             // What a cut separates is two characters of a WORD, and a word is set with
             // letters and figures: a run the recogniser names as one of those is a letter
@@ -2383,13 +2413,14 @@ fn settle(
             // figure set tight against a point or a solidus the page drew leaves exactly
             // that. A run that names punctuation itself, or names nothing at all, is ink of
             // another kind and may be divided into whatever its pieces are.
-            punctuation: if names_a_character_of_a_word(&whole) {
+            punctuation: if character {
                 (whole.named.map_or(0.0, |found| found.score) + PUNCTUATION_PIECE_GAIN)
                     .max(PUNCTUATION_PIECE_MATCH)
             } else {
                 0.0
             },
             settles: (!wide).then_some(index),
+            character,
             regions: wide || weak,
         };
         cut_apart(ink, band, whole, line, look, budget, &mut cut)?;
@@ -2437,6 +2468,14 @@ struct LookInside {
     /// it is not ([`PUNCTUATION_PIECE_MATCH`], [`PUNCTUATION_PIECE_GAIN`]). Zero admits any
     /// piece, which is what a run that names no character of a word is divided under.
     punctuation: f32,
+    /// Whether the run's OWN name is a character of a word — a letter or a figure, or a stem
+    /// one of them is what it would be read as ([`names_a_character_of_a_word`]).
+    ///
+    /// A run whose name is none of those is no reading of one character of a word, however
+    /// closely its ink agrees with that character: so where a division of it leaves characters
+    /// of a word, named as well as the line's own marks are, the division is the reading
+    /// ([`cut_apart`]).
+    character: bool,
     /// The run this look is into, where a cut taken here SETTLES that run's characters, so
     /// that [`join`] does not weigh its pieces against each other again: `Some` where the
     /// cut would be taken on the strength of the pieces' own names rather than on the run's
@@ -2512,14 +2551,20 @@ fn name_piece(
             glyphs::recognise_region(ink, piece.glyph, line, &|x, y| piece.holds(x, y))
         });
     let named = match (own, crossing) {
-        // A piece whose own ink is a BARE STEM is the ink of several characters at once, and
-        // the ink of one whose cross-stroke the cut severed is a bare stem too: so where the
-        // stroke that crosses the cut names a character, that is what the piece is. A piece
-        // that names a character with a stroke of its own keeps that reading unless taking
-        // the crossing stroke in agrees as closely ([`SEVERED_STROKE_MARGIN`]).
+        // A piece whose own ink is NOTHING BUT A STEM is the ink of several characters at
+        // once, the one whose cross-stroke the cut severed included, and the face that named
+        // it draws that stem apart from no other ([`glyphs::Named::stems`]): so where the
+        // stroke that crosses the cut names a character, that is what the piece is — the left
+        // stem of a `D` whose bowl the cut severed is a stem and a `D` both, and it is the `D`
+        // the page drew.
+        //
+        // A piece whose ink carries a stroke of its OWN keeps its own reading unless taking
+        // the crossing stroke in agrees as closely ([`SEVERED_STROKE_MARGIN`]): a mark the
+        // face draws with a serif, a tail or a flag is that character, and reading it off the
+        // ink of the neighbour the cut left in its columns would name it after a character the
+        // page never drew there.
         (Some(own), Some(crossing))
-            if glyphs::STEMS.contains(&own.ch)
-                || own.open
+            if own.stems.holds(own.ch)
                 || own.score <= crossing.score + SEVERED_STROKE_MARGIN =>
         {
             Some(crossing)
@@ -2690,7 +2735,43 @@ fn cut_apart(
     // The run stands as it is unless being read apart accounts for its ink better, by the
     // margin a cut has to gain ([`CUT_GAIN`]) — the same ink either way, so what the three
     // readings are compared on is how well they name it.
-    let standing = whole.value() + CUT_GAIN * whole.ink;
+    //
+    // Unless the run holds MORE THAN ONE character whatever the single character its joined
+    // ink happens to be shaped like — two letters set tight are shaped like a third as often
+    // as not — and a division of it says what those characters are. Two things say that a run
+    // is not one character:
+    //
+    // * it is wider than one character of this line can be. No face sets a character wider
+    //   than the widest the bank holds a template for, over the line's own capitals
+    //   ([`glyphs::widest_glyph`]), so ink wider than that is more than one character and any
+    //   division of it that names characters at all stands in its place;
+    // * its own name is no character of a WORD ([`LookInside::character`]) while a division of
+    //   it leaves nothing but characters of one, each named as well as the line's own marks
+    //   are ([`LookInside::floor`]). The words of a page are set with letters and figures, so a
+    //   run named a brace, a solidus or a percent sign is no reading of one character of a
+    //   word, and the punctuation a page really sets does not divide that way: what the pieces
+    //   of a point, a colon or a percent sign are shaped like is more punctuation.
+    //
+    // Reporting such a run as one character reports a character the page never drew, which is
+    // the one thing a reading may not do. A run nothing divides is still read as it stands,
+    // whatever it names.
+    let divides_into_characters = || {
+        let mut at = 0usize;
+        while at < last {
+            match named[at] {
+                Some(piece) if names_a_character_of_a_word(&piece) => at = then[at],
+                _ => return false,
+            }
+        }
+        true
+    };
+    let held_apart = cuts_value > f32::MIN
+        && ((run.width() as f32) > widest || (!look.character && divides_into_characters()));
+    let standing = if held_apart {
+        f32::MIN
+    } else {
+        whole.value() + CUT_GAIN * whole.ink
+    };
     if standing >= cuts_value.max(regions_value) {
         out.push(whole);
         return Ok(());
@@ -3273,11 +3354,20 @@ fn separate(marks: &[Settled], line: glyphs::Line) -> Separated {
     let named = settle_stems(marks, &separated);
     // A face sets its FIGURES on one advance, so the gap a narrow figure leaves inside its
     // own cell is as wide as a space's: where the line shows that advance, a mark that
-    // FOLLOWS a figure is separated by what its step covers past that advance rather than by
+    // FOLLOWS a figure is separated by what its step covers past that advance as well as by
     // the gap the figure's empty cell left (see [`Separators::between_set_on`]). It is the
     // left mark that has to be the figure, since what the step covers is the advance of the
-    // mark it starts from — which is why the point of an amount stays part of it. The stems
-    // are then read again, since what a bare stem is depends on the word it stands in.
+    // mark it starts from — which is why the point of an amount stays part of it.
+    //
+    // The LESSER of the two separations, because each of them measures one space and each
+    // carries what the other cannot see: the gap carries the empty part of a narrow figure's
+    // own cell, which is as wide as a space, while the step past the advance carries the
+    // LEFT BEARING of whatever follows the figure, which a proportional face sets in the
+    // width of that mark's own ink — a flat capital leaves a bearing where a round figure
+    // overshoots its own, and a quarter of a pitch between the two is an ordinary pair of
+    // letterforms rather than a space. So a space stands between them where BOTH measures
+    // show one and not where either alone does. The stems are then read again, since what a
+    // bare stem is depends on the word it stands in.
     let named = match figure_advance(marks, &separated, &named) {
         None => named,
         Some(advance) => {
@@ -3287,7 +3377,9 @@ fn separate(marks: &[Settled], line: glyphs::Line) -> Separated {
                 }
                 let before = marks[separated[step - 1].0].glyph;
                 let after = marks[separated[step].0].glyph;
-                separated[step].1 = separators.between_set_on(&before, &after, advance);
+                separated[step].1 = separated[step]
+                    .1
+                    .min(separators.between_set_on(&before, &after, advance));
             }
             settle_stems(marks, &separated)
         }
@@ -3502,8 +3594,10 @@ fn median(values: impl Iterator<Item = usize>) -> Option<f32> {
     median_of(&values.map(|value| value as f32).collect::<Vec<f32>>())
 }
 
-/// What separates two neighbouring marks of one line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What separates two neighbouring marks of one line, in order: nothing, a word space, a
+/// column break — so the LESSER of two measures of one separation is the one that reports the
+/// narrower of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Separation {
     /// Nothing: they are two marks of one word.
     None,
@@ -3786,6 +3880,10 @@ impl Separators {
 
 #[cfg(test)]
 mod probe;
+
+/// Reading a page drawn small and enlarged to be legible.
+#[cfg(test)]
+mod upscaled;
 
 /// The ink one piece of a cut run is named from: the stroke the cut severed.
 #[cfg(test)]
