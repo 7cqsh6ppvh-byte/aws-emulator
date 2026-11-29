@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 use crate::ops::types::{
-    NodeAggregator, NodeFilter, NODE_AGGREGATOR_TYPE_VALUES, NODE_ATTRIBUTE_NAME_VALUES,
+    NodeAggregator, NodeFilter, ADMITTED_NODE_ATTRIBUTE_NAMES, NODE_AGGREGATOR_TYPE_VALUES,
     NODE_TYPE_NAME_VALUES,
 };
 
@@ -132,7 +132,7 @@ pub fn page_cursor(key: &super::parameter_pagination::PageTokenKey, token: &str)
 /// for viewing counts of nodes. Currently, only Instance is supported" and `AttributeName` is
 /// "the name of a node attribute on which to limit the count of nodes" — each a closed enum
 /// (`crate::ops::types::NODE_AGGREGATOR_TYPE_VALUES`, `NODE_TYPE_NAME_VALUES`,
-/// `NODE_ATTRIBUTE_NAME_VALUES`) the centralized request walk refuses anything outside of
+/// `ADMITTED_NODE_ATTRIBUTE_NAMES`) the centralized request walk refuses anything outside of
 /// before a handler runs, so those three arms are BACKSTOPS — and a row reports at most
 /// [`MAX_AGGREGATOR_DEPTH`] attributes beside its count, which is the rule left for this
 /// function to apply: a nesting deeper than that is an aggregation no row of the modelled
@@ -161,7 +161,7 @@ fn rejection_at_depth(aggregators: &[NodeAggregator], depth: usize) -> Option<St
             (aggregator.type_name.as_str(), NODE_TYPE_NAME_VALUES),
             (
                 aggregator.attribute_name.as_str(),
-                NODE_ATTRIBUTE_NAME_VALUES,
+                ADMITTED_NODE_ATTRIBUTE_NAMES,
             ),
         ] {
             if !supported.contains(&value) {
@@ -251,20 +251,37 @@ fn group(
     }
 }
 
-/// The value `node`, held in `region`, is grouped under for the node attribute `attribute`, or
-/// `None` when the record holds none.
+/// The node attributes a summary may group by that nothing about a node RECORDS: the three
+/// describing a node's EXTENSIONS.
 ///
-/// Every value of the modelled `NodeAttributeName`
-/// (`crate::ops::types::NODE_ATTRIBUTE_NAME_VALUES`) names an attribute a node is also
-/// FILTERED by, so the value a summary groups by is read through the node listing's one
-/// reading of a node's attributes ([`super::node_listing::filter_values`]): a summary and a
-/// listing of the same request can never disagree about what a node holds.
+/// The service admits them as an attribute to aggregate by
+/// (`crate::ops::types::ADMITTED_NODE_ATTRIBUTE_NAMES`), and no shape of this model carries a
+/// node's extensions at all — no operation registers one and none reports one — so no node
+/// here holds a value for one. Stated rather than guessed, the same position
+/// [`super::node_listing::filter_values`] takes of the attributes a node record holds nothing
+/// for: a node that holds no value for the attribute being aggregated is in no group of it
+/// (see the module docs), so an aggregation by one of these counts nothing instead of
+/// inventing a group.
+pub const UNRECORDED_ATTRIBUTES: &[&str] =
+    &["ExtensionId", "ExtensionStatus", "ExtensionVersion"];
+
+/// The value `node`, held in `region`, is grouped under for the node attribute `attribute`, or
+/// `None` when nothing holds one.
+///
+/// Every attribute this summary groups by other than [`UNRECORDED_ATTRIBUTES`] names an
+/// attribute a node is also FILTERED by, so the value a summary groups by is read through the
+/// node listing's one reading of a node's attributes
+/// ([`super::node_listing::filter_values`]): a summary and a listing of the same request can
+/// never disagree about what a node holds.
 #[must_use]
 pub fn attribute_value<'a>(
     node: &'a ManagedNodeRecord,
     region: &'a str,
     attribute: &str,
 ) -> Option<&'a str> {
+    if UNRECORDED_ATTRIBUTES.contains(&attribute) {
+        return None;
+    }
     super::node_listing::filter_values(node, region, attribute)
         .first()
         .copied()

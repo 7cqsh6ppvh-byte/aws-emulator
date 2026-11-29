@@ -28,6 +28,10 @@
 //! `smithy.api` traits the validating walk enforces — so prose documentation is dropped from
 //! both sides before they are compared.
 //!
+//! The overlay carries one more concern, the attribute a node summary groups by, whose shapes
+//! the suite that owns them pins ([`RESTATED_ELSEWHERE`]) — so each divergence is pinned
+//! exactly once and no shape of the overlay goes unpinned.
+//!
 //! When a refreshed snapshot declares the two keys and the wider list itself, this suite
 //! fails and the local declaration should give way to the modelled shape — which is the
 //! point: the overlay exists only for what the snapshot does not carry.
@@ -73,6 +77,35 @@ const DECLARED_FROM_OVERLAY: &[&str] = &[
 
 /// The two operations whose input the overlay declares.
 const LISTINGS: &[&str] = &["ListCommands", "ListCommandInvocations"];
+
+/// Every shape of the overlay THIS suite pins: the two history reads' inputs, the filter list,
+/// the filter structure, its key and value types, and the four scalar shapes the inputs' other
+/// members target.
+const RESTATED_HERE: &[&str] = &[
+    "com.amazonaws.ssm#ListCommandsRequest",
+    "com.amazonaws.ssm#ListCommandInvocationsRequest",
+    "com.amazonaws.ssm#CommandFilterList",
+    "com.amazonaws.ssm#CommandFilter",
+    "com.amazonaws.ssm#CommandFilterKey",
+    "com.amazonaws.ssm#CommandFilterValue",
+    "com.amazonaws.ssm#CommandId",
+    "com.amazonaws.ssm#InstanceId",
+    "com.amazonaws.ssm#CommandMaxResults",
+    "com.amazonaws.ssm#NextToken",
+    "com.amazonaws.ssm#Boolean",
+];
+
+/// The rest of the overlay, pinned by the suite that owns it
+/// (`all/node_attribute_local_addition.rs`): the aggregator a node summary groups by and the
+/// shapes its members target. Named here so a shape added to the overlay that NO suite pins
+/// fails this check instead of drifting from the snapshot unnoticed.
+const RESTATED_ELSEWHERE: &[&str] = &[
+    "com.amazonaws.ssm#NodeAggregator",
+    "com.amazonaws.ssm#NodeAggregatorList",
+    "com.amazonaws.ssm#NodeAggregatorType",
+    "com.amazonaws.ssm#NodeTypeName",
+    "com.amazonaws.ssm#NodeAttributeName",
+];
 
 /// The `shapes` object of one model document.
 fn model_shapes(document: &str) -> Value {
@@ -151,6 +184,16 @@ fn the_overlay_restates_the_snapshot_but_for_the_two_divergences() {
 
     for (shape_id, declared) in restated {
         let case = shape_id.as_str();
+        // Every shape of the overlay is pinned by exactly one suite, and this is the half
+        // this one owns; the other half's suite pins the rest.
+        assert!(
+            RESTATED_HERE.contains(&case) || RESTATED_ELSEWHERE.contains(&case),
+            "case {case}: a shape of the overlay that no suite pins — add it to this suite's \
+             own list or to the one that pins it"
+        );
+        if !RESTATED_HERE.contains(&case) {
+            continue;
+        }
         let modelled = &snapshot[case];
         assert!(
             !modelled.is_null(),

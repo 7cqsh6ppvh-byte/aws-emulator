@@ -6,15 +6,17 @@ third-party artefact consumed at build time by `#[smithy_macros::smithy]`, so an
 edit there would be invisible to a reader of the crate's source and lost on the
 next refresh.
 
-What the live service enforces for the `Filters` of the two Run Command history
-reads is not what the snapshot declares. Those shapes are declared in this
-crate's own source instead, from the small overlay model `local-additions.json`
-beside the snapshot, so the declaration is generated the same way every modelled
-shape is — one member list, one set of constraint traits, no hand-written schema
-or serializer. The same mechanism is used by
+What the live service enforces for some members is not what the snapshot
+declares: the `Filters` of the two Run Command history reads, and the attribute
+a node summary groups its counts by. Those shapes are declared in this crate's
+own source instead, from the small overlay model `local-additions.json` beside
+the snapshot, so the declaration is generated the same way every modelled shape
+is — one member list, one set of constraint traits, no hand-written schema or
+serializer. The same mechanism is used by
 `services/service-com-amazonaws-xray-awsxray`
 (`smithy-model/local-additions.json` +
-`src/ops/types/update_trace_segment_destination_types.rs`) and by
+`src/ops/types/update_trace_segment_destination_types.rs`), by
+`services/service-com-amazonaws-ecrpublic-spencerfrontendservice` and by
 `services/service-com-amazonaws-connectcampaigns-amazonconnectcampaignservice`,
 whose overlay restates an operation input whose enforced constraint is not the
 published one.
@@ -60,18 +62,56 @@ published one.
   applied in
   both listings).
 
+## `NodeAggregator$AttributeName` — the value set the service accepts
+
+- **What AWS does**: `ListNodesSummary` groups its counts by a node attribute,
+  and the attributes it admits include the three a node's EXTENSIONS are
+  described by — `ExtensionStatus`, `ExtensionVersion` and `ExtensionId` —
+  beside the eight the snapshot declares. A request naming a value outside the
+  type is refused with the constraint clause
+  `Member must satisfy enum value set: [PlatformVersion, AvailabilityZone,
+  ResourceType, PlatformType, ExtensionStatus, AgentVersion, Region, SourceType,
+  ExtensionVersion, ExtensionId, PlatformName]`, which is the service's own
+  statement of the eleven values its attribute type admits. RECORDED BEHAVIOUR:
+  corpus `simparity-behavioral-aws-v1`, unit
+  `ssm.list-nodes-summary-invalid-aggregator-rejected`, where an `AttributeName`
+  outside the set is refused with that eleven-value set.
+- **What the snapshot declares**: `com.amazonaws.ssm#NodeAttributeName` with the
+  eight attributes only, so a request naming one of the three extension
+  attributes was refused as a value outside the type and the refusal of any
+  other value stated a set short of what the service admits.
+- **Where it is declared**: `src/ops/types/list_nodes_summary_types.rs` (the
+  `NodeAggregator` the summary's input carries, at every nesting depth, since an
+  aggregator refines another one with an aggregator of the same shape). The
+  value catalogue the aggregation path reads the attribute from is
+  `ADMITTED_NODE_ATTRIBUTE_NAMES`, beside it. Which attributes a node RECORDS a
+  value for is the store's own (`src/state/node_summary.rs`'s
+  `UNRECORDED_ATTRIBUTES`, beside the node listing's one reading of a node's
+  attributes); the ORDER a refusal states the set in is not a property of the
+  model and lives where every other value-set order of this service does, in
+  `src/service/refusal.rs`.
+
+A nested struct is validated against its OWN schema (a list element is written
+with the struct's own `SCHEMA`), so restating that one structure is what moves
+both halves of the member's behaviour: which values it admits, and which values
+a refusal of it states.
+
 ## What else is in the overlay
 
-Only the shapes those two inputs' members target, and only as much of each as
-codegen reads — the filter structure and its two members, the filter value's
-length bound, the command id's, the node id's expression, the page size's range,
-the continuation token and the boolean the invocation listing's `Details`
-targets, all restated exactly as the snapshot spells them.
+Only the shapes those inputs' and that structure's members target, and only as
+much of each as codegen reads — the filter structure and its two members, the
+filter value's length bound, the command id's, the node id's expression, the
+page size's range, the continuation token, the boolean the invocation listing's
+`Details` targets, the two other enumerated types an aggregator's members target
+and the list a nested aggregator sits in with its length bound and its element's
+element name, all restated exactly as the snapshot spells them.
 
-`tests/all/command_filter_local_additions.rs` pins both halves: the overlay
-against the snapshot, declaration for declaration, so a restatement that drops a
-member, a bound or a value fails and only the two divergences above are allowed;
-and the wire, where every accepted key narrows a listing and a key outside the
-set is refused stating the whole set. If the snapshot is ever refreshed with the
-two keys and the wider list, that suite fails — and the local declaration should
-then give way to the modelled shape.
+`tests/all/command_filter_local_additions.rs` and
+`tests/all/node_attribute_local_addition.rs` pin both halves of each: the
+overlay against the snapshot, declaration for declaration, so a restatement that
+drops a member, a bound or a value fails and only the divergences above are
+allowed; and the wire, where every accepted value is used and a value outside
+the set is refused stating the whole set. If the snapshot is ever refreshed with
+those keys, that wider list or the three extension attributes, the suite that
+pins it fails — and the local declaration should then give way to the modelled
+shape.

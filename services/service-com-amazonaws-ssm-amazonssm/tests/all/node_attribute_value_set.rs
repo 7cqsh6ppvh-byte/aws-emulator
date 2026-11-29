@@ -20,11 +20,14 @@
 //! second, and one nested inside another), and the members the request carries beside it —
 //! rather than the single call a recorded unit happened to make.
 //!
-//! What this suite does NOT pin is ADMISSION: which values a member accepts is the `@enum`
-//! constraint of the generated input schema, built from the checked-in model, so a value the
-//! live service accepts and this model does not declare stays refused until the model is
-//! revised. The last test pins the other half of that — every value the model DOES declare
-//! is admitted and served — so a refusal above cannot pass by refusing everything.
+//! ADMISSION — which values the member accepts — is the `@enum` constraint of the schema the
+//! member is validated against, built from this crate's own model: the published snapshot
+//! plus the overlay beside it, which declares the type in full (see
+//! `smithy-model/LOCAL-ADDITIONS.md`). So the set a refusal STATES and the set a request may
+//! carry are one set, and the last test pins that other half — every value of it is admitted
+//! and served — so a refusal above cannot pass by refusing everything.
+//! `all/node_attribute_local_addition.rs` holds the overlay to the snapshot and counts the
+//! nodes each admitted attribute groups them into.
 
 use serde_json::{json, Value};
 use service_common::validation_message::hashed_enum_order;
@@ -49,9 +52,8 @@ const LISTED: &[&str] = &[
     "PlatformName",
 ];
 
-/// The eight values this checkout's model declares for the type
-/// (`smithy_query(query="shape",shape="NodeAttributeName")`), which is what a caller may
-/// actually aggregate by here.
+/// The eight values the published snapshot declares for the type
+/// (`smithy_query(query="shape",shape="NodeAttributeName")`).
 const DECLARED: &[&str] = &[
     "AgentVersion",
     "PlatformName",
@@ -63,9 +65,9 @@ const DECLARED: &[&str] = &[
     "AvailabilityZone",
 ];
 
-/// The three values the live service accepts that this checkout's model does not declare:
-/// the attributes of a node's extensions.
-const BEYOND_THE_MODEL: &[&str] = &["ExtensionStatus", "ExtensionVersion", "ExtensionId"];
+/// The three values the overlay beside the snapshot adds, which the service admits and the
+/// snapshot does not declare: the attributes of a node's extensions.
+const BEYOND_THE_SNAPSHOT: &[&str] = &["ExtensionStatus", "ExtensionVersion", "ExtensionId"];
 
 /// The only `AggregatorType` the model declares (`smithy_query(query="shape",
 /// shape="NodeAggregatorType")`: `Count`).
@@ -248,7 +250,7 @@ async fn a_value_outside_the_attribute_is_refused_with_the_accepted_set() {
 async fn the_listing_is_the_accepted_set_in_this_services_order() {
     // The MEMBERS: the declared values and the three beyond them, and nothing else.
     let mut accepted: Vec<&str> = DECLARED.to_vec();
-    accepted.extend_from_slice(BEYOND_THE_MODEL);
+    accepted.extend_from_slice(BEYOND_THE_SNAPSHOT);
     let mut expected_members = accepted.clone();
     expected_members.sort_unstable();
     let mut listed_members = LISTED.to_vec();
@@ -291,9 +293,10 @@ async fn the_listing_is_the_accepted_set_in_this_services_order() {
         "case a sort of the set: the listing must not be the set sorted"
     );
 
-    // Every value beyond the model is listed, which is the half the model cannot supply.
+    // Every value beyond the snapshot is listed, which is the half the snapshot cannot
+    // supply.
     let stated = LISTED.join(", ");
-    for value in BEYOND_THE_MODEL {
+    for value in BEYOND_THE_SNAPSHOT {
         assert!(
             LISTED.contains(value),
             "case {value:?}: the listing must name the value the service accepts, got {stated:?}"
@@ -301,14 +304,15 @@ async fn the_listing_is_the_accepted_set_in_this_services_order() {
     }
 }
 
-/// RULE, the other half: every value the model DECLARES is admitted — the request is served
-/// rather than refused — so the refusals above cannot pass by refusing every value.
+/// RULE, the other half: every value the clause LISTS is admitted — the request is served
+/// rather than refused — so the refusals above cannot pass by refusing every value, and the
+/// set a caller is told about is the set a caller may use.
 #[tokio::test]
-async fn every_declared_attribute_is_admitted_and_served() {
+async fn every_listed_attribute_is_admitted_and_served() {
     let router = router();
     enable_experience(&router).await;
 
-    for attribute in DECLARED {
+    for attribute in LISTED {
         let (status, response) =
             summarise(&router, &json!({ "Aggregators": [aggregator(attribute)] })).await;
         assert_eq!(

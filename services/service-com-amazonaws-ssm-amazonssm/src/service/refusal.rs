@@ -30,22 +30,20 @@
 //!    rule 2 states a value set as data: the sequence is fixed text of the message, and it
 //!    belongs to the type, so one row covers every member and every operation carrying it.
 //! 2. WHICH VALUES that set holds. The set a refusal lists is the set the live service
-//!    ACCEPTS, which for two of this service's enumerated types — a filter-key type and the
-//!    attribute a node summary groups by — is larger than this checkout's model
-//!    declares: the model is behind the service, and a caller reads that list to pick a
-//!    legal value. [`ACCEPTED_VALUE_SETS`] is that data, one row per type,
-//!    recognised by the value set the violation carries so the row is found wherever the
-//!    type appears. Which values a member ADMITS is NOT changed here, and cannot be from
-//!    here: admission is the `@enum` constraint of the generated input schema, which
-//!    codegen builds from `smithy-model/com-amazonaws-ssm-amazonssm.json` and the
+//!    ACCEPTS, which for one of this service's enumerated types — the OpsItem filter key —
+//!    is larger than this checkout's model declares: the model is behind the service, and a
+//!    caller reads that list to pick a legal value. [`ACCEPTED_VALUE_SETS`] is that data,
+//!    one row per type, recognised by the value set the violation carries so the row is
+//!    found wherever the type appears. Which values a member ADMITS is NOT changed here, and
+//!    cannot be from here: admission is the `@enum` constraint of the generated schema the
+//!    member is validated against, which codegen builds from this crate's model and the
 //!    framework's own walk enforces before any handler or wrapper of this crate runs — so a
-//!    key the checked-in model does not declare stays refused until that model is revised
-//!    to the set the live service publishes, which is what the command filter key's own set
-//!    needed: a key the service ACCEPTS cannot be admitted from here, so the model declares
-//!    `CommandFilterKey`'s whole set and the type needs no row at all. Until then the list a
-//!    caller is handed is the
-//!    one the live service hands back, which is what this rule owns; the admission half is
-//!    the model's own update.
+//!    key no model of this crate declares stays refused. A type whose values the live
+//!    service ACCEPTS is therefore declared in the model rather than widened here, which is
+//!    what the command filter key and the attribute a node summary groups by each needed:
+//!    the overlay beside the published snapshot (`smithy-model/LOCAL-ADDITIONS.md`) declares
+//!    both types in full, which moves admission and the listed set together and leaves this
+//!    rule with no row for either.
 //! 3. WHETHER THE CLAUSE QUOTES THE VALUE. A clause of this service quotes the value it
 //!    refused — `Value '<value>' at '<member path>' …` — except in the operations whose
 //!    recorded refusals state none, which are listed in [`VALUELESS_OPERATIONS`] and report
@@ -206,43 +204,6 @@ const OPS_ITEM_FILTER_KEY_ACCEPTED: &[&str] = &[
     "AssigneeId",
 ];
 
-/// `com.amazonaws.ssm#NodeAttributeName` as this checkout's model declares it
-/// (`smithy_query(query="shape",shape="NodeAttributeName")`), which is the set a violation
-/// of a `NodeAggregator$AttributeName` carries — at any nesting depth, since an aggregator
-/// refines another one with an aggregator of the same shape.
-const NODE_ATTRIBUTE_NAME_DECLARED: &[&str] = &[
-    "AgentVersion",
-    "PlatformName",
-    "PlatformType",
-    "PlatformVersion",
-    "Region",
-    "ResourceType",
-    "SourceType",
-    "AvailabilityZone",
-];
-
-/// The `NodeAttributeName` values the live service accepts: the eight the model declares,
-/// then the three attributes of a node's EXTENSIONS it does not (recorded behaviour —
-/// corpus `simparity-behavioral-aws-v1`, unit
-/// `ssm.list-nodes-summary-invalid-aggregator-rejected`, where `ListNodesSummary` with an
-/// `AttributeName` outside the set is refused with an 11-value set naming
-/// `ExtensionStatus`, `ExtensionVersion` and `ExtensionId` beside the eight). Stated
-/// model-first so the listing order of two values that share a hash bucket follows the
-/// declaration they are added to.
-const NODE_ATTRIBUTE_NAME_ACCEPTED: &[&str] = &[
-    "AgentVersion",
-    "PlatformName",
-    "PlatformType",
-    "PlatformVersion",
-    "Region",
-    "ResourceType",
-    "SourceType",
-    "AvailabilityZone",
-    "ExtensionStatus",
-    "ExtensionVersion",
-    "ExtensionId",
-];
-
 /// Every enumerated type of this service whose ACCEPTED value set is larger than this
 /// checkout's model declares: the values as the model declares them, and the values the
 /// service accepts.
@@ -251,10 +212,8 @@ const NODE_ATTRIBUTE_NAME_ACCEPTED: &[&str] = &[
 /// (`service_common::validation_message::stated_enum_value_set`), so one row covers every
 /// member of every operation that targets that type. A type the model declares in full has
 /// no row: its refusal lists exactly what the model declares.
-const ACCEPTED_VALUE_SETS: &StatedEnumValueSets<'static> = &[
-    (OPS_ITEM_FILTER_KEY_DECLARED, OPS_ITEM_FILTER_KEY_ACCEPTED),
-    (NODE_ATTRIBUTE_NAME_DECLARED, NODE_ATTRIBUTE_NAME_ACCEPTED),
-];
+const ACCEPTED_VALUE_SETS: &StatedEnumValueSets<'static> =
+    &[(OPS_ITEM_FILTER_KEY_DECLARED, OPS_ITEM_FILTER_KEY_ACCEPTED)];
 
 /// `com.amazonaws.ssm#OperatingSystem` as this checkout's model declares it
 /// (`smithy_query(query="shape",shape="OperatingSystem")`): 15 values.

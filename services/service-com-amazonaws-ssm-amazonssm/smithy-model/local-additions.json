@@ -98,6 +98,101 @@
     "com.amazonaws.ssm#Boolean": {
       "type": "boolean",
       "traits": { "smithy.api#default": false }
+    },
+    "com.amazonaws.ssm#NodeAggregator": {
+      "type": "structure",
+      "members": {
+        "AggregatorType": {
+          "target": "com.amazonaws.ssm#NodeAggregatorType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "TypeName": {
+          "target": "com.amazonaws.ssm#NodeTypeName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "AttributeName": {
+          "target": "com.amazonaws.ssm#NodeAttributeName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Aggregators": {
+          "target": "com.amazonaws.ssm#NodeAggregatorList"
+        }
+      }
+    },
+    "com.amazonaws.ssm#NodeAggregatorList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.ssm#NodeAggregator",
+        "traits": { "smithy.api#xmlName": "NodeAggregator" }
+      },
+      "traits": { "smithy.api#length": { "min": 1, "max": 2 } }
+    },
+    "com.amazonaws.ssm#NodeAggregatorType": {
+      "type": "enum",
+      "members": {
+        "Count": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Count" }
+        }
+      }
+    },
+    "com.amazonaws.ssm#NodeTypeName": {
+      "type": "enum",
+      "members": {
+        "Instance": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Instance" }
+        }
+      }
+    },
+    "com.amazonaws.ssm#NodeAttributeName": {
+      "type": "enum",
+      "members": {
+        "AgentVersion": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AgentVersion" }
+        },
+        "PlatformName": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PlatformName" }
+        },
+        "PlatformType": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PlatformType" }
+        },
+        "PlatformVersion": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PlatformVersion" }
+        },
+        "Region": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Region" }
+        },
+        "ResourceType": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ResourceType" }
+        },
+        "SourceType": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SourceType" }
+        },
+        "AvailabilityZone": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AvailabilityZone" }
+        },
+        "ExtensionStatus": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ExtensionStatus" }
+        },
+        "ExtensionVersion": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ExtensionVersion" }
+        },
+        "ExtensionId": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ExtensionId" }
+        }
+      }
     }
   }
 }
