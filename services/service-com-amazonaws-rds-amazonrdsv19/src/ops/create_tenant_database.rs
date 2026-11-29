@@ -184,57 +184,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let region =
             crate::state::request_region(ctx).map_err(CreateTenantDatabaseError::validation)?;
-        // The model constrains none of these members, so the rules their own documentation
-        // states are enforced here, and nothing caller-sized reaches the store unchecked.
         let identifier = input.db_instance_identifier.to_ascii_lowercase();
         let tenant_db_name = input.tenant_db_name.clone();
-        crate::state::check_identifier("TenantDBName", &tenant_db_name, 63)
-            .map_err(CreateTenantDatabaseError::invalid_parameter_value)?;
-        crate::state::check_master_username(
-            // Every instance that holds tenant databases runs an Oracle CDB engine, so that
-            // is the engine whose published bound this tenant's master user is held to —
-            // read before the instance itself is resolved, as an input constraint is.
-            crate::state::MULTI_TENANT_ENGINE,
-            &input.master_username,
-        )
-        .map_err(CreateTenantDatabaseError::invalid_parameter_value)?;
-        for (member, value) in [
-            ("CharacterSetName", input.character_set_name.as_deref()),
-            (
-                "NcharCharacterSetName",
-                input.nchar_character_set_name.as_deref(),
-            ),
-        ] {
-            if let Some(value) = value {
-                crate::state::check_free_form(member, value)
-                    .map_err(CreateTenantDatabaseError::invalid_parameter_value)?;
-            }
-        }
-        let tags = input.tags.unwrap_or_default();
-        crate::state::check_tags(&tags)
-            .map_err(CreateTenantDatabaseError::invalid_parameter_value)?;
         // `ManageMasterUserPassword` has RDS "generate and manage the master user password
         // with Amazon Web Services Secrets Manager" for this tenant database and report the
-        // secret it created as `MasterUserSecret`. Its one documented constraint is that the
-        // request may not also carry the password itself — "Can't be specified when
-        // ManageMasterUserPassword is enabled" — and `MasterUserSecretKmsKeyId` is valid
-        // only when that management is on. The secret itself is minted below, once every
-        // refusal is answered.
+        // secret it created as `MasterUserSecret`. The secret itself is minted below, once
+        // every refusal is answered.
         let manage_master_user_password = input.manage_master_user_password == Some(true);
-        if manage_master_user_password && input.master_user_password.is_some() {
-            // Mutually exclusive members, answered the way every front door of this service
-            // answers that pair: `InvalidParameterValue` with the one sentence.
-            return Err(CreateTenantDatabaseError::invalid_parameter_value(
-                crate::state::manage_master_user_password_conflict_message("MasterUserPassword"),
-            ));
-        }
-        if !manage_master_user_password && input.master_user_secret_kms_key_id.is_some() {
-            return Err(CreateTenantDatabaseError::invalid_parameter_combination(
-                crate::state::master_user_secret_kms_key_without_management_message(
-                    "ManageMasterUserPassword",
-                ),
-            ));
-        }
+        // The model constrains none of the other members, so the rules their own
+        // documentation states are enforced too — but HELD here rather than answered:
+        // the DB instance this call is addressed at is resolved first, so an identifier
+        // that names no DB instance is reported as that whatever the rest of the request
+        // carries ([`documented_parameter_refusal`]). Nothing caller-sized reaches the
+        // store unchecked either way, and a request this refusal answers mints no secret.
+        let parameter_refusal = documented_parameter_refusal(&input);
+        let tags = input.tags.unwrap_or_default();
 
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
@@ -246,10 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // while this store's guard is held — so what it needs is read under a guard of its
         // own first, and only for a tenant database the create below will really admit: a
         // request naming no DB instance, an instance whose engine holds no tenant
-        // databases, one that cannot take a new tenant database, or a name already taken
-        // mints no secret, and each of those refusals is answered below from the same
-        // store.
-        let master_user_secret = if manage_master_user_password {
+        // databases, one that cannot take a new tenant database, a name already taken, or a
+        // member outside its own documented constraints mints no secret, and each of those
+        // refusals is answered below from the same store.
+        let master_user_secret = if manage_master_user_password && parameter_refusal.is_ok() {
             let subject = {
                 let mut store = state.lock();
                 store.settle_due_transitions(&region);
@@ -352,6 +316,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let deletion_protection = instance.deletion_protection;
         let instance_engine = instance.engine.clone();
 
+        // The DB instance is resolved, so the refusal the request's own members earned is
+        // answered now — the order the service answers in.
+        parameter_refusal?;
+
         // `MasterUserPassword` carries the engine's master-password policy, whose length
         // bound is per engine ([`crate::state::master_user_password_len`]) — the engine
         // here being the one the instance this tenant database belongs to runs.
@@ -430,4 +398,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tenant_database: Some(tenant_database),
         })
     }
+}
+
+/// The refusal this request earns from the constraints its OWN members document, or `Ok`
+/// for a request that breaks none.
+///
+/// It is computed without touching the store and answered only once the DB instance the
+/// call is addressed at has been resolved, because that is the order the service answers
+/// in: an identifier that names no DB instance is the modelled not-found fault whatever
+/// else the request carries. The model states none of these constraints, so each is
+/// answered with the Query API code for the kind of breach it is — a value outside what
+/// its member accepts, or members that cannot hold together.
+fn documented_parameter_refusal(
+    input: &CreateTenantDatabaseInput,
+) -> Result<(), CreateTenantDatabaseError> {
+    crate::state::check_identifier("TenantDBName", &input.tenant_db_name, 63)
+        .map_err(CreateTenantDatabaseError::invalid_parameter_value)?;
+    crate::state::check_master_username(
+        // Every instance that holds tenant databases runs an Oracle CDB engine, so that is
+        // the engine whose published bound this tenant's master user is held to.
+        crate::state::MULTI_TENANT_ENGINE,
+        &input.master_username,
+    )
+    .map_err(CreateTenantDatabaseError::invalid_parameter_value)?;
+    for (member, value) in [
+        ("CharacterSetName", input.character_set_name.as_deref()),
+        (
+            "NcharCharacterSetName",
+            input.nchar_character_set_name.as_deref(),
+        ),
+    ] {
+        if let Some(value) = value {
+            crate::state::check_free_form(member, value)
+                .map_err(CreateTenantDatabaseError::invalid_parameter_value)?;
+        }
+    }
+    crate::state::check_tags(input.tags.as_deref().unwrap_or_default())
+        .map_err(CreateTenantDatabaseError::invalid_parameter_value)?;
+    // `MasterUserPassword` "can't be specified when ManageMasterUserPassword is enabled",
+    // and `MasterUserSecretKmsKeyId` is valid only where that management is on.
+    let manage_master_user_password = input.manage_master_user_password == Some(true);
+    if manage_master_user_password && input.master_user_password.is_some() {
+        // Mutually exclusive members, answered the way every front door of this service
+        // answers that pair: `InvalidParameterValue` with the one sentence.
+        return Err(CreateTenantDatabaseError::invalid_parameter_value(
+            crate::state::manage_master_user_password_conflict_message("MasterUserPassword"),
+        ));
+    }
+    if !manage_master_user_password && input.master_user_secret_kms_key_id.is_some() {
+        return Err(CreateTenantDatabaseError::invalid_parameter_combination(
+            crate::state::master_user_secret_kms_key_without_management_message(
+                "ManageMasterUserPassword",
+            ),
+        ));
+    }
+    Ok(())
 }

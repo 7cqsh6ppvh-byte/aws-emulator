@@ -206,22 +206,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // instance by.
         let identifier = input.db_instance_identifier.to_ascii_lowercase();
         let tenant_db_name = input.tenant_db_name.clone();
-        // The model constrains neither name, so the rules their own documentation states are
-        // enforced here, and nothing caller-sized reaches the store unchecked.
-        if let Some(new_tenant_db_name) = &input.new_tenant_db_name {
-            crate::state::check_new_tenant_db_name(new_tenant_db_name)
-                .map_err(ModifyTenantDatabaseError::invalid_parameter_value)?;
-        }
-        // `ManageMasterUserPassword` turns RDS's management of the master user password ON
-        // for a tenant database that does not manage it — "In this case, you can't specify
-        // MasterUserPassword" — which is a constraint on the REQUEST alone. Turning it OFF
-        // is conditioned on what the tenant database manages NOW, so that refusal is
-        // answered below, where the record is in hand.
-        if input.manage_master_user_password == Some(true) && input.master_user_password.is_some() {
-            return Err(ModifyTenantDatabaseError::invalid_parameter_value(
-                crate::state::manage_master_user_password_conflict_message("MasterUserPassword"),
-            ));
-        }
 
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
@@ -238,11 +222,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let instance_arn = crate::state::db_instance_arn(&region, &identifier);
 
         // Everything this modification is REFUSED for is decided here, under the state
-        // lock, and the lock is RELEASED at the end of this block: the managed master user
-        // secret is minted, rotated or deleted through Secrets Manager below, and a state
-        // guard cannot be held across an await. NOTHING is written in this scope, so a
-        // modification refused here changes nothing — neither in this store nor in Secrets
-        // Manager. (The same shape `ModifyDBInstance` decides its own refusals in.)
+        // lock — the rules the request's own members document included, because the DB
+        // instance the call is addressed at is resolved FIRST: an identifier that names no
+        // DB instance is reported as that whatever the rest of the request carries, and
+        // only the constraints the MODEL states are decided ahead of a lookup (the request
+        // walk enforces those). The lock is RELEASED at the end of this block: the managed
+        // master user secret is minted, rotated or deleted through Secrets Manager below,
+        // and a state guard cannot be held across an await. NOTHING is written in this
+        // scope, so a modification refused here changes nothing — neither in this store nor
+        // in Secrets Manager. (The same shape `ModifyDBInstance` decides its own refusals
+        // in.)
         let accepted = {
             let mut store = state.lock();
             store.settle_due_transitions(&region);
@@ -316,6 +305,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into(),
                 );
+            }
+
+            // The names this operation takes are constrained by their own documentation
+            // rather than by the model, so those rules are enforced HERE: with the DB
+            // instance and the tenant database resolved, which is the order the service
+            // answers in. `NewTenantDBName` "can't be longer than 8 characters" and "can't
+            // be the string null or any other reserved word"
+            // ([`crate::state::check_new_tenant_db_name`]).
+            if let Some(new_tenant_db_name) = &input.new_tenant_db_name {
+                crate::state::check_new_tenant_db_name(new_tenant_db_name)
+                    .map_err(ModifyTenantDatabaseError::invalid_parameter_value)?;
+            }
+            // `ManageMasterUserPassword` turns RDS's management of the master user password
+            // ON for a tenant database that does not manage it — "In this case, you can't
+            // specify MasterUserPassword" — which is a constraint on the REQUEST alone.
+            // Turning it OFF is conditioned on what the tenant database manages NOW, so
+            // that refusal is answered further down, where the record is in hand.
+            if input.manage_master_user_password == Some(true)
+                && input.master_user_password.is_some()
+            {
+                return Err(ModifyTenantDatabaseError::invalid_parameter_value(
+                    crate::state::manage_master_user_password_conflict_message(
+                        "MasterUserPassword",
+                    ),
+                ));
             }
 
             // `MasterUserPassword` carries the engine's master-password policy, whose length

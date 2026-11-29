@@ -166,14 +166,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let identifier = input.db_instance_identifier.to_ascii_lowercase();
         let tenant_db_name = input.tenant_db_name.clone();
         let skip_final_snapshot = input.skip_final_snapshot.unwrap_or(false);
-        if let Some(snapshot_identifier) = &input.final_db_snapshot_identifier {
-            crate::state::check_identifier(
-                "FinalDBSnapshotIdentifier",
-                snapshot_identifier,
-                255,
-            )
-            .map_err(DeleteTenantDatabaseError::invalid_parameter_value)?;
-        }
 
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
@@ -244,6 +236,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let deletion_protection = instance.deletion_protection;
 
+        // `FinalDBSnapshotIdentifier` is an identifier of the snapshot this delete takes,
+        // held to the constraints identifiers of this service publish
+        // ([`crate::state::check_identifier`]) — and checked here, with the instance
+        // resolved, for the same reason the combination below is.
+        if let Some(snapshot_identifier) = &input.final_db_snapshot_identifier {
+            crate::state::check_identifier("FinalDBSnapshotIdentifier", snapshot_identifier, 255)
+                .map_err(DeleteTenantDatabaseError::invalid_parameter_value)?;
+        }
         // `SkipFinalSnapshot`: "By default, RDS doesn't skip the final snapshot", and the
         // snapshot identifier is required unless it does, while naming both at once
         // "results in an error". Neither combination has a modelled error, so both are
