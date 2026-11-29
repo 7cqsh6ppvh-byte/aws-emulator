@@ -81,11 +81,11 @@ const EXECUTION_TIME_RENDERED: &str = "2023-11-14T22:13:20Z";
 /// The instant every seeded node last reported, as a whole number of seconds.
 const LAST_PING: Duration = Duration::from_secs(1_700_000_000);
 
-/// How this service words a `Filters` entry it cannot narrow by, which is the one sentence its
-/// unknown-filter refusals carry
-/// (`service_com_amazonaws_ssm_amazonssm::state::compliance_items::INVALID_COMPLIANCE_FILTER`).
+/// How this service words a `Filters` entry a compliance read cannot narrow by, which is the
+/// one sentence those reads refuse such an entry with
+/// (`service_com_amazonaws_ssm_amazonssm::state::compliance_items::COMPLIANCE_FILTER_VALIDATION`).
 const INVALID_FILTER: &str =
-    service_com_amazonaws_ssm_amazonssm::state::compliance_items::INVALID_COMPLIANCE_FILTER;
+    service_com_amazonaws_ssm_amazonssm::state::compliance_items::COMPLIANCE_FILTER_VALIDATION;
 
 /// The access key id the account's own published credential presents.
 const ACCOUNT_KEY: &str = "AKIDTEST";
@@ -751,8 +751,8 @@ async fn a_resource_id_naming_no_managed_node_is_refused() {
 
 /// RULE: a read narrows by the resources and resource types it names and by its filters, each
 /// filter matched against the member of the item its key names, under the comparison its
-/// `Type` asks for — and a key that names no member of a compliance item is refused
-/// `InvalidFilter`.
+/// `Type` asks for — and an entry a read cannot narrow by is refused as the request-shape
+/// fault it is: `ValidationException`, in the one sentence the compliance reads word it with.
 #[tokio::test]
 async fn a_read_narrows_by_resources_and_filters() {
     let case = "the filter table";
@@ -917,7 +917,7 @@ async fn a_read_narrows_by_resources_and_filters() {
         .await;
         assert_eq!(
             (status, error_code(&body).as_str()),
-            (400, "InvalidFilter"),
+            (400, "ValidationException"),
             "case {why:?}: expected the filter to be refused, got {status} with {body}"
         );
         assert_eq!(

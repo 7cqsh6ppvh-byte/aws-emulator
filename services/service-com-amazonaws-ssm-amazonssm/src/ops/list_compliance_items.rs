@@ -236,10 +236,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &values,
                 filter.r#type.as_deref(),
             ) {
-                return Err(ListComplianceItemsErrorModeled::InvalidFilter(InvalidFilter {
-                    message: Some(why),
-                })
-                .into());
+                // A `Filters` entry this read cannot narrow by is a fault in the SHAPE of the
+                // request, which is the `ValidationException` the compliance reads answer it
+                // as ([`compliance::COMPLIANCE_FILTER_VALIDATION`]) rather than the
+                // filter-name refusal `InvalidFilter` words.
+                return Err(crate::scaffolded::Scaffolded::validation(why));
             }
             // The key is there: the refusal above is what decides that, so this walk cannot
             // drift from it.

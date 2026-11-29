@@ -965,9 +965,11 @@ async fn the_compliance_items_of_a_node_are_the_patches_its_run_reported() {
     // (case, the request, the code it is refused with)
     let refusals: Vec<(&str, Value, &str)> = vec![
         (
+            // A `Filters` entry a compliance read cannot narrow by is a fault in the SHAPE of
+            // the request, which the compliance reads answer as `ValidationException`.
             "a filter key that names no member of an item",
             json!({ "ResourceIds": [instance_id], "Filters": [{ "Key": "Unheard", "Values": ["x"] }] }),
-            "InvalidFilter",
+            "ValidationException",
         ),
         (
             "a filter carrying no value to search for",
@@ -975,7 +977,7 @@ async fn the_compliance_items_of_a_node_are_the_patches_its_run_reported() {
                 "ResourceIds": [instance_id],
                 "Filters": [{ "Key": "Status", "Values": [""] }],
             }),
-            "InvalidFilter",
+            "ValidationException",
         ),
         (
             // The comparison is a modelled enum, so a value outside it is refused by the

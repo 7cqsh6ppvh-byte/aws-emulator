@@ -165,10 +165,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &values,
                 filter.r#type.as_deref(),
             ) {
-                return Err(ListComplianceSummariesErrorModeled::InvalidFilter(
-                    InvalidFilter { message: Some(why) },
-                )
-                .into());
+                // The same refusal the item read answers such an entry with: a fault in the
+                // SHAPE of the request rather than the filter-name refusal `InvalidFilter`
+                // words ([`compliance::COMPLIANCE_FILTER_VALIDATION`]).
+                return Err(crate::scaffolded::Scaffolded::validation(why));
             }
             let Some(key) = filter.key.clone().filter(|key| !key.is_empty()) else {
                 continue;

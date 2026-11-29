@@ -347,11 +347,21 @@ async fn a_filter_key_of_the_wrong_form_is_refused_naming_it() {
     }
 
     // A key that IS the form but names a type or an attribute no published OpsData type
-    // carries is a different fault of the same class, stated by that class's own sentence:
-    // the form rule above is about the form alone.
-    for key in [
-        format!("{TYPE_OPS_ITEM}.NotAnAttribute"),
-        "AWS:NotAType.Status".to_string(),
+    // carries is a different fault of the same class: a key whose TYPE resolves and whose
+    // attribute that type does not define is refused naming both, and a key over a type no
+    // OpsData is published under by the class's own sentence.
+    let unknown_attribute = format!("{TYPE_OPS_ITEM}.NotAnAttribute");
+    for (key, expected) in [
+        (
+            unknown_attribute.as_str(),
+            format!("Attribute name 'NotAnAttribute' is not defined for type '{TYPE_OPS_ITEM}'."),
+        ),
+        (
+            "AWS:NotAType.Status",
+            "The filter name isn't valid. Verify that you entered the correct name and try \
+             again."
+                .to_string(),
+        ),
     ] {
         let (status, parsed) = call(
             &router,
@@ -366,9 +376,8 @@ async fn a_filter_key_of_the_wrong_form_is_refused_naming_it() {
         );
         assert_eq!(
             error_message(&parsed),
-            "The filter name isn't valid. Verify that you entered the correct name and try \
-             again.",
-            "case {key:?}: expected the error class's own sentence, got {parsed}"
+            expected,
+            "case {key:?}: expected {expected:?}, got {parsed}"
         );
     }
 

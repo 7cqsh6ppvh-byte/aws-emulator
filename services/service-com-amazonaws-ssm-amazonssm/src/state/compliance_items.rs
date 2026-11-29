@@ -274,11 +274,14 @@ pub fn only_stated_page_size(
     Ok(page_size)
 }
 
-/// How this service states a filter key that names no member of a compliance item.
-/// `InvalidFilter`'s own documentation is "the filter name isn't valid. Verify that you
-/// entered the correct name and try again", which is the sentence this service's other
-/// unknown-filter refusals are worded with ([`super::inventory::INVALID_FILTER`]).
-pub const INVALID_COMPLIANCE_FILTER: &str = super::inventory::INVALID_FILTER;
+/// How this service states a `Filters` entry a compliance read cannot narrow by.
+///
+/// RECORDED BEHAVIOUR: the compliance reads answer such an entry as a fault in the SHAPE of
+/// the request — HTTP 400 `ValidationException` with this one sentence — rather than as the
+/// filter-name fault `InvalidFilter` words, and the sentence names nothing of the request: it
+/// is the same text whichever member of the entry is wrong.
+pub const COMPLIANCE_FILTER_VALIDATION: &str =
+    "A validation exception occurred, please re-check input values.";
 
 /// Why one `Filters` entry of a request cannot be served, or `None` for a filter this read
 /// can narrow by.
@@ -289,28 +292,29 @@ pub const INVALID_COMPLIANCE_FILTER: &str = super::inventory::INVALID_FILTER;
 /// An entry naming NO key at all narrows nothing either — both members of a
 /// `ComplianceStringFilter` are optional in the model, so such an entry reaches the handler —
 /// and is refused rather than served as an unnarrowed success. Each is a refusal of the
-/// REQUEST, taken before an item is read.
+/// REQUEST, taken before an item is read, and each is stated by the one sentence the
+/// compliance reads word such a refusal with ([`COMPLIANCE_FILTER_VALIDATION`]).
 pub fn compliance_filter_rejection(
     key: Option<&str>,
     values: &[String],
     operator: Option<&str>,
 ) -> Option<String> {
     let Some(key) = key.filter(|key| !key.is_empty()) else {
-        return Some(INVALID_COMPLIANCE_FILTER.to_string());
+        return Some(COMPLIANCE_FILTER_VALIDATION.to_string());
     };
     if !COMPLIANCE_FILTER_KEYS.contains(&key) {
-        return Some(INVALID_COMPLIANCE_FILTER.to_string());
+        return Some(COMPLIANCE_FILTER_VALIDATION.to_string());
     }
     if operator
         .filter(|operator| !operator.is_empty())
         .is_some_and(|operator| !COMPLIANCE_QUERY_OPERATOR_TYPE_VALUES.contains(&operator))
     {
-        return Some(INVALID_COMPLIANCE_FILTER.to_string());
+        return Some(COMPLIANCE_FILTER_VALIDATION.to_string());
     }
     values
         .iter()
         .all(|value| value.is_empty())
-        .then(|| INVALID_COMPLIANCE_FILTER.to_string())
+        .then(|| COMPLIANCE_FILTER_VALIDATION.to_string())
 }
 
 /// Which of the two places an item came from (see the module docs), which is part of what

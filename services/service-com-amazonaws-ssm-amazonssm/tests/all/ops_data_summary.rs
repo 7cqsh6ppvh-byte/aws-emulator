@@ -940,7 +940,9 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
             "a filter key over an attribute its type does not carry",
             json!({ "Filters": [filter(TYPE_OPS_ITEM, "NotAnAttribute", &["Open"], "Equal")] }),
             "InvalidFilter",
-            INVALID_FILTER,
+            // The type resolved and defines no such attribute, which is what the refusal
+            // names — the attribute the request submitted and the type it was read against.
+            "Attribute name 'NotAnAttribute' is not defined for type 'AWS:OpsItem'.",
         ),
         (
             "an aggregator's own filter key held to the same rule",

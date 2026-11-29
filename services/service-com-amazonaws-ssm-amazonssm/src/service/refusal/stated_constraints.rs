@@ -98,6 +98,18 @@ const DOCUMENT_VERSION_PATTERN: &str = r"^([$]LATEST|[$]DEFAULT|^[1-9][0-9]*$)$"
 /// the model declares it (`smithy_query(query="shape",shape="InventoryItemTypeName")`).
 const INVENTORY_ITEM_TYPE_NAME_PATTERN: &str = "^(AWS|Custom):.*$";
 
+/// `com.amazonaws.ssm#InventoryItemCaptureTime`'s expression, which this service publishes as
+/// the model declares it (`smithy_query(query="shape",shape="InventoryItemCaptureTime")`): the
+/// whole-value pair is part of the published expression, so a clause about a capture time
+/// quotes it anchored.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-put-inventory-capture-time-pattern` step `task#2`): a `CaptureTime` carrying a
+/// fraction of a second is refused with this expression quoted, the anchors included, AND for
+/// the length the service holds a capture time to ([`INVENTORY_ITEM_CAPTURE_TIME`]).
+const INVENTORY_ITEM_CAPTURE_TIME_PATTERN: &str =
+    "^(20)[0-9][0-9]-(0[1-9]|1[012])-([12][0-9]|3[01]|0[1-9])(T)(2[0-3]|[0-1][0-9])(:[0-5][0-9])(:[0-5][0-9])(Z)$";
+
 /// The name a document is addressed by, as the live service publishes it for the execution
 /// preview: wider than the shape this checkout's model declares
 /// (`smithy_query(query="shape",shape="DocumentName")` is `^[a-zA-Z0-9_\-.]{3,128}$`), since
@@ -296,6 +308,7 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     OPS_ITEM_ID_PATTERN,
     COMMAND_ID_PATTERN,
     INVENTORY_ITEM_TYPE_NAME_PATTERN,
+    INVENTORY_ITEM_CAPTURE_TIME_PATTERN,
     PREVIEW_DOCUMENT_NAME_PATTERN,
     CONFIG_CONNECTOR_ARN_PATTERN,
     CLOUD_CONNECTOR_IAM_ROLE_ARN_PATTERN,
@@ -675,6 +688,36 @@ const MAINTENANCE_WINDOW_NAME: &[Constraint] = &[
     Constraint::MinLength(3),
 ];
 
+/// `com.amazonaws.ssm#InventoryItemTypeName`: the expression the model declares, then the
+/// length band it declares with it — the EXPRESSION FIRST.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-delete-inventory-type-name-length-bound` step `task#3`): a `TypeName` that is neither
+/// inside the expression nor long enough is refused with TWO clauses about that one member,
+/// the expression first and the length second. The model declares both halves, so the row
+/// only fixes the order they are stated in.
+const INVENTORY_ITEM_TYPE_NAME: &[Constraint] = &[
+    Constraint::Pattern(INVENTORY_ITEM_TYPE_NAME_PATTERN),
+    Constraint::MaxLength(100),
+    Constraint::MinLength(1),
+];
+
+/// `com.amazonaws.ssm#InventoryItemCaptureTime` at the `captureTime` of an inventory item a
+/// put writes: the expression the model declares for it
+/// ([`INVENTORY_ITEM_CAPTURE_TIME_PATTERN`]), then the LENGTH the live service holds a capture
+/// time to — 20 characters, which is the whole of the one instant that expression admits, and
+/// which this checkout's model declares nothing of
+/// (`smithy_query(query="shape",shape="InventoryItemCaptureTime")` carries the pattern alone).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-put-inventory-capture-time-pattern` step `task#2`): a `CaptureTime` of 24 characters
+/// carrying a fraction of a second is refused with TWO clauses about that one member, the
+/// expression first and the ceiling second.
+const INVENTORY_ITEM_CAPTURE_TIME: &[Constraint] = &[
+    Constraint::Pattern(INVENTORY_ITEM_CAPTURE_TIME_PATTERN),
+    Constraint::MaxLength(20),
+];
+
 /// Every SHAPE of this service whose stated constraint set is its own.
 const STATED_SHAPES: &[StatedShape] = &[
     StatedShape {
@@ -857,6 +900,25 @@ const STATED_SHAPES: &[StatedShape] = &[
         ],
         constraints: MAINTENANCE_WINDOW_NAME,
     },
+    StatedShape {
+        // `OpsDataTypeName` is the same inventory type-name form under a second name \u2014 it
+        // declares the same expression and the same band, so the clauses about one are
+        // stated in the same order as the clauses about the other.
+        shapes: &[
+            "com.amazonaws.ssm#InventoryItemTypeName",
+            "com.amazonaws.ssm#OpsDataTypeName",
+        ],
+        declared: Declared {
+            pattern: Some(INVENTORY_ITEM_TYPE_NAME_PATTERN),
+            min_length: Some(1),
+            max_length: Some(100),
+            min_value: None,
+            max_value: None,
+        },
+        members: &[],
+        operations: &[],
+        constraints: INVENTORY_ITEM_TYPE_NAME,
+    },
 ];
 
 /// `com.amazonaws.ssm#CommandFilterValue`: the expression the live service publishes for a
@@ -891,6 +953,15 @@ const MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION: &[Constraint] =
 
 /// Every NESTED member of this service whose stated constraint set is its own.
 const STATED_PATHS: &[StatedPath] = &[
+    StatedPath {
+        // The one operation that WRITES inventory items, which is where a capture time is
+        // carried. Named because a path is not a shape: the member sits inside a structure
+        // inside a list, whose target shape no schema here can read.
+        operations: &["PutInventory"],
+        member: "items.member.captureTime",
+        shape: "com.amazonaws.ssm#InventoryItemCaptureTime",
+        constraints: INVENTORY_ITEM_CAPTURE_TIME,
+    },
     StatedPath {
         // The two Run Command history reads, whose `Filters` carry this shape. Named because
         // the path alone is not a shape: other reads of this service spell a filter's

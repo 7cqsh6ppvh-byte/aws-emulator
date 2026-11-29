@@ -52,6 +52,12 @@
 //!   `InvalidAggregatorException` stated by that class's own sentence. So is a nesting
 //!   deeper than [`MAX_AGGREGATOR_NESTING`], the emulator's own bound on how far a request
 //!   may nest aggregators.
+//! * A request naming MORE THAN ONE top-level aggregator asks for more aggregations than the
+//!   one answer it gets can report, and is refused before any of them is looked up: with
+//!   `InvalidAggregatorException` saying one is all that is supported when the list asks by
+//!   ONE aggregation facet throughout, and with `InvalidInventoryGroupException` when it
+//!   COMBINES the facets — an aggregator asking by several of them, or aggregators asking by
+//!   different ones ([`top_level_aggregator_refusal`]).
 //! * A `ResultAttributes` type name outside the types this query PROJECTS
 //!   ([`crate::state::inventory::SUPPORTED_RESULT_TYPE_NAMES`]) is
 //!   `InvalidResultAttributeException` naming it beside the names it may name — that set is
@@ -272,6 +278,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let aggregators = input.aggregators.as_deref().unwrap_or_default();
+        // How many aggregations the TOP LEVEL asks for, before any one of them is looked up:
+        // the answer of an aggregated query holds one count, so naming several is refused
+        // whatever each of them says ([`top_level_aggregator_refusal`]).
+        if let Some(refusal) = top_level_aggregator_refusal(aggregators) {
+            return Err(refusal);
+        }
         check_aggregators(aggregators, 1)?;
 
         // "The list of inventory item types to return" is one type (the modelled list is
@@ -405,6 +417,76 @@ fn invalid_aggregator(why: &str) -> GetInventoryError {
         message: Some(why.to_string()),
     })
     .into()
+}
+
+/// The modelled refusal of an aggregation whose GROUPING a query cannot answer: the class
+/// `InvalidInventoryGroupException` names, which is what a request combining the aggregation
+/// facets across several aggregators is refused as.
+fn invalid_inventory_group(why: &str) -> GetInventoryError {
+    GetInventoryErrorModeled::InvalidInventoryGroupException(InvalidInventoryGroupException {
+        message: Some(why.to_string()),
+    })
+    .into()
+}
+
+/// Which of the three ways of asking for an aggregation one aggregator uses: an expression,
+/// groups, nested aggregators — read as the three flags, so two aggregators asking for the
+/// same KIND of aggregation carry the same value and one using several of them carries more
+/// than one flag.
+///
+/// "Specifies the inventory type and attribute for the aggregation execution"
+/// (`InventoryAggregator`): the expression names the attribute counted over, the groups name
+/// the criteria counted by, and the nested list refines either, so these are the aggregation
+/// facets a query may ask by ([`top_level_aggregator_refusal`]).
+fn aggregation_facets(aggregator: &InventoryAggregator) -> [bool; 3] {
+    [
+        crate::state::non_empty(aggregator.expression.as_deref()).is_some(),
+        !aggregator.groups.as_deref().unwrap_or_default().is_empty(),
+        !aggregator
+            .aggregators
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty(),
+    ]
+}
+
+/// Whether one aggregator asks by MORE THAN ONE aggregation facet
+/// ([`aggregation_facets`]), which is what combining them inside one aggregator is.
+fn combines_facets(facets: [bool; 3]) -> bool {
+    facets.iter().filter(|used| **used).count() > 1
+}
+
+/// Why a query naming more than ONE top-level aggregator cannot be served, or `None` when it
+/// names at most one — which is the only count an aggregated answer can report, since its
+/// counts are reported as the one entity that belongs to no node.
+///
+/// The two refusals are the two ways such a list is wrong. A list that COMBINES the
+/// aggregation facets ([`aggregation_facets`]) — an aggregator asking by more than one of
+/// them, or aggregators of the list asking by different ones — is the inventory-group refusal
+/// ([`crate::state::inventory::MIXED_AGGREGATION_FACETS`]), the groups being one of the facets
+/// being combined. A list that asks by ONE facet throughout names that one aggregation several
+/// times, which is the aggregator refusal
+/// ([`crate::state::inventory::ONE_TOP_LEVEL_AGGREGATOR`]). Both are about the LIST, so both
+/// are stated before any one aggregator's expression or group is looked up.
+fn top_level_aggregator_refusal(
+    aggregators: &[InventoryAggregator],
+) -> Option<GetInventoryError> {
+    use crate::state::inventory::{MIXED_AGGREGATION_FACETS, ONE_TOP_LEVEL_AGGREGATOR};
+
+    let (first, rest) = aggregators.split_first()?;
+    if rest.is_empty() {
+        return None;
+    }
+    let asked_by = aggregation_facets(first);
+    let combined = combines_facets(asked_by)
+        || rest.iter().any(|aggregator| {
+            let facets = aggregation_facets(aggregator);
+            facets != asked_by || combines_facets(facets)
+        });
+    if combined {
+        return Some(invalid_inventory_group(MIXED_AGGREGATION_FACETS));
+    }
+    Some(invalid_aggregator(ONE_TOP_LEVEL_AGGREGATOR))
 }
 
 /// The modelled refusal of a filter key this operation cannot serve, which is one of two

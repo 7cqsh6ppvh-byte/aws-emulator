@@ -1097,11 +1097,17 @@ async fn an_expression_naming_a_non_aggregatable_attribute_names_the_attribute_a
             "InstanceStatus",
         ),
         (
-            "a second aggregator of the list, where the first is countable",
-            json!([
-                { "Expression": key("PlatformName") },
-                { "Expression": key("ComputerName") },
-            ]),
+            // A SECOND aggregator of the top-level list cannot be asked for — one is all a
+            // query supports — so the aggregator that carries the rejected attribute is the
+            // deeper of two nested levels.
+            "the deepest aggregator of a nesting whose outer levels are countable",
+            json!([{
+                "Expression": key("PlatformName"),
+                "Aggregators": [{
+                    "Expression": key("PlatformType"),
+                    "Aggregators": [{ "Expression": key("ComputerName") }],
+                }],
+            }]),
             TYPE,
             "ComputerName",
         ),
@@ -1421,15 +1427,17 @@ async fn an_aggregation_that_counted_nothing_reports_its_type_holding_no_row() {
             TYPE,
         ),
         (
-            // A second aggregator counts nothing either, so the whole answer is the empty
-            // one: the entity reports the type, not one aggregator's luck.
-            "two aggregators over a fleet that reports neither attribute",
+            // The nesting counts nothing either, so the whole answer is the empty one: the
+            // entity reports the type, not one level's luck. (A second TOP-LEVEL aggregator
+            // cannot be asked for — one is all a query supports — so the second aggregation
+            // is a nested one.)
+            "an aggregator whose nested aggregation has nothing left to refine",
             json!({
                 "Filters": [filter("PlatformType", &["MacOS"], "Equal")],
-                "Aggregators": [
-                    { "Expression": key("PlatformName") },
-                    { "Expression": key("PlatformVersion") },
-                ],
+                "Aggregators": [{
+                    "Expression": key("PlatformName"),
+                    "Aggregators": [{ "Expression": key("PlatformVersion") }],
+                }],
             }),
             TYPE,
         ),

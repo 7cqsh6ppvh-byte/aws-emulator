@@ -11,7 +11,10 @@
 //! ([`crate::state::inventory::is_known_inventory_type`]), a name in the `AWS:` namespace,
 //! which is a type Systems Manager publishes and gathers itself, and a well-formed custom
 //! name this Region holds no inventory of are each the modelled `InvalidTypeNameException`,
-//! and each is worded for the condition it names rather than for the error class.
+//! and each is worded for the condition it names rather than for the error class — a name
+//! that names no inventory type in the sentence THIS operation words one with
+//! ([`crate::state::inventory_catalog::not_a_valid_type_message`]), which is not the sentence
+//! the reads of a type name carry.
 //!
 //! What each form of the request does to the store:
 //!
@@ -224,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a name is a published type spelled exactly or a well-formed custom one.
         if !crate::state::inventory::is_known_inventory_type(&input.type_name) {
             return Err(invalid_type_name(
-                crate::state::inventory_catalog::invalid_type_name_message(&input.type_name),
+                crate::state::inventory_catalog::not_a_valid_type_message(&input.type_name),
             ));
         }
 

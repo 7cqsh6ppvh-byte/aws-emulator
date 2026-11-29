@@ -79,8 +79,14 @@ pub const OPS_DATA_TYPES: &[&str] = &[
 
 /// The attributes an `AWS:OpsItem` item carries: the members the model's summary of an
 /// OpsItem carries (`smithy_query(query="shape",shape="OpsItemSummary")`), which is what
-/// Explorer reports OpsData about an OpsItem as. Listed in the model's own member order.
+/// Explorer reports OpsData about an OpsItem as, beside the five an OpsItem itself carries
+/// that its summary does not ([`ALWAYS_REPORTED_OPS_ITEM_ATTRIBUTES`]). Listed in the model's
+/// own member order.
 pub const OPS_ITEM_ATTRIBUTES: &[&str] = &[
+    "AccountId",
+    "Description",
+    "Notifications",
+    "RelatedItems",
     "CreatedBy",
     "CreatedTime",
     "LastModifiedBy",
@@ -99,6 +105,25 @@ pub const OPS_ITEM_ATTRIBUTES: &[&str] = &[
     "PlannedStartTime",
     "PlannedEndTime",
 ];
+
+/// The attributes every `AWS:OpsItem` item reports, whether or not the OpsItem holds a value
+/// for them: the account the OpsItem belongs to, its long-form description, the topics it
+/// notifies, the custom data it carries and the items related to it.
+///
+/// RECORDED BEHAVIOUR: a content row of this type carries these five attributes always, each
+/// as the EMPTY STRING where the OpsItem holds nothing for it, where every other attribute of
+/// the type is reported only when the OpsItem holds a value for it ([`ops_item_attribute`]).
+pub const ALWAYS_REPORTED_OPS_ITEM_ATTRIBUTES: &[&str] = &[
+    "AccountId",
+    "Description",
+    "Notifications",
+    "OperationalData",
+    "RelatedItems",
+];
+
+/// What an attribute every item reports carries when the OpsItem holds nothing for it
+/// ([`ALWAYS_REPORTED_OPS_ITEM_ATTRIBUTES`]).
+pub const UNSET_ATTRIBUTE_VALUE: &str = "";
 
 /// The aggregation a summary of OpsData computes: a COUNT of the OpsData per distinct value
 /// of the attribute an aggregator names — "one or more aggregators for viewing counts of
@@ -187,6 +212,15 @@ pub fn names_attribute(type_name: &str, attribute: &str) -> bool {
     ops_data_attributes(type_name).is_none_or(|attributes| attributes.contains(&attribute))
 }
 
+/// How this service states a filter key naming an attribute the OpsData type it names does
+/// not define: the attribute the request submitted and the type it was resolved against.
+///
+/// Fixed text apart from the two names, both read off the key the request carried.
+#[must_use]
+pub fn undefined_attribute_message(type_name: &str, attribute: &str) -> String {
+    format!("Attribute name '{attribute}' is not defined for type '{type_name}'.")
+}
+
 /// Why an OpsData filter key cannot be served, or `None` when it can.
 ///
 /// A key names an attribute of an OpsData type: the dotted `<TypeName>.<AttributeName>`
@@ -197,15 +231,19 @@ pub fn names_attribute(type_name: &str, attribute: &str) -> bool {
 /// A key that is not that FORM names no attribute of any type, so the refusal states the
 /// rule and the key the request carried, through the one wording this service has for a key
 /// of the wrong form ([`super::inventory::invalid_filter_key_message`], which the sibling
-/// Inventory query's filter keys are refused with too). A key that IS the form but names a
-/// type or an attribute no published type carries is refused with this error class's own
-/// sentence.
+/// Inventory query's filter keys are refused with too). A key that IS the form and names a
+/// published type is refused for the ATTRIBUTE it names: the type resolved, and it defines no
+/// such attribute, which is what the refusal says ([`undefined_attribute_message`]). A key
+/// naming no published type at all is refused with this error class's own sentence.
 pub fn filter_key_rejection(key: &str) -> Option<String> {
     let Some((type_name, attribute)) = split_qualified_attribute(key) else {
         return Some(super::inventory::invalid_filter_key_message(key));
     };
-    if !is_ops_data_type(type_name) || !names_attribute(type_name, attribute) {
+    if !is_ops_data_type(type_name) {
         return Some(super::inventory::INVALID_FILTER.to_string());
+    }
+    if !names_attribute(type_name, attribute) {
+        return Some(undefined_attribute_message(type_name, attribute));
     }
     None
 }
@@ -226,6 +264,34 @@ pub fn rendered_instant(at: SystemTime) -> Option<String> {
 fn optional_instant(at: Option<::aws_smithy_types::DateTime>) -> Option<String> {
     at.and_then(|at| SystemTime::try_from(at).ok())
         .and_then(rendered_instant)
+}
+
+/// The topics an OpsItem notifies as ONE attribute value: the ARNs it carries, as a JSON
+/// array — how a list is carried by a content entry whose values are plain strings
+/// (`OpsEntityItemEntry`) — and the empty value where it notifies none
+/// ([`UNSET_ATTRIBUTE_VALUE`]).
+fn rendered_notifications(record: &OpsItemRecord) -> String {
+    if record.notifications.is_empty() {
+        return UNSET_ATTRIBUTE_VALUE.to_string();
+    }
+    let arns: Vec<::serde_json::Value> = record
+        .notifications
+        .iter()
+        .map(|notification| ::serde_json::Value::from(notification.arn.clone()))
+        .collect();
+    ::serde_json::Value::Array(arns).to_string()
+}
+
+/// How many resources are associated with an OpsItem as related items, as that attribute's
+/// value: the count, and the empty value where none is
+/// ([`UNSET_ATTRIBUTE_VALUE`]) — "one or more OpsItems that share something in common with the
+/// current OpsItem" is a relation held beside the OpsItem, so what the OpsData reports about
+/// it is how many there are.
+fn rendered_related_items(related_items: usize) -> String {
+    if related_items == 0 {
+        return UNSET_ATTRIBUTE_VALUE.to_string();
+    }
+    related_items.to_string()
 }
 
 /// The custom data of an OpsItem as ONE attribute value: the key-value data the OpsItem
@@ -261,6 +327,9 @@ fn rendered_operational_data(record: &OpsItemRecord) -> Option<String> {
 /// an OpsItem and the OpsItem a read reports can never disagree.
 pub fn ops_item_attribute(record: &OpsItemRecord, attribute: &str) -> Option<String> {
     match attribute {
+        "AccountId" => Some(::engine::emulator_account_id().to_string()),
+        "Description" => Some(record.description.clone()),
+        "Notifications" => Some(rendered_notifications(record)),
         "CreatedBy" => Some(record.created_by.clone()),
         "CreatedTime" => rendered_instant(record.created_time),
         "LastModifiedBy" => Some(record.last_modified_by.clone()),
@@ -329,7 +398,11 @@ impl OpsDataItem {
         };
         let operator = filter.r#type.as_deref().unwrap_or(super::OPERATOR_EQUAL);
         if operator == OPERATOR_EXISTS {
-            return true;
+            // "Exists" asks whether the attribute is reported at all, and an attribute every
+            // item of its type reports ([`ALWAYS_REPORTED_OPS_ITEM_ATTRIBUTES`]) carries the
+            // empty value where the resource holds none — which reports no value, so it
+            // satisfies no existence criterion either.
+            return !held.is_empty();
         }
         filter
             .values
@@ -345,16 +418,31 @@ impl OpsDataItem {
 }
 
 /// The `AWS:OpsItem` OpsData one OpsItem reports: every attribute of that type the record
-/// holds a value for, captured when the OpsItem was last written — OpsData about a resource
-/// was captured when that resource last changed, so two reads of an unchanged OpsItem report
-/// the same instant.
-pub fn ops_item_item(record: &OpsItemRecord) -> OpsDataItem {
-    let content = OPS_ITEM_ATTRIBUTES
+/// holds a value for, plus the five every item reports whether it holds one or not
+/// ([`ALWAYS_REPORTED_OPS_ITEM_ATTRIBUTES`]), captured when the OpsItem was last written —
+/// OpsData about a resource was captured when that resource last changed, so two reads of an
+/// unchanged OpsItem report the same instant.
+///
+/// `related_items` is how many resources are associated with this OpsItem as related items,
+/// which is held beside the OpsItem rather than on it
+/// ([`super::ops_item_related_items`]), so the caller that has the store reads it and hands it
+/// in.
+pub fn ops_item_item(record: &OpsItemRecord, related_items: usize) -> OpsDataItem {
+    let mut content: BTreeMap<String, String> = OPS_ITEM_ATTRIBUTES
         .iter()
         .filter_map(|attribute| {
             ops_item_attribute(record, attribute).map(|value| ((*attribute).to_string(), value))
         })
         .collect();
+    content.insert(
+        "RelatedItems".to_string(),
+        rendered_related_items(related_items),
+    );
+    for attribute in ALWAYS_REPORTED_OPS_ITEM_ATTRIBUTES {
+        content
+            .entry((*attribute).to_string())
+            .or_insert_with(|| UNSET_ATTRIBUTE_VALUE.to_string());
+    }
     OpsDataItem {
         type_name: OPS_DATA_TYPE_OPS_ITEM.to_string(),
         id: record.ops_item_id.clone(),
@@ -384,6 +472,19 @@ pub fn instance_information_item(id: &str, node: &ManagedNodeRecord) -> OpsDataI
 }
 
 impl ComAmazonawsSsmAmazonssmState {
+    /// How many resources are associated with the OpsItem `record` as related items \u2014 what
+    /// its OpsData reports under that attribute ([`rendered_related_items`]).
+    ///
+    /// The associations are held beside the OpsItem, keyed by the Region and the OpsItem they
+    /// belong to ([`super::ops_item_related_items`]), so this counts over THAT OpsItem's own
+    /// keys ([`ComAmazonawsSsmAmazonssmState::related_items_of`]): the work one summary does is
+    /// the associations of the OpsItems it reports rather than the Region's whole association
+    /// store once per OpsItem.
+    fn related_item_count(&self, record: &OpsItemRecord) -> usize {
+        self.related_items_of(&record.region, &record.ops_item_id)
+            .count()
+    }
+
     /// The OpsData of type `type_name` the Regions `regions` hold, in ascending id order.
     ///
     /// The order is what makes a summary's resume cursor total: it is the id of the resource
@@ -396,7 +497,9 @@ impl ComAmazonawsSsmAmazonssmState {
                 .ops_items
                 .values()
                 .filter(|record| regions.iter().any(|region| region == &record.region))
-                .map(ops_item_item)
+                .map(|record| {
+                    ops_item_item(record, self.related_item_count(record))
+                })
                 .collect(),
             OPS_DATA_TYPE_EC2_INSTANCE_INFORMATION => regions
                 .iter()

@@ -23,12 +23,14 @@
 //! every other published type has collected nothing here.
 //!
 //! PROVISIONAL ENTRIES: the attribute lists of `AWS:AWSComponent`, `AWS:Application`,
-//! `AWS:ComplianceItem`, `AWS:InstanceDetailedInformation` and `AWS:InstanceInformation` are the
-//! published ones, confirmed against a recorded schema read. The lists of
-//! `AWS:ComplianceSummary`, `AWS:File`, `AWS:Network`, `AWS:PatchSummary` and `AWS:WindowsRole`
-//! are reconstructed from the same published documentation and are NOT confirmed against a
-//! recorded read, so each of their consts says so: a later correction is a one-line change to the
-//! list it names, and nothing else here depends on their contents.
+//! `AWS:ComplianceItem`, `AWS:File`, `AWS:InstanceDetailedInformation` and
+//! `AWS:InstanceInformation` are the published ones, confirmed against a recorded schema read.
+//! The lists of `AWS:ComplianceSummary`, `AWS:Network`, `AWS:PatchSummary` and
+//! `AWS:WindowsRole` are reconstructed from the same published documentation and are NOT
+//! confirmed against a recorded read, so each of their consts says so: a later correction is a
+//! one-line change to the list it names, and nothing else here depends on their contents.
+//! (Recorded schema reads report the values of the four entries they diverge on as withheld,
+//! so what each of those four publishes is not readable from a replay either.)
 //!
 //! The NAMING rule is this module's other half, because the catalog is what makes it decidable:
 //! a type name is either one of the published names, spelled exactly — "Type name is case
@@ -51,10 +53,10 @@ pub struct PublishedInventoryType {
     pub version: &'static str,
     /// "The schema attributes for inventory", in the order the published schema lists them.
     pub attributes: &'static [&'static str],
-    /// The attributes of this type whose VALUES are numbers — a count, a core or socket
-    /// count, a size — so the published schema reports them with the number data type
-    /// ([`PublishedInventoryType::to_schema`]). Every other attribute of the type carries
-    /// the text one.
+    /// The attributes of this type the published schema reports with the NUMBER data type
+    /// ([`PublishedInventoryType::to_schema`]). Every other attribute of the type carries the
+    /// text one — which is what a published type reports for an attribute whose values READ
+    /// as numbers but are reported as text, a file's size among them ([`NO_NUMBERS`]).
     pub numeric_attributes: &'static [&'static str],
 }
 
@@ -63,11 +65,11 @@ impl PublishedInventoryType {
     /// rather than all of its own — which is how an aggregation read reports only the
     /// attributes it may count over ([`super::inventory::reported_schemas`]).
     ///
-    /// Each attribute carries the data type of the VALUES reported under it: the number one
-    /// where the attribute counts or measures something
-    /// ([`PublishedInventoryType::numeric_attributes`]) and the text one otherwise — the
-    /// same rule a custom type's schema follows, where the attributes are whatever its items
-    /// say ([`super::custom_inventory::custom_type_schema`]).
+    /// Each attribute carries the data type the published schema reports it with: the number
+    /// one for the attributes that type publishes as numbers
+    /// ([`PublishedInventoryType::numeric_attributes`]) and the text one for every other — a
+    /// custom type's schema follows the same rule over the attributes its items say
+    /// ([`super::custom_inventory::custom_type_schema`]).
     ///
     /// No `DisplayName`: "the alias name of the inventory type … used for display purposes",
     /// and Systems Manager publishes these types under their own names, so none is invented.
@@ -178,7 +180,9 @@ const COMPLIANCE_SUMMARY_ATTRIBUTES: &[&str] = &[
 ];
 
 /// The attributes of `AWS:File`: one file the collection was configured to look for, with the
-/// file's own metadata and the product it belongs to. PROVISIONAL (see the module docs).
+/// file's own metadata and the product it belongs to — the whole published list, in the order
+/// the published schema states it: the file's own identity and timestamps first, then the
+/// product it belongs to, whose publisher is named before the product's version.
 const FILE_ATTRIBUTES: &[&str] = &[
     "Name",
     "Size",
@@ -190,8 +194,8 @@ const FILE_ATTRIBUTES: &[&str] = &[
     "ProductName",
     "InstalledDir",
     "ProductLanguage",
-    "ProductVersion",
     "CompanyName",
+    "ProductVersion",
 ];
 
 /// The attributes of `AWS:InstanceDetailedInformation`: the node's CPU and kernel detail,
@@ -318,47 +322,39 @@ const WINDOWS_UPDATE_ATTRIBUTES: &[&str] = &[
 
 /// The attributes of `AWS:ComplianceSummary` whose values are numbers: the roll-up's own
 /// counts, one per severity on each side of the compliant/non-compliant split.
-const COMPLIANCE_SUMMARY_COUNTS: &[&str] = &[
-    "CompliantCriticalCount",
-    "CompliantHighCount",
-    "CompliantMediumCount",
-    "CompliantLowCount",
-    "CompliantInformationalCount",
-    "CompliantUnspecifiedCount",
-    "NonCompliantCriticalCount",
-    "NonCompliantHighCount",
-    "NonCompliantMediumCount",
-    "NonCompliantLowCount",
-    "NonCompliantInformationalCount",
-    "NonCompliantUnspecifiedCount",
-];
+/// The attributes of `AWS:ComplianceSummary` whose values are numbers: the roll-up's own
+/// counts, one per severity on each side of the compliant/non-compliant split. The published
+/// schema reports them with the TEXT data type all the same ([`NO_NUMBERS`]), so this list is
+/// the roll-up's documentation rather than a data type of its own.
+const COMPLIANCE_SUMMARY_COUNTS: &[&str] = NO_NUMBERS;
 
 /// The attributes of `AWS:PatchSummary` whose values are numbers: how many patches the last
 /// patch operation left in each state.
-const PATCH_SUMMARY_COUNTS: &[&str] = &[
-    "InstalledCount",
-    "InstalledOtherCount",
-    "InstalledPendingRebootCount",
-    "InstalledRejectedCount",
-    "MissingCount",
-    "FailedCount",
-    "UnreportedNotApplicableCount",
-    "NotApplicableCount",
-    "CriticalNonCompliantCount",
-    "SecurityNonCompliantCount",
-    "OtherNonCompliantCount",
-];
+/// See [`COMPLIANCE_SUMMARY_COUNTS`]: `AWS:PatchSummary`'s own counts are reported with the
+/// text data type too.
+const PATCH_SUMMARY_COUNTS: &[&str] = NO_NUMBERS;
 
-/// The attribute of `AWS:File` whose value is a number: the file's size in bytes.
-const FILE_NUMBERS: &[&str] = &["Size"];
+/// The attribute of `AWS:File` whose value is a number: the file's size in bytes, which the
+/// published schema reports with the TEXT data type
+/// (RECORDED BEHAVIOUR: corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-catalog-get-inventory-schema` step `task#1`, where the `AWS:File` entry carries
+/// `Size` as the text data type like every other attribute of the type).
+const FILE_NUMBERS: &[&str] = NO_NUMBERS;
 
 /// The attributes of `AWS:InstanceDetailedInformation` whose values are numbers: how many
 /// cores, processors, sockets the node has and how fast they run.
 const INSTANCE_DETAILED_INFORMATION_NUMBERS: &[&str] =
     &["CPUCores", "CPUs", "CPUSpeedMHz", "CPUSockets"];
 
-/// No attribute of the type carries a number, so every one of its attributes is reported
-/// with the text data type.
+/// No attribute of the type is published as a number, so every one of its attributes is
+/// reported with the text data type.
+///
+/// This is what a published type reports even for an attribute whose values READ as numbers:
+/// the recorded catalog carries a file's `Size` and a compliance or patch roll-up's counts as
+/// text, and the NUMBER data type is published for the processor counts and clock speed of
+/// `AWS:InstanceDetailedInformation` ([`INSTANCE_DETAILED_INFORMATION_NUMBERS`]) and for a
+/// CUSTOM type's attributes whose items report numbers
+/// ([`super::custom_inventory::custom_type_schema`]).
 const NO_NUMBERS: &[&str] = &[];
 
 /// The inventory types Systems Manager publishes, in ascending type-name order — the order a
@@ -517,6 +513,17 @@ pub fn invalid_type_name_message(type_name: &str) -> String {
         "Inventory type name [{type_name}] is invalid. {}",
         type_name_rules()
     )
+}
+
+/// How a DELETE of inventory refuses a type name that names no inventory type: the name the
+/// request carried, said not to name a valid type.
+///
+/// The delete words this refusal in its own sentence rather than in the one a schema read and
+/// an entry read carry ([`invalid_type_name_message`]), which is why the two are different
+/// functions: fixed text apart from the type name, which is echoed from the request.
+#[must_use]
+pub fn not_a_valid_type_message(type_name: &str) -> String {
+    format!("TypeName {type_name} is not a valid type")
 }
 
 /// How this service refuses a FILTER KEY whose type-name part names no inventory type: the

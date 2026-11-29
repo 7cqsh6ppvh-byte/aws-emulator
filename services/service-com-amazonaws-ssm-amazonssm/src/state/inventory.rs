@@ -251,6 +251,26 @@ pub const INVALID_FILTER: &str =
 pub const INVALID_AGGREGATOR: &str = "The specified aggregator isn't valid for the group type. \
                                       Verify that the aggregator you provided is supported.";
 
+/// How this service states a query naming MORE THAN ONE top-level aggregator: the aggregation
+/// a query answers is one count, so a list of them asks for more aggregations than the one
+/// result can hold.
+///
+/// Fixed text, with nothing of the request in it: WHICH aggregators were named does not change
+/// the rule, which is that one is the most a query may name at the top level.
+pub const ONE_TOP_LEVEL_AGGREGATOR: &str = "One and only one top level count aggregator is \
+                                            supported.";
+
+/// How this service states a list of top-level aggregators that do not even ask for the same
+/// KIND of aggregation — an expression in one of them and groups in another — which combines
+/// the aggregation facets themselves rather than naming one of them twice. The modelled
+/// `InvalidInventoryGroupException` is the class of that refusal, the groups being one of the
+/// facets being combined.
+///
+/// Fixed text, naming the facets rather than the request's own values.
+pub const MIXED_AGGREGATION_FACETS: &str = "Groups, Filters, SubAggregators, AttributeNames and \
+                                            Expressions can't be used together in multiple \
+                                            Aggregators.";
+
 /// How many counted entries one aggregated read may report, and so how many a query may
 /// ask it to count: the most an inventory item's content may carry
 /// (`InventoryResultItem$Content` targets `InventoryItemEntryList`, `len 0..10000`), since

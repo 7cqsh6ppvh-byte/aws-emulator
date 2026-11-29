@@ -118,3 +118,31 @@ Cause 10 ssm-put-inventory-capture-time-pattern#task#2: expected 2 validation er
 5. Causes 7-8: fixtures ssm-get-ops-summary-filter-key-length-bounds step task#2 and ssm-get-ops-summary-filter-type-enum step task#2.
 6. Cause 9: fixture ssm-list-compliance-items-filter-key-length-bounds step task#3.
 7. Cause 10: fixture ssm-put-inventory-capture-time-pattern step task#2.
+
+## Resolution
+
+Fixed: causes 2-10, and cause 1 for the one catalog entry this report's evidence states.
+Replay of this issue's units: seven of the eight fixtures pass and 14 of the 15 keys are fixed,
+with no other cause appearing.
+
+- Cause 1: the catalog's reference data
+  (`services/service-com-amazonaws-ssm-amazonssm/src/state/inventory_catalog.rs`). The recording
+  CONTRADICTS this report's account of the cause: the catalog's type names, their order, the paging
+  and the `DataType` casing are byte-exact, and the replay reports a difference at four of the
+  fifteen entries only, each an ATTRIBUTE LIST — `$.Schemas[3]` is `AWS:ComplianceSummary`, `[4]`
+  `AWS:File`, `[7]` `AWS:Network`, `[8]` `AWS:PatchSummary` and `[13]` `AWS:WindowsRole`. The one
+  entry this report quotes, `AWS:File`, is now byte-exact: its published attribute list ends
+  `ProductLanguage, CompanyName, ProductVersion`, and `Size` is published with the TEXT data type
+  like every other attribute of that type. RESIDUAL on the four others: the replay reports their
+  recorded values as withheld, this report quotes none of them and the model declares no attribute
+  name for any inventory type, so each stays the reconstructed documentation data its const marks
+  PROVISIONAL.
+- Causes 2-10: the delete's own invalid-type-name sentence; the inventory type name's constraint set
+  stated expression-first; `GetInventory`'s top-level aggregator rules (one aggregation per answer,
+  and the inventory-group refusal for a list combining the aggregation facets); the clause quoting a
+  list of modelled structures over every member each shape declares, with an unset one as `null`;
+  `GetOpsSummary`'s undefined-attribute refusal naming the attribute and the type it resolved; the
+  five attributes an `AWS:OpsItem` content row always states; the compliance reads' request-shape
+  refusal of a `Filters` entry they cannot narrow by; and the capture time's whole constraint set,
+  the published anchors included.
+

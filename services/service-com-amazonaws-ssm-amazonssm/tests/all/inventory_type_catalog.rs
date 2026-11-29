@@ -13,8 +13,9 @@
 //! type, plus the caller's own `Custom:` types the Region holds items of. A TypeName names an
 //! inventory type only if it is one of those published names spelled exactly or a `Custom:`
 //! name matching `^(Custom:)([a-zA-Z0-9]{3,93})$`; anything else is
-//! `InvalidTypeNameException` (HTTP 400) in the sentence stating those rules, wherever a type
-//! name is taken. A well-formed `Custom:` name stands for a type only while a write has
+//! `InvalidTypeNameException` (HTTP 400) wherever a type name is taken, in the sentence the
+//! operation that took it words such a refusal with — the reads state the naming rules, the
+//! delete states that the name names no valid type. A well-formed `Custom:` name stands for a type only while a write has
 //! defined it, so a read of one nothing stands under is refused too — in the sentence for
 //! THAT condition — and so is a delete of it, while a deletion LISTING answers the empty list
 //! it matches rather than a refusal.**
@@ -104,6 +105,13 @@ fn invalid_type_name(type_name: &str) -> String {
          inventory type name must satisfy regular expression pattern: \
          ^(Custom:)([a-zA-Z0-9]{{3,93}})$"
     )
+}
+
+/// The sentence a DELETE refuses a name that names no inventory type with, written out here
+/// independently of the service: fixed text apart from the type name, which is the value the
+/// request carried.
+fn not_a_valid_type(type_name: &str) -> String {
+    format!("TypeName {type_name} is not a valid type")
 }
 
 /// The sentence a well-formed custom type name nothing stands under is refused with when a
@@ -422,8 +430,9 @@ async fn a_custom_types_schema_is_what_its_items_say() {
 
 /// RULE: a type name names an inventory type only if it is a published name spelled exactly
 /// or a `Custom:` name matching `^(Custom:)([a-zA-Z0-9]{3,93})$`. Every operation that takes
-/// one refuses anything else with HTTP 400 `InvalidTypeNameException` and the sentence
-/// stating those rules, with the submitted name in it.
+/// one refuses anything else with HTTP 400 `InvalidTypeNameException`, in the sentence THAT
+/// operation words such a refusal with: the reads state the naming rules with the submitted
+/// name in them, and the DELETE states that the submitted name names no valid type.
 #[tokio::test]
 async fn a_type_name_outside_the_naming_rule_is_refused_wherever_it_is_taken() {
     // One row per rule a name can break: the case, and the name the request carries. The
@@ -449,16 +458,26 @@ async fn a_type_name_outside_the_naming_rule_is_refused_wherever_it_is_taken() {
 
     for (case, type_name) in refused {
         // The three operations that take a type name and resolve it: the schema read's
-        // filter, the entry read's required member, and the delete's.
+        // filter, the entry read's required member, and the delete's — each with the sentence
+        // it words the refusal in.
         let requests = [
-            ("GetInventorySchema", json!({ "TypeName": type_name })),
+            (
+                "GetInventorySchema",
+                json!({ "TypeName": type_name }),
+                invalid_type_name(type_name),
+            ),
             (
                 "ListInventoryEntries",
                 json!({ "InstanceId": NODE, "TypeName": type_name }),
+                invalid_type_name(type_name),
             ),
-            ("DeleteInventory", json!({ "TypeName": type_name })),
+            (
+                "DeleteInventory",
+                json!({ "TypeName": type_name }),
+                not_a_valid_type(type_name),
+            ),
         ];
-        for (operation, body) in requests {
+        for (operation, body, expected) in requests {
             let (status, reported) = call(&router, operation, &body).await;
             assert_eq!(
                 (status, error_code(&reported).as_str()),
@@ -468,9 +487,9 @@ async fn a_type_name_outside_the_naming_rule_is_refused_wherever_it_is_taken() {
             );
             assert_eq!(
                 error_message(&reported),
-                invalid_type_name(type_name),
-                "case {case:?} at {operation}: expected the sentence stating the naming rules, \
-                 got {:?}",
+                expected,
+                "case {case:?} at {operation}: expected the sentence that operation words this \
+                 refusal with, got {:?}",
                 error_message(&reported)
             );
         }

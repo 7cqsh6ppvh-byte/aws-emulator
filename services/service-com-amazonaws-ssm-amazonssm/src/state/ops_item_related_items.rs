@@ -308,23 +308,40 @@ impl ComAmazonawsSsmAmazonssmState {
             .map(|(_, record)| record)
     }
 
+    /// Every related item `ops_item_id` holds in `region`, in ascending association-id order.
+    ///
+    /// The walk starts at that OPSITEM's own first key and stops at its last, so it visits
+    /// only the associations of the one OpsItem rather than the Region's — which is what lets
+    /// a reader that is already per-OpsItem ([`super::ops_data`]'s projection of one) stay
+    /// linear in that OpsItem's own associations.
+    pub fn related_items_of<'a>(
+        &'a self,
+        region: &str,
+        ops_item_id: &str,
+    ) -> impl Iterator<Item = &'a RelatedItemRecord> + 'a {
+        let region = region.to_string();
+        let ops_item_id = ops_item_id.to_string();
+        self.ops_item_related_items
+            .range((region.clone(), ops_item_id.clone(), String::new())..)
+            .take_while(move |((held_region, held_ops_item, _), _)| {
+                *held_region == region && *held_ops_item == ops_item_id
+            })
+            .map(|(_, record)| record)
+    }
+
     /// The association `ops_item_id` already holds for `resource_uri`, or `None` when that
     /// ARN is not associated with the OpsItem yet: one resource is a related item of an
     /// OpsItem at most once.
     ///
-    /// The walk is over that OpsItem's own keys alone, for the reason above.
+    /// The walk is over that OpsItem's own keys alone ([`Self::related_items_of`]), for the
+    /// reason above.
     pub fn related_item_for_resource(
         &self,
         region: &str,
         ops_item_id: &str,
         resource_uri: &str,
     ) -> Option<&RelatedItemRecord> {
-        self.ops_item_related_items
-            .range((region.to_string(), ops_item_id.to_string(), String::new())..)
-            .take_while(|((held_region, held_ops_item, _), _)| {
-                held_region == region && held_ops_item == ops_item_id
-            })
-            .map(|(_, record)| record)
+        self.related_items_of(region, ops_item_id)
             .find(|held| held.resource_uri == resource_uri)
     }
 

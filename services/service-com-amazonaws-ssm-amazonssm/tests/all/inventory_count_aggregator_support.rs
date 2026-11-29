@@ -264,23 +264,15 @@ async fn the_refusal_names_the_rejected_aggregator_wherever_it_sits() {
     let router = service_with_fleet();
 
     // (case, the Aggregators list, the attribute the refusal must name). The rejected
-    // aggregator is named whether it is the last of a list at the modelled bound
-    // (`InventoryAggregatorList`, len 1..10) or nested under aggregators that are themselves
-    // countable — and the attribute it names is the one THAT aggregator asked for, not the one
-    // of some other aggregator of the same request.
-    let ten: Vec<Value> = AGGREGATABLE
-        .iter()
-        .cycle()
-        .take(9)
-        .map(|attribute| json!({ "Expression": expression(attribute) }))
-        .chain(std::iter::once(
-            json!({ "Expression": expression("SourceType") }),
-        ))
-        .collect();
+    // aggregator is named whether it sits at the top level or nested under aggregators that
+    // are themselves countable — and the attribute it names is the one THAT aggregator asked
+    // for, not the one of some other aggregator of the same request. (A list of several
+    // TOP-LEVEL aggregators is refused for the count it asks for, before any one of them is
+    // looked up, so the deeper rows nest instead.)
     let cases: Vec<(&str, Value, &str)> = vec![
         (
-            "the last of a list at the modelled bound of ten",
-            json!(ten),
+            "the one top-level aggregator of the request",
+            json!([{ "Expression": expression("SourceType") }]),
             "SourceType",
         ),
         (
@@ -295,11 +287,11 @@ async fn the_refusal_names_the_rejected_aggregator_wherever_it_sits() {
             "IamRole",
         ),
         (
-            "the first rejected one, where a later aggregator is rejected too",
-            json!([
-                { "Expression": expression("AgentStatus") },
-                { "Expression": expression("AvailabilityZone") },
-            ]),
+            "the first rejected one, where a later nested aggregator is rejected too",
+            json!([{
+                "Expression": expression("AgentStatus"),
+                "Aggregators": [{ "Expression": expression("AvailabilityZone") }],
+            }]),
             "AgentStatus",
         ),
     ];

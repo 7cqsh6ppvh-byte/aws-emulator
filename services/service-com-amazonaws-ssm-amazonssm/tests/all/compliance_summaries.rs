@@ -14,7 +14,7 @@
 //! (`smithy_query(query="closure", operation="ListComplianceSummaries")`). Around that
 //! computation: a `Filters` entry narrows the items the roll-up is over — the same filter keys
 //! the item read narrows by — a key that names no member of a compliance item is refused
-//! `InvalidFilter`, the page is capped by the one `MaxResults` the member's documentation names
+//! `ValidationException`, the page is capped by the one `MaxResults` the member's documentation names
 //! ("Currently, you can specify null or 50", so every other in-range value is refused
 //! `ValidationException`) with a `NextToken` that resumes after the type it stopped at, and a
 //! token this endpoint did not mint is refused `InvalidNextToken`.
@@ -255,7 +255,7 @@ async fn the_summary_of_a_type_counts_the_resources_and_severities_of_its_items(
 
 /// RULE: a `Filters` entry narrows the items the roll-up is over — the same filter keys the
 /// item read narrows by — and a key naming no member of a compliance item is refused
-/// `InvalidFilter`.
+/// `ValidationException`.
 #[tokio::test]
 async fn a_filter_narrows_the_items_the_summary_is_computed_from() {
     let (router, engine) = router_with_engine();
@@ -332,8 +332,9 @@ async fn a_filter_narrows_the_items_the_summary_is_computed_from() {
     );
     assert_eq!(
         error_code(&answered),
-        "InvalidFilter",
-        "case \"an unknown filter key\": expected the modelled refusal, got {answered}"
+        "ValidationException",
+        "case \"an unknown filter key\": expected the request-shape refusal the compliance \
+         reads answer such an entry with, got {answered}"
     );
 }
 
