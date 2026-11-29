@@ -609,11 +609,16 @@ async fn label_calls_refuse_a_name_or_version_the_store_does_not_hold() {
             parameter_version: Some(1),
             expected_code: "ParameterNotFound",
         },
+        // An ARN is no value these operations' `Name` takes at all ("You can't enter the
+        // Amazon Resource Name (ARN) for a parameter, only the parameter name itself",
+        // `smithy_query(query="doc", shape="LabelParameterVersionRequest", member="Name")`),
+        // so it is REFUSED rather than reported absent — the rule's own suite is
+        // `all/parameter_arn_names_are_refused.rs`.
         RefusalRow {
             case: "a full ARN rather than the parameter name itself",
             name: format!("arn:aws:ssm:{REGION}:{ACCOUNT}:parameter{name}"),
             parameter_version: Some(1),
-            expected_code: "ParameterNotFound",
+            expected_code: "ValidationException",
         },
         RefusalRow {
             case: "a version past the newest the parameter carries",
@@ -754,11 +759,10 @@ async fn a_batch_delete_partitions_its_names_by_what_the_store_held() {
             asked: "/batch/kept:1".to_string(),
             deleted: false,
         },
-        DeleteRow {
-            case: "a full ARN rather than the parameter name itself",
-            asked: format!("arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/batch/kept"),
-            deleted: false,
-        },
+        // An ARN is no value this operation's names take at all, so a batch carrying one is
+        // refused outright rather than reporting it among the names that resolved to
+        // nothing: `all/parameter_arn_names_are_refused.rs` is that rule's own suite, and
+        // no row here carries one.
     ];
 
 

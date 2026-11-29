@@ -692,9 +692,10 @@ async fn a_refused_write_and_a_read_publish_nothing() {
         .unwrap_or_else(|| panic!("case {case:?}: expected an ARN in {read}"))
         .to_string();
 
-    // Each of these changes no parameter: a put of an existing name without `Overwrite`, a
-    // put that would change the type, the delete of a name this Region holds no parameter
-    // for, and the reads.
+    // Each of these changes no parameter: a put of an existing name without `Overwrite`, an
+    // overwrite carrying tags — which a put may not do, tags being the parameter's rather
+    // than a version's — the delete of a name this Region holds no parameter for, and the
+    // reads.
     let changes_nothing = [
         (
             "a put of an existing name without Overwrite",
@@ -702,12 +703,13 @@ async fn a_refused_write_and_a_read_publish_nothing() {
             json!({ "Name": name, "Value": "second", "Type": "String" }),
         ),
         (
-            "a put that would change the type",
+            "an overwrite that carries tags",
             "PutParameter",
             json!({
                 "Name": name,
                 "Value": "second",
-                "Type": "SecureString",
+                "Type": "String",
+                "Tags": [{ "Key": "Environment", "Value": "Dev" }],
                 "Overwrite": true,
             }),
         ),

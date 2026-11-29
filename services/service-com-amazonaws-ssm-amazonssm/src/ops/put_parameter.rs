@@ -8,7 +8,10 @@
 //! [`crate::state`]. A put against a name that already exists is refused unless
 //! `Overwrite` is set, and an overwrite APPENDS a version rather than replacing the
 //! stored one, so an earlier value stays reachable through a `name:version` selector
-//! until the documented 100-version retention displaces it.
+//! until the documented 100-version retention displaces it. Every attribute of the
+//! version is the appending put's to state, its `Type` included: an overwrite that states
+//! another type stores a version of that type beside the ones before it, which is how a
+//! parameter already in the store comes to be encrypted.
 //!
 //! Implementing this operation also closes `issues/.../ssm-putparameter-stub.md`, which
 //! asks for exactly this handler; `GetParameter` needs it to have anything to read.
@@ -39,7 +42,9 @@
 //! ## Parameter policies
 //!
 //! A `Policies` document is validated against the supported policy types, their
-//! documented limits and the sets they may form (an `ExpirationNotification` stands only
+//! documented limits, the forms their attributes state things in (the time an expiration
+//! comes due is an instant, a notification's period is measured in one of the documented
+//! units) and the sets they may form (an `ExpirationNotification` stands only
 //! beside the `Expiration` whose time it notifies about) and is persisted with the
 //! version, but no policy EFFECT is materialised: an `Expiration` whose timestamp has
 //! passed does not delete the parameter here, and no `ExpirationNotification` event is
@@ -374,13 +379,24 @@ enum PolicyRejection {
     Limit(String),
 }
 
+/// What a policy attribute STATES, as the refusal of a value outside its form quotes it: a
+/// JSON string states its own characters, and any other JSON value its own text, so the
+/// sentence names the value the request carried however the document spelled it.
+fn attribute_text(value: &::serde_json::Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_string)
+}
+
 /// How many policies the `Policies` document carries, or why it is refused.
 ///
 /// `Policies` is "one or more policies to apply to a parameter. This operation takes a
 /// JSON array", and the rules applied here are the ones the modelled policy errors
 /// state: the supported policy types (`InvalidPolicyTypeException`), at most
 /// [`crate::state::MAX_POLICIES`] of them (`PoliciesLimitExceededException`), and an
-/// `Attributes` value that is a policy attribute map
+/// `Attributes` value that is a policy attribute map whose attributes state what they state
+/// in the FORM the service states it in — an instant for the time an expiration comes due,
+/// one of the documented units for the period a notification is measured in
 /// (`InvalidPolicyAttributeException`) — plus the two ways a SET of policies conflicts
 /// with itself, which `IncompatiblePolicyException` reports: a type that configures ONE
 /// thing about the parameter stated twice ("You can't, for example, specify two Expiration
@@ -437,13 +453,34 @@ fn policy_count(policies: Option<&str>) -> Result<usize, PolicyRejection> {
                 crate::state::unsupported_policy_type_message(policy_type),
             ));
         }
-        if policy
-            .get("Attributes")
-            .is_some_and(|attributes| !attributes.is_object())
-        {
-            return Err(PolicyRejection::Attribute(format!(
-                "the Attributes of the {policy_type} policy is not a policy attribute map"
-            )));
+        if let Some(attributes) = policy.get("Attributes") {
+            let Some(attributes) = attributes.as_object() else {
+                return Err(PolicyRejection::Attribute(format!(
+                    "the Attributes of the {policy_type} policy is not a policy attribute map"
+                )));
+            };
+            // Each attribute states one thing about the policy in the FORM that thing has:
+            // the time an expiration comes due is an instant, and the unit a notification's
+            // lead or lag is measured in is one of the units the service states them in. An
+            // attribute outside its form configures a policy that could never act, so the
+            // put is refused — naming the value, which is what is wrong with it — rather
+            // than stored ([`crate::state::is_policy_timestamp`]).
+            if let Some(stated) = attributes.get(crate::state::POLICY_ATTRIBUTE_TIMESTAMP) {
+                let stated = attribute_text(stated);
+                if !crate::state::is_policy_timestamp(&stated) {
+                    return Err(PolicyRejection::Attribute(
+                        crate::state::invalid_timestamp_message(&stated),
+                    ));
+                }
+            }
+            if let Some(stated) = attributes.get(crate::state::POLICY_ATTRIBUTE_UNIT) {
+                let stated = attribute_text(stated);
+                if !crate::state::is_policy_notification_unit(&stated) {
+                    return Err(PolicyRejection::Attribute(
+                        crate::state::invalid_unit_message(),
+                    ));
+                }
+            }
         }
         // A type that may not repeat configures ONE thing about the parameter, so a second
         // policy of it configures that thing twice over ("You can't, for example, specify two
@@ -730,24 +767,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "Specifying a parameter type isn't required when updating a parameter. You
         // must specify a parameter type when creating a parameter."
+        //
+        // The `Type` belongs to the VERSION this put appends rather than to the parameter:
+        // an overwrite "APPENDS a version rather than replacing the stored one" (the module
+        // docs), so the type the request states is the type the new version carries whatever
+        // the versions before it carry, and a plaintext parameter is encrypted by overwriting
+        // it as a `SecureString` — which is how an existing parameter is brought under a KMS
+        // key at all. RECORDED BEHAVIOUR: such a put is served, answering the version it
+        // appended and the tier it was served in, and every later read reports that version's
+        // own type and value.
         let type_ = match (
             input.r#type.clone(),
             existing.as_ref().and_then(|held| held.type_.clone()),
         ) {
-            // "Parameter Store doesn't support changing a parameter type in a
-            // hierarchy. For example, you can't change a parameter from a String type
-            // to a SecureString type. You must create a new, unique parameter."
-            (Some(requested), Some(stored)) if requested != stored => {
-                return Err(PutParameterErrorModeled::HierarchyTypeMismatchException(
-                    HierarchyTypeMismatchException {
-                        message: Some(format!(
-                            "Parameter {name} is a {stored} parameter: Parameter Store doesn't \
-                             support changing a parameter type to {requested}"
-                        )),
-                    },
-                )
-                .into())
-            }
             (Some(requested), _) => requested,
             (None, Some(stored)) => stored,
             (None, None) => {
@@ -816,10 +848,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // How large the value IS, as a tier's content size limit counts it: in characters,
+        // the unit that limit is stated and refused in
+        // ([`crate::state::value_length`]) — read once, so the tier this put resolves to and
+        // the limit it is then held to measure the same value the same way.
+        let value_length = crate::state::value_length(&input.value);
         let tier = crate::state::resolve_tier(
             input.tier.as_deref(),
             existing.as_ref().and_then(|held| held.tier.as_deref()),
-            input.value.len(),
+            value_length,
             has_policies,
             parameters_in_region,
         );
@@ -845,7 +882,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(why));
         }
         let limit = crate::state::value_limit(&tier);
-        if input.value.len() > limit {
+        if value_length > limit {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::value_limit_message(&tier),
             ));

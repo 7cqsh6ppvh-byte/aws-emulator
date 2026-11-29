@@ -810,6 +810,64 @@ fn policy_type_in_prose(policy_type: &str) -> String {
 /// `PoliciesLimitExceededException` doc).
 pub const MAX_POLICIES: usize = 10;
 
+/// The attribute an expiration states the time it comes due in: "When you create the policy,
+/// you specify the expiration date" (`PutParameter`'s `Policies` doc), which is an instant.
+pub const POLICY_ATTRIBUTE_TIMESTAMP: &str = "Timestamp";
+
+/// The attribute a notification states the time unit of its lead or lag in: a notification is
+/// raised "before or after the expiration time is reached, in units of days or hours" (same
+/// doc), so the unit is one of [`POLICY_NOTIFICATION_UNITS`].
+pub const POLICY_ATTRIBUTE_UNIT: &str = "Unit";
+
+/// The time units a notification's period may be stated in: "in units of days or hours"
+/// (`PutParameter`'s `Policies` doc).
+pub const POLICY_NOTIFICATION_UNITS: &[&str] = &["Days", "Hours"];
+
+/// Whether `value` names one of the time units a notification's period may be stated in.
+///
+/// The unit is a UNIT and not a spelling of one, so which of them a document names is read
+/// without regard to case — the refusal of a unit outside the set lists them in one case of
+/// its own ([`invalid_unit_message`]), which no document has to echo.
+pub fn is_policy_notification_unit(value: &str) -> bool {
+    POLICY_NOTIFICATION_UNITS
+        .iter()
+        .any(|unit| unit.eq_ignore_ascii_case(value))
+}
+
+/// Whether `value` is an instant a policy attribute may state a time as.
+///
+/// An expiration's time is an ISO-8601 instant (`2035-01-01T00:00:00.000Z`), read by the
+/// maintained ISO-8601 reader this crate already uses for the instants a schedule states —
+/// with an offset, which is the form the service documents, or without one, which the same
+/// extended form admits.
+pub fn is_policy_timestamp(value: &str) -> bool {
+    ::chrono::DateTime::parse_from_rfc3339(value).is_ok()
+        || ::chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
+}
+
+/// What a policy attribute stating a time that is no instant is refused with: the sentence
+/// names the VALUE the request carried, which is the whole of what is wrong with it.
+pub fn invalid_timestamp_message(value: &str) -> String {
+    format!("Invalid timestamp format: {value}.")
+}
+
+/// What a policy attribute stating a time unit outside [`POLICY_NOTIFICATION_UNITS`] is
+/// refused with: the units a notification's period MAY be stated in, which is what such a
+/// caller needs, and nothing of the request — the unit it sent is not echoed back.
+///
+/// The set is listed upper-case, as the service names the units themselves rather than the
+/// spelling a document writes one in.
+pub fn invalid_unit_message() -> String {
+    format!(
+        "Supported time units: {}",
+        POLICY_NOTIFICATION_UNITS
+            .iter()
+            .map(|unit| unit.to_uppercase())
+            .collect::<Vec<String>>()
+            .join(" ")
+    )
+}
+
 /// The status a stored parameter policy is reported in: "Pending (the policy hasn't
 /// been enforced or applied yet)" (the `ParameterInlinePolicy$PolicyStatus` doc).
 ///
@@ -1025,6 +1083,19 @@ pub fn value_limit(tier: &str) -> usize {
     } else {
         STANDARD_VALUE_LIMIT
     }
+}
+
+/// How large a parameter value IS, as a tier's content size limit counts it: in CHARACTERS,
+/// which is the unit the refusal of a value past that limit states it in ("support a maximum
+/// parameter value of 4096 characters", [`value_limit_message`]) and the unit a length
+/// requirement of this API is counted in throughout. So a value of non-ASCII text is held to
+/// the same number of characters as one of ASCII, whatever its UTF-8 encoding takes.
+///
+/// The ONE reading of a parameter value's size for this service, so the tier a put resolves
+/// to ([`resolve_tier`]) and the limit it is then held to ([`value_limit`]) cannot disagree
+/// about how large the same value is.
+pub fn value_length(value: &str) -> usize {
+    value.chars().count()
 }
 
 /// The tier a put serves the parameter in.
@@ -1693,6 +1764,29 @@ pub struct ParameterQuery<'a> {
     pub account: Option<&'a str>,
 }
 
+/// What a call whose `Name` may not be an Amazon Resource Name is refused with: "You can't
+/// enter the Amazon Resource Name (ARN) for a parameter, only the parameter name itself"
+/// (`DeleteParameter$Name`, `DeleteParameters$Names`, `LabelParameterVersion$Name` and
+/// `UnlabelParameterVersion$Name` all carry that note), applied as a refusal of the request
+/// rather than as a name that resolves to nothing.
+///
+/// Wholly fixed text with no part of the request in it: what it has to say is that this
+/// operation takes no ARN at all, so a caller learns to send the parameter's name instead of
+/// retrying the same ARN against a parameter that is really there.
+pub const PARAMETER_ARN_UNSUPPORTED_MESSAGE: &str =
+    "Parameter ARN is not supported for this operation.";
+
+/// Whether `name` is written as an Amazon Resource Name rather than as a parameter name.
+///
+/// An ARN opens with [`ARN_PREFIX`] and a parameter name can carry no colon at all, so the
+/// prefix alone tells the two apart — whatever service, Region, account or resource type the
+/// rest of the ARN names. The ONE reading of that question for this service, so every
+/// operation that takes no ARN recognises the same values as one
+/// ([`PARAMETER_ARN_UNSUPPORTED_MESSAGE`]).
+pub fn is_arn_form(name: &str) -> bool {
+    name.starts_with(ARN_PREFIX)
+}
+
 /// What `name` names, or `None` when it is an ARN that names no `ssm` parameter.
 ///
 /// `GetParameter` takes "the name or Amazon Resource Name (ARN) of the parameter that
@@ -2209,6 +2303,14 @@ pub enum AllowedPatternRejection {
     Value(String),
 }
 
+/// What a write whose `AllowedPattern` is no regular expression this service can evaluate is
+/// refused with: wholly fixed text naming the request MEMBER whose expression could not be
+/// read, and nothing of the request — neither the expression itself nor the reason the
+/// compiler gave for it, which states this emulator's own regular-expression engine rather
+/// than anything about the request.
+pub const UNCOMPILABLE_ALLOWED_PATTERN_MESSAGE: &str =
+    "The syntax of the allowedPattern parameter is invalid.";
+
 /// Why `value` does not satisfy `pattern`, or `None` when it does (or when the write named
 /// no pattern).
 ///
@@ -2237,11 +2339,10 @@ pub fn allowed_pattern_rejection(
     let anchored = format!("^(?:{pattern})$");
     let expression = match compiled_pattern(&anchored) {
         Ok(expression) => expression,
-        Err(why) => {
-            return Some(AllowedPatternRejection::Pattern(format!(
-                "AllowedPattern '{pattern}' is not a regular expression this service can \
-                 evaluate: {why}"
-            )))
+        Err(_) => {
+            return Some(AllowedPatternRejection::Pattern(
+                UNCOMPILABLE_ALLOWED_PATTERN_MESSAGE.to_string(),
+            ))
         }
     };
     let satisfied = if type_ == TYPE_STRING_LIST {

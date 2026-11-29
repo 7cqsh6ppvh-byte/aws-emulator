@@ -170,6 +170,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for name in &input.names {
             let trimmed = crate::state::trimmed_name(name)
                 .map_err(crate::scaffolded::Scaffolded::validation)?;
+            // "You can't enter the Amazon Resource Name (ARN) for a parameter, only the
+            // parameter name itself" (`DeleteParameters$Names`): an ARN is not a value this
+            // operation's names take at all, so the request is refused for carrying one —
+            // as it is refused for a name with spaces between characters — rather than
+            // reporting it among the names that resolved to nothing, which would tell the
+            // caller a parameter that is really there is missing
+            // ([`crate::state::PARAMETER_ARN_UNSUPPORTED_MESSAGE`]).
+            if crate::state::is_arn_form(trimmed) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::PARAMETER_ARN_UNSUPPORTED_MESSAGE,
+                ));
+            }
             if !asked.contains(&trimmed) {
                 asked.push(trimmed);
             }
@@ -190,11 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             let mut store = state.lock();
             for name in asked {
-                // "You can't enter the Amazon Resource Name (ARN) for a parameter, only the
-                // parameter name itself" (`DeleteParametersRequest$Names`), and a delete
-                // addresses the parameter rather than one of its versions — so a name that
-                // is an ARN or carries a version or label selector names nothing this
-                // operation can delete, which it REPORTS rather than refuses.
+                // A delete addresses the parameter rather than one of its versions, so a
+                // name carrying a version or label selector names nothing this operation
+                // can delete, which it REPORTS rather than refuses. (An ARN is no name
+                // this operation takes at all, and was refused above.)
                 let Some(query) = crate::state::parse_parameter_query(name) else {
                     invalid_parameters.push(name.to_string());
                     continue;

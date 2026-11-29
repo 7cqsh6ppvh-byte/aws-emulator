@@ -203,6 +203,12 @@ async fn a_delete_reaches_only_the_region_it_is_signed_for() {
 /// A delete that addresses a VERSION rather than the parameter names nothing this
 /// operation can remove: `DeleteParameter` takes "the name of the parameter to delete",
 /// not a version selector, so the parameter is left as it is.
+///
+/// An ARN is not a value this operation's `Name` takes at all ("You can't enter the Amazon
+/// Resource Name (ARN) for a parameter, only the parameter name itself",
+/// `smithy_query(query="doc", shape="DeleteParameterRequest", member="Name")`), so it is
+/// refused rather than reported absent — `all/parameter_arn_names_are_refused.rs` is that
+/// rule's own suite.
 #[tokio::test]
 async fn a_delete_addressing_a_version_removes_nothing() {
     let router = router();
@@ -214,11 +220,7 @@ async fn a_delete_addressing_a_version_removes_nothing() {
     )
     .await;
 
-    for addressed in [
-        format!("{name}:1"),
-        format!("{name}:label"),
-        format!("arn:aws:ssm:{REGION}:{}:parameter{name}", engine::EMULATOR_ACCOUNT_ID),
-    ] {
+    for addressed in [format!("{name}:1"), format!("{name}:label")] {
         let (status, refused) =
             call(&router, "DeleteParameter", &json!({ "Name": addressed })).await;
         assert_eq!(

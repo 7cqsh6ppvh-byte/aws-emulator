@@ -196,10 +196,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "You can't enter the Amazon Resource Name (ARN) for a parameter, only the
-        // parameter name itself" (`UnlabelParameterVersionRequest$Name`), and the version
-        // is named by `ParameterVersion` rather than by a selector on the name — so
-        // neither an ARN nor a `name:selector` names a parameter this operation can
-        // unlabel.
+        // parameter name itself" (`UnlabelParameterVersionRequest$Name`): an ARN is no value
+        // this operation's `Name` takes, so the request is refused for carrying one
+        // ([`crate::state::PARAMETER_ARN_UNSUPPORTED_MESSAGE`]) rather than answered as a
+        // name nothing is stored under.
+        if crate::state::is_arn_form(name) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::PARAMETER_ARN_UNSUPPORTED_MESSAGE,
+            ));
+        }
+        // The version is named by `ParameterVersion` rather than by a selector on the name,
+        // so a `name:selector` names no parameter this operation can unlabel.
         let Some(query) = crate::state::parse_parameter_query(name) else {
             return Err(not_found().into());
         };

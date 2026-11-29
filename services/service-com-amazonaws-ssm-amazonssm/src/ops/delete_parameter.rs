@@ -13,6 +13,11 @@
 //! A name the store does not hold is the modelled `ParameterNotFound` rather than a
 //! success: "the parameter couldn't be found. Verify the name and try again."
 //!
+//! A name written as an ARN is a different answer: this operation takes "the parameter name
+//! itself" and no ARN at all, so such a request is REFUSED for the form it carries
+//! ([`crate::state::PARAMETER_ARN_UNSUPPORTED_MESSAGE`]) instead of being reported absent —
+//! the parameter an ARN spells is usually one the store really holds.
+//!
 //! A name in the hierarchy AWS reserves for its OWN published parameters
 //! ([`crate::state::public_parameters`]) is not the account's to delete, and this refusal
 //! is not that it is missing: such a call is denied, with the sentence the name's place in
@@ -186,9 +191,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "You can't enter the Amazon Resource Name (ARN) for a parameter, only the
-        // parameter name itself" (`DeleteParameter$Name`), and a delete addresses the
-        // parameter rather than one of its versions — so a name carrying a version or
-        // label selector names nothing this operation can delete.
+        // parameter name itself" (`DeleteParameter$Name`): an ARN is not a value this
+        // operation's `Name` takes at all, so the request is REFUSED for carrying one
+        // ([`crate::state::PARAMETER_ARN_UNSUPPORTED_MESSAGE`]) instead of being answered as
+        // if it had named a parameter nothing is stored under — the parameter the ARN spells
+        // may well be there, and a caller told it is missing retries the same ARN forever.
+        if crate::state::is_arn_form(name) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::PARAMETER_ARN_UNSUPPORTED_MESSAGE,
+            ));
+        }
+        // A delete addresses the parameter rather than one of its versions, so a name
+        // carrying a version or label selector names nothing this operation can delete.
         let Some(query) = crate::state::parse_parameter_query(name) else {
             return Err(not_found().into());
         };
