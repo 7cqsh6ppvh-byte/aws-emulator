@@ -220,6 +220,10 @@ impl Emulator {
                 // Nothing is owed on this alias: it is written into the store already in the
                 // status an alias ready for use rests in.
                 pending_status: None,
+                // Nothing has pointed this alias at a version: it is written into the store
+                // on the bot's working copy, the way a bot's test alias is created, so it
+                // carries no version episode of its own.
+                version_history: Vec::new(),
             },
         );
         control_plane.bot_locales.insert(

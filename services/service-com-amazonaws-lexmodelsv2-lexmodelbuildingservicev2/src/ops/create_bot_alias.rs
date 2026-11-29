@@ -257,16 +257,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let bot_alias_id = store.mint_bot_alias_id();
+        // An alias created without a version points at the bot's working copy, which is
+        // the version the modelled `BotVersion` admits beside a number.
+        let bot_version = input
+            .bot_version
+            .unwrap_or_else(|| crate::state::DRAFT_BOT_VERSION.to_string());
         let mut alias = crate::state::BotAlias {
             bot_id: input.bot_id.clone(),
             bot_alias_id: bot_alias_id.clone(),
             bot_alias_name: input.bot_alias_name,
             description: input.description,
-            // An alias created without a version points at the bot's working copy, which
-            // is the version the modelled `BotVersion` admits beside a number.
-            bot_version: input
-                .bot_version
-                .unwrap_or_else(|| crate::state::DRAFT_BOT_VERSION.to_string()),
+            bot_version: bot_version.clone(),
             bot_alias_status: crate::state::BOT_ALIAS_STATUS_CREATING.to_string(),
             creation_date_time: now,
             last_updated_date_time: now,
@@ -275,7 +276,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             sentiment_analysis_settings: input.sentiment_analysis_settings,
             tags: input.tags,
             pending_status: None,
+            version_history: Vec::new(),
         };
+        // This create is the call that pointed the alias at that version, so it opens the
+        // alias's first episode on it — the history `DescribeBotAlias` reports.
+        alias.point_at_version(&bot_version, now);
         // "When the alias is ready to be used, it is put into the Available state", which
         // is where an alias Amazon Lex has finished creating settles.
         alias.schedule_status(

@@ -200,10 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             bot_alias_locale_settings: alias.bot_alias_locale_settings.clone(),
             conversation_log_settings: alias.conversation_log_settings.clone(),
             sentiment_analysis_settings: alias.sentiment_analysis_settings.clone(),
-            // The history of the versions an alias has pointed at is written by the call
-            // that RE-POINTS one (`UpdateBotAlias`), which nothing in this slice does, so
-            // an alias reports no event of its own yet.
-            bot_alias_history_events: None,
+            // One event per episode of this alias pointing at a version of its bot, read
+            // off the record: the version it pointed at, when it began pointing at it,
+            // and when that ended — unset for the episode still in force.
+            bot_alias_history_events: alias.history_events(),
             bot_alias_status: Some(alias.bot_alias_status.clone()),
             bot_id: Some(alias.bot_id.clone()),
             creation_date_time: Some(crate::state::to_date_time(alias.creation_date_time)),

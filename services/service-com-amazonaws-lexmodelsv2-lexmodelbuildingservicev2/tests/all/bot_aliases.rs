@@ -17,7 +17,10 @@
 //!   nothing backs lists nothing, and an alias does not outlive its bot;
 //! * the listing is ordered and paged: a page holds no more than `maxResults` entries
 //!   and `nextToken` resumes the same total order without losing or repeating an entry;
-//! * a page size or token the model or this operation does not accept is refused.
+//! * a page size or token the model or this operation does not accept is refused;
+//! * an alias records one history episode per version it is pointed at — the version, the
+//!   instant the pointer was set, and no end until another pointer replaces it — which is
+//!   what `DescribeBotAlias` reports back.
 
 use std::collections::BTreeSet;
 
@@ -396,6 +399,27 @@ async fn delete_alias(
     .await
 }
 
+/// Cut a numbered version of the bot's working copy and answer the number
+/// `CreateBotVersion` assigned, so no caller of this writes a version number of its own.
+async fn create_bot_version(router: &MultiServiceRouter, bot_id: &str) -> String {
+    let (status, version) = call(
+        router,
+        "PUT",
+        &format!("/bots/{bot_id}/botversions"),
+        Some(json!({
+            "botVersionLocaleSpecification": {
+                "en_US": { "sourceBotVersion": state::DRAFT_BOT_VERSION },
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "CreateBotVersion for {bot_id}: expected 202, got {status} {version:?}"
+    );
+    text(&version, "botVersion")
+}
+
 /// A bot carrying one `en_US` locale with one intent on its `DRAFT` version, and one
 /// NUMBERED version cut from that locale — which is the estate an alias points into.
 ///
@@ -425,22 +449,8 @@ async fn bot_with_a_version(router: &MultiServiceRouter, bot_name: &str) -> (Str
         ),
     )
     .await;
-    let (status, version) = call(
-        router,
-        "PUT",
-        &format!("/bots/{bot_id}/botversions"),
-        Some(json!({
-            "botVersionLocaleSpecification": {
-                "en_US": { "sourceBotVersion": state::DRAFT_BOT_VERSION },
-            },
-        })),
-    )
-    .await;
-    assert_eq!(
-        status, 202,
-        "CreateBotVersion for {bot_name}: expected 202, got {status} {version:?}"
-    );
-    (bot_id, text(&version, "botVersion"))
+    let bot_version = create_bot_version(router, &bot_id).await;
+    (bot_id, bot_version)
 }
 
 /// The alias the deadline waits for, read again until it carries `Available` — the status
@@ -696,6 +706,239 @@ async fn creating_an_alias_outside_what_the_service_accepts_is_refused() {
         status, 202,
         "a version the bot holds must be accepted, got {status} {accepted:?}"
     );
+}
+
+/// How a row names the version the alias it creates points at.
+enum Pointer {
+    /// The first number `CreateBotVersion` handed out, named by the create.
+    Numbered,
+    /// A LATER number, cut as the row runs: the version value differs, the rule does not.
+    LaterNumbered,
+    /// Nothing: the create leaves `botVersion` out, which points the alias at the bot's
+    /// working copy — the only way to name it, since `CreateBotAlias` constrains the
+    /// member it is given to `^[0-9]+$`.
+    Omitted,
+}
+
+/// `DescribeBotAlias` reports one history event per episode of the alias pointing at a
+/// version: the version pointed at, the instant the pointer was set, and no end while that
+/// episode is still in force.
+///
+/// The rows differ along what the rule generalises over — which version the alias points
+/// at, and whether the create names one at all — and in the other members the create
+/// carries, none of which changes the history.
+#[tokio::test]
+async fn an_alias_reports_the_version_episode_it_was_created_in() {
+    let rows: Vec<(&str, Pointer, Value)> = vec![
+        ("the version the create named", Pointer::Numbered, json!({})),
+        (
+            "the working copy, left out of the create",
+            Pointer::Omitted,
+            json!({ "description": "the alias the stack publishes" }),
+        ),
+        (
+            "a later version of the same bot",
+            Pointer::LaterNumbered,
+            json!({
+                "botAliasLocaleSettings": { "en_US": { "enabled": true } },
+                "tags": { "team": "voice" },
+            }),
+        ),
+    ];
+
+    for (index, (case, pointer, extra)) in rows.iter().enumerate() {
+        let router = emulator();
+        let (bot_id, numbered_version) =
+            bot_with_a_version(&router, &format!("AliasHistoryBot{index}")).await;
+        let mut body = json!({ "botAliasName": format!("History-{index}") });
+        let object = body.as_object_mut().expect("the body is a JSON object");
+        for (key, value) in extra.as_object().expect("extras are a JSON object") {
+            object.insert(key.clone(), value.clone());
+        }
+        let expected_version = match pointer {
+            Pointer::Numbered => {
+                object.insert("botVersion".to_string(), json!(numbered_version));
+                numbered_version.clone()
+            }
+            Pointer::LaterNumbered => {
+                let later = create_bot_version(&router, &bot_id).await;
+                assert_ne!(
+                    later, numbered_version,
+                    "case {case:?}: expected a version number beside {numbered_version:?}"
+                );
+                object.insert("botVersion".to_string(), json!(later));
+                later
+            }
+            Pointer::Omitted => state::DRAFT_BOT_VERSION.to_string(),
+        };
+
+        let (status, created) = create_alias(&router, &bot_id, body).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected CreateBotAlias to answer 202, got {status} {created:?}"
+        );
+        let bot_alias_id = text(&created, "botAliasId");
+        let alias = settled_alias(&router, &bot_id, &bot_alias_id).await;
+
+        let events = member(&alias, "botAliasHistoryEvents");
+        let events = events.as_array().unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected botAliasHistoryEvents to be a list, got {alias:?}"
+            )
+        });
+        assert_eq!(
+            events.len(),
+            1,
+            "case {case:?}: an alias pointed at one version and not re-pointed reports one \
+             episode, got {events:?}"
+        );
+        let event = &events[0];
+        assert_eq!(
+            text(event, "botVersion"),
+            expected_version,
+            "case {case:?}: expected the episode to name the version the alias points at, \
+             got {event:?}"
+        );
+        assert_eq!(
+            text(&alias, "botVersion"),
+            expected_version,
+            "case {case:?}: expected the alias itself to point at that version, got {alias:?}"
+        );
+        assert_eq!(
+            seconds(event, "startDate"),
+            seconds(&alias, "creationDateTime"),
+            "case {case:?}: the episode begins when the call that set the pointer ran, \
+             which is when this alias was created, got {event:?} for {alias:?}"
+        );
+        assert_eq!(
+            member(event, "endDate"),
+            Value::Null,
+            "case {case:?}: the episode in force has not ended, got {event:?}"
+        );
+
+        // A read does not change what a later reader sees: the same episode, unchanged.
+        let (status, again) = describe_alias(&router, &bot_id, &bot_alias_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the second describe to answer 200, got {status} \
+             {again:?}"
+        );
+        assert_eq!(
+            member(&again, "botAliasHistoryEvents"),
+            member(&alias, "botAliasHistoryEvents"),
+            "case {case:?}: expected the history to read back unchanged, got {again:?}"
+        );
+
+        // The alias Amazon Lex creates with the bot was never pointed at a version by a
+        // call, so no event has affected it and it reports none — the counterpart of the
+        // row above, which is what makes that row's event the one the create's pointer
+        // left behind rather than something every alias carries.
+        let (status, test_alias) =
+            describe_alias(&router, &bot_id, state::TEST_BOT_ALIAS_ID).await;
+        assert_eq!(
+            (status, member(&test_alias, "botAliasHistoryEvents")),
+            (200, Value::Null),
+            "case {case:?}: expected the bot's test alias to report no episode, got {status} \
+             {test_alias:?}"
+        );
+    }
+}
+
+/// The history of an alias is one entry per EPISODE of pointing at a version: re-pointing
+/// it closes the episode in force at the instant of the change and opens the next, and
+/// naming the version of the episode in force is no event at all.
+///
+/// The rows drive the stored record directly, with the instants written into the test
+/// rather than read off the host clock, because the version of an alias is re-pointed by
+/// `UpdateBotAlias`, which this emulator does not serve yet.
+#[test]
+fn re_pointing_an_alias_closes_the_episode_in_force_and_opens_the_next() {
+    let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+
+    // Rows differ along how often the alias is re-pointed, whether it is pointed at the
+    // working copy or a numbered version, whether a call repeats the version it already
+    // points at, and whether a version it already served comes back.
+    let rows: Vec<(&str, Vec<&str>)> = vec![
+        (
+            "pointed at the working copy once",
+            vec![state::DRAFT_BOT_VERSION],
+        ),
+        ("pointed at a numbered version once", vec!["1"]),
+        (
+            "re-pointed from the working copy to a version",
+            vec![state::DRAFT_BOT_VERSION, "1"],
+        ),
+        (
+            "re-pointed three times",
+            vec![state::DRAFT_BOT_VERSION, "1", "2", state::DRAFT_BOT_VERSION],
+        ),
+        (
+            "pointed at the version it already points at",
+            vec!["1", "1"],
+        ),
+        ("re-pointed back to a version it served", vec!["1", "2", "1"]),
+    ];
+
+    for (case, pointers) in &rows {
+        let mut alias = state::BotAlias::test_alias("BOT1234567", base);
+        assert!(
+            alias.history_events().is_none(),
+            "case {case:?}: an alias no caller has pointed at a version reports no episode"
+        );
+
+        // The episodes the rule says the pointers leave behind: one per RUN of the same
+        // version, starting at the call that opened it.
+        let mut expected: Vec<(&str, std::time::SystemTime)> = Vec::new();
+        for (step, bot_version) in pointers.iter().enumerate() {
+            let at = base + std::time::Duration::from_secs(step as u64 + 1);
+            alias.point_at_version(bot_version, at);
+            if expected
+                .last()
+                .is_none_or(|(version, _)| version != bot_version)
+            {
+                expected.push((bot_version, at));
+            }
+        }
+
+        let events = alias.history_events().unwrap_or_else(|| {
+            panic!("case {case:?}: expected the alias to report the episodes it was given")
+        });
+        assert_eq!(
+            events.len(),
+            expected.len(),
+            "case {case:?}: expected {} episode(s), got {events:?}",
+            expected.len()
+        );
+        for (index, (event, (version, start))) in events.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(
+                event.bot_version.as_deref(),
+                Some(*version),
+                "case {case:?}: episode {index} must name the version of that episode, got \
+                 {event:?}"
+            );
+            assert_eq!(
+                event.start_date,
+                Some(state::to_date_time(*start)),
+                "case {case:?}: episode {index} begins when the call that set it ran, got \
+                 {event:?}"
+            );
+            assert_eq!(
+                event.end_date,
+                expected
+                    .get(index + 1)
+                    .map(|(_, next)| state::to_date_time(*next)),
+                "case {case:?}: episode {index} ends where the next begins, and the episode \
+                 in force does not end, got {event:?}"
+            );
+        }
+        let (current, _) = expected
+            .last()
+            .expect("every row points the alias at a version at least once");
+        assert_eq!(
+            alias.bot_version, *current,
+            "case {case:?}: the alias points at the version of its open episode, got {alias:?}"
+        );
+    }
 }
 
 /// A version an ALIAS points at is in use: its delete is refused until the request asks for

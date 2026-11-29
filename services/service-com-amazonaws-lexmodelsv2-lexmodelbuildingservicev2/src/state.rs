@@ -42,7 +42,9 @@
 //! The alias slice (`CreateBotAlias`, `DescribeBotAlias`, `ListBotAliases`,
 //! `DeleteBotAlias`) is served out of `bot_aliases`, keyed by the bot
 //! and the alias id: a bot is created with the alias Amazon Lex keeps for testing it, so
-//! a bot the store holds always has at least that one alias to report.
+//! a bot the store holds always has at least that one alias to report. Every version an
+//! alias is pointed at is kept beside it as an episode
+//! ([`BotAliasVersionEpisode`]), which is the history `DescribeBotAlias` reports.
 //!
 //! The export slice (`CreateExport`, `DescribeExport`, `ListExports`) is served out of
 //! `exports`, keyed by the `exportId` the create minted: an export job is recorded only
@@ -88,7 +90,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::ops::types::{
-    AudioFillerSettings, BotAliasLocaleSettings, BotAliasSummary, BotMember, BotSummary,
+    AudioFillerSettings, BotAliasHistoryEvent, BotAliasLocaleSettings, BotAliasSummary, BotMember,
+    BotSummary,
     BotVersionLocaleDetails, ConversationLogSettings, SentimentAnalysisSettings,
     BotVersionSummary, CompositeSlotTypeSetting, DataPrivacy,
     DialogCodeHookSettings, ErrorLogSettings, ExternalSourceSetting, FulfillmentCodeHookSettings,
@@ -550,6 +553,26 @@ pub fn bot_alias_key(bot_id: &str, bot_alias_id: &str) -> BotAliasKey {
     (bot_id.to_string(), bot_alias_id.to_string())
 }
 
+/// One episode of an alias pointing at a version of its bot, which is what
+/// `DescribeBotAlias` reports in `botAliasHistoryEvents`.
+///
+/// The modelled `BotAliasHistoryEvent` is documented as "a record of an event that affects
+/// a bot alias. For example, when the version of a bot that the alias points to changes",
+/// carrying "the version of the bot that was used in the event", "the date and time that
+/// the event started" and "the date and time that the event ended". So an episode opens at
+/// the call that pointed the alias at that version and closes at the call that pointed it
+/// somewhere else; the episode still in force has no end.
+#[derive(Debug, Clone)]
+pub struct BotAliasVersionEpisode {
+    /// The version the alias pointed at for this episode.
+    pub bot_version: String,
+    /// When the alias began pointing at it: the instant of the call that set it.
+    pub start_date: SystemTime,
+    /// When that stopped being the version the alias points at — `None` while this is
+    /// still the alias's version, so the episode in force reports no end.
+    pub end_date: Option<SystemTime>,
+}
+
 /// An alias of a bot, as `ListBotAliases` reads it back.
 ///
 /// Every bot has at least the alias Amazon Lex V2 keeps for testing it
@@ -565,7 +588,9 @@ pub struct BotAlias {
     pub bot_alias_name: String,
     pub description: Option<String>,
     /// The version of the bot this alias points at: a number, or
-    /// [`DRAFT_BOT_VERSION`] for the working copy.
+    /// [`DRAFT_BOT_VERSION`] for the working copy. Set it through
+    /// [`BotAlias::point_at_version`], which keeps [`BotAlias::version_history`] in step
+    /// with it.
     pub bot_version: String,
     pub bot_alias_status: String,
     pub creation_date_time: SystemTime,
@@ -584,6 +609,10 @@ pub struct BotAlias {
     /// alias has reached a status nothing further is owed from. Set it through
     /// [`BotAlias::schedule_status`] rather than by hand.
     pub pending_status: Option<(String, Instant)>,
+    /// Every episode of this alias pointing at a version, oldest first and at most one of
+    /// them open — see [`BotAliasVersionEpisode`]. Empty for an alias no caller has
+    /// pointed at a version. Written by [`BotAlias::point_at_version`].
+    pub version_history: Vec<BotAliasVersionEpisode>,
 }
 
 impl BotAlias {
@@ -609,7 +638,58 @@ impl BotAlias {
             sentiment_analysis_settings: None,
             tags: None,
             pending_status: None,
+            // This alias is not pointed at a version by a caller: Amazon Lex creates it
+            // with the bot, already on the working copy, so no call has affected it yet
+            // and it has no event of its own to report until one re-points it.
+            version_history: Vec::new(),
         }
+    }
+
+    /// Point this alias at `bot_version` as of `at`, which is what sets its `botVersion`.
+    ///
+    /// The episode in force ends at that same instant and a new one opens for the version
+    /// now pointed at, so the history reads as one entry per episode with only the newest
+    /// still open. A call naming the version of the episode already in force ends nothing
+    /// and opens nothing: it left the alias on the version that episode records. An alias
+    /// with no episode in force — one just built, or the alias Amazon Lex created with the
+    /// bot — opens its first one here, since this call is the first to have pointed it.
+    pub fn point_at_version(&mut self, bot_version: &str, at: SystemTime) {
+        let open = self
+            .version_history
+            .last_mut()
+            .filter(|episode| episode.end_date.is_none());
+        match open {
+            Some(episode) if episode.bot_version == bot_version => return,
+            Some(episode) => episode.end_date = Some(at),
+            None => {}
+        }
+        self.bot_version = bot_version.to_string();
+        self.version_history.push(BotAliasVersionEpisode {
+            bot_version: bot_version.to_string(),
+            start_date: at,
+            end_date: None,
+        });
+    }
+
+    /// This alias's episodes as the modelled `botAliasHistoryEvents` list, oldest first.
+    ///
+    /// `None` where the alias has no episode to report, which is not the same as an empty
+    /// list — the same way every optional member of this service is reported only where
+    /// there is something to report.
+    pub fn history_events(&self) -> Option<Vec<BotAliasHistoryEvent>> {
+        if self.version_history.is_empty() {
+            return None;
+        }
+        Some(
+            self.version_history
+                .iter()
+                .map(|episode| BotAliasHistoryEvent {
+                    bot_version: Some(episode.bot_version.clone()),
+                    start_date: Some(to_date_time(episode.start_date)),
+                    end_date: episode.end_date.map(to_date_time),
+                })
+                .collect(),
+        )
     }
 
     /// Apply the status transition the clock has already made due, if any — the same
