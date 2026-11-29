@@ -15,11 +15,13 @@
 //!    and equal monthly instalments for the rest, in the one currency the model
 //!    declares. It is the SAME price `GetRenewalPricing` reports for that
 //!    combination.
-//! 2. An Outpost with nothing subscribed has no subscription a contract could renew,
-//!    so the request is refused (400 `ValidationException`) and nothing is recorded:
-//!    one nobody has ordered hardware for, one whose order was cancelled, one whose
-//!    order names a catalog item this service publishes no configuration for, and one
-//!    whose order carries no line item of its own.
+//! 2. A renewal contract extends the subscription on hardware that was DELIVERED, so
+//!    an Outpost with no COMPLETED order has nothing a contract could renew and the
+//!    request is refused (400 `ValidationException`, with AWS's sentence) and nothing
+//!    is recorded: one nobody has ordered hardware for, and one whose only order was
+//!    cancelled. An Outpost whose delivered hardware the catalog publishes no capacity
+//!    figure for IS renewed — on the terms it was bought under, with no price, which
+//!    is what the modelled optional price members allow.
 //! 3. The contract is PERSISTED, and the modelled `@idempotencyToken` makes a repeat
 //!    of the same request that one contract again: a request naming a `ClientToken`
 //!    the Outpost already holds a renewal under is answered the stored contract, at
@@ -41,7 +43,8 @@ use service_com_amazonaws_outposts_outpostsolafservice::ops::types::{
     PAYMENT_OPTION_VALUES, PAYMENT_TERM_VALUES,
 };
 use service_com_amazonaws_outposts_outpostsolafservice::state::{
-    store_full, RenewalRecord, CURRENCY_USD, MAX_RESOURCES, SUBSCRIPTION_PRICE_PER_VCPU_MONTH,
+    renewal_completed_order_report, store_full, RenewalRecord, CURRENCY_USD, MAX_RESOURCES,
+    SUBSCRIPTION_PRICE_PER_VCPU_MONTH,
 };
 
 use crate::renewal_pricing::{
@@ -49,8 +52,23 @@ use crate::renewal_pricing::{
     route as pricing_route, subscribed_capacity, upfront_share, OrderSpec, CENT, UNPUBLISHED_SKU,
 };
 use crate::site_and_outpost_lifecycle::{
-    refusal, text, Outposts, Refusal, ABSENT_OUTPOST_ID, HOME_REGION, OUTPOST_ARN_PREFIX,
+    deliver_orders, refusal, text, Outposts, Refusal, ABSENT_OUTPOST_ID, HOME_REGION,
+    OUTPOST_ARN_PREFIX,
 };
+
+/// Place every order a case describes on `outpost_id` and let the hardware they bought
+/// be DELIVERED.
+///
+/// A renewal contract extends the subscription on hardware that is installed, which is
+/// an order of the Outpost reaching its completed status — and the steps an order owes
+/// the clock fall due over spans far longer than a case may wait for, so their instants
+/// are moved through the harness's own store seam ([`deliver_orders`]) and the next call
+/// materialises what the clock then owes. A cancelled order owes nothing and is left
+/// exactly as it is.
+async fn deliver(outposts: &Outposts, outpost_id: &str, specs: &[OrderSpec], case: &str) {
+    place_orders(outposts, outpost_id, specs, case).await;
+    deliver_orders(outposts);
+}
 
 /// The route `CreateRenewal` binds (`POST /renewals`).
 const ROUTE: &str = "/renewals";
@@ -105,6 +123,20 @@ fn assert_contract(
         Some(payment_term),
         "case {case:?}: expected PaymentTerm {payment_term:?}, got {reply}"
     );
+    if capacity == 0 {
+        // The hardware under subscription is hardware this service publishes no
+        // capacity figure for, so the contract states the terms it was bought under and
+        // no price — never a figure the emulator invented, and no currency for an
+        // amount that is not there.
+        for member in ["UpfrontPrice", "MonthlyRecurringPrice", "Currency"] {
+            assert!(
+                reply.get(member).is_none(),
+                "case {case:?}: this service publishes no figure for the hardware under \
+                 subscription, so {member} must be absent, got {reply}"
+            );
+        }
+        return;
+    }
     assert_eq!(
         reply.get("Currency").and_then(Value::as_str),
         Some(CURRENCY_USD),
@@ -191,7 +223,7 @@ async fn a_renewal_is_bought_under_every_payment_option_and_term() {
         "PARTIAL_UPFRONT",
         &[(smallest.clone(), 1), (largest.clone(), 3)],
     )];
-    place_orders(&outposts, &outpost_id, &specs, "every option and term").await;
+    deliver(&outposts, &outpost_id, &specs, "every option and term").await;
     let capacity = subscribed_capacity(&specs, &catalog);
     assert!(
         capacity > 0,
@@ -248,8 +280,8 @@ async fn a_renewal_is_bought_under_every_payment_option_and_term() {
     }
 }
 
-/// Rules 1 + 2: the price follows the hardware under subscription, and an Outpost
-/// with nothing subscribed is refused.
+/// Rules 1 + 2: the price follows the hardware under subscription, and an Outpost no
+/// order has delivered hardware to is refused.
 ///
 /// The rows differ along everything the rule generalises over: which configuration was
 /// ordered, how many units of it, how many line items an order carries, how many
@@ -320,25 +352,36 @@ async fn the_price_follows_the_hardware_under_subscription() {
         let (outpost_id, _) = outposts
             .site_and_active_outpost(&format!("renewal-case-{index}"), "US")
             .await;
-        place_orders(&outposts, &outpost_id, specs, case).await;
+        deliver(&outposts, &outpost_id, specs, case).await;
         let capacity = subscribed_capacity(specs, &catalog);
+        // Whether any order of this Outpost delivered hardware at all, which is what a
+        // contract renews the subscription on; how big that hardware is — and so
+        // whether this service publishes a price for it — is `capacity`.
+        let delivered = specs.iter().any(|spec| !spec.is_cancelled());
         let body = request(&outpost_id, "PARTIAL_UPFRONT", "THREE_YEARS", None);
         let reply = outposts.call("POST", ROUTE, Some(&body)).await;
-        if capacity == 0 {
-            // Rule 2: nothing is subscribed, so there is no subscription to renew.
+        if !delivered {
+            // Rule 2: no order of this Outpost was completed, so there is no
+            // subscription to renew.
             assert_eq!(
                 (reply.status, reply.error_code.as_str()),
                 (400, "ValidationException"),
-                "case {case:?}: nothing is subscribed on this Outpost, so a renewal of it \
-                 cannot be bought, got {} {} {}",
+                "case {case:?}: no order of this Outpost delivered hardware, so a renewal of \
+                 it cannot be bought, got {} {} {}",
                 reply.status,
                 reply.error_code,
                 reply.body
             );
-            // And the refusal recorded nothing: once hardware IS subscribed, the same
+            assert_eq!(
+                text(&reply.body, "Message"),
+                renewal_completed_order_report(),
+                "case {case:?}: the refusal states the precondition it is, got {}",
+                reply.body
+            );
+            // And the refusal recorded nothing: once hardware IS delivered, the same
             // request buys a contract priced from it.
             let recovery = vec![order("ALL_UPFRONT", &[(smallest.clone(), 1)])];
-            place_orders(&outposts, &outpost_id, &recovery, case).await;
+            deliver(&outposts, &outpost_id, &recovery, case).await;
             let case = &format!("{case} after hardware was ordered");
             let served = buy(&outposts, &body).await;
             assert_contract(
@@ -376,7 +419,7 @@ async fn a_repeated_client_token_answers_the_contract_that_was_bought() {
     let (sku, _) = catalog.last().cloned().expect("the catalog is not empty");
     let (outpost_id, _) = outposts.site_and_outpost("renewal-idempotency").await;
     let first = vec![order("ALL_UPFRONT", &[(sku.clone(), 1)])];
-    place_orders(&outposts, &outpost_id, &first, "the first order").await;
+    deliver(&outposts, &outpost_id, &first, "the first order").await;
     let bought_capacity = subscribed_capacity(&first, &catalog);
 
     const TOKEN: &str = "renewal-token-1";
@@ -395,7 +438,7 @@ async fn a_repeated_client_token_answers_the_contract_that_was_bought() {
     // The hardware under subscription grows, so a renewal bought NOW costs more —
     // which is what makes the repeat below a statement about what was persisted.
     let second = vec![order("NO_UPFRONT", &[(sku.clone(), 3)])];
-    place_orders(&outposts, &outpost_id, &second, "the second order").await;
+    deliver(&outposts, &outpost_id, &second, "the second order").await;
     let grown_capacity = bought_capacity + subscribed_capacity(&second, &catalog);
     assert!(
         grown_capacity > bought_capacity,
@@ -633,7 +676,7 @@ async fn the_renewal_store_is_bounded() {
     let (below, _) = outposts.site_and_outpost("ceiling-below").await;
     let (at, _) = outposts.site_and_outpost("ceiling-at").await;
     for outpost_id in [&below, &at] {
-        place_orders(
+        deliver(
             &outposts,
             outpost_id,
             &[order("ALL_UPFRONT", &[(sku.clone(), 1)])],

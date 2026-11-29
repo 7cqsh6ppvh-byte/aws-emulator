@@ -32,7 +32,9 @@
 
 use serde_json::{json, Value};
 
-use crate::quote_lifecycle::{create_quote, get_quote, request, ABSENT_QUOTE_ID, QUOTE_ARN_PREFIX};
+use crate::quote_lifecycle::{
+    an_ec2_capacity, create_quote, get_quote, request, ABSENT_QUOTE_ID, QUOTE_ARN_PREFIX,
+};
 use crate::quote_options::{option_identifier, requirement_status, OUTPOST_ID_MISSING};
 use crate::site_and_outpost_lifecycle::{
     refusal, segment, text, without, Outposts, Refusal, ABSENT_OUTPOST_ID, OUTPOST_ARN_PREFIX,
@@ -180,9 +182,9 @@ async fn update_quote_applies_present_members_and_reads_back() {
             json!({ "RequestedCapacities": every_capacity() }),
         ),
         (
-            "requested capacities emptied to the modelled length(min: 0)",
+            "requested capacities replaced with one EC2 capacity alone",
             quote_id.as_str(),
-            json!({ "RequestedCapacities": [] }),
+            json!({ "RequestedCapacities": [an_ec2_capacity()] }),
         ),
         (
             "every modelled constraint type",
@@ -285,7 +287,11 @@ async fn update_quote_sets_and_removes_the_outpost_association() {
     let outposts = Outposts::new();
     let (first_id, first_arn) = outposts.site_and_outpost("quote-update-first").await;
     let (second_id, second_arn) = outposts.site_and_outpost("quote-update-second").await;
-    let created = create_quote(&outposts, &request("US", json!([]), json!({}))).await;
+    let created = create_quote(
+        &outposts,
+        &request("US", json!([an_ec2_capacity()]), json!({})),
+    )
+    .await;
     let quote_id = text(&created, "QuoteId");
     assert!(
         created.get("OutpostArn").is_none(),
@@ -398,7 +404,7 @@ async fn update_quote_sets_and_removes_the_outpost_association() {
 async fn updating_one_quote_leaves_every_other_quote_alone() {
     let outposts = Outposts::new();
     let bodies: Vec<(&str, Value)> = vec![
-        ("no capacities", request("US", json!([]), json!({}))),
+        ("one EC2 capacity", request("US", json!([an_ec2_capacity()]), json!({}))),
         (
             "one capacity and a description",
             request(

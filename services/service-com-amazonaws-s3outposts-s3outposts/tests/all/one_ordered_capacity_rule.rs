@@ -292,7 +292,19 @@ async fn instance_types(emulator: &Emulator, outpost_id: &str, case: &str) -> Ve
 
 /// `outposts:GetRenewalPricing` on `outpost_id`, checked against the price the
 /// service's own published rule gives `capacity` vCPUs of subscribed hardware.
-async fn assert_renewal_pricing(emulator: &Emulator, outpost_id: &str, capacity: i64, case: &str) {
+///
+/// `subscribed` is whether any order placed on the Outpost was not cancelled, which is
+/// what the reported `PricingResult` turns on where there is no option to report: a
+/// request for an Outpost holding nothing is answered (there is no renewal to price),
+/// and one for an Outpost holding hardware the service publishes no price for is the
+/// request it could not price.
+async fn assert_renewal_pricing(
+    emulator: &Emulator,
+    outpost_id: &str,
+    capacity: i64,
+    subscribed: bool,
+    case: &str,
+) {
     let body = emulator
         .outposts_ok(
             REGION,
@@ -306,14 +318,19 @@ async fn assert_renewal_pricing(emulator: &Emulator, outpost_id: &str, capacity:
         .unwrap_or_else(|| panic!("case {case:?}: expected PricingOptions, got {body}"))
         .clone();
     if capacity == 0 {
+        let expected = match subscribed {
+            true => PRICING_RESULT_UNABLE_TO_PRICE,
+            false => PRICING_RESULT_PRICED,
+        };
         assert_eq!(
             body["PricingResult"].as_str(),
-            Some(PRICING_RESULT_UNABLE_TO_PRICE),
-            "case {case:?}: nothing is subscribed, so there is no renewal to price, got {body}"
+            Some(expected),
+            "case {case:?}: nothing here carries a price the service publishes, so the pricing \
+             request reports {expected}, got {body}"
         );
         assert!(
             reported.is_empty(),
-            "case {case:?}: an Outpost with nothing subscribed reports no option, got {body}"
+            "case {case:?}: an Outpost with no priced capacity reports no option, got {body}"
         );
         return;
     }
@@ -471,7 +488,10 @@ async fn the_three_reports_follow_one_walk_over_the_outposts_uncancelled_orders(
         priced += i32::from(vcpus > 0);
         provisioned += i32::from(s3_bytes > 0);
         configured += i32::from(!types.is_empty());
-        assert_renewal_pricing(&emulator, &outpost_id, vcpus, case).await;
+        // Whether the Outpost holds a subscription at all: what the pricing request
+        // reports where the service publishes no price for what it holds.
+        let subscribed = orders.iter().any(|order| !order.cancelled);
+        assert_renewal_pricing(&emulator, &outpost_id, vcpus, subscribed, case).await;
         assert_provisioned_s3(&emulator, &outpost_id, s3_bytes, case).await;
         assert_eq!(
             instance_types(&emulator, &outpost_id, case).await,

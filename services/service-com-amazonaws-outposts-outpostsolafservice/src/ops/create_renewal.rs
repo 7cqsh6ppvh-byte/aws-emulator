@@ -16,10 +16,14 @@
 //! naming a `ClientToken` the Outpost already holds a renewal under is answered that
 //! stored contract, at the price it was bought at.
 //!
-//! An Outpost with no subscribed hardware has no subscription a contract could
-//! renew, which is the request this operation refuses (400 `ValidationException`) —
-//! it has no "could not price" outcome to report, the one `GetRenewalPricing`
-//! answers such a request with.
+//! An Outpost no hardware was delivered for — one with no COMPLETED order
+//! ([`crate::state::ComAmazonawsOutpostsOutpostsolafserviceState::holds_completed_order`])
+//! — has no subscription a contract could renew, which is the request this operation
+//! refuses (400 `ValidationException`, [`crate::state::renewal_completed_order_report`]):
+//! it has no "could not price" outcome to report, the one `GetRenewalPricing` answers
+//! such a request with. Where this service publishes no capacity figure for the
+//! hardware under subscription, the contract is recorded on the terms it was bought
+//! under with no price rather than at a figure the emulator invented.
 //!
 //! ## Shape of an operation
 //!
@@ -259,22 +263,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             return Ok(answer(&outpost_id, &pricing));
         }
-        // What a renewal of this Outpost's subscription costs under the option and
-        // term asked for, from the hardware its own orders subscribe to. An Outpost
-        // that subscribes none has no subscription to renew, which is the request
-        // this operation refuses.
-        let pricing = store
-            .renewal_price(
-                &region,
-                &outpost_id,
-                &input.payment_option,
-                &input.payment_term,
+        // A contract renews the subscription on hardware that was DELIVERED, and the
+        // one thing that delivers it is an order on this Outpost being completed — so
+        // the order progress the clock already owed is materialised first, and the
+        // Outpost is read as it stands at that same instant. One no order of has been
+        // completed has nothing to renew, which is the request this operation refuses.
+        store.settle_orders();
+        if !store.holds_completed_order(&region, &outpost_id) {
+            return Err(CreateRenewalErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::renewal_completed_order_report()),
+                },
             )
-            .ok_or_else(|| {
-                CreateRenewalErrorModeled::ValidationException(ValidationException {
-                    message: Some(crate::state::renewal_subscription_report()),
-                })
-            })?;
+            .into());
+        }
+        // What a renewal of this Outpost's subscription costs under the option and
+        // term asked for, from the hardware its own orders subscribe to — carrying no
+        // price where this service publishes no capacity figure for that hardware.
+        let pricing = store.renewal_contract_pricing(
+            &region,
+            &outpost_id,
+            &input.payment_option,
+            &input.payment_term,
+        );
         // See `MAX_RESOURCES`: a renewal is never released, so what this contract
         // grows is capped. `CreateRenewal` models no quota error, so the cap is
         // reported as what it is from the caller's side — a request this service will

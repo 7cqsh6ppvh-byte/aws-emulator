@@ -29,7 +29,7 @@ use service_com_amazonaws_outposts_outpostsolafservice::state::{
     store_full, timestamp, QuoteRecord, MAX_RESOURCES, QUOTE_STATUS_CREATED, QUOTE_VALIDITY,
 };
 
-use crate::quote_lifecycle::{create_quote, get_quote, request};
+use crate::quote_lifecycle::{an_ec2_capacity, create_quote, get_quote, request};
 use crate::site_and_outpost_lifecycle::{is_minted_id, text, Outposts, HOME_REGION};
 
 /// How this service words the refusal of a create that would take the quote store
@@ -94,8 +94,8 @@ fn held(outposts: &Outposts) -> usize {
 async fn the_quote_store_is_bounded_and_the_bound_is_a_modelled_refusal() {
     let cases: Vec<(&str, Value, bool)> = vec![
         (
-            "required members only, empty capacity list",
-            request("US", json!([]), json!({})),
+            "required members only, one EC2 capacity",
+            request("US", json!([an_ec2_capacity()]), json!({})),
             false,
         ),
         (
@@ -127,7 +127,7 @@ async fn the_quote_store_is_bounded_and_the_bound_is_a_modelled_refusal() {
         ),
         (
             "associated with an Outpost",
-            request("JP", json!([]), json!({})),
+            request("JP", json!([an_ec2_capacity()]), json!({})),
             true,
         ),
     ];

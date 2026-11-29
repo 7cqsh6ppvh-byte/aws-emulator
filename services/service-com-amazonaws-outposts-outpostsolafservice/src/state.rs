@@ -39,6 +39,8 @@
 //! * [`availability_zones`] — which zone NAME and which zone ID are the two
 //!   identities of one Availability Zone: the account's own pairing, read off the
 //!   inventory Amazon EC2 owns.
+//! * [`vpc_inventory`] — which VPCs the account holds, as a request naming one is
+//!   resolved against the store of the service that owns a VPC.
 
 mod availability_zones;
 mod billing;
@@ -49,6 +51,7 @@ mod ec2_instances;
 mod lifecycle;
 mod quotes;
 mod store;
+mod vpc_inventory;
 
 pub use availability_zones::{availability_zone, availability_zone_id};
 
@@ -67,7 +70,9 @@ pub use catalog::{
     SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3,
 };
 pub use ec2_instances::{sync_ec2_outpost_instances, Ec2InstancesByOutpost};
+pub use quotes::{quote_ec2_capacity_report, requests_ec2_capacity};
 pub use store::ComAmazonawsOutpostsOutpostsolafserviceState;
+pub use vpc_inventory::{unresolvable_vpc_id, vpc_not_found};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -3957,23 +3962,21 @@ pub fn order_catalog_item_report() -> String {
     )])
 }
 
-/// The report a renewal of an Outpost with nothing under subscription states.
+/// The report a renewal of an Outpost no hardware was ever delivered for states.
 ///
-/// A renewal renews the subscription an Outpost's orders hold, so an Outpost that
-/// subscribes no hardware
-/// ([`ComAmazonawsOutpostsOutpostsolafserviceState::subscribed_capacity_vcpus`])
-/// has no subscription a contract could renew and no price one could be bought at —
-/// which is also what makes the pricing read answer that it could not price the
-/// request. `CreateRenewal` has no such outcome to report, so the request is refused
-/// as the bad request it is (400 `ValidationException`). AWS publishes no wording for
-/// the refusal, so the sentence is the emulator's own, worded by the same rule as
-/// every other constraint this service reports — the member and the requirement,
-/// never the value.
-pub fn renewal_subscription_report() -> String {
-    validation_report(&[clause(
-        OUTPOST_IDENTIFIER_MEMBER,
-        "the Outpost must have a subscription that can be renewed",
-    )])
+/// A renewal contract extends the subscription on an Outpost's INSTALLED hardware, and
+/// the one thing that installs hardware is an order of it being completed
+/// ([`ComAmazonawsOutpostsOutpostsolafserviceState::holds_completed_order`]), so an
+/// Outpost with no completed order has no subscription a contract could renew. AWS
+/// states that precondition as a sentence of its own rather than as a constraint on the
+/// member the identifier arrived in, so the refusal is that sentence — wholly fixed
+/// text, naming neither the Outpost nor the orders it does hold — carried by the
+/// modelled `ValidationException` (HTTP 400). `CreateRenewal` has no "could not price"
+/// outcome to report, the one `GetRenewalPricing` answers such a request with.
+pub fn renewal_completed_order_report() -> String {
+    "This Outpost does not have any completed orders. You cannot renew an Outpost \
+     without a completed order."
+        .to_string()
 }
 
 /// The report a request that reuses an idempotency token on different terms states.
@@ -3983,8 +3986,8 @@ pub fn renewal_subscription_report() -> String {
 /// that same contract. One that names the token but asks for another payment option
 /// or term is not a repeat of it, and the operation models no idempotency-mismatch
 /// error, so it is refused as a bad request rather than answered a contract on terms
-/// the caller did not ask for. The wording follows [`renewal_subscription_report`],
-/// and names neither the token nor the terms.
+/// the caller did not ask for. The wording follows every other constraint this service
+/// reports — the member and the requirement, never the value.
 pub fn renewal_token_report() -> String {
     validation_report(&[clause(
         CLIENT_TOKEN_MEMBER,

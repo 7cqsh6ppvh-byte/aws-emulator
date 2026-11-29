@@ -327,7 +327,12 @@ async fn every_store_ceiling_refusal_is_a_modelled_client_error() {
     // `CreateQuote`: the quote store, 400 `ValidationException` — it models no quota
     // error either.
     let outposts = Outposts::new();
-    let quote = json!({ "CountryCode": "US", "RequestedCapacities": [] });
+    let quote = json!({
+        "CountryCode": "US",
+        "RequestedCapacities": [
+            { "QuoteCapacityType": "EC2", "Unit": "instances", "Quantity": 1.0 },
+        ],
+    });
     outposts.ok("POST", "/quotes", Some(&quote)).await;
     refuses_at_its_ceiling(
         "CreateQuote, the quote store",

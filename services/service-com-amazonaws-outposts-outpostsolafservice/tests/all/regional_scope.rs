@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use crate::capacity_task_lifecycle::pool;
 use crate::outpost_assets::{asset, record};
-use crate::quote_lifecycle::request as quote_request;
+use crate::quote_lifecycle::{an_ec2_capacity, request as quote_request};
 use crate::site_and_outpost_lifecycle::{address, ids, segment, text, Outposts, HOME_REGION};
 
 /// The region codes every case below is addressed to.
@@ -177,7 +177,7 @@ async fn create_everything(outposts: &Outposts, region: &str) -> Created {
             "/quotes",
             Some(&quote_request(
                 "US",
-                json!([]),
+                json!([an_ec2_capacity()]),
                 json!({ "OutpostIdentifier": outpost_id }),
             )),
         )
@@ -397,7 +397,7 @@ fn calls_naming(created: &Created) -> Vec<Call> {
             "/quotes".to_string(),
             Some(quote_request(
                 "US",
-                json!([]),
+                json!([an_ec2_capacity()]),
                 json!({ "OutpostIdentifier": outpost }),
             )),
         ));

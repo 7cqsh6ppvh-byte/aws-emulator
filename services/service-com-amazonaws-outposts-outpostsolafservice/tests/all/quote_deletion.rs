@@ -31,7 +31,7 @@ use service_com_amazonaws_outposts_outpostsolafservice::state::{
 };
 
 use crate::quote_lifecycle::{
-    create_quote, request as quote_request, ABSENT_QUOTE_ID, QUOTE_ARN_PREFIX,
+    an_ec2_capacity, create_quote, request as quote_request, ABSENT_QUOTE_ID, QUOTE_ARN_PREFIX,
 };
 use crate::site_and_outpost_lifecycle::{
     refusal, segment, text, Outposts, Refusal, ABSENT_OUTPOST_ID, HOME_REGION,
@@ -175,7 +175,7 @@ async fn deleting_a_quote_removes_it_whatever_its_status_and_identifier_form() {
     let cases: Vec<(&str, Value, Status, Form)> = vec![
         (
             "required members only, deleted by bare id",
-            quote_request("US", json!([]), json!({})),
+            quote_request("US", json!([an_ec2_capacity()]), json!({})),
             Status::Created,
             Form::BareId,
         ),
@@ -229,7 +229,11 @@ async fn deleting_a_quote_removes_it_whatever_its_status_and_identifier_form() {
         ),
         (
             "associated with an Outpost by ARN, past its expiry, deleted by ARN",
-            quote_request("FR", json!([]), json!({ "OutpostIdentifier": outpost_arn.clone() })),
+            quote_request(
+                "FR",
+                json!([an_ec2_capacity()]),
+                json!({ "OutpostIdentifier": outpost_arn.clone() }),
+            ),
             Status::Expired,
             Form::Arn,
         ),
@@ -237,7 +241,10 @@ async fn deleting_a_quote_removes_it_whatever_its_status_and_identifier_form() {
             "an order already submitted from it",
             quote_request(
                 "US",
-                json!([{ "QuoteCapacityType": "S3", "Unit": "TB", "Quantity": 100.0 }]),
+                json!([
+                    an_ec2_capacity(),
+                    { "QuoteCapacityType": "S3", "Unit": "TB", "Quantity": 100.0 },
+                ]),
                 json!({ "OutpostIdentifier": outpost_id.clone() }),
             ),
             Status::OrderSubmitted,
@@ -249,7 +256,10 @@ async fn deleting_a_quote_removes_it_whatever_its_status_and_identifier_form() {
                 // The country of the site the Outpost stands on: an order is submitted
                 // only from a quote whose country code is that country.
                 "US",
-                json!([{ "QuoteCapacityType": "EBS", "Unit": "TB", "Quantity": 0.5 }]),
+                json!([
+                    an_ec2_capacity(),
+                    { "QuoteCapacityType": "EBS", "Unit": "TB", "Quantity": 0.5 },
+                ]),
                 json!({ "OutpostIdentifier": outpost_id.clone() }),
             ),
             Status::OrderSubmitted,
@@ -262,7 +272,11 @@ async fn deleting_a_quote_removes_it_whatever_its_status_and_identifier_form() {
         // exactly as it was, which only a second record in the store can show.
         let bystander = create_quote(
             &outposts,
-            &quote_request("US", json!([]), json!({ "Description": "bystander" })),
+            &quote_request(
+                "US",
+                json!([an_ec2_capacity()]),
+                json!({ "Description": "bystander" }),
+            ),
         )
         .await;
         let bystander_id = text(&bystander, "QuoteId");

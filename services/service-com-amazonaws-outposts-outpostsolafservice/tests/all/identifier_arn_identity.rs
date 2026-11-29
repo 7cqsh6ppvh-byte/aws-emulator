@@ -26,7 +26,7 @@
 use serde_json::{json, Value};
 
 use crate::capacity_task_lifecycle::pool;
-use crate::quote_lifecycle::request as quote_request;
+use crate::quote_lifecycle::{an_ec2_capacity, request as quote_request};
 use crate::site_and_outpost_lifecycle::{address, ids, segment, text, Outposts};
 
 /// A 12-digit account id that is not the one this emulator presents, so an ARN
@@ -241,7 +241,7 @@ async fn create_everything(outposts: &Outposts, region: &str) -> Created {
             "/quotes",
             Some(&quote_request(
                 "US",
-                json!([]),
+                json!([an_ec2_capacity()]),
                 json!({ "OutpostIdentifier": outpost_id }),
             )),
         )
@@ -484,7 +484,7 @@ fn outpost_calls(outpost: &str, capacity_task_id: &str) -> Vec<Call> {
             "/quotes".to_string(),
             Some(quote_request(
                 "US",
-                json!([]),
+                json!([an_ec2_capacity()]),
                 json!({ "OutpostIdentifier": outpost }),
             )),
             "outpostIdentifier",

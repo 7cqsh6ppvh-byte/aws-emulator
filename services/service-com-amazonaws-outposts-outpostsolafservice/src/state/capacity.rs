@@ -227,6 +227,38 @@ impl ComAmazonawsOutpostsOutpostsolafserviceState {
             .find(|record| record.class == form_factor)
     }
 
+    /// Whether the Outpost `outpost_id` names in `region` holds a SUBSCRIPTION: whether
+    /// any order placed on it is one this service counts as subscribing the hardware it
+    /// bought — every order that was not cancelled ([`Self::subscribed_orders`],
+    /// [`subscribes_hardware`]), whatever its line items name.
+    ///
+    /// What a renewal renews, and so what tells a pricing read with no option to answer
+    /// apart: an Outpost nobody ordered hardware for, and one whose every order was
+    /// cancelled, subscribe nothing at all, so there is no renewal of them to price.
+    /// How BIG that subscription is, is the separate question
+    /// [`Self::subscribed_capacity_vcpus`] answers, and this service publishes a figure
+    /// only for the configurations of its own catalog — so a subscription can exist
+    /// without a figure for it.
+    pub fn holds_subscription(&self, region: &str, outpost_id: &str) -> bool {
+        !self.subscribed_orders(region, outpost_id).is_empty()
+    }
+
+    /// Whether any order placed on the Outpost `outpost_id` names in `region` has been
+    /// COMPLETED: whether hardware it ordered was delivered.
+    ///
+    /// An order is completed when it is fulfilled — the hardware it was placed for is
+    /// installed — so a completed order is the one thing that puts hardware on an
+    /// Outpost, and only such an Outpost holds a contract there is anything to renew of.
+    /// Read off the same walk every other report of what an Outpost's orders bought uses
+    /// ([`Self::subscribed_orders`]), and off the status those orders hold NOW, so a
+    /// caller materialises the order progress the clock owes first
+    /// ([`Self::settle_orders`]).
+    pub fn holds_completed_order(&self, region: &str, outpost_id: &str) -> bool {
+        self.subscribed_orders(region, outpost_id)
+            .into_iter()
+            .any(|record| record.order.status.as_deref() == Some(ORDER_STATUS_COMPLETED))
+    }
+
     /// The EC2 capacity, in vCPUs, UNDER SUBSCRIPTION on the Outpost `outpost_id`
     /// names in `region`: for every order placed against that Outpost and not
     /// cancelled, the published capacity of each line item's catalog item times the

@@ -35,7 +35,7 @@ use service_com_amazonaws_outposts_outpostsolafservice::state::{
     QUOTE_STATUS_EXPIRED, QUOTE_STATUS_ORDER_SUBMITTED,
 };
 
-use crate::quote_lifecycle::{create_quote, request};
+use crate::quote_lifecycle::{an_ec2_capacity, create_quote, request};
 use crate::site_and_outpost_lifecycle::{
     refusal, segment, settle, text, Outposts, ABSENT_OUTPOST_ID, ABSENT_SITE_ID, OUTPOST_ARN_PREFIX,
 };
@@ -98,7 +98,11 @@ pub(crate) async fn a_quote(outposts: &Outposts, outpost_identifier: Option<&str
         Some(identifier) => json!({ "OutpostIdentifier": identifier }),
         None => json!({}),
     };
-    let quote = create_quote(outposts, &request("US", json!([]), association)).await;
+    let quote = create_quote(
+        outposts,
+        &request("US", json!([an_ec2_capacity()]), association),
+    )
+    .await;
     text(&quote, "QuoteId")
 }
 

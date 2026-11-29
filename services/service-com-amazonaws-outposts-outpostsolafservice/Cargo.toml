@@ -36,6 +36,8 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs` suite for the single test target.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # Calendar arithmetic for the subscription terms the billing suite checks.

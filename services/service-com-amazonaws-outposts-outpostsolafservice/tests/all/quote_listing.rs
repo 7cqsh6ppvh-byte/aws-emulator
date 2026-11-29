@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 
-use crate::quote_lifecycle::{create_quote, get_quote, request};
+use crate::quote_lifecycle::{an_ec2_capacity, create_quote, get_quote, request};
 use crate::site_and_outpost_lifecycle::{
     query_value, refusal, text, without, Outposts, Refusal, HOME_REGION,
 };
@@ -81,8 +81,8 @@ fn ids(output: &Value) -> Vec<String> {
 fn quote_bodies(outpost_id: &str, outpost_arn: &str) -> Vec<(&'static str, Value)> {
     vec![
         (
-            "required members only, empty capacity list",
-            request("US", json!([]), json!({})),
+            "required members only, one EC2 capacity",
+            request("US", json!([an_ec2_capacity()]), json!({})),
         ),
         (
             "one EC2 capacity",
@@ -108,7 +108,10 @@ fn quote_bodies(outpost_id: &str, outpost_arn: &str) -> Vec<(&'static str, Value
             "constraints, every payment option and every payment term",
             request(
                 "JP",
-                json!([{ "QuoteCapacityType": "S3", "Unit": "TB", "Quantity": 50.0 }]),
+                json!([
+                    an_ec2_capacity(),
+                    { "QuoteCapacityType": "S3", "Unit": "TB", "Quantity": 50.0 },
+                ]),
                 json!({
                     "RequestedConstraints": [
                         { "QuoteConstraintType": "RACK_MAXIMUM", "Value": "2" },
@@ -123,7 +126,10 @@ fn quote_bodies(outpost_id: &str, outpost_arn: &str) -> Vec<(&'static str, Value
             "associated with an Outpost by bare id, empty description",
             request(
                 "FR",
-                json!([{ "QuoteCapacityType": "EBS", "Unit": "TB", "Quantity": 0.5 }]),
+                json!([
+                    an_ec2_capacity(),
+                    { "QuoteCapacityType": "EBS", "Unit": "TB", "Quantity": 0.5 },
+                ]),
                 json!({ "OutpostIdentifier": outpost_id, "Description": "" }),
             ),
         ),
@@ -131,7 +137,7 @@ fn quote_bodies(outpost_id: &str, outpost_arn: &str) -> Vec<(&'static str, Value
             "associated with the same Outpost by ARN, multi-line description",
             request(
                 "CA",
-                json!([]),
+                json!([an_ec2_capacity()]),
                 json!({
                     "OutpostIdentifier": outpost_arn,
                     "Description": "first line\nsecond line",
@@ -290,7 +296,7 @@ async fn paging_the_list_covers_every_quote_exactly_once() {
 #[tokio::test]
 async fn a_foreign_page_token_or_page_size_is_refused() {
     let outposts = Outposts::new();
-    create_quote(&outposts, &request("US", json!([]), json!({}))).await;
+    create_quote(&outposts, &request("US", json!([an_ec2_capacity()]), json!({}))).await;
 
     let cases: Vec<Refusal> = vec![
         refusal(
@@ -351,8 +357,8 @@ async fn a_foreign_page_token_or_page_size_is_refused() {
     // And the stamp cuts both ways: a token ListQuotes issued is not a boundary of
     // another list.
     for (case, body) in [
-        ("second", request("GB", json!([]), json!({}))),
-        ("third", request("DE", json!([]), json!({}))),
+        ("second", request("GB", json!([an_ec2_capacity()]), json!({}))),
+        ("third", request("DE", json!([an_ec2_capacity()]), json!({}))),
     ] {
         create_quote(&outposts, &body).await;
         let first = list_quotes(&outposts, "?MaxResults=1").await;

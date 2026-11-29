@@ -76,12 +76,44 @@ impl ComAmazonawsOutpostsOutpostsolafserviceState {
                     )?),
                 })
             })
+            // The modelled `PricingOptionList` ceiling, enforced where the list is
+            // BUILT and in every build: the combinations above come to exactly it, and
+            // a model that grew either value set must not make this answer a list
+            // longer than the member can carry, nor allocate one.
+            .take(PRICING_OPTION_MAX)
             .collect();
-        debug_assert!(
-            options.len() <= PRICING_OPTION_MAX,
-            "a renewal is priced under at most the options PricingOptionList allows"
-        );
         options
+    }
+
+    /// The pricing one renewal CONTRACT on the Outpost `outpost_id` names in `region`
+    /// is bought under: the option and term the request asked for, carrying what a
+    /// renewal of that Outpost's subscription costs where this service publishes the
+    /// figures for the hardware under subscription ([`Self::renewal_price`]).
+    ///
+    /// A contract is bought on terms, and the terms are the caller's own, so they are
+    /// what the record always carries. The FIGURES are this service's: it publishes a
+    /// capacity for the configurations of its own catalog
+    /// ([`Self::subscribed_capacity_vcpus`]) and none for hardware the catalog does not
+    /// describe, so a renewal of such hardware is recorded and reported with no price
+    /// rather than at a figure the emulator invented — which is what the modelled
+    /// `NullableFloat` price members being optional allows.
+    pub fn renewal_contract_pricing(
+        &self,
+        region: &str,
+        outpost_id: &str,
+        payment_option: &str,
+        payment_term: &str,
+    ) -> SubscriptionPricingDetails {
+        self.renewal_price(region, outpost_id, payment_option, payment_term)
+            .unwrap_or_else(|| SubscriptionPricingDetails {
+                payment_option: Some(payment_option.to_string()),
+                payment_term: Some(payment_term.to_string()),
+                upfront_price: None,
+                monthly_recurring_price: None,
+                // A currency states what an amount is in, so there is none to state
+                // where there is no amount.
+                currency: None,
+            })
     }
 
     /// What a renewal of the subscription on the Outpost `outpost_id` names in
@@ -200,11 +232,14 @@ impl ComAmazonawsOutpostsOutpostsolafserviceState {
                     )?),
                 })
             })
+            // The modelled `PricingOptionList` ceiling, enforced where the list is
+            // BUILT and in every build. The combinations cannot exceed it for a request
+            // the boundary admitted — `PaymentOptionList` and `PaymentTermList` are both
+            // `length(0..3)` and [`requested_or_modelled`] keeps each value once — so
+            // nothing a caller can send is truncated here; what the cap stops is this
+            // answer growing with a value set the model later widens.
+            .take(PRICING_OPTION_MAX)
             .collect();
-        debug_assert!(
-            priced.len() <= PRICING_OPTION_MAX,
-            "a quote option is priced under at most the options PricingOptionList allows"
-        );
         priced
     }
 
@@ -376,4 +411,29 @@ impl ComAmazonawsOutpostsOutpostsolafserviceState {
         );
         requirements
     }
+}
+
+/// Whether `capacities` asks for EC2 INSTANCE capacity: whether any entry names the
+/// modelled `EC2` capacity type.
+///
+/// "The type of capacity. Valid values are `EC2`, `EBS`, and `S3`"
+/// (`QuoteCapacity$QuoteCapacityType`), and an Outposts configuration is the compute
+/// hardware a quote is for — the storage types are capacity provisioned ON that
+/// hardware — so requested capacity that names no EC2 instance type describes no
+/// configuration that could be quoted or ordered. The ONE place that question is asked,
+/// so every operation taking a quote's requested capacities decides it the same way.
+pub fn requests_ec2_capacity(capacities: &[QuoteCapacity]) -> bool {
+    capacities
+        .iter()
+        .any(|capacity| capacity.quote_capacity_type.as_deref() == Some(QUOTE_CAPACITY_TYPE_EC2))
+}
+
+/// What a quote whose requested capacity names no EC2 instance type is refused with.
+///
+/// AWS states this precondition as a sentence of its own rather than as a constraint on
+/// the member the capacities arrived in, so the refusal is that sentence — wholly fixed
+/// text, with no variable part — carried by the modelled `ValidationException`
+/// (HTTP 400).
+pub fn quote_ec2_capacity_report() -> String {
+    "Your quote must contain at least one EC2 instance capacity type.".to_string()
 }

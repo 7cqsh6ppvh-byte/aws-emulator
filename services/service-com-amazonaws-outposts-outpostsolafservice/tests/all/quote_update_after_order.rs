@@ -195,9 +195,9 @@ async fn an_update_that_would_re_derive_what_the_order_was_submitted_under_is_re
             json!({ "RequestedCapacities": capacities(4.0) }),
         ),
         (
-            "the configuration emptied to the modelled length(min: 0)",
+            "a single capacity to price, down from the one it carries",
             submitted.quote_id.as_str(),
-            json!({ "RequestedCapacities": [] }),
+            json!({ "RequestedCapacities": capacities(1.0) }),
         ),
         (
             "another payment option to price under",

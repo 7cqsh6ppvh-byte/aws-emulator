@@ -411,10 +411,15 @@ fn pattern(regex: &str) -> String {
 }
 
 /// A valid `CreateQuote` body — `CountryCode` and `RequestedCapacities` are the
-/// two members the model marks `@required`, and `QuoteCapacityList` is
-/// `@length(min: 0)`, so an empty list satisfies it — with `overrides` merged in.
+/// two members the model marks `@required`, and a quote this service accepts asks for
+/// at least one EC2 instance capacity — with `overrides` merged in.
 fn quote(overrides: Value) -> Value {
-    let mut request = json!({ "CountryCode": "US", "RequestedCapacities": [] });
+    let mut request = json!({
+        "CountryCode": "US",
+        "RequestedCapacities": [
+            { "QuoteCapacityType": "EC2", "Unit": "instances", "Quantity": 1.0 },
+        ],
+    });
     if let (Some(target), Some(extra)) = (request.as_object_mut(), overrides.as_object()) {
         for (key, value) in extra {
             target.insert(key.clone(), value.clone());

@@ -249,6 +249,27 @@ pub(crate) fn mark_outpost_active(outposts: &Outposts, outpost_id: &str) {
     record.active_at = None;
 }
 
+/// Record a VPC of this account under `vpc_id`, in the inventory of the service that
+/// OWNS a VPC — the one every `VpcId` this service takes is resolved against.
+///
+/// Which VPCs exist is Amazon EC2's own fact, and a case about what AWS Outposts does
+/// with one needs that VPC to exist by the id the case names — including ids at the
+/// bounds of the modelled `VpcId` form, which no `CreateVpc` would ever mint — so the
+/// network is put in that store through the same kind of seam [`activate_outpost`]
+/// writes this service's own records through. Every assertion about behaviour still goes
+/// over the wire.
+pub(crate) fn register_vpc(outposts: &Outposts, vpc_id: &str) {
+    let inventory = service_com_amazonaws_ec2_amazonec2::state::service_state(&*outposts.engine)
+        .expect("the Amazon EC2 store is reachable through the shared engine");
+    inventory.lock().vpcs.insert(
+        vpc_id.to_string(),
+        service_com_amazonaws_ec2_amazonec2::ops::types::Vpc {
+            vpc_id: Some(vpc_id.to_string()),
+            ..Default::default()
+        },
+    );
+}
+
 impl Outposts {
     pub(crate) fn new() -> Self {
         Self::serving(&[])

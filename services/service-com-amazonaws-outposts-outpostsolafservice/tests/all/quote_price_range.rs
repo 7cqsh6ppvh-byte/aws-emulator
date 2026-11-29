@@ -290,11 +290,17 @@ async fn a_quote_states_only_the_prices_its_modelled_price_members_can_carry() {
         ),
         (
             "a huge quantity of a capacity type with no published vCPU figure",
-            json!([{
-                "QuoteCapacityType": "EBS",
-                "Unit": "TiB",
-                "Quantity": quantity(1e38),
-            }]),
+            json!([
+                // The quote names EC2 capacity as every accepted quote does, of an
+                // instance type the catalog publishes no vCPU figure for, so what is
+                // priced here is the storage quantity beside it: nothing.
+                ec2("unpublished.type", quantity(1e38)),
+                {
+                    "QuoteCapacityType": "EBS",
+                    "Unit": "TiB",
+                    "Quantity": quantity(1e38),
+                },
+            ]),
             0.0,
             0,
         ),

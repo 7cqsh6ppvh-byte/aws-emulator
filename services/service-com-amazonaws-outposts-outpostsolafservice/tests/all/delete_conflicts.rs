@@ -46,7 +46,9 @@ use service_com_amazonaws_outposts_outpostsolafservice::state::{
 use crate::blocking_instances::{record, running};
 use crate::capacity_task_lifecycle::{pool, settle_capacity_task, start_ok};
 use crate::outpost_decommission::{a_quote, set_quote_status};
-use crate::site_and_outpost_lifecycle::{mark_outpost_active, segment, text, Outposts, Reply};
+use crate::site_and_outpost_lifecycle::{
+    mark_outpost_active, register_vpc, segment, text, Outposts, Reply,
+};
 
 /// An `OrderId` of the modelled form `^oo-[a-f0-9]{17}$` — the `SubmittedOrderId` a
 /// quote an order was submitted from reports, and so the `ResourceId` a conflict an
@@ -394,6 +396,9 @@ async fn an_outposts_own_attributes_do_not_block_its_delete() {
         let outposts = Outposts::new();
         let (outpost_id, _) = outposts.site_and_outpost("delete-conflict").await;
         if *private_connectivity {
+            // The configuration is bound to a VPC of the account, so the VPC it names
+            // is recorded in the inventory that owns one first.
+            register_vpc(&outposts, "vpc-0000000000001");
             outposts
                 .ok(
                     "POST",

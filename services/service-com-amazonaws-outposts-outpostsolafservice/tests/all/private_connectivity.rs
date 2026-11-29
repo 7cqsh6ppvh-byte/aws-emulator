@@ -30,7 +30,8 @@
 use serde_json::{json, Value};
 
 use crate::site_and_outpost_lifecycle::{
-    address, refusal, segment, text, Outposts, Refusal, ABSENT_OUTPOST_ID, OUTPOST_ARN_PREFIX,
+    address, refusal, register_vpc, segment, text, Outposts, Refusal, ABSENT_OUTPOST_ID,
+    OUTPOST_ARN_PREFIX,
 };
 
 /// The route both operations are bound to:
@@ -89,6 +90,26 @@ pub(crate) fn vpc_information(
 /// request carries exactly one.
 pub(crate) fn request(entry: Value) -> Value {
     json!({ "VpcInformationList": [entry] })
+}
+
+/// Record every VPC `payload` names in the inventory the service resolves a `VpcId`
+/// against ([`register_vpc`]).
+///
+/// The configuration establishes the Outpost's service link over a VPC of the account,
+/// so a case whose request has to be ACCEPTED is a case whose VPC the account holds —
+/// which is Amazon EC2's fact and not this service's. A payload naming no VPC registers
+/// nothing: every member of `VpcInformation` is optional.
+pub(crate) fn register_payload_vpcs(outposts: &Outposts, payload: &Value) {
+    for entry in payload
+        .get("VpcInformationList")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(vpc_id) = entry.get("VpcId").and_then(Value::as_str) {
+            register_vpc(outposts, vpc_id);
+        }
+    }
 }
 
 /// A fresh Outpost on a fresh site, returning its `(OutpostId, OutpostArn)`.
@@ -203,6 +224,7 @@ async fn create_persists_the_vpc_information_and_both_identifier_forms_read_it_b
             true => outpost_arn.clone(),
             false => outpost_id.clone(),
         };
+        register_payload_vpcs(&outposts, payload);
 
         let created = outposts
             .ok("POST", &route(&identifier), Some(payload))
@@ -298,6 +320,7 @@ async fn an_unconfigured_outpost_reports_no_configuration() {
         Some(2),
         Some("vpce-abcdabcd"),
     ));
+    register_payload_vpcs(&outposts, &payload);
     let config = config_of(&outposts.ok("POST", &route(&configured_id), Some(&payload)).await);
     assert_eq!(
         config_of(&get_config(&outposts, &configured_id).await),
@@ -357,6 +380,10 @@ async fn a_second_create_conflicts_and_keeps_the_stored_configuration() {
     for (case, second, by_arn) in &cases {
         let outposts = Outposts::new();
         let (outpost_id, outpost_arn) = outpost(&outposts, case).await;
+        // Both payloads' VPCs are the account's own, so what refuses the second call
+        // can only be the configuration already stored.
+        register_payload_vpcs(&outposts, &first);
+        register_payload_vpcs(&outposts, second);
         let config = config_of(&outposts.ok("POST", &route(&outpost_id), Some(&first)).await);
 
         let identifier = match by_arn {
@@ -535,17 +562,22 @@ async fn refusals_are_classified_and_persist_nothing() {
 
     // The 404 body is this service's identifier echo: the member the identifier
     // arrived in and the value EXACTLY as supplied, so the ARN form reads its ARN
-    // back rather than the bare id it resolved to.
+    // back rather than the bare id it resolved to. The create answers the same echo,
+    // because the Outpost the call acts on is resolved before anything its body names
+    // — including the VPC, which `valid` names one of and the account holds none of.
     for (case, supplied) in [
         ("by bare id", ABSENT_OUTPOST_ID.to_string()),
         ("by Outpost ARN", absent_outpost_arn.clone()),
     ] {
-        let reply = outposts.call("GET", &route(&supplied), None).await;
-        assert_eq!(
-            text(&reply.body, "Message"),
-            format!("outpostId={supplied}"),
-            "case {case:?}: the 404 body must echo the identifier as supplied, got {}",
-            reply.body
-        );
+        for (method, body) in [("GET", None), ("POST", Some(valid.clone()))] {
+            let reply = outposts.call(method, &route(&supplied), body.as_ref()).await;
+            assert_eq!(
+                text(&reply.body, "Message"),
+                format!("outpostId={supplied}"),
+                "case {case:?} ({method}): the 404 body must echo the identifier as supplied, \
+                 got {}",
+                reply.body
+            );
+        }
     }
 }

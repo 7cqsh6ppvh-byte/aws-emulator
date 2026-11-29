@@ -12,12 +12,16 @@
 //!    `PricingOptionList` maximum allows — each priced from the EC2 capacity the
 //!    Outpost's own orders subscribe to, with the term's whole cost split into the
 //!    option's upfront share and equal monthly instalments for the rest.
-//!    `PricingResult` is `PRICED` exactly when there is at least one such option.
-//! 2. An Outpost with nothing subscribed has no subscription a renewal of could be
-//!    priced, and is answered `UNABLE_TO_PRICE` with no option at all: one nobody has
-//!    ordered hardware for, one whose order was cancelled, one whose order names a
-//!    catalog item this service publishes no configuration for, and one whose order
-//!    carries no line item of its own.
+//!    `PricingResult` is the outcome of the PRICING REQUEST: it is `PRICED` unless the
+//!    Outpost holds hardware under subscription this service publishes no price for.
+//! 2. An Outpost whose orders put nothing under subscription — one nobody has ordered
+//!    hardware for, and one whose every order was cancelled — has no renewal to price
+//!    at all: the request is answered `PRICED` with no option, which the modelled
+//!    `PricingOptionList` (`length(min: 0)`) allows. An Outpost that DOES hold hardware
+//!    under subscription this service publishes no capacity figure for — one whose order
+//!    names a catalog item it publishes no configuration for, and one whose order
+//!    carries no line item of its own — is the one the read could not price:
+//!    `UNABLE_TO_PRICE`, with no option either.
 //! 3. Both forms the modelled `OutpostIdentifier` pattern
 //!    `^(arn:…:outpost/)?op-[a-f0-9]{17}$` accepts — the bare id and the full
 //!    Outpost ARN — name the same Outpost, and the pricing read is a REPORT:
@@ -83,6 +87,15 @@ pub(crate) struct OrderSpec {
     items: Vec<(String, i64)>,
     payment_option: &'static str,
     cancelled: bool,
+}
+
+impl OrderSpec {
+    /// Whether this order was cancelled after being placed — so it delivered nothing
+    /// and subscribes nothing, which is what every report of what an Outpost's orders
+    /// bought turns on.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
 }
 
 /// An order of `items`, live, bought under `payment_option` — which is the option
@@ -376,12 +389,30 @@ fn assert_priced(reply: &Value, capacity: i64, case: &str) {
     }
 }
 
-/// Rule 2, over one answer: nothing is subscribed, so there is nothing to price.
+/// Rule 2, over one answer: the Outpost holds hardware under subscription this service
+/// publishes no price for, so the request could not be priced.
 fn assert_unable_to_price(reply: &Value, case: &str) {
     assert_eq!(
         text(reply, "PricingResult"),
         PRICING_RESULT_UNABLE_TO_PRICE,
-        "case {case:?}: nothing is subscribed on this Outpost, so it cannot be priced, got {reply}"
+        "case {case:?}: this service publishes no price for the hardware under subscription \
+         here, so the request could not be priced, got {reply}"
+    );
+    assert_eq!(
+        reply.get("PricingOptions"),
+        Some(&json!([])),
+        "case {case:?}: a request that could not be priced reports no option, got {reply}"
+    );
+}
+
+/// Rule 2's other half, over one answer: the Outpost holds nothing under subscription,
+/// so there is no renewal to price and the request is answered with no option.
+fn assert_priced_without_options(reply: &Value, case: &str) {
+    assert_eq!(
+        text(reply, "PricingResult"),
+        PRICING_RESULT_PRICED,
+        "case {case:?}: there is nothing under subscription to fail to price, so the request is \
+         priced, got {reply}"
     );
     assert_eq!(
         reply.get("PricingOptions"),
@@ -479,10 +510,12 @@ async fn renewal_pricing_prices_the_subscription_the_outposts_orders_hold() {
         ] {
             let case = &format!("{case} read by {identifier}");
             let reply = outposts.ok("GET", &route(&identifier), None).await;
-            if capacity == 0 {
-                assert_unable_to_price(&reply, case);
-            } else {
-                assert_priced(&reply, capacity, case);
+            // Whether anything is under subscription here at all, and whether this
+            // service publishes a price for it, decide the two halves of the answer.
+            match (specs.iter().any(|spec| !spec.is_cancelled()), capacity) {
+                (false, _) => assert_priced_without_options(&reply, case),
+                (true, 0) => assert_unable_to_price(&reply, case),
+                (true, capacity) => assert_priced(&reply, capacity, case),
             }
         }
     }
@@ -609,7 +642,7 @@ async fn reading_renewal_pricing_changes_nothing_a_later_call_sees() {
         answers.push((pass, outposts.ok("GET", &route(&priced), None).await));
         // Another Outpost's pricing is its own: reading one never prices another.
         let other = outposts.ok("GET", &route(&unpriced), None).await;
-        assert_unable_to_price(&other, pass);
+        assert_priced_without_options(&other, pass);
     }
     let (_, first) = &answers[0];
     for (pass, answer) in &answers {

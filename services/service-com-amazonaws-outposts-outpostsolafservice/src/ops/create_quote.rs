@@ -16,6 +16,12 @@
 //! Both are persisted with the quote, so `GetQuote` names the same option and
 //! `CreateOrder` has a `QuoteOptionIdentifier` to be given.
 //!
+//! A quote is for an Outposts configuration, so the requested capacity has to name at
+//! least one EC2 instance capacity type
+//! ([`crate::state::requests_ec2_capacity`]): one that names none describes no
+//! configuration and is refused 400 `ValidationException`
+//! ([`crate::state::quote_ec2_capacity_report`]) with nothing minted.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -174,6 +180,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let region = crate::state::request_region(ctx.parts());
+
+        // A quote is for an Outposts configuration, and such a configuration is the
+        // EC2 compute hardware it carries, so the requested capacity has to name at
+        // least one EC2 instance capacity type ([`crate::state::requests_ec2_capacity`])
+        // — capacity of the storage types alone describes nothing that could be
+        // configured or ordered. Asked of the request itself, before anything is
+        // resolved or minted.
+        if !crate::state::requests_ec2_capacity(&input.requested_capacities) {
+            return Err(CreateQuoteErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::quote_ec2_capacity_report()),
+                },
+            )
+            .into());
+        }
 
         // `OutpostIdentifier` is optional: "If not specified, the quote is created
         // without an Outpost association." When it IS named it accepts the bare id

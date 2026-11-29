@@ -23,7 +23,7 @@
 use serde_json::{json, Value};
 
 use crate::site_and_outpost_lifecycle::{
-    install_hardware, orderable_site, segment, text, Outposts,
+    install_hardware, orderable_site, register_vpc, segment, text, Outposts,
 };
 
 /// The route both operations are bound to:
@@ -40,7 +40,13 @@ const LIFE_CYCLE_ACTIVE: &str = "ACTIVE";
 /// A `CreatePrivateConnectivityConfig` payload naming one VPC and one subnet. The
 /// modelled `VpcInformationList` is `@length(min: 1, max: 1)`, so a valid request
 /// carries exactly one entry.
-fn request(vpc_id: &str, subnet_id: &str) -> Value {
+///
+/// The VPC is recorded as the account's own first ([`register_vpc`]): the configuration
+/// establishes the Outpost's service link over a VPC of the account, which is Amazon
+/// EC2's fact rather than this service's, so a payload meant to be ACCEPTED names one
+/// the account holds.
+fn request(outposts: &Outposts, vpc_id: &str, subnet_id: &str) -> Value {
+    register_vpc(outposts, vpc_id);
     json!({
         "VpcInformationList": [{
             "VpcId": vpc_id,
@@ -210,7 +216,7 @@ async fn the_stored_configuration_survives_every_other_change_to_its_outpost() {
             .ok(
                 "POST",
                 &route(&outpost_id),
-                Some(&request("vpc-0a1b2c3d", "subnet-00001111")),
+                Some(&request(&outposts, "vpc-0a1b2c3d", "subnet-00001111")),
             )
             .await;
         let config = config_of(&created);
@@ -260,7 +266,7 @@ async fn deleting_the_outpost_takes_its_configuration_with_it() {
                 .ok(
                     "POST",
                     &route(&first_id),
-                    Some(&request("vpc-11112222", "subnet-22223333")),
+                    Some(&request(&outposts, "vpc-11112222", "subnet-22223333")),
                 )
                 .await,
         );
@@ -286,7 +292,7 @@ async fn deleting_the_outpost_takes_its_configuration_with_it() {
         // Nothing holds that Outpost any more, so neither route can answer for it.
         for (method, body) in [
             ("GET", None),
-            ("POST", Some(request("vpc-33334444", "subnet-44445555"))),
+            ("POST", Some(request(&outposts, "vpc-33334444", "subnet-44445555"))),
         ] {
             let reply = outposts.call(method, &route(&first_id), body.as_ref()).await;
             assert_eq!(
@@ -318,7 +324,7 @@ async fn deleting_the_outpost_takes_its_configuration_with_it() {
             "case {case:?}: the replacement Outpost must start unconfigured, got {output:?}"
         );
 
-        let fresh = request("vpc-55556666", "subnet-66667777");
+        let fresh = request(&outposts, "vpc-55556666", "subnet-66667777");
         let created = outposts.ok("POST", &route(&second_id), Some(&fresh)).await;
         assert_eq!(
             config_of(&created).get("VpcInformationList"),

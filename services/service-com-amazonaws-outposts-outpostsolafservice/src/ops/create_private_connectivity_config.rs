@@ -9,7 +9,9 @@
 //!   `^(arn:…:outpost/)?op-[a-f0-9]{17}$` allows — bare id or full Outpost ARN — and
 //!   an Outpost this store does not hold is 404 `NotFoundException`;
 //! * the `VpcInformationList` the caller sent is stored as sent and reported back
-//!   from what was stored;
+//!   from what was stored, and the `VpcId` it names is resolved against the
+//!   inventory of the service that owns a VPC — one that names no VPC of the
+//!   account is 404 `NotFoundException`;
 //! * the configuration reports the IAM roles AWS Outposts uses for it, in the
 //!   modelled `RoleArn` form for the request's partition and the emulator account:
 //!   `RoleArn`, the service-linked role scoped to this Outpost, for every
@@ -204,10 +206,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(not_found)?
             .to_string();
 
-        let mut store = state.lock();
         // Private connectivity belongs to an Outpost, so an Outpost that does not
-        // exist cannot be configured: the not-found error this call models, worded
-        // by the identifier echo of the value AS SUPPLIED.
+        // exist cannot be configured: the not-found error this call models, worded by
+        // the identifier echo of the value AS SUPPLIED. The `@httpLabel` Outpost is
+        // resolved before anything the body names, so that is the refusal a request
+        // naming neither a held Outpost nor a held VPC is answered with. The guard is
+        // released before the VPC is resolved below: no call of this service holds its
+        // own store while reaching for another's.
+        if state.lock().outpost(&region, &outpost_id).is_none() {
+            return Err(not_found().into());
+        }
+
+        // The configuration establishes the service link "using a VPC and subnet that
+        // you specify", so the VPC the request names has to be one the account HOLDS:
+        // which VPCs exist is a fact of the inventory of the service that owns a VPC
+        // ([`crate::state::unresolvable_vpc_id`]), not of anything this service
+        // records, and an id naming none of them addresses no network the service link
+        // could be established over — the not-found error this call models, naming the
+        // id as supplied. Resolved with NO store guard of this service held, and before
+        // anything is minted. An emulator serving no Amazon EC2 at all holds no
+        // inventory to resolve against, so there every id is taken as the account's.
+        if let Some(unknown) = crate::state::unresolvable_vpc_id(
+            &*self.engine,
+            input
+                .vpc_information_list
+                .iter()
+                .filter_map(|information| information.vpc_id.as_deref()),
+        ) {
+            return Err(CreatePrivateConnectivityConfigErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::vpc_not_found(&unknown)),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        // The same Outpost, now borrowed to change. It was resolved above, under a
+        // guard this call has since released, so the fallback is the refusal stated
+        // there rather than an invariant: nothing stops a delete in between.
         let record = store
             .outpost_mut(&region, &outpost_id)
             .ok_or_else(not_found)?;

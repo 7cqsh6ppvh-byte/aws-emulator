@@ -63,6 +63,18 @@ fn identifier_forms(quote_id: &str) -> Vec<String> {
     ]
 }
 
+/// One EC2 instance capacity, in the smallest form a quote carries one: a quote this
+/// service accepts has to name at least one entry of the modelled `EC2` capacity type
+/// ("Your quote must contain at least one EC2 instance capacity type"), so the rows
+/// below that are not about that precondition carry this beside whatever else they
+/// ask for. The `Unit` is an instance type this service's catalog publishes nothing
+/// for, so what the quote is PRICED at is untouched by it.
+///
+/// The precondition itself is covered in [`crate::quote_capacity_and_renewal_gates`].
+pub(crate) fn an_ec2_capacity() -> Value {
+    json!({ "QuoteCapacityType": "EC2", "Unit": "instances", "Quantity": 1.0 })
+}
+
 /// A `CreateQuote` request body: the two members the model marks `@required`, with
 /// `overrides` merged in.
 pub(crate) fn request(country_code: &str, capacities: Value, overrides: Value) -> Value {
@@ -117,10 +129,11 @@ async fn an_outpost(outposts: &Outposts) -> (String, String) {
 /// alike.
 ///
 /// The rows differ along everything `CreateQuote` generalises over: how many
-/// requested capacities (none, one, every modelled capacity type), whether the
+/// requested capacities (one, every modelled capacity type), whether the
 /// optional constraints, payment options, payment terms and description are present,
 /// how many of each, the country code, and whether the quote is associated with an
-/// Outpost — by bare id, by Outpost ARN, or not at all.
+/// Outpost — by bare id, by Outpost ARN, or not at all. Every row carries the one EC2
+/// instance capacity a quote must ([`an_ec2_capacity`]).
 #[tokio::test]
 async fn create_quote_persists_and_both_identifier_forms_read_it_back() {
     let outposts = Outposts::new();
@@ -128,8 +141,8 @@ async fn create_quote_persists_and_both_identifier_forms_read_it_back() {
 
     let cases: Vec<(&str, Value)> = vec![
         (
-            "required members only, empty capacity list",
-            request("US", json!([]), json!({})),
+            "required members only, one EC2 capacity",
+            request("US", json!([an_ec2_capacity()]), json!({})),
         ),
         (
             "one EC2 capacity",
@@ -173,7 +186,10 @@ async fn create_quote_persists_and_both_identifier_forms_read_it_back() {
             "every payment option and every payment term",
             request(
                 "JP",
-                json!([{ "QuoteCapacityType": "S3", "Unit": "TB", "Quantity": 100.0 }]),
+                json!([
+                    an_ec2_capacity(),
+                    { "QuoteCapacityType": "S3", "Unit": "TB", "Quantity": 100.0 },
+                ]),
                 json!({
                     "RequestedPaymentOptions": ["ALL_UPFRONT", "NO_UPFRONT", "PARTIAL_UPFRONT"],
                     "RequestedPaymentTerms": ["ONE_YEAR", "THREE_YEARS", "FIVE_YEARS"],
@@ -182,13 +198,16 @@ async fn create_quote_persists_and_both_identifier_forms_read_it_back() {
         ),
         (
             "the empty description the modelled length(min: 0) allows",
-            request("FR", json!([]), json!({ "Description": "" })),
+            request("FR", json!([an_ec2_capacity()]), json!({ "Description": "" })),
         ),
         (
             "a multi-line description",
             request(
                 "CA",
-                json!([{ "QuoteCapacityType": "EBS", "Unit": "TB", "Quantity": 0.5 }]),
+                json!([
+                    an_ec2_capacity(),
+                    { "QuoteCapacityType": "EBS", "Unit": "TB", "Quantity": 0.5 },
+                ]),
                 json!({ "Description": "first line\nsecond line" }),
             ),
         ),
@@ -204,7 +223,7 @@ async fn create_quote_persists_and_both_identifier_forms_read_it_back() {
             "associated with the same Outpost by ARN",
             request(
                 "US",
-                json!([]),
+                json!([an_ec2_capacity()]),
                 json!({ "OutpostIdentifier": outpost_arn.clone() }),
             ),
         ),
@@ -235,7 +254,7 @@ async fn create_quote_persists_and_both_identifier_forms_read_it_back() {
 
         // Every `Requested…` member is the request's own value, present exactly as
         // sent and absent when the request named none. `RequestedCapacities` is
-        // `@required`, so it is always reported — including as the empty list.
+        // `@required`, so it is always reported.
         for member in [
             "RequestedCapacities",
             "RequestedConstraints",
@@ -319,7 +338,7 @@ async fn create_quote_persists_and_both_identifier_forms_read_it_back() {
 async fn every_persisted_quote_reads_back_as_its_own_record() {
     let outposts = Outposts::new();
     let bodies: Vec<(&str, Value)> = vec![
-        ("no capacities", request("US", json!([]), json!({}))),
+        ("one EC2 capacity", request("US", json!([an_ec2_capacity()]), json!({}))),
         (
             "one capacity",
             request(
@@ -333,6 +352,7 @@ async fn every_persisted_quote_reads_back_as_its_own_record() {
             request(
                 "IE",
                 json!([
+                    an_ec2_capacity(),
                     { "QuoteCapacityType": "EBS", "Unit": "TB", "Quantity": 1.0 },
                     { "QuoteCapacityType": "S3", "Unit": "TB", "Quantity": 4.0 },
                 ]),
@@ -345,7 +365,7 @@ async fn every_persisted_quote_reads_back_as_its_own_record() {
             "every payment term",
             request(
                 "AU",
-                json!([]),
+                json!([an_ec2_capacity()]),
                 json!({ "RequestedPaymentTerms": ["ONE_YEAR", "THREE_YEARS", "FIVE_YEARS"] }),
             ),
         ),
@@ -528,7 +548,7 @@ async fn an_absent_quote_is_not_found_and_a_malformed_identifier_is_refused() {
         )
         .with_body(request(
             "US",
-            json!([]),
+            json!([an_ec2_capacity()]),
             json!({ "OutpostIdentifier": ABSENT_OUTPOST_ID }),
         )),
         refusal(
@@ -540,7 +560,7 @@ async fn an_absent_quote_is_not_found_and_a_malformed_identifier_is_refused() {
         )
         .with_body(request(
             "US",
-            json!([]),
+            json!([an_ec2_capacity()]),
             json!({
                 "OutpostIdentifier":
                     format!("arn:aws:outposts:us-east-1:{ACCOUNT_ID}:outpost/{ABSENT_OUTPOST_ID}"),
@@ -583,7 +603,7 @@ async fn a_not_found_quote_states_the_wording_of_the_resource_it_is_about() {
             "/quotes".to_string(),
             Some(request(
                 "US",
-                json!([]),
+                json!([an_ec2_capacity()]),
                 json!({ "OutpostIdentifier": ABSENT_OUTPOST_ID }),
             )),
             format!("outpostIdentifier={ABSENT_OUTPOST_ID}"),
@@ -594,7 +614,7 @@ async fn a_not_found_quote_states_the_wording_of_the_resource_it_is_about() {
             "/quotes".to_string(),
             Some(request(
                 "US",
-                json!([]),
+                json!([an_ec2_capacity()]),
                 json!({ "OutpostIdentifier": absent_outpost_arn.clone() }),
             )),
             format!("outpostIdentifier={absent_outpost_arn}"),

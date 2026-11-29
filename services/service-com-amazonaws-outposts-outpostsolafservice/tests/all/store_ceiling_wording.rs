@@ -131,7 +131,14 @@ async fn accepted_call(
             ("POST", "/orders".to_string(), Some(order))
         }
         Store::Quotes => {
-            let quote = json!({ "CountryCode": "US", "RequestedCapacities": [] });
+            // A quote carries at least one EC2 instance capacity, whatever else it
+            // asks for — the one thing `CreateQuote` requires of the capacity itself.
+            let quote = json!({
+                "CountryCode": "US",
+                "RequestedCapacities": [
+                    { "QuoteCapacityType": "EC2", "Unit": "instances", "Quantity": 1.0 },
+                ],
+            });
             outposts.ok("POST", "/quotes", Some(&quote)).await;
             ("POST", "/quotes".to_string(), Some(quote))
         }

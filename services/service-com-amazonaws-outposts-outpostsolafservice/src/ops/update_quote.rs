@@ -16,7 +16,10 @@
 //! its own identifier), and one that replaces the country it is for or the Outpost
 //! it names re-runs the checks an order submitted from it has to satisfy — by the
 //! same two rules `CreateQuote` derives them by. An update that touches neither
-//! leaves both exactly as they stand.
+//! leaves both exactly as they stand. The one requirement on the configuration is the
+//! one `CreateQuote` states: a replacement capacity list has to name at least one EC2
+//! instance capacity type ([`crate::state::requests_ec2_capacity`]), or the request is
+//! refused 400 `ValidationException` with nothing written.
 //!
 //! Which is also why a quote an order has ALREADY been submitted from takes no such
 //! update: that quote is this service's record of the order, so re-deriving what the
@@ -215,6 +218,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // region's inventory and of no other's, so that is where the identifier is
         // resolved — one region's endpoint cannot change another region's quote.
         let region = crate::state::request_region(ctx.parts());
+        // The rule `CreateQuote` states, applied to the quote this update would leave
+        // behind: a quote is for an Outposts configuration, and such a configuration is
+        // the EC2 compute hardware it carries, so requested capacity naming no EC2
+        // instance capacity type ([`crate::state::requests_ec2_capacity`]) describes
+        // nothing that could be configured or ordered. Asked of the request itself —
+        // before anything is resolved or written — and only of a request that replaces
+        // the capacities at all: one that names none leaves the quote's own as they are.
+        if let Some(capacities) = input.requested_capacities.as_deref() {
+            if !crate::state::requests_ec2_capacity(capacities) {
+                return Err(
+                    UpdateQuoteErrorModeled::ValidationException(ValidationException {
+                        message: Some(crate::state::quote_ec2_capacity_report()),
+                    })
+                    .into(),
+                );
+            }
+        }
         // `QuoteIdentifier` accepts the bare id or the full quote ARN. A bare id names
         // a quote of the inventory this endpoint serves; an ARN carries a partition, a
         // Region and an account of its own, and one that is not this endpoint's names

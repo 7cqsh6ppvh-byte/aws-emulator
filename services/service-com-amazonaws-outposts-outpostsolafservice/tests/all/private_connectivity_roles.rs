@@ -30,7 +30,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::private_connectivity::{config_of, request, route, vpc_information, MAX_SUBNET_IDS};
+use crate::private_connectivity::{
+    config_of, register_payload_vpcs, request, route, vpc_information, MAX_SUBNET_IDS,
+};
 use crate::site_and_outpost_lifecycle::{text, Outposts};
 
 /// The modelled `RoleArn` maximum length (`@length(min: 1, max: 150)`), from
@@ -178,6 +180,7 @@ async fn a_created_configuration_reports_its_role_arns_and_reads_them_back() {
         } = case;
         let (outpost_id, outpost_arn) = outpost_in(&outposts, region, label).await;
         let (expected_role, expected_provisioning) = expected_role_arns(partition, &outpost_id);
+        register_payload_vpcs(&outposts, &payload);
 
         let created = outposts
             .ok_in(region, "POST", &route(&outpost_id), Some(&payload))
@@ -272,6 +275,7 @@ async fn an_unconfigured_outpost_reports_no_role_arns() {
         Some(2),
         Some("vpce-99990000"),
     ));
+    register_payload_vpcs(&outposts, &payload);
     let created = config_of(
         &outposts
             .ok_in(region, "POST", &route(&configured), Some(&payload))

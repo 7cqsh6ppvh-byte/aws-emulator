@@ -44,7 +44,9 @@ use serde_json::{json, Value};
 use crate::capacity_task_lifecycle::{
     an_order, capacity_route, install, outpost, pool, task_route, ABSENT_CAPACITY_TASK_ID,
 };
-use crate::quote_lifecycle::{create_quote, request as quote_request, QUOTE_ARN_PREFIX};
+use crate::quote_lifecycle::{
+    an_ec2_capacity, create_quote, request as quote_request, QUOTE_ARN_PREFIX,
+};
 use crate::site_and_outpost_lifecycle::{
     segment, text, Outposts, ABSENT_OUTPOST_ID, OUTPOST_ARN_PREFIX,
 };
@@ -328,7 +330,11 @@ async fn every_route_that_resolves_a_quote_states_the_quote_wording() {
     // The control: a quote this store holds reads back 200 through the route that
     // refuses the identifiers above — and once it is deleted, the refusal is the one
     // the rule states for it.
-    let quote = create_quote(&outposts, &quote_request("US", json!([]), json!({}))).await;
+    let quote = create_quote(
+        &outposts,
+        &quote_request("US", json!([an_ec2_capacity()]), json!({})),
+    )
+    .await;
     let quote_id = text(&quote, "QuoteId");
     let read = outposts
         .ok("GET", &format!("/quotes/{quote_id}"), None)

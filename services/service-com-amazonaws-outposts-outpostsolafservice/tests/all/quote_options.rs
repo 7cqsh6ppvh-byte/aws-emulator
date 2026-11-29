@@ -441,11 +441,6 @@ async fn a_quote_option_is_priced_from_the_capacity_it_provides() {
     let large = published_vcpus(&outposts, "c5.24xlarge");
 
     let cases: Vec<(&str, Value, f64)> = vec![
-        (
-            "no capacity at all, which the modelled length(min: 0) allows",
-            json!([]),
-            0.0,
-        ),
         ("one instance of the smallest type", json!([ec2("m5.xlarge", 1.0)]), small),
         (
             "eight instances of the same type",
@@ -482,8 +477,9 @@ async fn a_quote_option_is_priced_from_the_capacity_it_provides() {
             0.0,
         ),
         (
-            "storage capacity only, which carries no instance vCPUs",
+            "storage capacity beside an instance unit the catalog publishes nothing for",
             json!([
+                ec2(UNPUBLISHED_UNIT, 2.0),
                 { "QuoteCapacityType": "EBS", "Unit": "TiB", "Quantity": 11.0 },
                 { "QuoteCapacityType": "S3", "Unit": "TiB", "Quantity": 48.0 },
             ]),
@@ -689,7 +685,7 @@ async fn a_quote_reports_the_outcome_of_every_check_this_store_can_decide() {
         &outposts,
         &request(
             "US",
-            json!([]),
+            json!([ec2(UNPUBLISHED_UNIT, 1.0)]),
             json!({ "OutpostIdentifier": provisioning }),
         ),
     )
@@ -807,8 +803,11 @@ async fn an_update_reprices_the_quote_and_re_runs_its_checks() {
             "FAIL",
         ),
         (
-            "the capacity emptied and the Outpost named again, at once",
-            json!({ "RequestedCapacities": [], "OutpostIdentifier": outpost_id.clone() }),
+            "the capacity replaced with an unpriceable unit and the Outpost named again, at once",
+            json!({
+                "RequestedCapacities": [ec2(UNPUBLISHED_UNIT, 2.0)],
+                "OutpostIdentifier": outpost_id.clone(),
+            }),
             true,
             0.0,
             combinations(PAYMENT_OPTION_VALUES, PAYMENT_TERM_VALUES),

@@ -10,9 +10,12 @@
 //! own orders subscribe to
 //! ([`crate::state::ComAmazonawsOutpostsOutpostsolafserviceState::renewal_pricing`]),
 //! so a caller that asks for an Outpost's renewal pricing sees exactly what the next
-//! caller does. An Outpost with no subscribed hardware has no subscription to renew
-//! and is answered `UNABLE_TO_PRICE`, the modelled value for a pricing request the
-//! service could not price.
+//! caller does. `PricingResult` is the outcome of the pricing request: the request is
+//! priced unless the Outpost holds hardware under subscription
+//! ([`crate::state::ComAmazonawsOutpostsOutpostsolafserviceState::holds_subscription`])
+//! that this service publishes no price for, which is the `UNABLE_TO_PRICE` the model
+//! declares for a request it could not price; an Outpost whose orders put nothing under
+//! subscription has no renewal to price and is answered with no option at all.
 //!
 //! ## Shape of an operation
 //!
@@ -200,11 +203,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // hardware can be renewed under, priced from that hardware.
         let options = store.renewal_pricing(&region, &outpost_id);
 
-        // The result is the outcome of the pricing request this call IS: priced when
-        // the service found at least one priced option to answer with, and
-        // `UNABLE_TO_PRICE` when there is none — an Outpost with no subscribed
-        // hardware has no subscription a renewal of could be priced.
-        let pricing_result = if options.is_empty() {
+        // "The result of the pricing request": the request is priced unless there IS
+        // something to price here that this service cannot price. The hardware under
+        // subscription is what a renewal covers, and this service publishes a capacity
+        // for the configurations of its own catalog and none for hardware the catalog
+        // does not describe — so an Outpost whose orders put such hardware under
+        // subscription is the one this read could not price. An Outpost whose orders put
+        // nothing under subscription has no renewal to price at all: the request is
+        // answered, with no option, which the modelled `PricingOptionList`
+        // (`length(min: 0)`) allows.
+        let unpriceable = options.is_empty() && store.holds_subscription(&region, &outpost_id);
+        let pricing_result = if unpriceable {
             crate::state::PRICING_RESULT_UNABLE_TO_PRICE
         } else {
             crate::state::PRICING_RESULT_PRICED
