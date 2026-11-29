@@ -308,25 +308,6 @@ impl ArchivedStream {
                 sum.saturating_add(fragment.media.len())
             })
     }
-
-    /// The media bytes of `fragments`, concatenated in the order given, or
-    /// `Err(total)` when those bytes would exceed [`MAX_PAYLOAD_BYTES`].
-    ///
-    /// The ceiling is checked BEFORE anything is allocated, so no caller can
-    /// materialise an unbounded response: a request names a bounded COUNT of
-    /// fragments (the model's list and page limits), but a count says nothing
-    /// about bytes, and a list may name one large fragment many times.
-    pub fn concatenate(fragments: &[&StoredFragment]) -> Result<Vec<u8>, usize> {
-        let total = Self::total_bytes(fragments);
-        if total > MAX_PAYLOAD_BYTES {
-            return Err(total);
-        }
-        let mut payload = Vec::with_capacity(total);
-        for fragment in fragments {
-            payload.extend_from_slice(&fragment.media);
-        }
-        Ok(payload)
-    }
 }
 
 /// The fragment of `fragments` carrying this fragment number, if there is one.

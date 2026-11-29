@@ -11,9 +11,11 @@
 //!   stream answers to is `ResourceNotFoundException` (404). The stream is
 //!   resolved in the Kinesis Video Streams registry — the store `CreateStream`
 //!   writes.
-//! * `Payload` is the stored media of the requested fragments, concatenated in
-//!   the order the request lists them — "a sequence of chunks from the
-//!   specified stream".
+//! * `Payload` is "a sequence of chunks from the specified stream": the
+//!   archived media of the requested fragments, in the order the request lists
+//!   them, each chunk carrying the per-fragment metadata tags the payload
+//!   documentation states the returned chunks include — the fragment number and
+//!   the two timestamps ([`chunk_metadata`], the module below).
 //! * Fragment numbers that name no fragment on the stream are
 //!   `InvalidArgumentException` (400), listing every one of them.
 //! * `ContentType` is the archive's own container content type, held on the
@@ -118,6 +120,18 @@
 use super::types::*;
 use crate::state::{service_state, ArchivedStream, StreamLookupError, MAX_PAYLOAD_BYTES};
 
+// The writer of one served chunk — the archived Matroska container with this
+// plane's per-fragment metadata in it. It sits with the other readers and
+// writers of this plane's archived containers (`src/service/`), and is declared
+// HERE because this operation is its only caller. The declaration carries an
+// explicit `#[path]` rather than a bare `mod`: a module declared in this file
+// resolves beside it, and a `.rs` file beside it in `src/ops/` is read as
+// another operation.
+#[path = "../service/chunk_metadata.rs"]
+pub mod chunk_metadata;
+
+use chunk_metadata::ChunkSource;
+
 /// The fixed head of the refusal that carries the fragment numbers naming no
 /// fragment on the stream; the rest of the message is those numbers, in request
 /// order, inside the brackets this prefix opens.
@@ -156,6 +170,25 @@ impl From<GetMediaForFragmentListErrorModeled> for GetMediaForFragmentListError 
     fn from(modeled: GetMediaForFragmentListErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
+}
+
+/// The modelled limit refusal carrying `message` — "Kinesis Video Streams has
+/// throttled the request because you have exceeded a limit".
+fn limit_exceeded(message: String) -> GetMediaForFragmentListError {
+    GetMediaForFragmentListErrorModeled::ClientLimitExceededException(
+        ClientLimitExceededException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// The refusal for a payload over the ceiling, naming the bytes it would hold.
+fn over_the_payload_limit(total: usize) -> GetMediaForFragmentListError {
+    limit_exceeded(format!(
+        "The requested fragments total {total} bytes, over the {MAX_PAYLOAD_BYTES} byte limit \
+         for one response"
+    ))
 }
 
 /// The `GetMediaForFragmentList` operation.
@@ -213,97 +246,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // See the note in `list_fragments`: unreachable in the assembled
             // emulator, and reported as a modelled failure rather than as an
             // empty success.
-            return Err(
-                GetMediaForFragmentListErrorModeled::ClientLimitExceededException(
-                    ClientLimitExceededException {
-                        message: Some("the archived-media store is unavailable".to_string()),
-                    },
-                )
-                .into(),
-            );
+            return Err(limit_exceeded(
+                "the archived-media store is unavailable".to_string(),
+            ));
         };
-        let state = state.lock();
 
-        let stream = match state.resolve_stream(
-            &*self.engine,
-            crate::state::addressed_endpoint(ctx).as_deref(),
-            input.stream_name.as_deref(),
-            input.stream_arn.as_deref(),
-        ) {
-            Ok(stream) => stream,
-            Err(StreamLookupError::InvalidArgument(message)) => {
+        // What the chunks are assembled FROM, taken out of the store here: the
+        // guard below is released with this block, so no caller holds the shared
+        // archive while its own chunks are being written.
+        let (content_type, sources) = {
+            let state = state.lock();
+
+            let stream = match state.resolve_stream(
+                &*self.engine,
+                crate::state::addressed_endpoint(ctx).as_deref(),
+                input.stream_name.as_deref(),
+                input.stream_arn.as_deref(),
+            ) {
+                Ok(stream) => stream,
+                Err(StreamLookupError::InvalidArgument(message)) => {
+                    return Err(GetMediaForFragmentListErrorModeled::InvalidArgumentException(
+                        InvalidArgumentException {
+                            message: Some(message),
+                        },
+                    )
+                    .into())
+                }
+                Err(StreamLookupError::NotFound(message)) => {
+                    return Err(GetMediaForFragmentListErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(message),
+                        },
+                    )
+                    .into())
+                }
+            };
+
+            // Exactly the requested fragments, in the order requested — a number
+            // the archive does not hold is refused rather than silently skipped,
+            // which would hand back a payload that is not what was asked for. The
+            // refusal lists EVERY offending number, in request order, so a client
+            // learns in one round trip which numbers to drop; the list it echoes is
+            // bounded by the model's own `Fragments` length (1..1000) and member
+            // length (1..128), so the message cannot be larger than the request
+            // that asked for it.
+            let mut requested = Vec::with_capacity(input.fragments.len());
+            let mut invalid: Vec<&str> = Vec::new();
+            for fragment_number in &input.fragments {
+                match stream.fragment(fragment_number) {
+                    Some(fragment) => requested.push(fragment),
+                    None => invalid.push(fragment_number.as_str()),
+                }
+            }
+            if !invalid.is_empty() {
                 return Err(GetMediaForFragmentListErrorModeled::InvalidArgumentException(
                     InvalidArgumentException {
-                        message: Some(message),
+                        message: Some(format!(
+                            "{INVALID_FRAGMENT_NUMBERS_PREFIX}{}]",
+                            invalid.join(", ")
+                        )),
                     },
                 )
-                .into())
+                .into());
             }
-            Err(StreamLookupError::NotFound(message)) => {
-                return Err(GetMediaForFragmentListErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(message),
-                    },
-                )
-                .into())
+
+            // The payload is bounded in BYTES, not only in the number of
+            // fragments the model's list length allows: the same fragment may be
+            // named repeatedly, so a small request could otherwise ask for many
+            // copies of the largest archived fragment. Checked HERE, on the
+            // stored bytes, so a request over the ceiling is refused before one
+            // fragment is read out of the archive.
+            let archived = ArchivedStream::total_bytes(&requested);
+            if archived > MAX_PAYLOAD_BYTES {
+                return Err(over_the_payload_limit(archived));
+            }
+
+            (
+                stream.archive_content_type.clone(),
+                requested
+                    .iter()
+                    .copied()
+                    .map(ChunkSource::of)
+                    .collect::<Vec<ChunkSource>>(),
+            )
+        };
+
+        // The payload is a sequence of chunks, one per requested fragment: each
+        // fragment's archived Matroska document, carrying the metadata tags this
+        // service writes into the chunks it serves — the fragment's number and
+        // its two recorded timestamps ([`chunk_metadata`]).
+        //
+        // Reading those containers and writing the metadata into them is
+        // CPU-bound, so the chunks are assembled OFF the async worker, as the
+        // sibling `get_clip` builds its clip: doing it inline would stall the
+        // runtime — and with it every other request's timeout, health check and
+        // shutdown — for as long as the assembly takes.
+        let assembled = ::tokio::task::spawn_blocking(move || {
+            chunk_metadata::chunked_payload(&sources, MAX_PAYLOAD_BYTES)
+        })
+        .await;
+        let payload = match assembled {
+            Ok(payload) => payload.map_err(over_the_payload_limit)?,
+            Err(error) => {
+                ::tracing::error!(error = %error, "assembling the requested media did not complete");
+                return Err(limit_exceeded(
+                    "assembling the requested media did not complete".to_string(),
+                ));
             }
         };
 
-        // Exactly the requested fragments, in the order requested — a number
-        // the archive does not hold is refused rather than silently skipped,
-        // which would hand back a payload that is not what was asked for. The
-        // refusal lists EVERY offending number, in request order, so a client
-        // learns in one round trip which numbers to drop; the list it echoes is
-        // bounded by the model's own `Fragments` length (1..1000) and member
-        // length (1..128), so the message cannot be larger than the request
-        // that asked for it.
-        //
-        // The payload is the archive's own stored bytes. The real service also
-        // adds per-chunk MKV tags (AWS_KINESISVIDEO_FRAGMENT_NUMBER and the two
-        // timestamps) while re-framing the Matroska stream; this emulator does
-        // not parse or rewrite media, so it returns the stored chunks unaltered
-        // rather than synthesising a container it cannot read.
-        let mut requested = Vec::with_capacity(input.fragments.len());
-        let mut invalid: Vec<&str> = Vec::new();
-        for fragment_number in &input.fragments {
-            match stream.fragment(fragment_number) {
-                Some(fragment) => requested.push(fragment),
-                None => invalid.push(fragment_number.as_str()),
-            }
-        }
-        if !invalid.is_empty() {
-            return Err(GetMediaForFragmentListErrorModeled::InvalidArgumentException(
-                InvalidArgumentException {
-                    message: Some(format!(
-                        "{INVALID_FRAGMENT_NUMBERS_PREFIX}{}]",
-                        invalid.join(", ")
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // The assembled payload is bounded in BYTES, not only in the number of
-        // fragments the model's list length allows: the same fragment may be
-        // named repeatedly, so a small request could otherwise ask for many
-        // copies of the largest archived fragment. Over the ceiling the request
-        // is refused with the modelled limit error — "Kinesis Video Streams has
-        // throttled the request because you have exceeded a limit" — and
-        // nothing is allocated.
-        let payload = ArchivedStream::concatenate(&requested).map_err(|total| -> Self::Error {
-            GetMediaForFragmentListErrorModeled::ClientLimitExceededException(
-                ClientLimitExceededException {
-                    message: Some(format!(
-                        "The requested fragments total {total} bytes, over the {MAX_PAYLOAD_BYTES} \
-                         byte limit for one response"
-                    )),
-                },
-            )
-            .into()
-        })?;
-
         Ok(GetMediaForFragmentListOutput {
-            content_type: Some(stream.archive_content_type.clone()),
+            content_type: Some(content_type),
             payload,
         })
     }

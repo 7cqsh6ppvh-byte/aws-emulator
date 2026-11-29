@@ -28,6 +28,18 @@ use archived_media::state::{
     epoch_millis, from_epoch_millis, service_state, ArchivedStream, StoredFragment,
 };
 
+/// What the chunks `GetMediaForFragmentList` serves carry: the fragment metadata
+/// the payload documentation states the returned chunks include, read back out of
+/// the Matroska documents they are. It is a module of this suite because it reads
+/// the same seeded archive and the same fixture media.
+///
+/// The `#[path]` points into this suite's own directory: a module declared in a
+/// file that was itself loaded with `#[path]` resolves beside that file, so a
+/// bare `mod` would name `tests/all/fragment_media_chunk_tags.rs` — a second
+/// suite, which the crate's layout refuses undeclared.
+#[path = "archived_media_read_path/fragment_media_chunk_tags.rs"]
+mod fragment_media_chunk_tags;
+
 /// The region every request in this suite is signed for.
 const REGION: &str = "us-east-1";
 /// The endpoint every request in this suite addresses: this emulator, on
@@ -1192,49 +1204,6 @@ async fn list_fragments_refuses_a_continuation_that_names_another_listing() {
         assert_eq!(
             message, LIST_TOKEN_FOR_ANOTHER_QUERY,
             "case {case}: expected {LIST_TOKEN_FOR_ANOTHER_QUERY:?}, got {message:?}"
-        );
-    }
-}
-
-/// RULE: `GetMediaForFragmentList`'s payload is the stored media of exactly the
-/// requested fragments, concatenated in the order the request lists them.
-#[tokio::test]
-async fn get_media_for_fragment_list_concatenates_exactly_what_was_asked_for() {
-    let harness = seeded();
-    // (case, the fragment indexes requested, in request order)
-    let cases: Vec<(&str, Vec<u64>)> = vec![
-        ("one fragment", vec![0]),
-        ("two in archive order", vec![0, 1]),
-        ("two in reverse order", vec![1, 0]),
-        ("the same fragment twice", vec![2, 2]),
-        ("a non-contiguous selection", vec![4, 1, 3]),
-        ("the whole archive", vec![0, 1, 2, 3, 4]),
-    ];
-
-    for (case, indexes) in cases {
-        let body = serde_json::json!({
-            "StreamName": STREAM,
-            "Fragments": indexes.iter().copied().map(fragment_number).collect::<Vec<_>>(),
-        });
-        let response = harness.post("/getMediaForFragmentList", &body).await;
-        assert_eq!(
-            response.status().as_u16(),
-            200,
-            "case {case}: expected HTTP 200, got {} with body {:?}",
-            response.status(),
-            String::from_utf8_lossy(response.body())
-        );
-        assert_eq!(
-            content_type(&response),
-            "video/webm",
-            "case {case}: wrong ContentType header"
-        );
-        let expected: Vec<u8> = indexes.iter().copied().flat_map(media).collect();
-        assert_eq!(
-            response.body().as_ref(),
-            expected.as_slice(),
-            "case {case}: expected the concatenation of {indexes:?}, got {} bytes",
-            response.body().len()
         );
     }
 }

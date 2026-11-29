@@ -45,7 +45,7 @@ use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as kv_media;
 // The archived Matroska document one fragment IS, written by the suite that owns
 // this family's container fixture: a producer ingests a container, and the reads of
 // the archive look inside it.
-use crate::kinesisvideo_clip_muxes_the_ingested_fragments::archived_fragment;
+use crate::kinesisvideo_clip_muxes_the_ingested_fragments::{archived_fragment, frame};
 
 /// The region every call here is signed for.
 const REGION: &str = "us-west-2";
@@ -252,6 +252,17 @@ fn produced_media(index: u64) -> Vec<u8> {
     archived_fragment(u8::try_from(index + 1).unwrap_or(u8::MAX))
 }
 
+/// The frame the `index`-th produced fragment carries — what identifies that
+/// fragment's media inside a served payload.
+///
+/// The archived-media plane serves a fragment as a CHUNK: the archived Matroska
+/// document with that plane's own per-fragment metadata tags written into it, so
+/// the document's own bytes are re-framed around them. What a producer can still
+/// find byte for byte in the payload is the frame it submitted.
+fn produced_frame(index: u64) -> Vec<u8> {
+    frame(u8::try_from(index + 1).unwrap_or(u8::MAX))
+}
+
 /// The timestamp range every selector in this suite asks for: wide enough to
 /// cover every ingested fragment.
 fn window() -> Value {
@@ -370,9 +381,9 @@ async fn a_removed_streams_archive_is_read_by_nobody() {
             .await;
             for index in 0..held {
                 assert!(
-                    carries(&fetched.bytes, &produced_media(index)),
+                    carries(&fetched.bytes, &produced_frame(index)),
                     "case {case:?}: the media fetched by {form} must carry fragment {index}'s \
-                     bytes, got {} bytes",
+                     frame, got {} bytes",
                     fetched.bytes.len()
                 );
             }
