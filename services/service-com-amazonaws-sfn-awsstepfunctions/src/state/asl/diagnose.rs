@@ -98,6 +98,11 @@ pub const POSSIBLY_UNDEFINED_VARIABLE: &str = "POSSIBLY_UNDEFINED_VARIABLE";
 /// the service reports.
 pub const UNDEFINED_VARIABLE: &str = "UNDEFINED_VARIABLE";
 
+/// `INVALID_RESOURCE`: "The value of a Task-state resource field is invalid" — a
+/// `Task` state's `Resource` names its work in none of the forms the Amazon States
+/// Language defines for one ([`crate::state::integration::names_a_task`]).
+pub const INVALID_RESOURCE: &str = "INVALID_RESOURCE";
+
 /// The most diagnostics `ValidateStateMachineDefinition` reports in one call, which
 /// is also what it reports when the request asks for none in particular
 /// (`maxResults`: "The maximum number of diagnostics that are returned per call.
@@ -2610,7 +2615,20 @@ fn diagnose_declared_objects(
 }
 
 /// The INTEGRATION-PATTERN rule of one `Task` state: the pattern its `Resource` asks
-/// for must be one the workflow type this definition is being created as can perform.
+/// for must be one the workflow type this definition is being created as can perform —
+/// and, before that, the `Resource` must name work at all.
+///
+/// A `Task` state's `Resource` "uniquely identifies the specific task to execute", and
+/// the language defines the FORMS it takes: a service integration of this service's own
+/// namespace, an activity, or a function invoked directly
+/// ([`crate::state::integration::names_a_task`]). Text outside those forms names no work
+/// for any execution's data, so it is a defect of the submitted document and is reported
+/// under the code the model documents for it ([`INVALID_RESOURCE`]: "The value of a
+/// Task-state resource field is invalid"). WHICH service and which action a well-formed
+/// integration ARN names is the published catalogue's fact rather than the language's, so
+/// an integration this emulator makes no call for is created and reported at the state
+/// its execution reaches, which is what the data plane's own reading
+/// ([`crate::state::integration::read`]) answers.
 ///
 /// An integration pattern is what FINISHES a task: the run-a-job pattern (`.sync`)
 /// waits for a job the call started to reach an end state, and the callback pattern
@@ -2633,20 +2651,34 @@ fn diagnose_declared_objects(
 /// child) — so a client that deploys such a definition gets the state machine and sees
 /// the failure per execution.
 ///
-/// Reported under the code every defect of the language's SCHEMA is reported under
-/// ([`SCHEMA_VALIDATION_FAILED`]), located at the member that asked for the pattern.
+/// Each is located at the member that named the work, and the pattern rule is reported
+/// under the code every defect of the language's SCHEMA is reported under
+/// ([`SCHEMA_VALIDATION_FAILED`]).
 fn diagnose_task_resource(
     state: &Map<String, Value>,
     state_type: &str,
     here: &str,
     into: &mut Diagnosis,
 ) {
-    if state_type != "Task" || !into.express() {
+    if state_type != "Task" {
         return;
     }
     let Some(resource) = state.get(RESOURCE_MEMBER).and_then(Value::as_str) else {
         return;
     };
+    // A `Resource` naming work in none of the language's forms is reported for that and
+    // nothing else: there is no pattern to judge for work that was never named.
+    if !crate::state::integration::names_a_task(resource) {
+        into.push(error(
+            INVALID_RESOURCE,
+            at(here, &format!("/{RESOURCE_MEMBER}")),
+            invalid_resource_message(resource),
+        ));
+        return;
+    }
+    if !into.express() {
+        return;
+    }
     let unsupported = match crate::state::integration::named_pattern(resource) {
         Some(crate::state::integration::CALLBACK_PATTERN) => super::EXPRESS_CALLBACK_UNSUPPORTED,
         Some(
@@ -2664,8 +2696,26 @@ fn diagnose_task_resource(
     ));
 }
 
-/// The REQUIRED-PARAMETER rule of one `Task` state: the request its payload template
-/// builds must carry every member the API its `Resource` names cannot be called without.
+/// What a diagnostic says about a `Resource` naming work in none of the forms the
+/// language defines: the documented sentence for the code it is reported under, and the
+/// value that broke it.
+///
+/// The model documents what this diagnostic is about ("The value of a Task-state resource
+/// field is invalid") and nothing more, so the sentence states that and then the value —
+/// the caller's own, so it is clipped by [`echoed`] exactly as every other value a
+/// sentence here quotes is. No recording of AWS's own sentence is at hand, so nothing the
+/// model does not state is added to it.
+fn invalid_resource_message(resource: &str) -> String {
+    format!(
+        "The value of the '{RESOURCE_MEMBER}' field is invalid: '{}'",
+        echoed(resource)
+    )
+}
+
+/// The REQUIRED-PARAMETER and ADMITTED-MEMBER rules of one `Task` state: the request
+/// its payload template builds must carry every member the API its `Resource` names
+/// cannot be called without, and every field it does carry must name a member that API
+/// admits ([`diagnose_unsupported_parameters`]).
 ///
 /// A service integration's unit of work is one API call whose request IS the document the
 /// state's payload template builds ([`crate::state::integration`]), so a template that
@@ -2705,14 +2755,15 @@ fn diagnose_task_parameters(
     let Some(resource) = state.get(RESOURCE_MEMBER).and_then(Value::as_str) else {
         return;
     };
-    let Some(required) = crate::state::integration::required_parameters(resource) else {
-        return;
-    };
     let member = match language {
         JSONATA => ARGUMENTS_MEMBER,
         _ => PARAMETERS_MEMBER,
     };
     let Some(template) = state.get(member).and_then(Value::as_object) else {
+        return;
+    };
+    diagnose_unsupported_parameters(template, resource, member, here, into);
+    let Some(required) = crate::state::integration::required_parameters(resource) else {
         return;
     };
     for name in required.members {
@@ -2725,6 +2776,74 @@ fn diagnose_task_parameters(
             at(here, &format!("/{member}")),
             missing_parameter_message(name),
         ));
+    }
+}
+
+/// The ADMITTED-MEMBER rule of one `Task` state's payload template: every field of the
+/// request it builds names a member the invoked API admits, and a field that is a near
+/// miss of one of them is that member mistyped, which the refusal says.
+///
+/// Which members a request may carry is the invoked operation's own fact, stated per
+/// integration ([`crate::state::integration::ADMITTED_PARAMETERS`]) because the Amazon
+/// States Language declares the SHAPE of a payload template and leaves the names in it to
+/// whatever the template is a request for: the admitted set at this position is not the
+/// language's but the integration's. The set is CLOSED, exactly as the language's own sets
+/// are — a field naming no member of the operation's input describes a request that
+/// service could never serve, whatever an execution's data turns out to be — so each such
+/// field is reported on its own ([`unsupported_parameter_message`], which names the member
+/// a near miss of one was meant to be), located at the template that carries it.
+///
+/// An integration no set is stated for is judged on nothing, so its definition is created
+/// exactly as before and every field of its request is judged by the service the call is
+/// made to. Only the template's own members are judged: what a member CARRIES is that
+/// member's own shape in the invoked model, which this service does not state.
+fn diagnose_unsupported_parameters(
+    template: &Map<String, Value>,
+    resource: &str,
+    member: &str,
+    here: &str,
+    into: &mut Diagnosis,
+) {
+    let Some(admitted) = crate::state::integration::admitted_parameters(resource) else {
+        return;
+    };
+    let spelled = admitted.spellings();
+    let declared: Vec<&str> = spelled.iter().map(String::as_str).collect();
+    let at_template = nested_at(here, format_args!("/{member}"));
+    for field in into.order().names(&at_template, template) {
+        if admitted.admits(field) {
+            continue;
+        }
+        into.push(error(
+            SCHEMA_VALIDATION_FAILED,
+            at(&at_template, ""),
+            unsupported_parameter_message(field, &declared),
+        ));
+    }
+}
+
+/// What a diagnostic says about a field of an integration's request that names no member
+/// the invoked API admits: the field, that this service does not support it, and — where
+/// the field is a NEAR MISS of a member — the member it was meant to be.
+///
+/// RECORDED text, down to the quoting of each half: the field is named as this layer
+/// names it and the member suggested as the hint spells it. It is told from the sentence
+/// the language's OWN closed sets are reported with ([`field_not_supported_message`],
+/// which is about a field of the Amazon States Language's schema): this one is about a
+/// field of a REQUEST the definition builds for another service's API, which is not a
+/// field of the language at all.
+///
+/// The field is the caller's own JSON key, so it is clipped by [`echoed`] like every
+/// other caller value a diagnostic quotes; the member suggested is the invoked model's
+/// own name.
+fn unsupported_parameter_message(field: &str, declared: &[&str]) -> String {
+    let stated = format!(
+        "The field \"{}\" is not supported by Step Functions",
+        echoed(field)
+    );
+    match near_miss(field, declared) {
+        Some(meant) => format!("{stated}. Did you mean '{meant}'?"),
+        None => stated,
     }
 }
 
@@ -3288,10 +3407,12 @@ struct Assignments {
 /// dropped before the name is judged, exactly as the scope analysis reads it
 /// ([`assignments`]).
 ///
-/// The blocks are the state's OWN and each `Catch` catcher's, which are the two
-/// positions the language declares assignments at; the member is judged only for a
-/// state whose TYPE declares it, since a block written where the type carries no
-/// `Assign` is reported as the unsupported field it is.
+/// The blocks are the state's OWN, each `Catch` catcher's and each rule of a `Choice`
+/// state's own `Choices`, which are the three positions the language declares
+/// assignments at — the same three the scope analysis reads them from
+/// ([`assignments`]); the member is judged only for a state whose TYPE declares it,
+/// since a block written where the type carries no `Assign` is reported as the
+/// unsupported field it is.
 fn diagnose_assignments(
     state: &Map<String, Value>,
     state_type: &str,
@@ -3301,26 +3422,11 @@ fn diagnose_assignments(
     if !state_fields(state_type).contains(&ASSIGN_MEMBER) {
         return;
     }
-    let catchers = state
-        .get(CATCH_MEMBER)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
     let mut blocks: Vec<(String, &Value)> = Vec::new();
     if let Some(block) = state.get(ASSIGN_MEMBER) {
         blocks.push((nested_at(here, format_args!("/{ASSIGN_MEMBER}")), block));
     }
-    for (index, catcher) in catchers.iter().enumerate() {
-        if let Some(block) = catcher.get(ASSIGN_MEMBER) {
-            blocks.push((
-                nested_at(
-                    &element_at(here, CATCH_MEMBER, index),
-                    format_args!("/{ASSIGN_MEMBER}"),
-                ),
-                block,
-            ));
-        }
-    }
+    blocks.extend(nested_assignment_blocks(state, here));
     for (at_block, block) in blocks {
         let Some(assigned) = block.as_object() else {
             into.push(error(
@@ -3341,6 +3447,44 @@ fn diagnose_assignments(
             }
         }
     }
+}
+
+/// The blocks of assignments one state declares BESIDE its own `Assign`: each `Catch`
+/// catcher's and each rule of a `Choice` state's own `Choices`, paired with where that
+/// block is.
+///
+/// The language declares assignments at three positions — the state's own, a catcher's
+/// ("you can use Assign in a Catch block") and a `Choice` rule's ("you can use Assign in
+/// a Choice rule") — and the scope analysis reads all three ([`assignments`]), so every
+/// rule about a block of assignments is applied to all three: the names it declares
+/// ([`diagnose_assignments`]) and, for a JSONPath state, the reference fields it reads
+/// them from ([`diagnose_reference_fields`]). The state's OWN block is left to each
+/// caller, which reports it among the state's other members and so in the order the
+/// definition writes them.
+fn nested_assignment_blocks<'a>(
+    state: &'a Map<String, Value>,
+    here: &str,
+) -> Vec<(String, &'a Value)> {
+    let mut blocks: Vec<(String, &Value)> = Vec::new();
+    for member in [CATCH_MEMBER, CHOICES_MEMBER] {
+        let entries = state
+            .get(member)
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        for (index, entry) in entries.iter().enumerate() {
+            if let Some(block) = entry.get(ASSIGN_MEMBER) {
+                blocks.push((
+                    nested_at(
+                        &element_at(here, member, index),
+                        format_args!("/{ASSIGN_MEMBER}"),
+                    ),
+                    block,
+                ));
+            }
+        }
+    }
+    blocks
 }
 
 /// [`Assignments`] of one state.
@@ -4161,6 +4305,11 @@ fn diagnose_jsonpath_state(
                 into,
             );
         }
+    }
+    // The blocks of assignments the state declares beside its own, which are read from
+    // the state's data exactly as that one is ([`nested_assignment_blocks`]).
+    for (at_block, block) in nested_assignment_blocks(state, here) {
+        diagnose_reference_fields(block, &at_block, into);
     }
     // PASS_RESULT_IS_STATIC: "Attempt to use a path in the result of a pass state".
     if state_type == "Pass" {

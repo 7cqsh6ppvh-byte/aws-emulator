@@ -23,7 +23,7 @@
 //!    state.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -315,6 +315,43 @@ pub(crate) async fn describe_execution(emulator: &Emulator, execution_arn: &str)
             &json!({ "executionArn": execution_arn }),
         )
         .await
+}
+
+/// How often a wait looks at an execution again, and how long it waits at all.
+///
+/// The wait is for the CONDITION — the execution leaving `RUNNING` — so the deadline is
+/// generous and a host that settles an execution quickly spends none of it: nothing that
+/// waits this way measures how fast the host runs.
+pub(crate) const SETTLE_POLL: Duration = Duration::from_millis(25);
+/// See [`SETTLE_POLL`].
+pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The record of `execution_arn` once it has left `RUNNING`, looked for again until it
+/// has or [`SETTLE_DEADLINE`] passes.
+///
+/// `pub(crate)`, not private: every suite that waits for an execution's own outcome waits
+/// for THAT, so one reader does the waiting rather than each of them sleeping for a span.
+/// The sleep between looks is `std::thread::sleep` for the reason
+/// [`PAST_THE_EXECUTION_DELAY`] records: the workspace's `tokio` carries no `time`
+/// feature.
+pub(crate) async fn settled_execution(
+    emulator: &Emulator,
+    case: &str,
+    execution_arn: &str,
+) -> Value {
+    let began = Instant::now();
+    loop {
+        let described = describe_execution(emulator, execution_arn).await;
+        if described.get("status").and_then(Value::as_str) != Some("RUNNING") {
+            return described;
+        }
+        assert!(
+            began.elapsed() < SETTLE_DEADLINE,
+            "case {case:?}: the execution {execution_arn} was still RUNNING after the deadline, \
+             last seen as {described:?}"
+        );
+        std::thread::sleep(SETTLE_POLL);
+    }
 }
 
 /// The label a Map Run's ARN carries: the `<label>` of
@@ -1240,8 +1277,8 @@ async fn an_execution_runs_the_definition_to_its_own_outcome() {
             error: Some("Downstream"),
         },
         RunCase {
-            case: "a Task state whose Resource names no integration call",
-            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:dynamodb:us-west-2:000000000000:table/t","End":true}}}"#,
+            case: "a Task state whose Resource names an integration no call is made for",
+            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}}}"#,
             input: "{}",
             status: "FAILED",
             output: None,
@@ -1274,19 +1311,18 @@ async fn an_execution_runs_the_definition_to_its_own_outcome() {
     ];
 
     let emulator = Emulator::new();
-    // Start every row's execution first, then wait once for the outcomes the clock
-    // owes, so the table costs one settle span rather than one per row.
+    // Start every row's execution first, then wait for each outcome, so the table costs
+    // one wait over all the rows rather than one span per row.
     let mut started = Vec::new();
     for (index, case) in cases.iter().enumerate() {
         let machine = create_machine(&emulator, &format!("run-{index}"), case.definition).await;
         let execution = start_execution(&emulator, &machine, "only", case.input).await;
         started.push(execution);
     }
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY);
 
     for (case, execution_arn) in cases.iter().zip(started) {
-        let described = describe_execution(&emulator, &execution_arn).await;
         let label = case.case;
+        let described = settled_execution(&emulator, label, &execution_arn).await;
         assert_eq!(
             described.get("status").and_then(Value::as_str),
             Some(case.status),

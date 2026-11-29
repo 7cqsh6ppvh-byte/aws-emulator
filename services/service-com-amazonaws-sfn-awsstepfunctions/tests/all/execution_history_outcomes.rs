@@ -37,7 +37,8 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::DEFAULT_PAGE_SIZE;
 
 use crate::execution_history::history;
 use crate::state_machine_lifecycle::{
-    create_machine, describe_execution, start_execution, Emulator, PAST_THE_EXECUTION_DELAY,
+    create_machine, describe_execution, settled_execution, start_execution, Emulator,
+    PAST_THE_EXECUTION_DELAY,
 };
 
 /// A definition whose one `Pass` state succeeds with a static result.
@@ -49,11 +50,11 @@ const SUCCEED_DEFINITION: &str =
 const FAIL_DEFINITION: &str =
     r#"{"StartAt":"Bang","States":{"Bang":{"Type":"Fail","Error":"Boom","Cause":"on purpose"}}}"#;
 
-/// A definition whose `Task` state names work this emulator makes no call for (a bare
-/// resource ARN of a service whose resources are not work in themselves), so the
+/// A definition whose `Task` state names work this emulator makes no call for (an
+/// optimized integration of a service whose wire facts it does not carry), so the
 /// execution ends `FAILED` with ASL's own [`RUNTIME_ERROR`] and a cause naming what
 /// was not run.
-const UNRUNNABLE_DEFINITION: &str = r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:dynamodb:us-west-2:000000000000:table/absent","End":true}}}"#;
+const UNRUNNABLE_DEFINITION: &str = r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}}}"#;
 
 /// A definition that waits far longer than these tests run, so an execution of it is
 /// still `RUNNING` when it is stopped.
@@ -199,7 +200,20 @@ async fn the_terminal_event_reports_what_the_attempt_ended_with() {
         .ok("StopExecution", &json!({ "executionArn": bare.clone() }))
         .await;
 
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY);
+    // Every row waits for its own execution to leave `RUNNING` — the condition the
+    // history below is read for — rather than for a span of the clock.
+    for (case, execution) in [
+        ("a Pass state that succeeded with a result", &succeeded),
+        ("a Fail state that declared an error and a cause", &failed),
+        (
+            "a Task state naming work this emulator runs nothing for",
+            &runtime,
+        ),
+        ("a stop that supplied an error and a cause", &stopped),
+        ("a stop that supplied neither", &bare),
+    ] {
+        settled_execution(&emulator, case, execution).await;
+    }
 
     let rows = vec![
         Row {
@@ -224,7 +238,7 @@ async fn the_terminal_event_reports_what_the_attempt_ended_with() {
             event_type: "ExecutionFailed",
             output: None,
             error: Some(RUNTIME_ERROR),
-            cause: Cause::Naming("arn:aws:dynamodb:us-west-2:000000000000:table/absent"),
+            cause: Cause::Naming("arn:aws:states:::codebuild:startBuild"),
         },
         Row {
             case: "an execution stopped with an error and a cause",

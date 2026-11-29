@@ -201,12 +201,11 @@ async fn a_sync_start_answers_the_outcome_the_definition_computed() {
             least_millis: 0,
         },
         SyncCase {
-            // A `Task` state whose `Resource` is a bare resource ARN of a service
-            // whose resources are not work in themselves, which names none of the
-            // service integrations this emulator calls (`state::integration`), so
-            // nothing is run for it and nothing is faked.
+            // A `Task` state whose `Resource` names an optimized integration of a
+            // service whose wire facts this emulator does not carry, so no call is made
+            // for it (`state::integration`) and nothing is faked.
             case: "a Task state whose Resource names no integration call is not run",
-            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:dynamodb:us-west-2:000000000000:table/t","End":true}}}"#,
+            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}}}"#,
             input: Some(r#"{"first_name":"Alejandro"}"#),
             status: "FAILED",
             output: None,

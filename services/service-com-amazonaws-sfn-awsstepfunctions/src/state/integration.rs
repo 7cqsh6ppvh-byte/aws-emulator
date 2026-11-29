@@ -4657,3 +4657,13 @@ pub use target_resources::*;
 /// building that request is judged against at create time.
 mod required_parameters;
 pub use required_parameters::*;
+
+/// Which members of its request an integration's own API ADMITS, which a definition
+/// misspelling one is told at create time.
+mod admitted_parameters;
+pub use admitted_parameters::*;
+
+/// Which FORMS of `Resource` the language defines for a `Task` state, which a definition
+/// naming one is judged against at create time.
+mod resource_form;
+pub use resource_form::*;

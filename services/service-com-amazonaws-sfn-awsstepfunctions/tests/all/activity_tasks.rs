@@ -49,8 +49,8 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::{
 };
 
 use crate::state_machine_lifecycle::{
-    create_machine, describe_execution, start_execution, string, Emulator, ACCOUNT,
-    PAST_THE_EXECUTION_DELAY, REGION,
+    create_machine, describe_execution, settled_execution, start_execution, string, Emulator,
+    ACCOUNT, PAST_THE_EXECUTION_DELAY, REGION,
 };
 
 /// The longest a `taskToken` may be: the modelled `TaskToken` length (1..2048).
@@ -684,7 +684,9 @@ async fn stopping_an_execution_withdraws_its_task() {
 /// Lambda FUNCTION's ARN IS a call — the task invokes that function — so this suite,
 /// which mounts this service alone, fails it on the INVOCATION it cannot make, under
 /// an error of Lambda's own: either way no activity task is scheduled, which is what
-/// this asserts.
+/// this asserts. A `Resource` whose FORM names no task at all — a state machine's own
+/// ARN among them — never reaches a run: it is refused where the definition is
+/// submitted, which `task_resource_forms.rs` pins.
 #[tokio::test]
 async fn a_task_state_that_is_not_an_activity_schedules_nothing() {
     let emulator = Emulator::new();
@@ -709,11 +711,8 @@ async fn a_task_state_that_is_not_an_activity_schedules_nothing() {
             RUNTIME_ERROR,
         ),
         (
-            "a state machine ARN, which is not an activity",
-            activity_definition(
-                &format!("arn:aws:states:{REGION}:{ACCOUNT}:stateMachine:other"),
-                json!({}),
-            ),
+            "an integration of the AWS SDK family, whose call is not made here",
+            activity_definition("arn:aws:states:::aws-sdk:codebuild:startBuild", json!({})),
             RUNTIME_ERROR,
         ),
         (
@@ -748,10 +747,8 @@ async fn a_task_state_that_is_not_an_activity_schedules_nothing() {
             start_execution(&emulator, &machine, "only", "{}").await,
         ));
     }
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY);
-
     for (case, expected, execution) in started {
-        let described = describe_execution(&emulator, &execution).await;
+        let described = settled_execution(&emulator, case, &execution).await;
         assert_eq!(
             described.get("status").and_then(Value::as_str),
             Some("FAILED"),

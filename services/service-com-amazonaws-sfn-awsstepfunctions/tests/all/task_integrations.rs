@@ -673,19 +673,19 @@ async fn a_refused_call_fails_the_task_with_the_services_own_error() {
 /// `FAILED` with ASL's `States.Runtime` and a cause that says what was not run, and
 /// nothing was written anywhere.
 ///
-/// The rows span the classes [`state::integration::read`] declines: a service whose
-/// request is not one JSON document, a run-a-job pattern over an integration whose
-/// job this emulator cannot report or stop, an integration pattern this service does
-/// not name, a bare resource ARN, and a `Resource` that is no
-/// ARN at all. An ACTIVITY `Resource` is not among them — its work is a worker's, so
-/// the walk schedules a task and the execution waits at that state (its own suites
-/// cover that) — and neither is a run-a-job pattern this emulator DOES perform, whose
-/// job is started, polled and resolved (`sync_service_integration.rs`), nor the
-/// callback pattern, whose call is made and whose token is then waited for
-/// (`callback_service_integration.rs`).
+/// The rows span the classes [`state::integration::read`] declines for a `Resource`
+/// whose FORM names a task: a service whose request is not one JSON document, and a
+/// run-a-job pattern over an integration whose job this emulator cannot report or stop.
+/// A `Resource` whose form names no task at all is not among them — it is refused where
+/// the definition is submitted, by the rule `task_resource_forms.rs` pins — and neither
+/// is an ACTIVITY `Resource`, whose work is a worker's, so the walk schedules a task and
+/// the execution waits at that state (its own suites cover that), nor a run-a-job pattern
+/// this emulator DOES perform, whose job is started, polled and resolved
+/// (`sync_service_integration.rs`), nor the callback pattern, whose call is made and
+/// whose token is then waited for (`callback_service_integration.rs`).
 #[tokio::test]
 async fn a_resource_no_call_is_made_for_fails_rather_than_being_faked() {
-    let cases: [(&str, &str); 5] = [
+    let cases: [(&str, &str); 2] = [
         (
             "a service with no wire facts carried for it at all",
             "arn:aws:states:::batch:submitJob",
@@ -694,18 +694,6 @@ async fn a_resource_no_call_is_made_for_fails_rather_than_being_faked() {
             "the run-a-job pattern over an integration whose job cannot be reported",
             "arn:aws:states:::dynamodb:putItem.sync",
         ),
-        (
-            "an integration pattern this service does not name",
-            "arn:aws:states:::dynamodb:putItem.whenever",
-        ),
-        (
-            // A bare resource ARN of a service whose resources are not work in
-            // themselves. A Lambda FUNCTION's ARN is not one of these: it names the
-            // function the task invokes.
-            "a bare resource ARN",
-            "arn:aws:dynamodb:us-west-2:000000000000:table/orders",
-        ),
-        ("a Resource that is no ARN at all", "putItem"),
     ];
 
     let chain = Chain::new();

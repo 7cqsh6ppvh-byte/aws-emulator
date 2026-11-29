@@ -14,6 +14,27 @@ Issue-Key: stepfunctions.jsonata-fail-error-and-cause-each-get-their-own-diagnos
 
 # stepfunctions: the definition-validation remainder — five causes whose recorded definitions and sentences the reports do not quote
 
+## Resolution
+
+Cause 2 is closed outright: the one object position the closed-field-set rule did not cover
+is the `Parameters` of an optimized integration, whose admitted fields are the invoked
+API's own input members — stated per integration from the invoked model
+(`crate::state::integration::ADMITTED_PARAMETERS`, beside the table of the members those
+operations REQUIRE) — so a field naming none of them is refused where the definition is
+submitted, naming the member it is a near miss of. Its unit replays clean, over both the
+near miss and the field that is a miss of nothing.
+
+Cause 4's code, its status and its location are closed: a `Task` state's `Resource` is
+judged where the definition is, against the forms the Amazon States Language defines for
+one (`crate::state::integration::names_a_task`), and reported under the diagnostic the
+model documents for it (`INVALID_RESOURCE`), before the members a `TestState` request owes.
+Its recorded SENTENCE is not, no recording of it being at hand.
+
+Causes 1, 3 and 5 need a value no report at hand carries and the replay withholds — the
+recorded definition, or the recorded sentence. What is NOT closed is recorded on its own,
+with the units that still diverge and with what each one needs, in
+`issues/things-that-do-not-work/20261129T080000Z-stepfunctions-definition-validation-remainder-three.md`.
+
 ## Description
 This is the remainder of
 `issues/things-that-now-work/20261121T143000Z-stepfunctions-definition-validation-and-list-clause-remainder.md`,

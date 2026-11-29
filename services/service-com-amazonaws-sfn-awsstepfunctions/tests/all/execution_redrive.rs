@@ -57,10 +57,10 @@ const FAIL_DEFINITION: &str =
 const ECHO_DEFINITION: &str =
     r#"{"StartAt":"Echo","States":{"Echo":{"Type":"Pass","End":true}}}"#;
 
-/// A definition whose only state names no integration call this emulator makes (a
-/// bare resource ARN of a service whose resources are not work in themselves), so the
-/// execution ends `FAILED` with ASL's own `States.Runtime`.
-const TASK_DEFINITION: &str = r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:dynamodb:us-west-2:000000000000:table/t","End":true}}}"#;
+/// A definition whose only state names an integration this emulator makes no call for (a
+/// service whose wire facts it does not carry), so the execution ends `FAILED` with ASL's
+/// own `States.Runtime`.
+const TASK_DEFINITION: &str = r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}}}"#;
 
 /// A definition that waits long enough that the execution stays non-terminal for the
 /// whole test.

@@ -257,12 +257,14 @@ async fn test_state_answers_what_the_single_state_produced() {
             error: Some("FromInput"),
         },
         StateCase {
-            // A `Resource` that names no work at all: the state's own integration
-            // call cannot even be formed, so nothing is run for it. A `Resource` that
-            // DOES name a call has that call made, which is what
-            // `test_state_definition_and_work` asserts.
+            // A `Resource` whose FORM names a task — an integration ARN — whose
+            // integration this emulator makes no call for: the call cannot be formed,
+            // so nothing is run for it. A `Resource` that DOES name a call has that
+            // call made, which is what `test_state_definition_and_work` asserts, and
+            // one whose form names no task at all is refused before the state is run
+            // (`task_resource_forms`).
             case: "a Task state whose Resource names no call is not run",
-            definition: r#"{"Type":"Task","Resource":"sendMessage","End":true}"#,
+            definition: r#"{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}"#,
             input: Some(r#"{"first_name":"Alejandro"}"#),
             status: "FAILED",
             output: None,

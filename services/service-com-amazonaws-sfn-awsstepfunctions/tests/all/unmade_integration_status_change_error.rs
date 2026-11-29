@@ -15,11 +15,12 @@
 //! is therefore told which of the two happened, and a timeout is never reported where
 //! nothing timed out.
 //!
-//! The table spans the classes a `Resource` is declined in — a service whose wire facts
-//! this emulator does not carry, an operation of a REST service whose own bindings are
-//! not carried, the run-a-job pattern over an integration whose job cannot be reported, an
-//! integration pattern this service does not name, a bare resource ARN and a `Resource`
-//! that is no ARN at all. Beside it stands the case the rule tells those FROM: an activity
+//! The table spans the classes a `Resource` whose FORM names a task is declined in — a
+//! service whose wire facts this emulator does not carry, an operation of a REST service
+//! whose own bindings are not carried, and the run-a-job pattern over an integration whose
+//! job cannot be reported. A `Resource` whose form names no task at all is not among them:
+//! it is refused where the definition is submitted, by the rule `task_resource_forms.rs`
+//! pins. Beside the table stands the case the rule tells those FROM: an activity
 //! task a worker TAKES and then never answers, which runs past the `TimeoutSeconds` its
 //! state declared and whose event must carry `States.Timeout`. Each event is read out of
 //! the SQS queue an EventBridge rule on the default bus targets, so an error that arrives
@@ -184,26 +185,6 @@ async fn the_event_of_an_unmade_task_integration_carries_the_runtime_error() {
                 "arn:aws:states:::ecs:runTask.sync",
                 json!({ "Cluster": "default", "TaskDefinition": "batch:1" }),
             ),
-        },
-        Row {
-            case: "an integration pattern this service does not name",
-            state: task(
-                "arn:aws:states:::sqs:sendMessage.waitForever",
-                json!({ "QueueUrl": "https://example.invalid/q", "MessageBody": "hi" }),
-            ),
-        },
-        Row {
-            // A bare resource ARN of a service whose resources are not work in
-            // themselves, so it names no call to make.
-            case: "a bare resource ARN",
-            state: task(
-                "arn:aws:sqs:us-west-2:000000000000:orders",
-                json!({ "MessageBody": "hi" }),
-            ),
-        },
-        Row {
-            case: "a Resource that is no ARN at all",
-            state: task("sendMessage", json!({ "MessageBody": "hi" })),
         },
     ];
 

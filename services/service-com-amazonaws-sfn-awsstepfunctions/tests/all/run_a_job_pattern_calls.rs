@@ -429,29 +429,43 @@ async fn only_a_sync_resource_outside_the_catalogue_starts_nothing() {
 /// Start an execution of a single `Task` state carrying `resource` and report what
 /// `DescribeExecution` says once it has either parked or finished.
 ///
-/// The `Parameters` carry the request members of every catalogued integration, so the
-/// document the state builds is the one its own call needs; `child` is the state
-/// machine the nested-execution integration starts.
+/// The `Parameters` carry the request members of every catalogued integration whose
+/// admitted members this service does not state, so the document the state builds is the
+/// one its own call needs; an integration whose members ARE stated
+/// (`state::integration::ADMITTED_PARAMETERS`) is handed its own members alone, since a
+/// field naming no member of the invoked API is refused where the definition is submitted
+/// (`integration_request_members.rs` is that rule). `child` is the state machine the
+/// nested-execution integration starts.
 async fn run_sync_task(
     emulator: &Emulator,
     index: usize,
     resource: &str,
     child: &str,
 ) -> Value {
+    let catalogued = json!({
+        "JobName": "a-job",
+        "QueryString": "SELECT 1",
+        "Cluster": "a-cluster"
+    });
+    let parameters = match resource.split_once(":::").map(|(_, token)| token) {
+        Some(token) if token.starts_with("states:startExecution") => {
+            json!({ "StateMachineArn": child })
+        }
+        Some(token) if token.starts_with("dynamodb:putItem") => {
+            json!({ "TableName": "a-table", "Item": {} })
+        }
+        Some(token) if token.starts_with("sqs:sendMessage") => {
+            json!({ "QueueUrl": "a-queue", "MessageBody": "a-body" })
+        }
+        _ => catalogued,
+    };
     let definition = json!({
         "StartAt": "Job",
         "States": {
             "Job": {
                 "Type": "Task",
                 "Resource": resource,
-                "Parameters": {
-                    "StateMachineArn": child,
-                    "JobName": "a-job",
-                    "QueryString": "SELECT 1",
-                    "TableName": "a-table",
-                    "QueueUrl": "a-queue",
-                    "Cluster": "a-cluster"
-                },
+                "Parameters": parameters,
                 "End": true
             }
         }

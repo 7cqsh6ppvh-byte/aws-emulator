@@ -1151,28 +1151,28 @@ async fn an_unresolved_path_quotes_the_document_as_the_caller_supplied_it() {
     let cases: [(&str, &str, &str, &str, &str); 4] = [
         (
             "the whitespace of the request's own input",
-            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"ref.$":"$.Item.id.S"},"End":true}"#,
+            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"Payload.$":"$.Item.id.S"},"End":true}"#,
             r#"{"Item": "a7"}"#,
             r#"{"ok":true}"#,
             r#"{"Item": "a7"}"#,
         ),
         (
             "the number literal of the request's own input",
-            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"ref.$":"$.Item.id.S"},"End":true}"#,
+            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"Payload.$":"$.Item.id.S"},"End":true}"#,
             r#"{"n": 1e2, "Item": 7.50}"#,
             r#"{"ok":true}"#,
             r#"{"n": 1e2, "Item": 7.50}"#,
         ),
         (
             "the whitespace of the request's own mocked result",
-            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","ResultSelector":{"ref.$":"$.Item.id.S"},"End":true}"#,
+            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","ResultSelector":{"Payload.$":"$.Item.id.S"},"End":true}"#,
             "{}",
             r#"{"Item": "a7"}"#,
             r#"{"Item": "a7"}"#,
         ),
         (
             "the number literal of the request's own mocked result",
-            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","ResultSelector":{"ref.$":"$.Item.id.S"},"End":true}"#,
+            r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","ResultSelector":{"Payload.$":"$.Item.id.S"},"End":true}"#,
             "{}",
             r#"{"Item": 1e2}"#,
             r#"{"Item": 1e2}"#,
@@ -1185,8 +1185,8 @@ async fn an_unresolved_path_quotes_the_document_as_the_caller_supplied_it() {
         request["mock"] = json!({ "result": result, "fieldValidationMode": "NONE" });
         let answered = emulator.ok("TestState", &request).await;
         let expected = format!(
-            "The JSONPath '$.Item.id.S' specified for the field 'ref.$' could not be found in the \
-             input '{quoted}'"
+            "The JSONPath '$.Item.id.S' specified for the field 'Payload.$' could not be found in \
+             the input '{quoted}'"
         );
         assert_eq!(
             answered.get("cause").and_then(Value::as_str),
