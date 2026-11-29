@@ -54,7 +54,9 @@
 //!   declares none carries a signature over a payload nothing can check, which is
 //!   refused as the signature failure it is;
 //! - the stream the request names has to RESOLVE on the address it arrived on
-//!   ([`serves_the_addressed_stream`]): `GetDataEndpoint` resolves an endpoint for the
+//!   ([`addressing::serves_the_addressed_stream`], the crate's one statement of that rule,
+//!   which the modelled read route is scoped by too): `GetDataEndpoint` resolves an
+//!   endpoint for the
 //!   stream the discovery call named, so an ingest address is that one stream's and the
 //!   only identifier that names a stream there is that stream's own — a session naming
 //!   another stream of the account, or an identifier the registry holds nothing for,
@@ -72,10 +74,10 @@ use std::time::SystemTime;
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use ::aws_smithy_types::body::SdkBody;
 use ::service_com_amazonaws_kinesisvideo_kinesisvideo_20170930::service::unknown_operation as control_plane_front_door;
-use ::service_com_amazonaws_kinesisvideo_kinesisvideo_20170930::state as control_plane;
 use ::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state as archive;
 use ::smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
+use crate::service::addressing::{self, RequestAddress};
 use crate::service::matroska::{self, ContainerFault, SubmittedCluster};
 use crate::state;
 
@@ -266,10 +268,12 @@ impl<Eng> PutMediaIngest<Eng> {
 
 impl<Eng: Send + Sync + 'static> PutMediaIngest<Eng> {
     /// Whether this plane is the one the request's own ADDRESS serves, by the rule
-    /// [`ingest_served_at`] states. Read through the shared engine this plane holds,
-    /// which is where the control plane records the address it announced for each plane.
+    /// [`addressing::media_endpoint_served_at`] states — the crate's one reading of which
+    /// plane an address is, shared with the modelled read route. Read through the shared
+    /// engine this plane holds, which is where the control plane records the address it
+    /// announced for each plane.
     pub fn serves_the_addressed_plane(&self, req: &RtRequest) -> bool {
-        ingest_served_at(&*self.engine, req)
+        addressing::media_endpoint_served_at(&*self.engine, &RequestAddress::of_request(req))
     }
 }
 
@@ -352,8 +356,13 @@ impl<Eng: Send + Sync + 'static> PutMediaIngest<Eng> {
         // ones that name a stream here — another stream of the account and an identifier
         // the registry holds nothing for alike resolve to no stream this host serves, and
         // both are the one unresolvable-stream fault.
-        let served_here = addressed
-            .is_some_and(|stream_arn| serves_the_addressed_stream(&*self.engine, req, &stream_arn));
+        let served_here = addressed.is_some_and(|stream_arn| {
+            addressing::serves_the_addressed_stream(
+                &*self.engine,
+                &RequestAddress::of_request(req),
+                &stream_arn,
+            )
+        });
         if !served_here {
             return stream_not_found().response();
         }
@@ -724,25 +733,6 @@ const SIGNATURE_NOT_VERIFIED: &str = "The request signature we calculated does n
                                       and signing method. Consult the service documentation for \
                                       details.";
 
-/// Whether the address a request arrived on is the ingest endpoint OF the stream whose
-/// ARN is `stream_arn`.
-///
-/// A `DataEndpoint` is resolved per stream — `GetDataEndpoint` takes `StreamName`/
-/// `StreamARN` so that "an endpoint for a specified stream" is what it hands back — so the
-/// ingest address a producer was given serves that one stream, and a stream it was not
-/// announced for is a stream that does not resolve there ([`stream_not_found`]).
-/// Which stream an address was announced for comes from the control plane that announced
-/// it ([`control_plane::endpoint_serves_stream`]), so an address this emulator published
-/// nothing at carries no stream to check against and nothing here narrows it.
-fn serves_the_addressed_stream<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    req: &RtRequest,
-    stream_arn: &str,
-) -> bool {
-    let host = req.headers().get(::http::header::HOST.as_str());
-    control_plane::endpoint_serves_stream(engine, req.uri(), host, stream_arn)
-}
-
 /// What the request's headers say about this session, or the refusal they earn.
 fn submitted_session(req: &RtRequest) -> Result<SubmittedSession, Refusal> {
     let header = |name: &str| {
@@ -754,22 +744,17 @@ fn submitted_session(req: &RtRequest) -> Result<SubmittedSession, Refusal> {
     };
     let stream_name = header(STREAM_NAME_HEADER);
     let stream_arn = header(STREAM_ARN_HEADER);
-    // The stream is named by EXACTLY one of the two headers, as it is by exactly one of
-    // the two members on the read plane: the two name one resource, so a request
-    // carrying both says nothing about which to believe.
-    match (&stream_name, &stream_arn) {
-        (Some(_), None) | (None, Some(_)) => {}
-        (Some(_), Some(_)) => {
-            return Err(invalid_argument(format!(
-                "Only one of {STREAM_NAME_HEADER} and {STREAM_ARN_HEADER} may be specified."
-            )))
-        }
-        (None, None) => {
-            return Err(invalid_argument(format!(
-                "Either {STREAM_NAME_HEADER} or {STREAM_ARN_HEADER} must be specified."
-            )))
-        }
-    }
+    // The stream is named by EXACTLY one of the two headers, by the crate's one statement
+    // of that rule — the same one the modelled read route names its stream by, which is
+    // why a session carrying both headers and a read carrying both members are the one
+    // refusal, each stated in the identifiers its own route reads.
+    addressing::exactly_one_stream_identifier(
+        stream_name.as_deref(),
+        stream_arn.as_deref(),
+        STREAM_NAME_HEADER,
+        STREAM_ARN_HEADER,
+    )
+    .map_err(invalid_argument)?;
 
     let Some(timecode_type) = header(TIMECODE_TYPE_HEADER) else {
         return Err(invalid_argument(format!(
@@ -837,34 +822,6 @@ fn invalid_argument(message: String) -> Refusal {
         code: INVALID_ARGUMENT,
         message,
     }
-}
-
-/// Whether the ADDRESS a request arrived on is one the ingest route is served at.
-///
-/// A Kinesis Video Streams media API is served at the address announced for the media
-/// endpoint that binds it — "Caller used wrong endpoint to write data to a stream. On
-/// receiving such an exception, the user must call `GetDataEndpoint` with `AccessMode` set
-/// to \"READ\"" — so the ingest route is bound on the address
-/// `GetDataEndpoint(APIName=PUT_MEDIA)` hands a producer, which is this service's own
-/// endpoint and so the address `GET_MEDIA` resolves to as well, and on no other address of
-/// this emulator. A producer that skipped discovery, cached the control-plane endpoint or
-/// addressed the archived-media endpoint has reached an endpoint that does not route
-/// `/putMedia`, and is answered as such ([`unrouted_address_response`]) with nothing
-/// ingested.
-///
-/// Which plane an address IS comes from the control plane that announced it
-/// ([`control_plane::published_plane`]): this emulator knows the plane of the addresses it
-/// published and of no others, so a request that reached a host NAMING a service — a
-/// caller resolving AWS's own data hosts rather than an address this emulator handed out —
-/// is left to the route's own claim.
-fn ingest_served_at<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> bool {
-    let host = req.headers().get(::http::header::HOST.as_str());
-    let Some(address) =
-        ::service_common::data_plane_addressing::reached_emulator_endpoint(req.uri(), host)
-    else {
-        return true;
-    };
-    control_plane::published_plane(engine, &address) == Some(control_plane::DataPlane::Media)
 }
 
 /// What an address that does not route `/putMedia` answers a producer that sent one

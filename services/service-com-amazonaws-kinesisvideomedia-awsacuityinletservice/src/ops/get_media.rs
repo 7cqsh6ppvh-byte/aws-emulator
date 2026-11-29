@@ -184,6 +184,14 @@ fn invalid_argument(message: impl Into<String>) -> GetMediaError {
     .into()
 }
 
+/// The two input members a `GetMedia` names its stream in, as the model declares them
+/// (`smithy_query(query="operation", operation="GetMedia")`): the identifiers this route
+/// states the "exactly one of them" refusal in.
+const STREAM_NAME_MEMBER: &str = "StreamName";
+
+/// The ARN half of that pair. See [`STREAM_NAME_MEMBER`].
+const STREAM_ARN_MEMBER: &str = "StreamARN";
+
 /// The message a `StartSelector$ContinuationToken` this service never issued is refused
 /// with: the one fixed sentence Kinesis Video Streams states when it cannot DECODE the
 /// token a request presented.
@@ -505,25 +513,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented("GetMedia"));
         };
 
-        // The stream is identified by EXACTLY one of the two identifiers: "If you
+        // The stream is identified by EXACTLY one of the two identifiers, by the crate's
+        // one statement of that rule (`crate::service::addressing`) — the same rule the
+        // ingest route beside this one names its stream by: "If you
         // don't specify the streamName, you must specify the streamARN", and the two
         // name one resource, so a request carrying both says nothing about which to
         // believe.
         let name = input.stream_name.as_deref();
         let arn = input.stream_arn.as_deref();
-        match (name, arn) {
-            (Some(_), None) | (None, Some(_)) => {}
-            (Some(_), Some(_)) => {
-                return Err(invalid_argument(
-                    "Only one of StreamName and StreamARN may be specified.",
-                ))
-            }
-            (None, None) => {
-                return Err(invalid_argument(
-                    "Either StreamName or StreamARN must be specified.",
-                ))
-            }
-        }
+        crate::service::addressing::exactly_one_stream_identifier(
+            name,
+            arn,
+            STREAM_NAME_MEMBER,
+            STREAM_ARN_MEMBER,
+        )
+        .map_err(invalid_argument)?;
 
         // IAM decides next, on this operation's own action and the stream the request
         // addresses: AWS evaluates authorization at the IAM layer ahead of the operation, so
@@ -641,9 +645,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // it naming another stream used the wrong endpoint — the one condition
             // `InvalidEndpointException` is declared for, and whose remedy is to discover
             // this stream's own endpoint and read there.
-            if !crate::service::read_plane::serves_the_addressed_stream(
+            if !crate::service::addressing::serves_the_addressed_stream(
                 &*self.engine,
-                ctx.parts(),
+                &crate::service::addressing::RequestAddress::of_parts(ctx.parts()),
                 &stream.arn,
             ) {
                 return Err(invalid_endpoint());

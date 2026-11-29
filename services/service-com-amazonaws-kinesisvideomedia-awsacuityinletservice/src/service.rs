@@ -93,6 +93,7 @@
 //! for, so a session naming any other stream is refused as the unresolvable stream it is,
 //! exactly as one naming an identifier the registry holds nothing for ([`put_media`]).
 
+pub mod addressing;
 pub mod authorization;
 pub mod matroska;
 pub mod put_media;
@@ -223,10 +224,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // router verify the producer's SigV4 signature before the operation runs.
         //
         // It is named only for a request that reached the ADDRESS the ingest plane is
-        // announced at ([`put_media::ingest_served_at`]): a producer that sent it to this
-        // emulator's control-plane front door, or to the read plane's address, reached an
-        // endpoint that binds no operation for the path, so no operation is named for it
-        // and `override_routing_error` below answers it as the unrouted path it is.
+        // announced at ([`addressing::media_endpoint_served_at`]): a producer that sent it
+        // to this emulator's control-plane front door, or to the read plane's address,
+        // reached an endpoint that binds no operation for the path, so no operation is named
+        // for it and `override_routing_error` below answers it as the unrouted path it is.
         if put_media::claims_request(req) && self.ingest.serves_the_addressed_plane(req) {
             return Some(&self.ingest as &dyn ErasedOperation);
         }
@@ -235,7 +236,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // reached an endpoint that binds no operation for its path, so the front door's
         // answer to an unroutable request is named for it instead of the operation, and no
         // operation of this service runs (see [`read_plane`]).
-        if read_plane::claims_request(req) && !read_plane::read_plane_served_at(&*self.engine, req)
+        if read_plane::claims_request(req)
+            && !addressing::media_endpoint_served_at(
+                &*self.engine,
+                &addressing::RequestAddress::of_request(req),
+            )
         {
             return Some(&self.unrouted_on_other_address as &dyn ErasedOperation);
         }
