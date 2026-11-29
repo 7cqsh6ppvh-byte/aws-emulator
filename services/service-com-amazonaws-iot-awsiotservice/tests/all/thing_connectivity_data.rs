@@ -21,9 +21,11 @@
 //!   broker no longer reports — is answered "not connected" with no session details at all,
 //!   rather than with a session that does not exist;
 //! * the connectivity section of the thing index is what this read is served from, so an
-//!   account whose index does not carry it, and one whose index is still being built, are
-//!   refused with the modelled `IndexNotReadyException` (400) rather than answered from
-//!   nothing;
+//!   account whose CONFIGURATION does not index connectivity is refused with the modelled
+//!   `InvalidRequestException` (400) naming the index and the configuration change that
+//!   enables the section, while an index that carries the section and whose build has not
+//!   finished is refused with the modelled `IndexNotReadyException` (400) — neither is
+//!   answered from nothing;
 //! * a name the registry does not hold is the thing family's `ResourceNotFoundException` (404);
 //! * socket information is reported only to a request that asked for it under a configuration
 //!   that enabled its retrieval for this API;
@@ -43,7 +45,8 @@ use bytes::{Bytes, BytesMut};
 use serde_json::{json, Value};
 use service_com_amazonaws_iot_awsiotservice::ops::types::DISCONNECT_REASON_VALUE_VALUES;
 use service_com_amazonaws_iot_awsiotservice::state::{
-    ComAmazonawsIotAwsiotserviceState, INDEX_BUILD_SPAN, INDEX_STATUS_BUILDING, THING_INDEX_NAME,
+    ComAmazonawsIotAwsiotserviceState, INDEX_BUILD_SPAN, INDEX_STATUS_BUILDING,
+    INDEX_STATUS_REBUILDING, THING_INDEX_NAME,
 };
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use service_common::iot_mqtt_broker::mqttbytes::{self, v4};
@@ -644,7 +647,9 @@ async fn an_unregistered_thing_is_refused_as_a_missing_thing() {
 }
 
 /// The connectivity section of the thing index is what this read is served from: an account
-/// whose index does not carry it, and one whose index is still being built, are refused.
+/// whose CONFIGURATION does not index connectivity is refused as an invalid REQUEST, and one
+/// whose index carries the section but is still being built is refused as an index that is not
+/// ready.
 #[tokio::test]
 async fn connectivity_data_needs_an_index_that_carries_it() {
     let emulator = Emulator::new();
@@ -700,14 +705,22 @@ async fn connectivity_data_needs_an_index_that_carries_it() {
         );
         assert_eq!(
             reply.error_code(),
-            "IndexNotReadyException",
-            "case {case:?}: expected the index-not-ready refusal, got {}",
+            "InvalidRequestException",
+            "case {case:?}: expected the invalid-request refusal, got {}",
             reply.text()
         );
+        let message = reply.error_message();
+        // The documented fixed text of this error class, with the index the read is served
+        // from as its one variable part: asserted as the sentence it opens with, so the
+        // check is on the refusal AWS words rather than on the whole literal the handler
+        // happens to carry.
         assert!(
-            reply.error_message().contains(THING_INDEX_NAME),
-            "case {case:?}: expected the refusal to name the index, got {}",
-            reply.error_message()
+            message.starts_with(&format!(
+                "connectivity indexing has not been enabled on {THING_INDEX_NAME} index. \
+                 Please update your indexing configuration"
+            )),
+            "case {case:?}: expected the refusal to state the connectivity-indexing \
+             precondition and name the index, got {message:?}"
         );
     }
 
@@ -746,6 +759,161 @@ async fn connectivity_data_needs_an_index_that_carries_it() {
         Some(true),
         "case an index that is active: expected the live session to be reported, got {reported}"
     );
+}
+
+/// Where the build of the thing index stands when a row's read is made.
+enum Build {
+    /// No configuration change is outstanding, so no build is recorded at all.
+    None,
+    /// The build the last change started has not finished: the index is in the non-terminal
+    /// status that change put it in.
+    Running,
+    /// The build the last change started is due, so the index is ACTIVE.
+    Finished,
+}
+
+/// What a row's read answers.
+enum Expected {
+    /// A 200 reporting the thing's live session.
+    Connected,
+    /// A 400 refusal carrying this error code, whose message must state `naming`.
+    Refused {
+        code: &'static str,
+        naming: &'static str,
+    },
+}
+
+/// WHICH refusal a connectivity read gets follows from what the account is missing, not from
+/// the request: a configuration that does not index connectivity is an invalid REQUEST —
+/// whatever the index's build is doing — and a configuration that does index it whose build has
+/// not finished is an index that is not READY, named with the non-terminal status it is in.
+///
+/// The rows walk one account through the configuration changes both refusals sit on, so each is
+/// asserted under more than one state of the index: a section brought into existence
+/// (`BUILDING`), the same section finished, connectivity turned off again on an index that
+/// exists and is active, turned back on (`REBUILDING`), and the whole thing index turned off.
+#[tokio::test]
+async fn the_refusal_follows_what_the_account_is_missing() {
+    let emulator = Emulator::new();
+    let thing_name = "class-thing";
+    emulator.create_thing(thing_name).await;
+    emulator.connect(MqttSession {
+        connected: true,
+        connected_since_millis: now_millis(),
+        ..session(thing_name, None)
+    });
+
+    let connectivity_on = connectivity_configuration(None);
+    let rows: [(&str, Option<Value>, Build, Expected); 6] = [
+        (
+            "an account that has never updated its indexing configuration",
+            None,
+            Build::None,
+            Expected::Refused {
+                code: "InvalidRequestException",
+                naming: "connectivity indexing has not been enabled",
+            },
+        ),
+        (
+            "connectivity indexing just turned on, the first build still running",
+            Some(connectivity_on.clone()),
+            Build::Running,
+            Expected::Refused {
+                code: "IndexNotReadyException",
+                naming: INDEX_STATUS_BUILDING,
+            },
+        ),
+        (
+            "the same configuration once that build is due",
+            None,
+            Build::Finished,
+            Expected::Connected,
+        ),
+        (
+            "connectivity indexing turned off on an index that exists",
+            Some(json!({ "thingIndexingConfiguration": {
+                "thingIndexingMode": "REGISTRY_AND_SHADOW",
+                "thingConnectivityIndexingMode": "OFF",
+            } })),
+            Build::Finished,
+            Expected::Refused {
+                code: "InvalidRequestException",
+                naming: "connectivity indexing has not been enabled",
+            },
+        ),
+        (
+            "connectivity indexing turned back on, the re-index still running",
+            Some(connectivity_on.clone()),
+            Build::Running,
+            Expected::Refused {
+                code: "IndexNotReadyException",
+                naming: INDEX_STATUS_REBUILDING,
+            },
+        ),
+        (
+            "the whole thing index turned off",
+            Some(json!({ "thingIndexingConfiguration": { "thingIndexingMode": "OFF" } })),
+            Build::None,
+            Expected::Refused {
+                code: "InvalidRequestException",
+                naming: "connectivity indexing has not been enabled",
+            },
+        ),
+    ];
+
+    for (case, configuration, build, expected) in &rows {
+        if let Some(configuration) = configuration {
+            let reply = emulator.update_indexing_configuration(configuration).await;
+            assert_eq!(
+                reply.status,
+                200,
+                "case {case:?}: the setup update answered {} with {}",
+                reply.status,
+                reply.text()
+            );
+        }
+        match build {
+            // A build is positioned by moving WHEN it started, never by waiting for one.
+            Build::Running => emulator.move_build(THING_INDEX_NAME, SystemTime::now()),
+            Build::Finished => {
+                emulator.move_build(THING_INDEX_NAME, SystemTime::now() - INDEX_BUILD_SPAN);
+            }
+            Build::None => {}
+        }
+
+        match expected {
+            Expected::Connected => {
+                let reported = emulator.reported(case, thing_name, false).await;
+                assert_eq!(
+                    reported["connected"].as_bool(),
+                    Some(true),
+                    "case {case:?}: expected the live session to be reported, got {reported}"
+                );
+            }
+            Expected::Refused { code, naming } => {
+                let reply = emulator.connectivity(thing_name, false).await;
+                assert_eq!(
+                    reply.status,
+                    400,
+                    "case {case:?}: expected 400, got {} body {}",
+                    reply.status,
+                    reply.text()
+                );
+                assert_eq!(
+                    reply.error_code(),
+                    *code,
+                    "case {case:?}: expected {code}, got {}",
+                    reply.text()
+                );
+                let message = reply.error_message();
+                assert!(
+                    message.contains(naming) && message.contains(THING_INDEX_NAME),
+                    "case {case:?}: expected the refusal to state {naming:?} and name \
+                     {THING_INDEX_NAME}, got {message:?}"
+                );
+            }
+        }
+    }
 }
 
 /// Socket information is reported only to a request that asked for it under a configuration

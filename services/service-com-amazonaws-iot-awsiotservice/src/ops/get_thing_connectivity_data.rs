@@ -197,14 +197,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let store = state.lock();
             let configuration = &store.indexing_configuration.thing;
 
-            // Connectivity data is the thing index's connectivity section, so an index that
-            // does not carry that section has nothing to serve this read from (the modelled
-            // `IndexNotReadyException`, HTTP 400), and one whose build has not finished has
-            // the section but not yet its contents — the same reading of an index's state
-            // every other operation served from a fleet index makes.
+            // Connectivity data is the thing index's connectivity section, so an account
+            // whose configuration does not index connectivity has not asked for a read this
+            // plane serves at all: the modelled `InvalidRequestException` (HTTP 400), the
+            // class a configuration precondition is refused with. An index that DOES carry
+            // the section but whose build has not finished has the section and not yet its
+            // contents, which is the modelled `IndexNotReadyException` (HTTP 400) — the same
+            // reading of an index's build every other operation served from a fleet index
+            // makes.
             if !crate::state::connectivity_indexing_enabled(configuration) {
-                return Err(GetThingConnectivityDataErrorModeled::IndexNotReadyException(
-                    IndexNotReadyException {
+                return Err(GetThingConnectivityDataErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
                         message: Some(crate::state::connectivity_indexing_disabled_message(
                             crate::state::THING_INDEX_NAME,
                         )),

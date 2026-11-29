@@ -77,13 +77,21 @@ pub fn socket_information_enabled(configuration: &ThingIndexingConfiguration) ->
 /// How this service refuses a connectivity read while the account's thing index carries no
 /// connectivity data.
 ///
-/// The fixed text states the condition — the index has no connectivity section, and the call
-/// that turns one on is `UpdateIndexingConfiguration` — and the variable parts are the index
-/// the read is served from and the mode that drives it, never a value from any one call.
+/// This is a request the account's CONFIGURATION does not serve, not an index whose build is
+/// unfinished, so it is the family's `InvalidRequestException` ("The request is not valid",
+/// 400) — the same class a configuration precondition is refused with where
+/// `UpdateIndexingConfiguration` enforces one — and `IndexNotReadyException` stays for an
+/// index that carries the section but not yet its contents.
+///
+/// The text is the fixed text AWS words this error class with — connectivity indexing is not
+/// enabled on the index, and what the caller is to do about it is update the indexing
+/// configuration — and nothing is added to it beyond that. The one variable part is the index
+/// the read is served from, taken from this service's own state, never a value from any one
+/// call.
 pub fn connectivity_indexing_disabled_message(index_name: &str) -> String {
     format!(
-        "Index {index_name} does not contain connectivity status. Please set \
-         thingConnectivityIndexingMode to STATUS by calling UpdateIndexingConfiguration"
+        "connectivity indexing has not been enabled on {index_name} index. Please update your \
+         indexing configuration."
     )
 }
 
