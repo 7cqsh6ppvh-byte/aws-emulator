@@ -802,12 +802,19 @@ pub mod aws_xray_cli;
 /// The ONE reading of the AWS CLI's `aws ssm get-parameter` a caller-supplied command line asks
 /// for, and the ONE performance of the read it names, for every service that runs such a line.
 pub mod aws_ssm_cli;
+/// The ONE reading of the AWS CLI's `aws sts get-caller-identity` a caller-supplied command line
+/// asks for, and the ONE performance of the report it names, for every service that runs such a
+/// line.
+pub mod aws_sts_cli;
 /// The ONE construction of the in-process Amazon CloudWatch client a service publishing an
 /// observation or reading a metric drives, so no two services configure that hop differently.
 pub mod cloudwatch_client;
 /// The ONE construction of the in-process Amazon SNS client a service publishing a
 /// notification drives, so no two services configure that hop differently.
 pub mod sns_client;
+/// The ONE construction of the in-process AWS Security Token Service client a service reporting
+/// which identity a call is made as drives, so no two services configure that hop differently.
+pub mod sts_client;
 /// The ONE provisioning and release of the Amazon SNS topic an assistant streams its chat
 /// messages through, so the services that report such a topic cannot name it, create it or
 /// reclaim it differently.

@@ -42,6 +42,11 @@ aws-sdk-organizations = { version = "1", default-features = false }
 # resolving a parameter on a client's behalf drives, built once here for the same reason and
 # with the same features left out.
 aws-sdk-ssm = { version = "1", default-features = false }
+# `sts_client`: the in-process AWS Security Token Service client a service REPORTING which
+# identity a call of another principal is made as drives — a workload's own program asking
+# which role it is running as (`aws_sts_cli`) among them — built once here for every such
+# service, with the same features left out for the same reason.
+aws-sdk-sts = { version = "1", default-features = false }
 # `trail_log_files`: a CloudTrail log file IS a gzip stream, so it is written with the
 # maintained DEFLATE implementation this workspace already compresses with rather than by
 # laying out the framing here.

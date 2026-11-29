@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The AWS CLI as a container's session provides it: the `aws s3` transfers, the `aws sns`
-//! publish, the `aws cloudwatch` publish, the `aws xray` submission and the `aws ssm` read one
-//! container's program asks for, really performed against this emulator's own services as the
-//! task role.
+//! publish, the `aws cloudwatch` publish, the `aws xray` submission, the `aws ssm` read and the
+//! `aws sts` identity report one container's program asks for, really performed against this
+//! emulator's own services as the task role.
 //!
 //! # The rule this module implements
 //!
@@ -35,11 +35,20 @@
 //! `if aws xray put-trace-segments …; then … else … fi` branches on, and the reason a container
 //! whose role is missing one statement reports its own refusals instead of its frames.
 //!
+//! And of a command line that asks WHICH IDENTITY the container is running as:
+//! `aws sts get-caller-identity` "returns details about the IAM user or role whose credentials
+//! are used to call the operation", so a container's program is answered the session this module
+//! signs its calls with — the task role's own, never the task EXECUTION role's — which is what
+//! makes the credential split a task definition states observable from inside the container. "No
+//! permissions are required to perform this operation", so no statement on the task role decides
+//! that answer; a container holding no credential at all locates none and makes no call.
+//!
 //! What ONE command line asks for, and the calls that carry it, are the workspace's shared
 //! reading of that program ([`::service_common::aws_s3_cli`] for the object commands,
 //! [`::service_common::aws_sns_cli`] for the notification one,
-//! [`::service_common::aws_cloudwatch_cli`], [`::service_common::aws_xray_cli`] and
-//! [`::service_common::aws_ssm_cli`] for the three above) — the same one every service
+//! [`::service_common::aws_cloudwatch_cli`], [`::service_common::aws_xray_cli`],
+//! [`::service_common::aws_ssm_cli`] and [`::service_common::aws_sts_cli`] for the four above) —
+//! the same one every service
 //! that runs a caller-supplied command line uses, so two of them cannot carry a different file,
 //! publish a different message or answer a different status. Both of the CLI's object command
 //! groups are provided: the file-oriented `aws s3` commands and the low-level `aws s3api`
@@ -51,7 +60,8 @@
 //! Every call goes over the framework's in-process callback, through this workspace's one
 //! construction of each client ([`::service_common::s3_client`],
 //! [`::service_common::sns_client`], [`::service_common::cloudwatch_client`],
-//! [`::service_common::xray_segments`], [`::service_common::ssm_client`]) — the same transport a
+//! [`::service_common::xray_segments`], [`::service_common::ssm_client`] and
+//! [`::service_common::sts_client`]) — the same transport a
 //! client's own request to those services takes, so the object a container wrote is the object a
 //! later `GetObject` of that bucket reads, the message it published is the one that topic's
 //! subscribers receive, and the observation it published is the one that metric's own readers
@@ -78,6 +88,7 @@ use ::service_common::aws_s3_cli::{
 };
 use ::service_common::aws_sns_cli as sns_cli;
 use ::service_common::aws_ssm_cli as ssm_cli;
+use ::service_common::aws_sts_cli as sts_cli;
 use ::service_common::aws_xray_cli as xray_cli;
 use ::service_common::posix_shell_files::ShellFiles;
 
@@ -243,6 +254,9 @@ impl ContainerAwsCli {
         if let Some(call) = ssm_cli::requested_get_parameter(arguments) {
             return Some(self.performed_parameter_read(&call).await);
         }
+        if let Some(call) = sts_cli::requested_get_caller_identity(arguments) {
+            return Some(self.performed_identity_report(&call).await);
+        }
         let requested = cli::requested(arguments)?;
         // The Region the transfer's calls go to is the one the command line names, and the
         // Region the task was placed in for a line naming none — the CLI's own reading of that
@@ -370,7 +384,26 @@ impl ContainerAwsCli {
         Self::reported(self.made(ssm_cli::read_parameter(&client, call)).await)
     }
 
-    /// What the CLI reports for one call of the three groups above: the document the call answered
+    /// Perform one REPORT of the identity this container's calls are made as
+    /// (`aws sts get-caller-identity`) and answer what the CLI reports for it: the response
+    /// document on standard output, in the format the line asked for, or the service's own
+    /// refusal on standard error with the status that refusal gives the command.
+    ///
+    /// The call is signed as the task role, exactly as this module's transfers are, so the
+    /// identity the token service reports is that role's own session — which is what makes the
+    /// task role a container's program got observable from inside it. A task holding no
+    /// credential at all makes no call: that is the CLI's own failure, with no identity to
+    /// report.
+    async fn performed_identity_report(&self, call: &sts_cli::GetCallerIdentityCall) -> CliOutcome {
+        let region = call.region.as_deref().unwrap_or(&self.region);
+        let client = match self.identity_client(region) {
+            Ok(client) => client,
+            Err(detail) => return Self::command_failed(&detail),
+        };
+        Self::reported(self.made(sts_cli::read_caller_identity(&client, call)).await)
+    }
+
+    /// What the CLI reports for one call of the groups above: the document the call answered
     /// on standard output and the status of a call that was made, or what it answered about a call
     /// the service refused on standard error with the status a service error gives the command.
     fn reported(answered: Result<String, String>) -> CliOutcome {
@@ -758,6 +791,34 @@ impl ContainerAwsCli {
             TaskRoleCredential::Emulator => Ok(
                 ::service_common::xray_segments::xray_client_through(&self.callback, region),
             ),
+            TaskRoleCredential::Absent => Err(NO_CREDENTIAL_LOCATED.to_string()),
+        }
+    }
+
+    /// The token-service client this command's report is made with, addressed to `region`: the
+    /// same in-process transport and the same credential as this module's transfers
+    /// ([`Self::client`]), through this workspace's one construction of that hop.
+    fn identity_client(&self, region: &str) -> Result<::aws_sdk_sts::Client, String> {
+        match &self.credential {
+            TaskRoleCredential::Session {
+                access_key_id,
+                secret_access_key,
+                session_token,
+            } => Ok(::service_common::sts_client::sts_client_signed_as(
+                &self.callback,
+                region,
+                ::aws_sdk_sts::config::Credentials::new(
+                    access_key_id.clone(),
+                    secret_access_key.clone(),
+                    Some(session_token.clone()),
+                    None,
+                    TASK_CREDENTIAL_SOURCE,
+                ),
+            )),
+            TaskRoleCredential::Emulator => Ok(::service_common::sts_client::sts_client(
+                &self.callback,
+                region,
+            )),
             TaskRoleCredential::Absent => Err(NO_CREDENTIAL_LOCATED.to_string()),
         }
     }

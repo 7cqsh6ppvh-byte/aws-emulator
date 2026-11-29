@@ -161,6 +161,13 @@ aws-sdk-sns = { version = "1", default-features = false }
 aws-sdk-cloudwatch = { version = "1", default-features = false }
 aws-sdk-xray = { version = "1", default-features = false }
 aws-sdk-ssm = { version = "1", default-features = false }
+# The AWS SDK for the AWS Security Token Service, driven over that same callback and for the
+# same reason: a container's program asks which identity it is running as through
+# `aws sts get-caller-identity` (`state::container_aws_cli`), signed as the task role — so the
+# identity a container reports is the session this emulator's own token service resolves for
+# that credential, which is how the task-role-versus-execution-role split a task definition
+# states is observable from inside the container.
+aws-sdk-sts = { version = "1", default-features = false }
 # The AWS SDK for Secrets Manager, driven over the same in-process callback: a container's
 # `secrets` entry is read through that service's own `GetSecretValue` before the container's
 # program starts (`state::container_secrets`), so the value injected into a container is the
