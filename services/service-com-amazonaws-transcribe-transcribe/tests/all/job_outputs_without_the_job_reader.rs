@@ -49,8 +49,12 @@ const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 /// See [`POLL_INTERVAL`].
 const POLLS_FOR_THE_DOCUMENT: usize = 200;
 
-/// The `Content-Type` a JSON output document is served with.
-const JSON_CONTENT_TYPE: &str = "application/json";
+/// What an output document is served with when the write that stored it declared no
+/// media type of its own: the object store's own default for an untyped object, taken
+/// from the store rather than spelled again here. WHY this service declares none, and
+/// what else such a write leaves the store to settle, is
+/// `crate::job_output_object_integrity`'s subject.
+const UNTYPED_CONTENT_TYPE: &str = service_com_amazonaws_s3_amazons3::state::DEFAULT_CONTENT_TYPE;
 
 /// Which call observes the job finishing — and so is the one that must leave the
 /// document at the location the job reports.
@@ -327,9 +331,9 @@ async fn a_finished_job_serves_its_documents_without_being_read_back() {
             );
             assert_eq!(
                 content_type.as_deref(),
-                Some(JSON_CONTENT_TYPE),
-                "case {:?}: the document at {path} is served as the JSON it is, got \
-                 {content_type:?}",
+                Some(UNTYPED_CONTENT_TYPE),
+                "case {:?}: the document at {path} is served as the store's own default \
+                 for an object stored with no stated type, got {content_type:?}",
                 case.row.case
             );
             // The document a location owes is the same document whichever call left it
@@ -407,9 +411,9 @@ async fn a_listing_writes_nothing_for_a_job_still_being_worked_on() {
     );
     assert_eq!(
         content_type.as_deref(),
-        Some(JSON_CONTENT_TYPE),
-        "case {:?}: the document at {path} is served as the JSON it is, got \
-         {content_type:?}",
+        Some(UNTYPED_CONTENT_TYPE),
+        "case {:?}: the document at {path} is served as the store's own default for an \
+         object stored with no stated type, got {content_type:?}",
         row.case
     );
     assert_document(row.case, row.name, &path, &body);

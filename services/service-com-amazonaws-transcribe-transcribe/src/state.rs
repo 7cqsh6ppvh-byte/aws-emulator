@@ -57,7 +57,12 @@
 //! document holds is the envelope the service itself
 //! owns (the job, the account, the status) with an EMPTY transcript and no caption,
 //! because no engine read the audio: a transcription that produced no words, never
-//! invented speech ([`transcript_document`], [`subtitle_document`]).
+//! invented speech ([`transcript_document`], [`subtitle_document`]) — with every member
+//! of a result PRESENT and empty rather than absent, so a client that walks one finds a
+//! list it can read to its end. The write that stores one states its ADDRESS and its
+//! BYTES and nothing else — no media type and no checksum algorithm of this service's
+//! choosing — so the object store records its own default for each and a read of the
+//! document reports those ([`store_job_outputs`], [`s3_client`]).
 //! A member the service itself DETERMINES is reported where the request, the stored
 //! media's own header or the name it is stored under states what it is determined from,
 //! and withheld where only decoding the audio could say. The
@@ -4166,6 +4171,14 @@ const UNCONSTRAINED_BUCKET_REGION: &str = "us-east-1";
 ///
 /// The credentials are the emulator's own: they only sign this operation's in-process
 /// calls and are never put in a response or a log.
+///
+/// HOW that hop is configured is not this service's own decision: it is the one shared
+/// construction every emulated service writes an object through
+/// ([`::service_common::s3_client::s3_client`]), so an object this service stores carries
+/// the properties this service SET and no others — in particular the media type it
+/// declared and no checksum algorithm the transport chose for it, which leaves the object
+/// store to record its own default over the bytes that were stored. Only the Region is
+/// settled here.
 fn s3_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -4175,26 +4188,7 @@ fn s3_client(
     } else {
         DEFAULT_REGION
     };
-    let config = ::aws_sdk_s3::Config::builder()
-        .behavior_version(::aws_sdk_s3::config::BehaviorVersion::latest())
-        .region(::aws_sdk_s3::config::Region::new(region.to_string()))
-        .endpoint_url(format!("https://s3.{region}.amazonaws.com"))
-        // The in-process transport routes on the request's own path, and a
-        // virtual-host bucket name is not a host this emulator resolves, so the
-        // request addresses its bucket in the path.
-        .force_path_style(true)
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .http_client(ctx.callback().http_client())
-        // The transport is in-process: there is nothing to retry, time out or watch
-        // for a stalled stream, and each of those would need a sleep implementation
-        // this client is not given. The same goes for caching the identity: the
-        // credentials are handed over directly.
-        .retry_config(::aws_sdk_s3::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_s3::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_s3::config::IdentityCache::no_cache())
-        .stalled_stream_protection(::aws_sdk_s3::config::StalledStreamProtectionConfig::disabled())
-        .build();
-    ::aws_sdk_s3::Client::from_conf(config)
+    ::service_common::s3_client::s3_client(ctx.callback(), region)
 }
 
 /// Store `terms` as the text file the `DownloadUri` of the resource `name` of

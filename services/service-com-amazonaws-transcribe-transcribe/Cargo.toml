@@ -28,6 +28,10 @@ tracing = { workspace = true }
 # training and tuning data, and the custom-vocabulary and vocabulary-filter creates
 # and updates store the text file their reported `DownloadUri` serves.
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The ONE construction of that client, shared by every service that writes an object
+# through the in-process hop, so the object this service stores carries the properties
+# it declared and none the transport chose.
+service-common = { path = "../common" }
 # Reads the audio properties out of a stored media file's own container and codec
 # headers, which is where the sample rate a finished job reports is determined from.
 lofty = { version = "0.25" }

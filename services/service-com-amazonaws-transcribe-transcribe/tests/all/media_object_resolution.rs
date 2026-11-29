@@ -160,11 +160,33 @@ pub(crate) async fn s3_response(
     path: &str,
     body: &[u8],
 ) -> (u16, ::http::HeaderMap, bytes::Bytes) {
-    let request = http::Request::builder()
+    s3_response_with_headers(emulator, method, path, body, &[]).await
+}
+
+/// [`s3_response`] with request headers of the caller's own beside the two every request
+/// here carries.
+///
+/// What a read of a stored object ASKS FOR is part of what a suite over a served object
+/// asserts — the checksum "is present if … this mode must be enabled"
+/// (`GetObjectRequest$ChecksumMode`) is only answered to a read that asked for it
+/// (`crate::job_output_object_integrity`) — so the request is built once here and every
+/// caller adds only the headers its own case names.
+pub(crate) async fn s3_response_with_headers(
+    emulator: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    headers: &[(&str, &str)],
+) -> (u16, ::http::HeaderMap, bytes::Bytes) {
+    let mut request = http::Request::builder()
         .method(method)
         .uri(format!("https://s3.{REGION}.amazonaws.com{path}"))
         .header("host", format!("s3.{REGION}.amazonaws.com"))
-        .header("authorization", S3_AUTHORIZATION)
+        .header("authorization", S3_AUTHORIZATION);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request
         .body(bytes::Bytes::copy_from_slice(body))
         .expect("the request builds");
     let response = emulator.dispatch(request).await;

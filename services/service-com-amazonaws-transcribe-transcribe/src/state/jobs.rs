@@ -1687,8 +1687,6 @@ pub struct OutputObject {
     pub key: String,
     /// The document stored there.
     pub body: String,
-    /// The `Content-Type` it is stored with.
-    pub content_type: String,
 }
 
 /// The bucket and key a reported output URI addresses, in either of the two forms this
@@ -1741,8 +1739,19 @@ pub(super) fn path_style_s3_region(host: &str) -> Option<&str> {
         .filter(|region| is_region_like(region))
 }
 
-/// The `Content-Type` a JSON output document is stored with.
-pub(super) const OUTPUT_JSON_CONTENT_TYPE: &str = "application/json";
+// AN OUTPUT DOCUMENT IS STORED DECLARING NO MEDIA TYPE of its own.
+//
+// A write that declares one is what fixes the type every later read of the object
+// reports, and the write this service makes declares none: an object stored with no
+// stated type is recorded under the object store's own default for an untyped object,
+// and that default — not a type this service chose for the document it happened to be
+// writing — is what a client that fetches the reported location is answered
+// (`store_job_outputs` therefore names no `ContentType`, and the in-process hop declares
+// nothing on this service's behalf either, `crate::state::s3_client`).
+//
+// A NOTE rather than a value, so a later writer does not reintroduce one: the documents
+// differ in what they hold (`transcript_document`, `clinical_document`,
+// `subtitle_document`), not in what they are stored as.
 
 /// `SubtitleFormat` values, from the model's enum
 /// (`smithy_query(query="shape", shape="SubtitleFormat")`).
@@ -1752,14 +1761,6 @@ pub const SUBTITLE_FORMAT_WEBVTT: &str = SUBTITLE_FORMAT_VALUES[1];
 
 /// The first line of every WebVTT file, which is what identifies the format.
 pub(super) const WEBVTT_SIGNATURE: &str = "WEBVTT";
-
-/// The `Content-Type` a WebVTT subtitle file is stored with: the media type registered
-/// for that format.
-pub(super) const SUBTITLE_CONTENT_TYPE_WEBVTT: &str = "text/vtt";
-
-/// The `Content-Type` a SubRip subtitle file is stored with. CHOSEN: SubRip has no
-/// registered media type of its own and the file is plain text.
-pub(super) const SUBTITLE_CONTENT_TYPE_SUBRIP: &str = "text/plain";
 
 /// The transcript document a finished job serves at the location it reports.
 ///
@@ -1771,15 +1772,26 @@ pub(super) const SUBTITLE_CONTENT_TYPE_SUBRIP: &str = "text/plain";
 ///
 /// Its members are the facts the service itself owns: the job this is the output of,
 /// the account that ran it and the status it finished in. The transcribed text is EMPTY
-/// and the item list holds nothing, because no engine read the audio (see the module
-/// header) — the document is the true envelope of a transcription that produced no
+/// and both per-token structures hold nothing, because no engine read the audio (see the
+/// module header) — the document is the true envelope of a transcription that produced no
 /// words, not invented speech.
+///
+/// Every member of the `results` object a transcript document carries is nonetheless
+/// PRESENT: the breakdown of a result is `transcripts`, `items` — one entry per token —
+/// and `audio_segments`, the segmentation over those items, and a client walks them to
+/// read word timings, confidences and segments. A result with no words is each of them
+/// EMPTY and never an absent member: a reader that indexes one of them finds a list it
+/// can walk to its end rather than nothing at all.
 pub fn transcript_document(job_name: &str, status: &str) -> String {
     ::serde_json::json!({
         "jobName": job_name,
         "accountId": ::engine::emulator_account_id(),
         "status": status,
-        "results": {"transcripts": [{"transcript": ""}], "items": []},
+        "results": {
+            "transcripts": [{"transcript": ""}],
+            "items": [],
+            "audio_segments": [],
+        },
     })
     .to_string()
 }
@@ -1796,44 +1808,35 @@ pub fn clinical_document() -> String {
     ::serde_json::json!({"ClinicalDocumentation": {"Sections": []}}).to_string()
 }
 
-/// The subtitle file a finished job serves for one requested format, with the
-/// `Content-Type` it is stored with.
+/// The subtitle file a finished job serves for one requested format.
 ///
 /// `SubtitleFormat` is `vtt | srt` ([`SUBTITLE_FORMAT_VALUES`]). A WebVTT file is
 /// identified by its own first line, so the one served carries that line and no cue; a
 /// SubRip file is a sequence of cues and nothing else, so one with no cue is empty.
 /// Either way it holds no caption, for the reason [`transcript_document`] gives.
-pub fn subtitle_document(format: &str) -> (String, &'static str) {
+pub fn subtitle_document(format: &str) -> String {
     if format.eq_ignore_ascii_case(SUBTITLE_FORMAT_SUBRIP) {
-        return (String::new(), SUBTITLE_CONTENT_TYPE_SUBRIP);
+        return String::new();
     }
     // The other of the two modelled formats, [`SUBTITLE_FORMAT_WEBVTT`].
-    (
-        format!("{WEBVTT_SIGNATURE}\n\n"),
-        SUBTITLE_CONTENT_TYPE_WEBVTT,
-    )
+    format!("{WEBVTT_SIGNATURE}\n\n")
 }
 
 /// One output object at the address `uri` names, or `None` when that URI addresses no
 /// object an object store could hold ([`output_object_address`]).
-pub(super) fn output_object(uri: &str, body: String, content_type: &str) -> Option<OutputObject> {
+pub(super) fn output_object(uri: &str, body: String) -> Option<OutputObject> {
     let (bucket, key) = output_object_address(uri)?;
     Some(OutputObject {
         bucket: bucket.to_string(),
         key: key.to_string(),
         body,
-        content_type: content_type.to_string(),
     })
 }
 
 /// The object a reported transcript location serves: the transcript document of the job
 /// named `job_name` at the address `uri` names.
 pub(super) fn transcript_object(uri: &str, job_name: &str, status: &str) -> Option<OutputObject> {
-    output_object(
-        uri,
-        transcript_document(job_name, status),
-        OUTPUT_JSON_CONTENT_TYPE,
-    )
+    output_object(uri, transcript_document(job_name, status))
 }
 
 /// What a job family's record owes the output locations it REPORTS: the documents a
@@ -1900,6 +1903,12 @@ pub fn due_output_objects<R: JobOutputs>(record: &mut R) -> Vec<OutputObject> {
 /// document is stored as written, because this emulator holds no key to encrypt it
 /// with.
 ///
+/// The write states the ADDRESS and the BYTES and nothing else: no media type (see the
+/// note above the `SubtitleFormat` values) and no checksum algorithm, so the object store
+/// records its own default for each and a later read of the document reports those. The
+/// hop itself declares nothing on this service's behalf either
+/// ([`crate::state::s3_client`]).
+///
 /// Object storage answering nothing says nothing about this service's record — the
 /// control plane is real whether or not the emulator was assembled with Amazon S3 — so
 /// a failed write is logged and the operation still answers; it never turns a
@@ -1931,7 +1940,6 @@ pub async fn store_job_outputs(
             .body(::aws_sdk_s3::primitives::ByteStream::from(
                 object.body.clone().into_bytes(),
             ))
-            .content_type(object.content_type.as_str())
             .send()
             .await
         {
@@ -2137,10 +2145,11 @@ impl JobOutputs for TranscriptionJobRecord {
         if let Some(subtitles) = self.subtitles.as_ref() {
             let formats = subtitles.formats.iter().flatten();
             let uris = subtitles.subtitle_file_uris.iter().flatten();
-            objects.extend(formats.zip(uris).filter_map(|(format, uri)| {
-                let (body, content_type) = subtitle_document(format);
-                output_object(uri, body, content_type)
-            }));
+            objects.extend(
+                formats
+                    .zip(uris)
+                    .filter_map(|(format, uri)| output_object(uri, subtitle_document(format))),
+            );
         }
         objects
     }
@@ -2197,11 +2206,7 @@ impl JobOutputs for MedicalScribeJobRecord {
         };
         [
             transcript_object(&output.transcript_file_uri, &self.name, &self.status),
-            output_object(
-                &output.clinical_document_uri,
-                clinical_document(),
-                OUTPUT_JSON_CONTENT_TYPE,
-            ),
+            output_object(&output.clinical_document_uri, clinical_document()),
         ]
         .into_iter()
         .flatten()
