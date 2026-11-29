@@ -210,11 +210,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 std::time::SystemTime::now(),
             );
             let Some(settled) = settled else {
-                // Every replicator reference this endpoint resolves nothing for
-                // is worded one way by this family of operations: the service's
-                // one fixed not-found sentence, with the member that carried the
-                // reference named in `invalidParameter`.
-                // Nothing of this endpoint's own state is reported.
+                // A reference this endpoint resolves nothing for is reported as the
+                // absence it is, in the one sentence this service answers for
+                // every resource family alike, with the member that carried the
+                // reference named in `invalidParameter`. Nothing of this
+                // endpoint's own state is reported.
                 return Err(DescribeReplicatorErrorModeled::NotFoundException(
                     crate::state::replicator_resolves_to_nothing(),
                 )

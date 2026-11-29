@@ -130,6 +130,18 @@ impl Operation {
         CLUSTER_POLICY_ACTIONS.contains(&self.name)
     }
 
+    /// Whether a target this endpoint resolves NO cluster for reaches no grant for
+    /// this operation — which is so for the calls that act on the surface clients
+    /// reach a cluster over, the surface a cluster's own resource-based policy is
+    /// attached for: that document lives ON the cluster, so a cluster this endpoint
+    /// holds no record of carries nothing that could grant the call and the answer
+    /// is the authorization refusal rather than the absence.
+    ///
+    /// Read from the published set below, so a drift in it fails this suite.
+    fn an_absent_target_reaches_no_grant(&self) -> bool {
+        CONNECTIVITY_SURFACE_ACTIONS.contains(&self.name)
+    }
+
     /// The request URI for `arn`, with the ARN percent-encoded wherever the
     /// model puts it.
     fn uri(&self, arn: &str) -> String {
@@ -165,6 +177,15 @@ const CLUSTER_POLICY_ACTIONS: [&str; 4] = [
     "DescribeCluster",
     "DescribeClusterV2",
 ];
+
+/// The operations of this service that act on the surface clients REACH a cluster
+/// over — the multi-VPC private connectivity surface a cluster's own resource-based
+/// policy is attached for: the call that CONFIGURES it, and the calls that manage
+/// the client VPC connections made over it (driven by their own suites).
+///
+/// For those, and for those alone among the operations this suite drives, a target
+/// that resolves to no cluster of this endpoint reaches no grant.
+const CONNECTIVITY_SURFACE_ACTIONS: [&str; 1] = ["UpdateConnectivity"];
 
 /// Every operation of this service that resolves a cluster, or one cluster
 /// operation, by ARN — with the route the model binds it to
@@ -828,9 +849,10 @@ async fn an_arn_of_another_resource_kind_is_left_to_the_operation() {
 
 /// RULE 1 and RULE 2 are ORDERED and distinct: a WELL-FORMED cluster ARN of this
 /// account passes the authorization gate and reaches the resolution behind it — so
-/// an absent cluster is answered by the operation's own refusal and never as
-/// unauthorized — while a value one segment away from it never gets that far, and a
-/// value that is no ARN at all stays the parameter refusal.
+/// an absent cluster is answered by the operation's own refusal, and as
+/// unauthorized only where the sole document that could have granted the call lives
+/// ON the target cluster — while a value one segment away from it never gets that
+/// far, and a value that is no ARN at all stays the parameter refusal.
 ///
 /// Driven over the operations whose target IS a cluster, since the value the first
 /// leg sends has to be a resource of the kind the member carries; the two
@@ -854,15 +876,32 @@ async fn the_gates_are_ordered_and_each_answers_its_own_values() {
         let served = emulator
             .call(operation.method, &operation.uri(&absent), operation.body())
             .await;
-        assert_ne!(
-            served.error_code(),
-            "AccessDeniedException",
-            "case \"a well-formed absent cluster\"/{}: a cluster ARN of this account must \
-             pass the gate, got {} {}",
-            operation.name,
-            served.status,
-            served.body
-        );
+        // A well-formed cluster ARN of this account passes the gate and is
+        // answered by the operation — except where the only document that could
+        // have granted the call lives ON the target cluster, in which case a
+        // cluster this endpoint holds no record of carries none and the gate
+        // answers that too.
+        if operation.an_absent_target_reaches_no_grant() {
+            assert_eq!(
+                (served.status, served.error_code()),
+                (403, "AccessDeniedException"),
+                "case \"a well-formed absent cluster\"/{}: expected the authorization \
+                 refusal, got {} {}",
+                operation.name,
+                served.status,
+                served.body
+            );
+        } else {
+            assert_ne!(
+                served.error_code(),
+                "AccessDeniedException",
+                "case \"a well-formed absent cluster\"/{}: a cluster ARN of this account must \
+                 pass the gate, got {} {}",
+                operation.name,
+                served.status,
+                served.body
+            );
+        }
 
         let denied = emulator
             .call(

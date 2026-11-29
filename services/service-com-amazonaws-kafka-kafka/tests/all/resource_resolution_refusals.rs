@@ -19,8 +19,7 @@
 //!    it answers the authorization denial
 //!    (`vpc_connection_target_reaches_no_grant.rs`). Every
 //!    resource family of this service words that one sentence the same way,
-//!    whether or not this endpoint ever held one — the REPLICATOR surface carrying
-//!    it under its own `Invalid parameter <member>: ` framing.
+//!    whether or not this endpoint ever held one.
 //! 2. A reference is resolved BEFORE the rest of the body is read, so a request
 //!    that both names a resource this endpoint holds none of and carries a member
 //!    the service would not accept is answered about the RESOURCE.
@@ -53,15 +52,11 @@ const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
 /// The WHOLE message a refusal that resolved nothing for `member` carries: the service's one
-/// fixed sentence, stated alone by the cluster and configuration surfaces and behind the
-/// `Invalid parameter <member>: ` framing the REPLICATOR surface names a parameter at fault
-/// with — the member at fault is reported in `invalidParameter` either way. Stated here rather
-/// than read from the code under test.
-fn not_found_message(member: &str) -> String {
-    match member {
-        REPLICATOR_ARN_MEMBER => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
-        _ => RESOURCE_NOT_FOUND.to_string(),
-    }
+/// fixed sentence, stated alone by every resource family of this service, with the member at
+/// fault reported in `invalidParameter` rather than in the text. Stated here rather than read
+/// from the code under test.
+fn not_found_message(_member: &str) -> String {
+    RESOURCE_NOT_FOUND.to_string()
 }
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot

@@ -22,7 +22,7 @@
 //!   of this account that this endpoint's region holds no cluster for is
 //!   `NotFoundException` (HTTP 404) in the service's one sentence for a resource it
 //!   cannot resolve, and the cluster it DOES hold has the update accepted — except
-//!   where the call MANAGES a client VPC connection of the cluster, which is the
+//!   where the call acts on the surface clients REACH the cluster over, which is the
 //!   surface a cluster's own resource-based policy is attached for: only a document
 //!   attached to the target cluster can grant such a call, and a cluster carrying
 //!   none reaches no grant, so there the permitted caller is refused as unauthorized
@@ -97,6 +97,15 @@ struct Mutation {
     /// What follows the `ClusterArn` path label in the operation's URI.
     suffix: &'static str,
     members: Value,
+    /// Whether the grant for this call can rest on a document attached to the
+    /// TARGET cluster — the surface clients reach the cluster over being the
+    /// surface such a document is attached for.
+    ///
+    /// Where it can, a target this endpoint holds no cluster for carries no
+    /// document and the call reaches no grant, so even a permitted caller is
+    /// refused as unauthorized instead of being told about the target. Part of the
+    /// table, so a renamed row cannot silently change what this suite covers.
+    grant_can_rest_on_the_targets_own_policy: bool,
 }
 
 impl Mutation {
@@ -132,27 +141,32 @@ fn mutations() -> Vec<Mutation> {
             method: "PUT",
             suffix: "/storage",
             members: json!({ "volumeSizeGB": 2000 }),
+            grant_can_rest_on_the_targets_own_policy: false,
         },
         Mutation {
             operation: "UpdateBrokerCount",
             method: "PUT",
             suffix: "/nodes/count",
             members: json!({ "targetNumberOfBrokerNodes": 6 }),
+            grant_can_rest_on_the_targets_own_policy: false,
         },
         Mutation {
             operation: "UpdateMonitoring",
             method: "PUT",
             suffix: "/monitoring",
             members: json!({ "enhancedMonitoring": "PER_BROKER" }),
+            grant_can_rest_on_the_targets_own_policy: false,
         },
-        // The call that configures the surface clients REACH the cluster over is a
-        // row like any other: its grant rests on the caller's own documents, so a
-        // permitted caller is told about the target rather than refused over it.
+        // The call that CONFIGURES the surface clients REACH the cluster over is the
+        // row on the other side of that reading: the document that can grant it
+        // lives on the target cluster, so a target this endpoint holds none of
+        // reaches no grant even for a permitted caller.
         Mutation {
             operation: "UpdateConnectivity",
             method: "PUT",
             suffix: "/connectivity",
             members: json!({ "connectivityInfo": { "publicAccess": { "type": "DISABLED" } } }),
+            grant_can_rest_on_the_targets_own_policy: true,
         },
     ]
 }
@@ -226,7 +240,9 @@ async fn call_as(
 /// authorized and nothing about the target — the identical refusal for a cluster
 /// this endpoint holds and for an ARN it holds nothing for — while a caller it
 /// permits reaches the operation's own answer: the not-found sentence for the ARN
-/// nothing is held under, and the update accepted for the cluster that is.
+/// nothing is held under (or, where only a document on the target cluster could
+/// have granted the call, that same authorization refusal), and the update
+/// accepted for the cluster that is.
 #[tokio::test]
 async fn an_unauthorized_caller_is_refused_before_the_cluster_is_resolved() {
     let emulator = Emulator::new();
@@ -287,20 +303,31 @@ async fn an_unauthorized_caller_is_refused_before_the_cluster_is_resolved() {
             }
         }
 
-        // A caller the decision PERMITS is the one told about the target: every
-        // cluster mutation of this service answers a well-formed ARN it holds no
-        // cluster for as the absence it is.
+        // A caller the decision PERMITS is the one told about the target: a cluster
+        // mutation whose grant rests on the caller's own documents answers a
+        // well-formed ARN it holds no cluster for as the absence it is, and one
+        // whose grant could only have come from a document on the target cluster
+        // reaches no grant there and is refused as unauthorized.
         given_role_inline_policy(&emulator.engine, ROLE, Some(&document("Allow", &action)));
         let missed = call_as(&emulator, SESSION_KEY_ID, &mutation, &absent, &version).await;
-        assert_eq!(
-            (missed.status, missed.error_code(), missed.error_message()),
+        let expected: (u16, &str, String) = if mutation.grant_can_rest_on_the_targets_own_policy {
+            (
+                ACCESS_DENIED_STATUS,
+                ACCESS_DENIED_CODE,
+                no_resource_policy_message(&principal, &action, &absent),
+            )
+        } else {
             (
                 NOT_FOUND_STATUS,
                 NOT_FOUND_CODE,
-                RESOURCE_NOT_FOUND_MESSAGE
-            ),
+                RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+            )
+        };
+        assert_eq!(
+            (missed.status, missed.error_code(), missed.error_message()),
+            (expected.0, expected.1, expected.2.as_str()),
             "case \"an allow of this action\" / \"an ARN it holds nothing for\" / {operation}: \
-             expected the absence to be reported, got {} {}",
+             expected {expected:?}, got {} {}",
             missed.status,
             missed.body
         );

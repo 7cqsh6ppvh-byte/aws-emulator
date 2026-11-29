@@ -90,14 +90,16 @@ struct ClusterCall {
     target: Target,
     body: Option<Value>,
     action: String,
-    /// Whether the ONLY document that can grant this call's action is the target
-    /// cluster's own resource-based policy.
+    /// Whether the grant for this call can rest on the target cluster's own
+    /// resource-based policy — the document attached for multi-VPC private
+    /// connectivity, which is the surface the connectivity calls act on.
     ///
     /// Such a call reaches no grant when the target resolves to no cluster of this
     /// endpoint — the document lives ON the cluster — so the account the ARN names
     /// does not decide it, and it is outside the account-boundary reading below
-    /// (asserted in `vpc_connection_target_reaches_no_grant.rs` instead). Part of
-    /// the table, so a renamed row cannot silently change what this suite covers.
+    /// (asserted in `vpc_connection_target_reaches_no_grant.rs` and
+    /// `connectivity_absent_cluster_refusal.rs` instead). Part of the table, so a
+    /// renamed row cannot silently change what this suite covers.
     only_a_cluster_policy_can_grant: bool,
 }
 
@@ -285,15 +287,18 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "targetKafkaVersion": "3.7.x",
             })),
         ),
-        ClusterCall::control(
-            "UpdateConnectivity",
-            "PUT",
-            "/connectivity",
-            Some(json!({
-                "currentVersion": "K3AEGXETSR30VB",
-                "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
-            })),
-        ),
+        ClusterCall {
+            only_a_cluster_policy_can_grant: true,
+            ..ClusterCall::control(
+                "UpdateConnectivity",
+                "PUT",
+                "/connectivity",
+                Some(json!({
+                    "currentVersion": "K3AEGXETSR30VB",
+                    "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
+                })),
+            )
+        },
         ClusterCall::control(
             "UpdateSecurity",
             "PATCH",
@@ -498,10 +503,11 @@ async fn the_decision_precedes_body_validation() {
 /// checks and the lookups it always did, and a cluster the caller owns is served.
 /// What this endpoint holds under such an ARN is then each operation's own to answer.
 ///
-/// A call only the target cluster's own resource-based policy can grant
+/// A call whose grant can rest on the target cluster's own resource-based policy
 /// (`only_a_cluster_policy_can_grant`) is outside this reading and is asserted
-/// elsewhere (`vpc_connection_target_reaches_no_grant.rs`): that document lives on
-/// the cluster, so a target this endpoint resolves no cluster for reaches no grant
+/// elsewhere (`vpc_connection_target_reaches_no_grant.rs`,
+/// `connectivity_absent_cluster_refusal.rs`): that document lives on the cluster,
+/// so a target this endpoint resolves no cluster for reaches no grant
 /// whichever account its ARN names.
 #[tokio::test]
 async fn a_cluster_arn_of_the_callers_own_account_is_never_denied() {

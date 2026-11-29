@@ -24,12 +24,18 @@
 //! on the cluster its `ClusterArn` names, and that decision is taken on the ARN as
 //! submitted, before anything is resolved ([`crate::state::authorization`]).
 //!
-//! A `ClusterArn` this endpoint's Region holds no cluster for is reported ABSENT —
-//! the modelled `NotFoundException`, naming the member that carried the reference —
-//! which is this operation's recorded answer for such an ARN. The call rests on the
-//! caller's own identity-based documents, which are in force whether or not the
-//! cluster exists, so the absence is answered as the absence it is, exactly as every
-//! other cluster-scoped mutation of this service answers it.
+//! A `ClusterArn` this endpoint's Region holds no cluster for reaches NO GRANT. This
+//! call configures the surface clients reach a cluster over — the one a cluster's own
+//! resource-based policy is attached for — so the document that can grant it lives ON
+//! the target cluster, and a cluster this endpoint holds no record of carries no
+//! document at all. The answer is therefore the authorization refusal, which is what
+//! this operation's recorded answer for such an ARN carries: the IAM-layer denial
+//! (HTTP 403, `AccessDeniedException` through the unmodelled channel) naming the
+//! calling principal, the action and the ARN exactly as submitted
+//! ([`crate::state::authorization::no_resource_policy_for_cluster`]) — the same
+//! answer the calls that MANAGE a connection made over that surface give, where a
+//! call that changes or reports any OTHER part of a cluster rests on the caller's own
+//! identity-based documents and reports the absence as the absence it is.
 //!
 //! The decision over the target therefore comes before any member of the BODY is
 //! read, as every authorization decision of this service does.
@@ -223,15 +229,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // settling lookup every other operation uses, so the transitions the clock
         // already owed this cluster are materialised before its state and version
         // are judged. An ARN this endpoint's Region holds no cluster for — absent,
-        // or belonging to another Region — names a resource that is not there, and
-        // that is what the recorded answer reports: the modelled
-        // `NotFoundException`, naming the member that carried the reference, as
-        // every other cluster-scoped call of this service answers the same absence.
+        // or belonging to another Region — carries no resource-based policy, and
+        // that document is what can grant a call on the surface clients reach a
+        // cluster over: the call reaches no grant, so it is refused as unauthorized
+        // rather than told whether the cluster is there, which is what this
+        // operation's recorded answer for such an ARN carries and what the calls
+        // that MANAGE a connection over that surface answer
+        // ([`crate::state::authorization::no_resource_policy_for_cluster`]).
         let Some(cluster) = state.settled_cluster_in_mut(&region, &input.cluster_arn, now) else {
-            return Err(UpdateConnectivityErrorModeled::NotFoundException(
-                crate::state::resource_not_found(crate::state::CLUSTER_ARN_MEMBER),
-            )
-            .into());
+            return Err(crate::state::authorization::no_resource_policy_for_cluster(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &input.cluster_arn,
+            ));
         };
 
         // Both members the operation can change are optional in the model, so a

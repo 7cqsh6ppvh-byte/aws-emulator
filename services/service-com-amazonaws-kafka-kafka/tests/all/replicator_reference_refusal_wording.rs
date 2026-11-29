@@ -4,23 +4,24 @@
 //! to end over the same router the emulator serves from (the shared `kafka_harness`).
 //!
 //! RULE: a replicator reference that resolves to nothing is HTTP 404 `NotFoundException`
-//! whose message is the service's one fixed not-found sentence — the same sentence every
-//! other resource family of this service answers — behind the `Invalid parameter <member>: `
-//! framing the REPLICATOR surface states the parameter at fault with, with that same input
-//! member in `invalidParameter` and nothing of the request in the text. How a well-formed
-//! replicator ARN SPELLS the replicator it names — the name segment,
-//! the identifier segment, the Region and account it names — is not read, and neither is
-//! whether this endpoint ever HELD a replicator under it: a reference this endpoint resolves
-//! no replicator for is answered the same way whether it was never minted or was created
-//! here and released, so the service says the same thing about all of them.
+//! whose message is the service's one fixed not-found sentence — the WHOLE message, the same
+//! sentence every other resource family of this service answers — with the input member that
+//! carried the reference in `invalidParameter`, which is where the model puts that
+//! attribution, and nothing of the request in the text. How a well-formed replicator ARN
+//! SPELLS the replicator it names — the name segment, the identifier segment, the Region and
+//! the account it names — is not read, and neither is whether this endpoint ever HELD a
+//! replicator under it: a reference this endpoint resolves no replicator for is answered the
+//! same way whether it was never minted or was created here and released, so the service says
+//! the same thing about all of them.
 //!
 //! The rows differ along what the rule generalises over: the NAME segment (names the modelled
 //! `@pattern` admits — alphanumeric, hyphenated, digits-only, the longest one its `@length`
 //! allows — and names it does not: an underscore, a dot, a leading hyphen, one past the
 //! modelled length) and the IDENTIFIER segment (the `<uuid>-<ordinal>` form the service mints,
 //! against a bare word, a UUID with no ordinal, a non-numeric ordinal and a truncated UUID) —
-//! crossed with the Region the ARN names, this endpoint's and another's, and with both
-//! replicator operations that resolve an ARN on their own path.
+//! crossed with the Region the ARN names, this endpoint's and another's, with the ACCOUNT it
+//! names, this caller's and another's, and with both replicator operations that resolve an ARN
+//! on their own path.
 //!
 //! The second test is the other end of that generalisation: one replicator this endpoint
 //! really held, released by its own delete, whose ARN is of exactly the form the first test's
@@ -46,17 +47,20 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/msk-replicator";
 /// resource within the registry.
 const ISSUED_IDENTIFIER: &str = "0a1b2c3d-4e5f-4a7b-8c9d-0e1f2a3b4c5d-7";
 
-/// A replicator ARN of `region` naming `name` and `identifier`, which is the form every row
-/// below varies one segment of.
-fn replicator_arn(region: &str, name: &str, identifier: &str) -> String {
-    format!("arn:aws:kafka:{region}:{ACCOUNT}:replicator/{name}/{identifier}")
+/// An account that is not the one this emulator serves, for the rows whose ARN names
+/// another account's resource — which this endpoint holds no replicator of either.
+const OTHER_ACCOUNT: &str = "999999999999";
+
+/// A replicator ARN of `region` and `account` naming `name` and `identifier`, which is the
+/// form every row below varies one segment of.
+fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> String {
+    format!("arn:aws:kafka:{region}:{account}:replicator/{name}/{identifier}")
 }
 
 /// The whole message every one of these refusals carries: the service's one fixed sentence,
-/// introduced by the member at fault the way this surface introduces it, with that member
-/// carried in `invalidParameter` as well.
+/// with the member at fault carried in `invalidParameter` rather than in the text.
 fn expected_message() -> String {
-    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
+    RESOURCE_NOT_FOUND.to_string()
 }
 
 /// Assert `reply` is the 404 the rule calls for: that one message, the member at fault
@@ -184,14 +188,17 @@ fn rows() -> Vec<Row> {
     ];
 
     let mut rows: Vec<Row> = Vec::new();
-    // The Region the ARN names is not part of this reading either: this endpoint serves one
-    // Region's registry, so a replicator of another Region's is simply not here.
+    // The Region and the account the ARN names are not part of this reading either: this
+    // endpoint serves one Region's registry of one account, so a replicator of another
+    // Region's or of another account is simply not here.
     for region in [REGION, "eu-central-1"] {
-        for (case, name, identifier) in &identities {
-            rows.push(Row {
-                case: format!("{case}, in {region}"),
-                arn: replicator_arn(region, name, identifier),
-            });
+        for account in [ACCOUNT, OTHER_ACCOUNT] {
+            for (case, name, identifier) in &identities {
+                rows.push(Row {
+                    case: format!("{case}, in {region} of {account}"),
+                    arn: replicator_arn(region, account, name, identifier),
+                });
+            }
         }
     }
     rows

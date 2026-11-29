@@ -39,11 +39,10 @@ const ABSENT_MESSAGE: &str =
     "The replication info specified with the kafka cluster aliases does not exist.";
 
 /// The message a replicator operation refuses an ARN it cannot resolve with: the
-/// service's one fixed not-found sentence (whose apostrophe is U+2019) behind the
-/// `Invalid parameter <member>: ` framing the replicator surface states a parameter
-/// at fault with — the input member at fault travels in `invalidParameter` too.
-const NOT_FOUND_MESSAGE: &str =
-    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
+/// service's one fixed not-found sentence (whose apostrophe is U+2019), stated
+/// alone as every resource family of this service states it — the input member at
+/// fault travels in `invalidParameter`.
+const NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// Sleep past the emulator's own span into `RUNNING`, so a later read sees a
 /// settled replicator. `std::thread::sleep` because the workspace's tokio carries

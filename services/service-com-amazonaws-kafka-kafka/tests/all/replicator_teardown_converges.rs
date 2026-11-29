@@ -296,7 +296,7 @@ async fn the_cross_cluster_topic_sync_and_teardown_converges_at_every_step() {
     assert_absent(
         &describe_replicator(&emulator, &replicator).await,
         "the deleted replicator",
-        &format!("Invalid parameter replicatorArn: {NOT_FOUND_SENTENCE}"),
+        NOT_FOUND_SENTENCE,
     );
     let listed = emulator
         .call("GET", "/replication/v1/replicators", None)
