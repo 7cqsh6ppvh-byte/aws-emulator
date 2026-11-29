@@ -271,7 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let service_arn = crate::state::mint_service_arn(&region);
+        let service_arn = crate::state::mint_service_arn(&region, &input.name);
         let sequence = store.next_sequence();
         let mut record = crate::state::ServiceRecord {
             service_arn: service_arn.clone(),

@@ -39,7 +39,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_resiliencehubv2_ngrhservicecore::state::{
-    POLICY_RESOURCE, SERVICE_RESOURCE, SYSTEM_RESOURCE, SYSTEM_RESOURCE_TYPE,
+    POLICY_RESOURCE, SYSTEM_RESOURCE, SYSTEM_RESOURCE_TYPE,
 };
 use service_com_amazonaws_resiliencehubv2_ngrhservicecore::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -1312,12 +1312,15 @@ async fn a_user_journey_is_only_found_within_its_own_system() {
     }
 }
 
-/// RULE: every identifier this service mints — the `systemId`, the id in each minted ARN's
-/// resource segment, and the ids of the resources a parent holds — is a lower-case
-/// version-4 UUID, the form AWS hands out for them.
+/// RULE: every identifier this service mints for a resource it does NOT name after the
+/// caller's name — the `systemId`, the id in a minted policy ARN's resource segment, and
+/// the ids of the resources a parent holds — is a lower-case version-4 UUID, the form AWS
+/// hands out for them.
 ///
-/// The rows span the resources this crate mints an id for, not only the one the issue
-/// cited, and the systems row repeats so a second mint under the same rule is covered.
+/// The rows span those resources, not only the one the issue cited, and the systems row
+/// repeats so a second mint under the same rule is covered. A SERVICE's ARN is not among
+/// them: its resource segment names the service (`service/<name>:<id>`), which
+/// `service_arn_names_the_service` covers.
 #[tokio::test]
 async fn every_minted_identifier_is_a_version_4_uuid() {
     let router = emulator();
@@ -1367,12 +1370,6 @@ async fn every_minted_identifier_is_a_version_4_uuid() {
             POLICY_RESOURCE,
         )
         .to_string(),
-    ));
-
-    let service_arn = service_associated_with(&router, "Minted-Service", Vec::new()).await;
-    identifiers.push((
-        "service ARN resource id".to_string(),
-        resource_id_after_kind(&service_arn, SERVICE_RESOURCE).to_string(),
     ));
 
     for (case, identifier) in identifiers {

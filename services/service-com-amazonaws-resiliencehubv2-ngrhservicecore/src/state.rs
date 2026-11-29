@@ -695,17 +695,66 @@ pub fn to_date_time(instant: SystemTime) -> ::aws_smithy_types::DateTime {
     )
 }
 
-/// Mint a fresh service ARN: `arn:aws:resiliencehub:<region>:<account>:service/<uuid>`.
+/// Mint a fresh service ARN:
+/// `arn:aws:resiliencehub:<region>:<account>:service/<name>:<id>`.
 ///
 /// The account segment is the emulator's canonical one, through `engine`'s
-/// [`emulator_arn`](::engine::emulator_arn); the resource id is a fresh UUID from
-/// [`mint_uuid`], so two services never collide even under the same name after a delete.
-pub fn mint_service_arn(region: &str) -> String {
+/// [`emulator_arn`](::engine::emulator_arn). The resource segment NAMES the service it
+/// identifies: the `name` the create request supplied, then the minted suffix
+/// [`mint_named_resource_id`] appends — so the name a client reads back out of the ARN, or
+/// matches an ARN-shaped resource pattern against, is the one it created the service under.
+pub fn mint_service_arn(region: &str, name: &str) -> String {
     ::engine::emulator_arn(
         ARN_SERVICE_NAMESPACE,
         region,
-        &format!("{SERVICE_RESOURCE}/{}", mint_uuid(region)),
+        &format!(
+            "{SERVICE_RESOURCE}/{}",
+            mint_named_resource_id(name, region)
+        ),
     )
+}
+
+/// How many characters the minted suffix of a named resource's identifier carries.
+pub const NAMED_RESOURCE_SUFFIX_LEN: usize = 6;
+
+/// The characters that suffix may be built from: the lower-case alphanumerics, so the whole
+/// identifier stays within the `Arn` pattern's resource segment
+/// (`[A-Za-z0-9/][A-Za-z0-9:_/+.-]{0,1023}`) and within `EntityId`'s `^\S{1,255}$`.
+const NAMED_RESOURCE_SUFFIX_ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// The identifier a resource created under the caller-supplied `name` is known by: that
+/// name, a `:`, and a freshly minted suffix of [`NAMED_RESOURCE_SUFFIX_LEN`] lower-case
+/// alphanumerics.
+///
+/// The name makes the identifier say WHICH resource it names; the suffix makes it unique, so
+/// a resource created under a name a deleted one used still gets an identifier of its own.
+/// The suffix is minted from [`mint_digest`] — nothing in it comes from the request — and is
+/// never derived from the name, so two creates under one name never share an identifier.
+pub fn mint_named_resource_id(name: &str, region: &str) -> String {
+    format!("{name}:{}", mint_named_resource_suffix(region))
+}
+
+/// The minted suffix of a [`mint_named_resource_id`]: the leading bytes of a fresh
+/// [`mint_digest`] rendered in [`NAMED_RESOURCE_SUFFIX_ALPHABET`].
+fn mint_named_resource_suffix(region: &str) -> String {
+    let digest = mint_digest(region);
+    let mut leading = [0u8; 8];
+    leading.copy_from_slice(&digest[..8]);
+    let mut value = u64::from_be_bytes(leading);
+    let alphabet = NAMED_RESOURCE_SUFFIX_ALPHABET.len() as u64;
+    let mut suffix = String::with_capacity(NAMED_RESOURCE_SUFFIX_LEN);
+    for _ in 0..NAMED_RESOURCE_SUFFIX_LEN {
+        let index = usize::try_from(value % alphabet).unwrap_or(0);
+        // A remainder of the alphabet's own length is always inside it, so the fallback is
+        // unreachable; it is there so no arithmetic can panic on a request path.
+        let rendered = NAMED_RESOURCE_SUFFIX_ALPHABET
+            .get(index)
+            .copied()
+            .unwrap_or(b'0');
+        suffix.push(char::from(rendered));
+        value /= alphabet;
+    }
+    suffix
 }
 
 /// Mint a fresh `serviceFunctionId`.
@@ -721,35 +770,23 @@ pub fn mint_service_function_id(region: &str) -> String {
 /// differ even when the clock does not advance between two calls.
 static IDS_MINTED: ::std::sync::atomic::AtomicU64 = ::std::sync::atomic::AtomicU64::new(0);
 
-/// The version nibble every id this service mints carries, in the high nibble of octet 6:
+/// The version nibble every UUID this service mints carries, in the high nibble of octet 6:
 /// RFC 9562's version 4.
 ///
-/// It is the version the identifiers of these resources wear — the ids and the ARN resource
-/// segments this service hands out are read by clients, tooling and templates that validate
-/// a resource id as a version-4 UUID — and it is also the only version the model's own
-/// `Uuid` shape admits in that position (its pattern pins the nibble to `0..=5`), so ONE
-/// minting path serves both the ARN-carried ids and the ids typed by that shape.
+/// It is the version the identifiers minted as UUIDs wear — they are read by clients, tooling
+/// and templates that validate a resource id as a version-4 UUID — and it is also the only
+/// version the model's own `Uuid` shape admits in that position (its pattern pins the nibble
+/// to `0..=5`), so ONE minting path serves both the UUID-carrying ARN segments and the ids
+/// typed by that shape. An identifier that NAMES its resource instead carries the caller's
+/// name and a short minted suffix — see [`mint_named_resource_id`].
 const UUID_VERSION: u8 = 0x40;
 
 /// A fresh UUID for a minted resource id, in the canonical lower-case 8-4-4-4-12 form.
 ///
-/// The bits are derived rather than random: the SHA-256 (from the `sha2` crate, rather than
-/// any hand-written digest) of this process's monotonic mint counter, the current instant in
-/// nanoseconds and the Region, with the [`UUID_VERSION`] and variant nibbles then set as RFC
-/// 9562 requires. Hashing a counter this process owns makes the id unique without a
-/// random-source dependency, and none of its bits comes from the request body.
+/// The bits come from [`mint_digest`], with the [`UUID_VERSION`] and variant nibbles then set
+/// as RFC 9562 requires.
 fn mint_uuid(region: &str) -> String {
-    use ::sha2::{Digest, Sha256};
-
-    let minted = IDS_MINTED.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since_epoch| since_epoch.as_nanos());
-    let mut hasher = Sha256::new();
-    hasher.update(minted.to_be_bytes());
-    hasher.update(nanos.to_be_bytes());
-    hasher.update(region.as_bytes());
-    let digest = hasher.finalize();
+    let digest = mint_digest(region);
 
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
@@ -766,6 +803,32 @@ fn mint_uuid(region: &str) -> String {
         &rendered[16..20],
         &rendered[20..32]
     )
+}
+
+/// The bits every identifier this service mints is rendered from.
+///
+/// Derived rather than random: the SHA-256 (from the `sha2` crate, rather than any
+/// hand-written digest) of this process's monotonic mint counter, the current instant in
+/// nanoseconds and the Region. Hashing a counter this process owns makes each digest unique
+/// without a random-source dependency, and none of its bits comes from the request body.
+/// Shared by every minting path here, so a UUID-typed id and a named resource's minted
+/// suffix are drawn from one source.
+fn mint_digest(region: &str) -> [u8; 32] {
+    use ::sha2::{Digest, Sha256};
+
+    let minted = IDS_MINTED.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since_epoch| since_epoch.as_nanos());
+    let mut hasher = Sha256::new();
+    hasher.update(minted.to_be_bytes());
+    hasher.update(nanos.to_be_bytes());
+    hasher.update(region.as_bytes());
+    let digest = hasher.finalize();
+
+    let mut bytes = [0u8; 32];
+    bytes.copy_from_slice(&digest);
+    bytes
 }
 
 /// The Region to mint this request's ARNs in: the Region of its SigV4 credential scope,

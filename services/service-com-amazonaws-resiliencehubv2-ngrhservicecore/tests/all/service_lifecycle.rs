@@ -194,30 +194,13 @@ fn summary_names(body: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Whether `candidate` is a UUID in RFC 9562's canonical 8-4-4-4-12 textual form, with the
-/// version-4 nibble and a variant nibble in `[89ab]` — the one form this service mints its
-/// resource ids in.
-fn is_canonical_uuid(candidate: &str) -> bool {
-    let groups: Vec<&str> = candidate.split('-').collect();
-    if groups.len() != 5 {
-        return false;
-    }
-    if [8usize, 4, 4, 4, 12]
-        .iter()
-        .zip(&groups)
-        .any(|(expected, group)| group.len() != *expected)
-    {
-        return false;
-    }
-    if !candidate
-        .chars()
-        .all(|c| c == '-' || c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-    {
-        return false;
-    }
-    let version = groups[2].chars().next().unwrap_or('0');
-    let variant = groups[3].chars().next().unwrap_or('0');
-    version == '4' && "89ab".contains(variant)
+/// Whether `candidate` is the suffix a minted service ARN carries after the service's name:
+/// six lower-case alphanumerics.
+fn is_minted_suffix(candidate: &str) -> bool {
+    candidate.chars().count() == 6
+        && candidate
+            .chars()
+            .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
 }
 
 // ---------------------------------------------------------------------------
@@ -307,15 +290,19 @@ async fn a_created_service_is_stored_and_reads_back_identically() {
         let service = &created["service"];
         let arn = service_arn(&created);
 
-        let expected_prefix = format!("arn:aws:resiliencehub:us-east-1:{ACCOUNT}:service/");
+        // The minted ARN NAMES the service: the requested name, then the minted suffix.
+        let requested_name = body["name"].as_str().expect("every row sends a name");
+        let expected_prefix =
+            format!("arn:aws:resiliencehub:us-east-1:{ACCOUNT}:service/{requested_name}:");
         assert!(
             arn.starts_with(&expected_prefix),
             "case {label}: expected an ARN under {expected_prefix}, got {arn:?}"
         );
-        let resource_id = arn.trim_start_matches(&expected_prefix);
+        let suffix = &arn[expected_prefix.len()..];
         assert!(
-            is_canonical_uuid(resource_id),
-            "case {label}: expected a canonical UUID resource id, got {resource_id:?}"
+            is_minted_suffix(suffix),
+            "case {label}: expected a six-character lower-case alphanumeric suffix, \
+             got {suffix:?}"
         );
 
         for member in ["name", "regions", "permissionModel"] {
