@@ -33,11 +33,16 @@
 //! caller-supplied or minted by this service, and the form of the `GuidString` itself
 //! (lower-case hex, upper-case hex, both numeric extremes). No row uses the id the issue
 //! recorded.
+//!
+//! The suite also pins what EVERY refusal of this service carries beside `Code` and
+//! `Message`, whichever class refused: the `RequestId` that names the refused call. See
+//! `every_refusal_names_the_request_it_refused`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_chimesdkmeetings_chimemeetingssdkservice::EmulatedService;
+use service_com_amazonaws_chimesdkmeetings_chimemeetingssdkservice::{state, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// A SigV4 `Authorization` header whose credential scope names the `chime` signing name
@@ -558,4 +563,469 @@ async fn an_attendee_absent_from_a_live_meeting_is_permanently_refused() {
          {:?}",
         untouched.status, untouched.body
     );
+}
+
+/// The member every modelled error shape of this service declares beside `Code` and
+/// `Message`.
+///
+/// From the model: `BadRequestException`, `ForbiddenException`, `LimitExceededException`,
+/// `NotFoundException`, `ResourceNotFoundException` and `TooManyTagsException` each carry
+/// `Code`, `Message` and `RequestId`
+/// (`smithy_query(query="shape",shape="NotFoundException,BadRequestException,ForbiddenException,LimitExceededException,ResourceNotFoundException,TooManyTagsException",
+/// model_path="services/service-com-amazonaws-chimesdkmeetings-chimemeetingssdkservice/smithy-model/com-amazonaws-chimesdkmeetings-chimemeetingssdkservice.json")`),
+/// the last documented "The request ID associated with the call responsible for the
+/// exception."
+const REQUEST_ID_MEMBER: &str = "RequestId";
+
+/// The ceiling the model puts on that member's value: its target is `String` with
+/// `@length(min: 0, max: 4096)`, from the same query.
+const REQUEST_ID_MAX_LENGTH: usize = 4096;
+
+/// Assert `reply` is the refusal `status` + `error_code` the row expects, so a row that
+/// stopped refusing — or refuses for another reason now — is reported as that rather than
+/// as a missing member.
+fn assert_refused(case: &str, reply: &Reply, status: u16, error_code: &str) {
+    assert_eq!(
+        (reply.status, reply.error_code.as_deref()),
+        (status, Some(error_code)),
+        "case {case:?}: expected {status} {error_code}, got {} {:?} with {:?}",
+        reply.status,
+        reply.error_code,
+        reply.body
+    );
+}
+
+/// The id one refusal names the refused call by, asserted present and well formed.
+fn request_id_of(case: &str, reply: &Reply) -> String {
+    let Some(id) = reply.text(REQUEST_ID_MEMBER) else {
+        panic!(
+            "case {case:?}: expected the refusal to carry a {REQUEST_ID_MEMBER} member, got {:?}",
+            reply.body
+        );
+    };
+    assert!(
+        !id.is_empty() && id.len() <= REQUEST_ID_MAX_LENGTH,
+        "case {case:?}: expected a {REQUEST_ID_MEMBER} of 1..={REQUEST_ID_MAX_LENGTH} \
+         characters, got {id:?}"
+    );
+    // The form every emulated service's responses name their request with, asserted through
+    // the one reader of that form rather than restated here.
+    assert!(
+        service_common::query_error_envelope::is_request_id(&id),
+        "case {case:?}: expected a {REQUEST_ID_MEMBER} of the form a request id carries, got \
+         {id:?}"
+    );
+    id
+}
+
+/// Assert every id in `named` is distinct, so no row answered with another row's id.
+fn assert_each_names_its_own_call(named: &[(String, String)]) {
+    let distinct: BTreeSet<&String> = named.iter().map(|(_, id)| id).collect();
+    assert_eq!(
+        distinct.len(),
+        named.len(),
+        "expected every refusal to name its own call, got {named:?}"
+    );
+}
+
+/// RULE: every modelled refusal this service answers carries the `RequestId` member of its
+/// error shape, populated with the id that names the refused call — whichever operation
+/// refused, and whichever error class and status it refused with.
+///
+/// The rows span the class the rule generalises over: the error SHAPE and its status (404
+/// `NotFoundException`, 403 `ForbiddenException`, 400 `BadRequestException`, 400
+/// `LimitExceededException`, 404 `ResourceNotFoundException`, 400 `TooManyTagsException` —
+/// every class a client call can provoke here; the sweep below covers the rest), WHICH
+/// operation refuses (a meeting reader, a batch create, a batch update, a transcription
+/// control, an attendee reader and two of the generic tagging routes), and WHY it refuses
+/// (an id that names nothing, a meeting that has ended, an attendee outside the meeting
+/// named, a capability combination the meeting's features forbid, a resource ceiling, a tag
+/// ceiling, and an ARN of another service). No row uses the ids the issue recorded.
+#[tokio::test]
+async fn every_refusal_names_the_request_it_refused() {
+    let emulator = Emulator::new();
+    // Upper-case hex and all-f: two forms of the modelled `GuidString` that name nothing
+    // here, and neither is the id the issue recorded.
+    let absent_meeting = ABSENT_IDS[1].1;
+    let absent_attendee = ABSENT_IDS[3].1;
+
+    // A meeting that exists, read back with the ARN its own projection reports, so the
+    // tagging rows address the resource this service minted rather than a value made up
+    // here.
+    let created = emulator
+        .call(
+            "POST",
+            "/meetings",
+            Some(&json!({
+                "ClientRequestToken": "tok-names-request",
+                "MediaRegion": "us-east-1",
+                "ExternalMeetingId": "ext-names-request",
+            })),
+        )
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "CreateMeeting: expected 200, got {} with {:?}",
+        created.status, created.body
+    );
+    let projected = created.body.get("Meeting").cloned().unwrap_or(Value::Null);
+    let live = projected
+        .get("MeetingId")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("CreateMeeting returned no MeetingId: {:?}", created.body))
+        .to_string();
+    let live_arn = projected
+        .get("MeetingArn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("CreateMeeting returned no MeetingArn: {:?}", created.body))
+        .to_string();
+
+    // A meeting whose features admit ONE attendee, filled, so the next create meets the
+    // ceiling (`MeetingFeatures.Attendee.MaxCount`, `AttendeeMax` is `@range(1..250)`).
+    let one_seat = emulator
+        .call(
+            "POST",
+            "/meetings",
+            Some(&json!({
+                "ClientRequestToken": "tok-one-seat",
+                "MediaRegion": "us-east-1",
+                "ExternalMeetingId": "ext-one-seat",
+                "MeetingFeatures": { "Attendee": { "MaxCount": 1 } },
+            })),
+        )
+        .await;
+    assert_eq!(
+        one_seat.status, 200,
+        "CreateMeeting with a one-attendee ceiling: expected 200, got {} with {:?}",
+        one_seat.status, one_seat.body
+    );
+    let one_seat_id = one_seat
+        .body
+        .get("Meeting")
+        .and_then(|meeting| meeting.get("MeetingId"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("CreateMeeting returned no MeetingId: {:?}", one_seat.body))
+        .to_string();
+    let seated = emulator.new_attendee_id(&one_seat_id, "user-seated").await;
+    assert!(
+        !seated.is_empty(),
+        "the one attendee the ceiling admits must exist before the ceiling is met"
+    );
+
+    // A meeting that EXISTED and was deleted, so one row refuses a well-formed id whose
+    // meeting has ended rather than one that never named a meeting.
+    let ended_id = emulator.new_meeting_id("tok-ended", "ext-ended").await;
+    let ended = emulator.delete_meeting(&ended_id).await;
+    assert_eq!(
+        ended.status, 204,
+        "DeleteMeeting: expected 204, got {} with {:?}",
+        ended.status, ended.body
+    );
+
+    // An attendee of ANOTHER live meeting: an id that names a real attendee, but not one of
+    // the meeting the refused call names.
+    let other_meeting = emulator.new_meeting_id("tok-other-live", "ext-other-live").await;
+    let other_attendee = emulator.new_attendee_id(&other_meeting, "user-other-live").await;
+
+    // The live meeting carrying exactly as many tags as one resource holds, so the tag row
+    // below asks for one past that ceiling. One call cannot carry more: `TagList` declares
+    // `@length(max: 50)`, so the boundary validator refuses a longer list before any handler
+    // reads it, and the modelled `TooManyTagsException` is what a call that would take the
+    // RESOURCE past the ceiling earns.
+    let at_ceiling: Vec<Value> = (0..state::MAX_TAGS_PER_RESOURCE)
+        .map(|n| json!({ "Key": format!("k{n:02}"), "Value": "v" }))
+        .collect();
+    let filled = emulator
+        .call(
+            "POST",
+            "/tags?operation=tag-resource",
+            Some(&json!({ "ResourceARN": live_arn.clone(), "Tags": at_ceiling })),
+        )
+        .await;
+    assert_eq!(
+        filled.status, 204,
+        "TagResource up to the ceiling: expected 204, got {} with {:?}",
+        filled.status, filled.body
+    );
+
+    // (case, expected status, expected wire error code, the refusal)
+    let rows: Vec<(String, u16, &str, Reply)> = vec![
+        (
+            "GetMeeting on a MeetingId that names no meeting".to_string(),
+            404,
+            "NotFoundException",
+            emulator
+                .call("GET", &format!("/meetings/{absent_meeting}"), None)
+                .await,
+        ),
+        (
+            "GetMeeting on a meeting that has ended".to_string(),
+            404,
+            "NotFoundException",
+            emulator
+                .call("GET", &format!("/meetings/{ended_id}"), None)
+                .await,
+        ),
+        (
+            "BatchCreateAttendee on a MeetingId that names no meeting".to_string(),
+            404,
+            "NotFoundException",
+            emulator
+                .call(
+                    "POST",
+                    &format!("/meetings/{absent_meeting}/attendees?operation=batch-create"),
+                    Some(&json!({ "Attendees": [{ "ExternalUserId": "user-absent-meeting" }] })),
+                )
+                .await,
+        ),
+        (
+            "BatchUpdateAttendeeCapabilitiesExcept on a MeetingId that names no meeting"
+                .to_string(),
+            404,
+            "NotFoundException",
+            emulator
+                .call(
+                    "PUT",
+                    &format!(
+                        "/meetings/{absent_meeting}/attendees/capabilities\
+                         ?operation=batch-update-except"
+                    ),
+                    Some(&json!({
+                        "ExcludedAttendeeIds": [{ "AttendeeId": absent_attendee }],
+                        "Capabilities": admissible_capabilities(),
+                    })),
+                )
+                .await,
+        ),
+        (
+            "StopMeetingTranscription on a MeetingId that names no meeting".to_string(),
+            404,
+            "NotFoundException",
+            emulator
+                .call(
+                    "POST",
+                    &format!("/meetings/{absent_meeting}/transcription?operation=stop"),
+                    None,
+                )
+                .await,
+        ),
+        (
+            "GetAttendee on an attendee of another meeting".to_string(),
+            403,
+            "ForbiddenException",
+            emulator
+                .call(
+                    "GET",
+                    &format!("/meetings/{live}/attendees/{other_attendee}"),
+                    None,
+                )
+                .await,
+        ),
+        (
+            "BatchUpdateAttendeeCapabilitiesExcept asking for content without video"
+                .to_string(),
+            400,
+            "BadRequestException",
+            emulator
+                .call(
+                    "PUT",
+                    &format!(
+                        "/meetings/{live}/attendees/capabilities?operation=batch-update-except"
+                    ),
+                    Some(&json!({
+                        "ExcludedAttendeeIds": [{ "AttendeeId": absent_attendee }],
+                        "Capabilities": {
+                            "Audio": "SendReceive",
+                            "Video": "None",
+                            "Content": "SendReceive",
+                        },
+                    })),
+                )
+                .await,
+        ),
+        (
+            "CreateAttendee with an ExternalUserId in the reserved namespace".to_string(),
+            400,
+            "BadRequestException",
+            emulator
+                .call(
+                    "POST",
+                    &format!("/meetings/{live}/attendees"),
+                    Some(&json!({ "ExternalUserId": "aws:reserved-user" })),
+                )
+                .await,
+        ),
+        (
+            "CreateAttendee on a meeting already at its attendee ceiling".to_string(),
+            400,
+            "LimitExceededException",
+            emulator
+                .call(
+                    "POST",
+                    &format!("/meetings/{one_seat_id}/attendees"),
+                    Some(&json!({ "ExternalUserId": "user-past-the-ceiling" })),
+                )
+                .await,
+        ),
+        (
+            "TagResource on an ARN naming no resource of this family".to_string(),
+            404,
+            "ResourceNotFoundException",
+            emulator
+                .call(
+                    "POST",
+                    "/tags?operation=tag-resource",
+                    Some(&json!({
+                        "ResourceARN": "arn:aws:sqs:us-east-1:000000000000:queue/q-refusals",
+                        "Tags": [{ "Key": "env", "Value": "dev" }],
+                    })),
+                )
+                .await,
+        ),
+        (
+            "UntagResource on an ARN whose meeting this service does not hold".to_string(),
+            400,
+            "BadRequestException",
+            emulator
+                .call(
+                    "POST",
+                    "/tags?operation=untag-resource",
+                    Some(&json!({
+                        "ResourceARN": format!("{live_arn}x"),
+                        "TagKeys": ["env"],
+                    })),
+                )
+                .await,
+        ),
+        (
+            "TagResource past the tag ceiling of one resource".to_string(),
+            400,
+            "TooManyTagsException",
+            emulator
+                .call(
+                    "POST",
+                    "/tags?operation=tag-resource",
+                    Some(&json!({
+                        "ResourceARN": live_arn.clone(),
+                        "Tags": [{ "Key": "one-too-many", "Value": "v" }],
+                    })),
+                )
+                .await,
+        ),
+    ];
+
+    let mut named: Vec<(String, String)> = Vec::new();
+    for (case, status, error_code, reply) in &rows {
+        assert_refused(case, reply, *status, error_code);
+        named.push((case.clone(), request_id_of(case, reply)));
+    }
+    // Every class the rows cover is actually represented, so a row silently answering
+    // another class cannot make the table narrower than it reads.
+    let classes: BTreeSet<&str> = rows
+        .iter()
+        .map(|(_, _, error_code, _)| *error_code)
+        .collect();
+    assert_eq!(
+        classes.len(),
+        6,
+        "the table must span every refusal class a client call reaches, got {classes:?}"
+    );
+    assert_each_names_its_own_call(&named);
+
+    // The id names the RESPONSE's call, so it is not derived from the request: the same
+    // refused call made twice is named twice, each time differently.
+    let repeated: Vec<(String, String)> = {
+        let mut ids = Vec::new();
+        for attempt in 1..=2 {
+            let case = format!("the same refused GetMeeting, attempt {attempt}");
+            let reply = emulator
+                .call("GET", &format!("/meetings/{absent_meeting}"), None)
+                .await;
+            assert_refused(&case, &reply, 404, "NotFoundException");
+            let id = request_id_of(&case, &reply);
+            ids.push((case, id));
+        }
+        ids
+    };
+    assert_each_names_its_own_call(&repeated);
+
+    // The meeting that exists is still served, so none of the rows above refused for a
+    // store-wide reason.
+    let intact = emulator
+        .call("GET", &format!("/meetings/{live}"), None)
+        .await;
+    assert_eq!(
+        intact.status, 200,
+        "GetMeeting on the meeting that exists: expected 200, got {} with {:?}",
+        intact.status, intact.body
+    );
+}
+
+/// The same rule from the other side: every payload this service words a refusal with
+/// carries the `RequestId`, including the classes no client call can provoke — a state store
+/// that could not be reached, and the per-account meeting ceiling. The constructors reached
+/// here are the one place each payload is built, so this sweep is what keeps the next
+/// refusal added to this service from being worded without one.
+#[test]
+fn every_refusal_payload_this_service_words_names_its_call() {
+    let absent_meeting = ABSENT_IDS[1].1;
+    let absent_attendee = ABSENT_IDS[3].1;
+    let arn = "arn:aws:chime:us-east-1:000000000000:meeting/m-sweep";
+
+    let payloads: Vec<(&str, Option<String>)> = vec![
+        (
+            "bad_request",
+            state::bad_request("a rule the model cannot express").request_id,
+        ),
+        ("invalid_meeting_id", state::invalid_meeting_id().request_id),
+        (
+            "meeting_not_found",
+            state::meeting_not_found(absent_meeting).request_id,
+        ),
+        ("meeting_ended", state::meeting_ended().request_id),
+        (
+            "forbidden",
+            state::forbidden("access revoked for good").request_id,
+        ),
+        (
+            "attendee_not_in_meeting",
+            state::attendee_not_in_meeting(absent_attendee, absent_meeting).request_id,
+        ),
+        ("store_unavailable", state::store_unavailable().request_id),
+        (
+            "meeting_limit_reached",
+            state::meeting_limit_reached().request_id,
+        ),
+        (
+            "attendee_limit_reached",
+            state::attendee_limit_reached(absent_meeting, 1).request_id,
+        ),
+        (
+            "tagged_resource_not_found",
+            state::tagged_resource_not_found(arn).request_id,
+        ),
+        (
+            "too_many_tags",
+            state::too_many_tags(arn, state::MAX_TAGS_PER_RESOURCE + 1).request_id,
+        ),
+    ];
+
+    let mut named: Vec<(String, String)> = Vec::new();
+    for (case, request_id) in payloads {
+        let Some(id) = request_id else {
+            panic!("case {case:?}: expected the payload to carry a {REQUEST_ID_MEMBER}, got None");
+        };
+        assert!(
+            !id.is_empty() && id.len() <= REQUEST_ID_MAX_LENGTH,
+            "case {case:?}: expected a {REQUEST_ID_MEMBER} of 1..={REQUEST_ID_MAX_LENGTH} \
+             characters, got {id:?}"
+        );
+        assert!(
+            service_common::query_error_envelope::is_request_id(&id),
+            "case {case:?}: expected a {REQUEST_ID_MEMBER} of the form a request id carries, got \
+             {id:?}"
+        );
+        named.push((case.to_string(), id));
+    }
+    assert_each_names_its_own_call(&named);
 }

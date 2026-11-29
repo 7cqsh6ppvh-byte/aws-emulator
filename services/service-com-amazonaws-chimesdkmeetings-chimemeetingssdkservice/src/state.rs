@@ -139,9 +139,31 @@ pub const MAX_ENDED_MEETINGS: usize = MAX_MEETINGS;
 // The failures these operations share. Each handler raises them through its OWN
 // operation's error enum (the variants a model declares differ per operation), but the
 // payload inside is the same refusal, and a payload built inline in seven places drifts
-// in wording. These constructors are the one place each payload's `Code` and message are
-// chosen. `RequestId` is deliberately left unset: it identifies one AWS request, and this
-// emulator mints no request ids.
+// in wording. These constructors are the one place each payload's `Code`, message and
+// `RequestId` are chosen.
+
+/// The `RequestId` one refusal names the refused call by.
+///
+/// EVERY error shape of this service declares the member: `BadRequestException`,
+/// `ForbiddenException`, `LimitExceededException`, `NotFoundException`,
+/// `ResourceNotFoundException`, `ServiceFailureException`, `ServiceUnavailableException`,
+/// `ThrottlingException`, `UnauthorizedException`, `UnprocessableEntityException`,
+/// `ConflictException` and `TooManyTagsException` all carry `Code`, `Message` and
+/// `RequestId` (`smithy_query(query="shape",shape="NotFoundException")`), the last
+/// documented "The request ID associated with the call responsible for the exception." —
+/// so every refusal fills it, whichever operation refused and whichever class it refused
+/// with. It is what an SDK surfaces as the failed call's request id and what a client
+/// quotes when reporting the failure, so a refusal without it leaves a client-side failure
+/// impossible to correlate with the refusal that caused it.
+///
+/// One id per refusal, minted by the one source every emulated service's responses name
+/// their request with, so two refusals are distinguishable. It is derived from NOTHING in
+/// the request or in this store — the id NAMES the call, it does not describe it — which
+/// is also why a reporting operation answers with one without writing to the state it
+/// reports on.
+fn refusal_request_id() -> Option<String> {
+    Some(::service_common::query_error_envelope::new_request_id())
+}
 
 /// `BadRequestException`'s payload: the request broke a rule the service enforces but the
 /// model cannot express, so the boundary validator passed it.
@@ -149,7 +171,7 @@ pub fn bad_request(message: impl Into<String>) -> BadRequestException {
     BadRequestException {
         code: Some("BadRequest".to_string()),
         message: Some(message.into()),
-        request_id: None,
+        request_id: refusal_request_id(),
     }
 }
 
@@ -294,7 +316,7 @@ fn not_found(kind: &str, id: &str) -> NotFoundException {
     NotFoundException {
         code: Some("NotFound".to_string()),
         message: Some(format!("{kind} <{id}> not found")),
-        request_id: None,
+        request_id: refusal_request_id(),
     }
 }
 
@@ -314,7 +336,7 @@ pub fn meeting_ended() -> NotFoundException {
     NotFoundException {
         code: Some("NotFound".to_string()),
         message: Some("The meeting has ended".to_string()),
-        request_id: None,
+        request_id: refusal_request_id(),
     }
 }
 
@@ -326,7 +348,7 @@ pub fn forbidden(message: impl Into<String>) -> ForbiddenException {
     ForbiddenException {
         code: Some("Forbidden".to_string()),
         message: Some(message.into()),
-        request_id: None,
+        request_id: refusal_request_id(),
     }
 }
 
@@ -359,7 +381,7 @@ pub fn store_unavailable() -> ServiceFailureException {
     ServiceFailureException {
         code: Some("ServiceFailure".to_string()),
         message: Some("the Chime SDK meeting store is unavailable".to_string()),
-        request_id: None,
+        request_id: refusal_request_id(),
     }
 }
 
@@ -370,7 +392,7 @@ pub fn meeting_limit_reached() -> LimitExceededException {
         message: Some(format!(
             "this account already holds the maximum of {MAX_MEETINGS} Amazon Chime SDK meetings"
         )),
-        request_id: None,
+        request_id: refusal_request_id(),
     }
 }
 
@@ -381,7 +403,7 @@ pub fn attendee_limit_reached(meeting_id: &str, ceiling: usize) -> LimitExceeded
         message: Some(format!(
             "meeting {meeting_id} already holds its maximum of {ceiling} attendees"
         )),
-        request_id: None,
+        request_id: refusal_request_id(),
     }
 }
 
@@ -394,7 +416,7 @@ pub fn tagged_resource_not_found(resource_arn: &str) -> ResourceNotFoundExceptio
     ResourceNotFoundException {
         code: Some("NotFound".to_string()),
         message: Some(format!("resource {resource_arn} does not exist")),
-        request_id: None,
+        request_id: refusal_request_id(),
         resource_name: Some(resource_arn.to_string()),
     }
 }
@@ -409,7 +431,7 @@ pub fn too_many_tags(resource_arn: &str, requested: usize) -> TooManyTagsExcepti
             "{requested} tags were requested for {resource_arn}, which is more than the \
              maximum of {MAX_TAGS_PER_RESOURCE} tags per resource"
         )),
-        request_id: None,
+        request_id: refusal_request_id(),
         resource_name: Some(resource_arn.to_string()),
     }
 }
