@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op InviteOrganizationToTransferResponsibility
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `InviteOrganizationToTransferResponsibility`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`InviteOrganizationToTransferResponsibility::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The invitation that brings a responsibility transfer into existence: the caller asks
+//! another organization's management account to designate the caller's account with the
+//! specified responsibilities for that organization, so from this organization's side the
+//! transfer it records is an INBOUND one and this organization's management account is its
+//! target. The handshake is `REQUESTED` until the recipient answers, and so is the
+//! transfer; nothing here answers for the other organization.
 //!
 //! ## Shape of an operation
 //!
@@ -216,18 +214,201 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `InviteOrganizationToTransferResponsibility` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(InviteOrganizationToTransferResponsibilityErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("InviteOrganizationToTransferResponsibility"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // Nothing caller-sized reaches the store unchecked: `Tags` is bounded before the
+        // store lock is taken at all. `Notes`, `SourceName` and the target party's id are
+        // bounded by the model, so the boundary validator has already refused anything
+        // outside those.
+        let tags = input.tags.unwrap_or_default();
+        if let Err((reason, message)) = crate::state::bound_tags(&tags) {
+            return Err(if reason == crate::state::DUPLICATE_TAG_KEY_REASON {
+                invalid_input(reason, message)
+            } else {
+                InviteOrganizationToTransferResponsibilityErrorModeled::ConstraintViolationException(
+                    ConstraintViolationException {
+                        message: Some(message),
+                        reason: Some(reason.to_string()),
+                    },
+                )
+                .into()
+            });
+        }
+
+        // The invited party is "the account you want to invite", so it is named by
+        // account id or by email address: `ORGANIZATION` identifies the INVITING
+        // organization and is a response value alone.
+        let party = crate::state::HandshakePartyRecord {
+            id: input.target.id,
+            party_type: input.target.r#type,
+        };
+        if !crate::state::HANDSHAKE_TARGET_PARTY_TYPES.contains(&party.party_type.as_str()) {
+            return Err(invalid_input(
+                crate::state::INVALID_PARTY_TYPE_TARGET_REASON,
+                format!(
+                    "Target.Type must be one of {}, got {}",
+                    crate::state::HANDSHAKE_TARGET_PARTY_TYPES.join(", "),
+                    party.party_type
+                ),
+            ));
+        }
+        // ...and its id has to be of the form that party type is spelled in, since that
+        // is what decides which account the invitation reaches.
+        if party.party_type == crate::state::HANDSHAKE_PARTY_TYPE_EMAIL {
+            if !crate::state::is_email_address(&party.id) {
+                return Err(invalid_input(
+                    crate::state::INVALID_EMAIL_ADDRESS_TARGET_REASON,
+                    "Target.Id must be an email address when Target.Type is EMAIL".to_string(),
+                ));
+            }
+        } else if !crate::state::is_account_id(&party.id) {
+            return Err(invalid_input(
+                crate::state::INVALID_PATTERN_TARGET_ID_REASON,
+                "Target.Id must be a 12-digit account id when Target.Type is ACCOUNT"
+                    .to_string(),
+            ));
+        }
+
+        let mut store = state.lock();
+        let Some(organization) = store.organization.as_ref() else {
+            return Err(
+                InviteOrganizationToTransferResponsibilityErrorModeled::AWSOrganizationsNotInUseException(
+                    AWSOrganizationsNotInUseException {
+                        message: Some(crate::state::NOT_IN_USE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A transfer is an arrangement between TWO management accounts, so the invitation
+        // has to reach an account outside this organization: this organization's own
+        // management account, named by either spelling, is the one party that cannot be
+        // the other side of it.
+        let own_account = organization.master_account_id.clone();
+        let own_email = organization.master_account_email.clone();
+        if party.id == own_account || party.id == own_email {
+            return Err(
+                InviteOrganizationToTransferResponsibilityErrorModeled::HandshakeConstraintViolationException(
+                    HandshakeConstraintViolationException {
+                        message: Some(
+                            "The source and the target of a transfer must be management accounts of two different organizations."
+                                .to_string(),
+                        ),
+                        reason: Some(
+                            crate::state::SOURCE_AND_TARGET_CANNOT_MATCH_REASON.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "A handshake with the same action and target already exists": while the party
+        // this invitation names still has one awaiting its answer, a second invitation is
+        // that duplicate rather than a second transfer.
+        if store
+            .pending_responsibility_transfer_handshake(&party)
+            .is_some()
+        {
+            return Err(
+                InviteOrganizationToTransferResponsibilityErrorModeled::DuplicateHandshakeException(
+                    DuplicateHandshakeException {
+                        message: Some(crate::state::DUPLICATE_HANDSHAKE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // An invitation is a caller-driven create, so the growth site carries the store's
+        // cap: one past it is refused with the reason the model names for exactly this
+        // limit rather than served by forgetting a transfer the organization has.
+        if store
+            .responsibility_transfers_of(crate::state::TRANSFER_DIRECTION_INBOUND)
+            .len()
+            >= crate::state::MAX_INBOUND_RESPONSIBILITY_TRANSFERS
+        {
+            return Err(
+                InviteOrganizationToTransferResponsibilityErrorModeled::ConstraintViolationException(
+                    ConstraintViolationException {
+                        message: Some(format!(
+                            "You have exceeded the number of inbound transfers an organization may hold: {}",
+                            crate::state::MAX_INBOUND_RESPONSIBILITY_TRANSFERS
+                        )),
+                        reason: Some(
+                            crate::state::RESPONSIBILITY_TRANSFER_MAX_INBOUND_QUOTA_VIOLATION_REASON
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // What the invitation records: the transfer this organization will manage the
+        // responsibilities under, and the handshake it is being arranged through. `Type`
+        // is modelled as an enum, so the framework's centralized request walk has already
+        // refused any value outside it before this handler runs — which is what makes the
+        // transfer's own ARN segment decidable from the member.
+        let transfer_id = store
+            .invite_responsibility_transfer(crate::state::ResponsibilityTransferInvitation {
+                transfer_type: input.r#type,
+                name: input.source_name,
+                party,
+                notes: input.notes,
+                start_timestamp: input.start_timestamp,
+                tags,
+            })
+            .ok_or_else(|| internal_error("the invitation could not be recorded"))?;
+
+        // Read back what was stored, so the response is the persisted record rather than
+        // a value built beside it.
+        let stored = store
+            .responsibility_transfer(&transfer_id)
+            .ok_or_else(|| internal_error("the transfer just recorded could not be read back"))?;
+
+        // The audit record for a state-changing call: who asked and what it created —
+        // only the access key id the caller presented and the resources it minted, never
+        // the party the invitation named or the notes it carried.
+        ::tracing::info!(
+            operation = Self::NAME,
+            akid = %::engine::extract_akid(&ctx.parts().headers),
+            responsibility_transfer_id = %stored.id,
+            handshake_id = %stored.handshake.id,
+            "responsibility transfer invitation served"
+        );
+        Ok(InviteOrganizationToTransferResponsibilityOutput {
+            handshake: Some(stored.handshake.to_modelled()),
+        })
     }
+}
+
+/// Refuse the request with the modelled 400 `InvalidInputException`, carrying the
+/// `InvalidInputExceptionReason` the caller has to fix the request from.
+fn invalid_input(
+    reason: &str,
+    message: String,
+) -> InviteOrganizationToTransferResponsibilityError {
+    InviteOrganizationToTransferResponsibilityErrorModeled::InvalidInputException(
+        InvalidInputException {
+            message: Some(message),
+            reason: Some(reason.to_string()),
+        },
+    )
+    .into()
+}
+
+/// A broken store invariant: the organization exists, yet the record this request implies
+/// is missing. Unreachable through the API, and reported as the modelled HTTP 500
+/// `ServiceException` rather than the scaffold's 501 — the operation IS written, so "not
+/// implemented" would be the wrong claim.
+fn internal_error(detail: &str) -> InviteOrganizationToTransferResponsibilityError {
+    InviteOrganizationToTransferResponsibilityErrorModeled::ServiceException(ServiceException {
+        message: Some(format!(
+            "Organizations can't complete your request because of an internal service error ({detail}). Try again later."
+        )),
+    })
+    .into()
 }

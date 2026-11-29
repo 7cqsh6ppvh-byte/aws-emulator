@@ -30,6 +30,8 @@ emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }
+# `tests/all/main.rs` declares one module per suite file in `tests/all/`.
+automod = { workspace = true }
 
 [lints]
 workspace = true

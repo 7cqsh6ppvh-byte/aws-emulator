@@ -19499,6 +19499,7 @@ dependencies = [
 name = "service-com-amazonaws-organizations-awsorganizationsv20161128"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",

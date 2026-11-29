@@ -210,11 +210,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateBillingGroupErrorModeled::ValidationException(refusal).into());
         }
 
-        // The consolidated billing family's roster, and the family's PAYER account — both
-        // facts AWS Organizations owns: read from that store BEFORE this service's guard
-        // is taken — one lock at a time, in one direction.
+        // The consolidated billing family's roster, the family's PAYER account and the
+        // billing transfers the organization has — all facts AWS Organizations owns: read
+        // from that store BEFORE this service's guard is taken — one lock at a time, in
+        // one direction.
         let organization = crate::state::organization_linked_accounts(&*self.engine);
         let organization_payer = crate::state::organization_management_account_id(&*self.engine);
+        let organization_transfers = crate::state::organization_billing_transfers(&*self.engine);
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateBillingGroupErrorModeled::InternalServerException(
                 InternalServerException {
@@ -364,8 +366,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Bill Transfer account (caller account)", and the same predicate
         // `GetBillingTransferPreference` and `UpdateBillingTransferPreference` decide a
         // transfer's existence with answers it here — a billing transfer is an AWS
-        // Organizations resource this API never creates, so only one the store holds a
-        // record of exists (`billing_transfer_exists`). This operation models no
+        // Organizations resource this API never creates, so the transfers that exist are
+        // the ones the Organizations store records, beside any this store was told about
+        // directly (`billing_transfer_exists`). This operation models no
         // `ResourceNotFoundException`, so a transfer no reader of this store can resolve
         // is a fault in the INPUT: the modelled 400 `ValidationException` with the reason
         // the model enumerates for an ARN that names no such resource.
@@ -374,7 +377,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .responsibility_transfer_arn
             .as_deref()
         {
-            if !state.billing_transfer_exists(transfer_arn, organization_payer.as_deref()) {
+            if !state.billing_transfer_exists(
+                transfer_arn,
+                organization_payer.as_deref(),
+                organization_transfers.as_ref(),
+            ) {
                 return Err(validation(
                     "INVALID_ARN",
                     "AccountGrouping.ResponsibilityTransferArn",

@@ -2850,9 +2850,11 @@ const TRANSFER_DIRECTIONS: &[&str] = &["inbound", "outbound"];
 ///   item also carries the generations
 ///   of it that later writes superseded, at most [`MAX_CUSTOM_LINE_ITEM_VERSIONS`],
 ///   oldest dropped first.
-/// * `billing_transfers` holds one entry per billing transfer the organization has, at
-///   most [`MAX_BILLING_TRANSFERS`]; nothing in this API creates or deletes one, so a
-///   transfer past the cap is refused rather than recorded.
+/// * `billing_transfers` holds one entry per billing transfer this store was told about
+///   directly, at most [`MAX_BILLING_TRANSFERS`]; nothing in this API creates or deletes
+///   one, so a transfer past the cap is refused rather than recorded. The transfers the
+///   organization itself records are read from its own store
+///   ([`organization_billing_transfers`]) and bounded by whatever minted them.
 /// * `billing_transfer_preferences` holds one entry per billing transfer whose
 ///   preference was set, at most [`MAX_BILLING_TRANSFER_PREFERENCES`]; nothing in this
 ///   API deletes a billing transfer, so that store evicts the oldest-set preference
@@ -2967,15 +2969,17 @@ pub struct ComAmazonawsBillingconductorAwsbillingconductorState {
     /// invariant hold wherever a membership changes.
     pub account_associations: BTreeMap<String, Vec<AccountAssociationRecord>>,
     /// The billing transfers THIS organization has, keyed by full `ResponsibilityTransferArn`,
-    /// at most [`MAX_BILLING_TRANSFERS`]. This is the set every operation that addresses a
-    /// billing transfer resolves one in, so a transfer no entry here names does not exist
-    /// as far as this store is concerned.
+    /// at most [`MAX_BILLING_TRANSFERS`], BESIDE the transfers the organization itself
+    /// records ([`organization_billing_transfers`]).
     ///
     /// A billing transfer is an AWS Organizations resource, and Billing Conductor creates
     /// none: the transfers an organization has are whatever the Organizations surface
-    /// minted for it, so this map is empty until something records one, the same way
-    /// `payer_account_id` holds no account until something designates one. Private so a
-    /// handler cannot insert past the cap: reach it through
+    /// minted for it, so that store is where the transfer universe is READ from, and this
+    /// map is the seam for an engine that mounts no Organizations surface — the transfers
+    /// this store was told about directly, the way `payer_account_id` holds the payer
+    /// designation it was given directly. Either source naming a transfer makes it one
+    /// this store answers for ([`Self::billing_transfer`]). Private so a handler cannot
+    /// insert past the cap: reach it through
     /// [`Self::billing_transfer`], [`Self::billing_transfer_exists`] and
     /// [`Self::record_billing_transfer`].
     billing_transfers: BTreeMap<String, BillingTransferRecord>,
@@ -3253,7 +3257,15 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
     ///
     /// The whole ARN is the key, so every segment the modelled pattern spells — the
     /// management account, the organization, the direction and the transfer id — has to
-    /// match a transfer the store holds. A pattern-conforming ARN is not a transfer.
+    /// match a transfer the organization has. A pattern-conforming ARN is not a transfer.
+    ///
+    /// TWO sources, the way [`Self::payer_account`] has two: the transfers the
+    /// organization itself records ([`organization_billing_transfers`], passed in as
+    /// `organization_transfers` because it is read from that store before this one's guard
+    /// is taken), and the ones this store was told about directly
+    /// (`billing_transfers`) — the seam for an engine that mounts no Organizations
+    /// surface. A transfer neither source names does not exist as far as this service is
+    /// concerned.
     ///
     /// Fails CLOSED, like the authorization gate: a family with no payer account owns no
     /// transfer, and a transfer whose management account is not that payer belongs to
@@ -3265,8 +3277,14 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
         &self,
         arn: &str,
         organization_management_account: Option<&str>,
-    ) -> Option<&BillingTransferRecord> {
-        let record = self.billing_transfers.get(arn)?;
+        organization_transfers: Option<&BTreeSet<String>>,
+    ) -> Option<BillingTransferRecord> {
+        let record = parse_responsibility_transfer_arn(arn)?;
+        let held = self.billing_transfers.contains_key(&record.arn)
+            || organization_transfers.is_some_and(|transfers| transfers.contains(&record.arn));
+        if !held {
+            return None;
+        }
         if self.is_payer_account(&record.management_account_id, organization_management_account) {
             Some(record)
         } else {
@@ -3281,19 +3299,21 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
         &self,
         arn: &str,
         organization_management_account: Option<&str>,
+        organization_transfers: Option<&BTreeSet<String>>,
     ) -> bool {
-        self.billing_transfer(arn, organization_management_account)
+        self.billing_transfer(arn, organization_management_account, organization_transfers)
             .is_some()
     }
 
     /// Record a billing transfer the organization HAS, answering whether the store holds
     /// it afterwards.
     ///
-    /// This is the seam the transfer universe enters the store through: Billing Conductor
-    /// creates no billing transfer — an Organizations surface does — so the transfers this
-    /// store can answer for are the ones recorded here, and a value that is not a billing
-    /// transfer ARN at all records nothing. Recording an already-held transfer changes
-    /// nothing.
+    /// The seam for an engine that mounts no Organizations surface, beside the transfers
+    /// the organization itself records ([`organization_billing_transfers`], which is where
+    /// a transfer minted by an Organizations request is read from): Billing Conductor
+    /// creates no billing transfer — an Organizations surface does — so a value that is
+    /// not a billing transfer ARN at all records nothing. Recording an already-held
+    /// transfer changes nothing.
     ///
     /// A create past [`MAX_BILLING_TRANSFERS`] is REFUSED rather than served by evicting a
     /// transfer, because a transfer the store forgot would start answering not-found for
@@ -4542,7 +4562,9 @@ pub const MAX_IDEMPOTENCY_TOKENS: usize = 1024;
 /// [`ComAmazonawsBillingconductorAwsbillingconductorState::record_billing_transfer`] is
 /// bounded by nothing this store can see. A transfer past the cap is refused rather than
 /// recorded, because evicting one would make the store answer not-found for a transfer
-/// the organization still has.
+/// the organization still has. It bounds that seam alone: the transfers the organization
+/// itself records are read from its own store ([`organization_billing_transfers`]), which
+/// bounds them where they are minted.
 pub const MAX_BILLING_TRANSFERS: usize = 1000;
 
 /// How many billing transfer preferences this service remembers.
@@ -4835,6 +4857,38 @@ pub fn organization_linked_accounts<Eng: Send + Sync + 'static>(
                     },
                 )
             })
+            .collect(),
+    )
+}
+
+/// The billing transfers the organization this engine records HAS, as full
+/// `ResponsibilityTransferArn`s — or `None` when Organizations records no organization at
+/// all, in which case the transfer universe is not known from there.
+///
+/// A billing transfer is an AWS Organizations resource and no Billing Conductor request
+/// creates one, so which transfers exist is state the Organizations control plane owns: it
+/// is READ from that store through the one shared engine rather than copied into this
+/// service, exactly as the management account ([`organization_management_account_id`]) and
+/// the family roster ([`organization_linked_accounts`]) beside it are.
+///
+/// A one-directional, guard-free read: it takes that store's lock, holds no other while it
+/// does and hands back owned values, so it is called with NO guard of this service's own
+/// store held. Nothing is written — which transfers an organization has is not something
+/// the clock makes due.
+pub fn organization_billing_transfers<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<BTreeSet<String>> {
+    let organizations =
+        ::service_com_amazonaws_organizations_awsorganizationsv20161128::state::service_state(
+            engine,
+        )?;
+    let organizations = organizations.lock();
+    organizations.organization.as_ref()?;
+    Some(
+        organizations
+            .responsibility_transfers
+            .values()
+            .map(|transfer| transfer.arn.clone())
             .collect(),
     )
 }

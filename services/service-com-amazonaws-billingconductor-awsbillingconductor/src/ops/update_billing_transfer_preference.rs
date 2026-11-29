@@ -181,10 +181,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // Which account is the family's PAYER is the standing a transfer's ownership is
-        // decided against, and the organization's management account is that payer: read
-        // from the Organizations store BEFORE this service's guard is taken — one lock at
-        // a time, in one direction.
+        // decided against, and the organization's management account is that payer;
+        // WHICH transfers the organization has is Organizations state too. Both are read
+        // from that store BEFORE this service's guard is taken — one lock at a time, in
+        // one direction.
         let organization_payer = crate::state::organization_management_account_id(&*self.engine);
+        let organization_transfers = crate::state::organization_billing_transfers(&*self.engine);
         let mut state = state.lock();
         let transfer_arn = input.responsibility_transfer_arn;
         let requested = input.auto_billing_transfer_billing_group_creation;
@@ -193,10 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state method, that `GetBillingTransferPreference` reads it by: a billing
         // transfer is an AWS Organizations resource whose ARN names its whole identity
         // (management account, organization, direction, transfer id) and that Billing
-        // Conductor never creates, so only a transfer the store holds a record of exists.
+        // Conductor never creates, so the transfers that exist are the ones the
+        // Organizations store records, beside any this store was told about directly.
         // Any other ARN is this operation's modelled 404, and a preference is never
         // recorded against a transfer that does not exist.
-        if !state.billing_transfer_exists(&transfer_arn, organization_payer.as_deref()) {
+        if !state.billing_transfer_exists(
+            &transfer_arn,
+            organization_payer.as_deref(),
+            organization_transfers.as_ref(),
+        ) {
             return Err(UpdateBillingTransferPreferenceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: "the billing transfer does not exist".to_string(),

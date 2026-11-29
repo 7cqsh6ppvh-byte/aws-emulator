@@ -19,6 +19,12 @@ use std::collections::BTreeMap;
 
 use crate::ops::types::{Organization, OrganizationalUnit, PolicyTypeSummary, Root, Tag};
 
+/// The responsibility transfers of this organization and the handshakes they are
+/// arranged through: one concern, in its own file, re-exported here so every reader
+/// names one `crate::state` path.
+mod responsibility_transfers;
+pub use responsibility_transfers::*;
+
 /// Per-service state for com-amazonaws-organizations-awsorganizationsv20161128. A handler reaches it through [`service_state`].
 ///
 /// `organization` is the whole "is this account in an organization" flag: `None` means
@@ -46,6 +52,13 @@ pub struct ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     /// Every account that is a member of the organization, keyed by its 12-digit id.
     /// Seeded with the management account when the organization is created.
     pub accounts: BTreeMap<String, AccountRecord>,
+    /// Every responsibility transfer this organization is a participant in, keyed by its
+    /// `rt-…` id — the transfers an invitation
+    /// ([`ComAmazonawsOrganizationsAwsorganizationsv20161128State::invite_responsibility_transfer`])
+    /// records. A transfer is an Organizations resource whose ARN names its whole
+    /// identity, so this map is the one place a transfer of this organization exists,
+    /// whichever control plane addresses it.
+    pub responsibility_transfers: BTreeMap<String, ResponsibilityTransferRecord>,
     /// Drives [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::mint_suffix`];
     /// see there for how an id suffix is derived from it.
     pub id_seed: u64,
