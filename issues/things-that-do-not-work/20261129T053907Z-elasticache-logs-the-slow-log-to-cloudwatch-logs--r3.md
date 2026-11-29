@@ -1,0 +1,52 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: elasticache__logs.slow-log-delivery-lands-the-engine-command-in-cloudwatch-logs
+Issue-Key: elasticache__logs.slow-log-delivery-lands-the-engine-command-in-cloudwatch-logs|_body#1|Timeout|time.sleep(_POLL_S)
+Issue-Commit: 0b3d41ab20c0e9cafa7ef09e70dc3e94492eb3cb
+
+# elasticache__logs: the slow-log-to-CloudWatch-Logs delivery flow still reaches no gradable observation — the check is killed at the 60 s replay bound with no frame and no assertion
+
+> _Note: this issue was identified against the code base at commit `0b3d41ab20c0e9cafa7ef09e70dc3e94492eb3cb`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateCacheCluster
+
+## Description
+One root cause (Cause 1 of 1), grounded in the only failing elasticache__logs check in this replay, which the report marked neither ALREADY FILED nor OWNED by an open issue.
+
+Cause 1 of 1: the ElastiCache slow-log delivery flow to CloudWatch Logs produces nothing a client can grade. The check creates a redis cache parameter group with slowlog-log-slower-than=0 and slowlog-max-len=1000, creates a destination log group, creates a single-node redis cluster on cache.t3.micro with LogDeliveryConfigurations=[{LogType 'slow-log', DestinationType 'cloudwatch-logs', DestinationDetails.CloudWatchLogsDetails.LogGroup <group>, LogFormat 'json', Enabled true}], polls DescribeCacheClusters for CacheClusterStatus 'available' and for the slow-log LogDeliveryConfigurations[].Status 'active', reads CacheNodes[0].Endpoint with ShowCacheNodeInfo=true, issues one read-only marker command per arm (GETRANGE before, STRLEN while disabled, TYPE after re-enable) and joins the delivered records out of the log group. The replay reports only 'Check timed out after 60.0s': no frame, no assertion, so nothing was compared at any step.
+  AWS: Smithy (services/service-com-amazonaws-elasticache-amazonelasticachev9/smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json): CreateCacheCluster takes LogDeliveryConfigurations (LogDeliveryConfigurationRequestList) and returns CacheCluster; DescribeCacheClusters (paginated on Marker) returns CacheClusters with CacheClusterStatus, CacheNodes[].Endpoint {Address, Port} and LogDeliveryConfigurations; ModifyCacheCluster re-writes LogDeliveryConfigurations and takes ApplyImmediately. LogDeliveryConfiguration carries LogType (slow-log|engine-log), DestinationType (cloudwatch-logs|kinesis-firehose), DestinationDetails, LogFormat (text|json), Status (active|enabling|modifying|disabling|error) and Message. Recorded/documented behavior (https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Log_Delivery.html): each of those calls answers 200 immediately and the status members advance monotonically to a terminal value a polling client observes — CacheClusterStatus 'creating' then 'available'; a newly requested slow-log configuration 'enabling' then 'active'; after a disable with ApplyImmediately=true 'disabling' then off 'active'; 'enabling' then 'active' again on re-enable. A command executed on the node endpoint appears in the configured log group as a JSON record carrying CacheClusterId, CacheNodeId, Id, Timestamp, 'Duration (us)', Command (key names and values redacted as '<VERB> ... (N more arguments)'), ClientAddress and ClientName. This is a success path, so there is no AWS error code or non-2xx status to match.
+  Emulator: nothing in the sequence is gradable. The replay's complete diagnostic is 'Error: Check timed out after 60.0s' — so the emulator never returned a terminal CacheClusterStatus, never drove the slow-log LogDeliveryConfigurations[].Status to a terminal value, and never delivered a record for the suite to compare. Hypothesis: one of the status waits (CacheClusterStatus to 'available', the slow-log configuration Status to 'active' after the create, and to a non-active value after ModifyCacheCluster with ApplyImmediately=true) never reaches its terminal value, or each poll costs the client its full interval, so the control-plane waits alone exhaust the client's budget before the delivery join starts.
+  Why: a client that wires ElastiCache slow-log delivery into CloudWatch Logs can never confirm the wiring. A poll loop over DescribeCacheClusters either hangs or advances too slowly for the client's own timeout, so 'still enabling', 'active' and 'no delivery path at all' are indistinguishable — exactly the distinction the enabled/disabled/re-enabled arms rest on. Automation gated on a delivery configuration becoming active, and any consumer reading slow-log records from the destination group, stall indefinitely.
+  Fix: the elasticache crate's CreateCacheCluster and ModifyCacheCluster handlers and the cache-cluster state behind DescribeCacheClusters (CacheClusterStatus, CacheNodes[].Endpoint, LogDeliveryConfigurations[].Status) must advance those statuses to their terminal values promptly, and the slow-log delivery path must publish engine-recorded entries, with the documented members, into the configured CloudWatch Logs group, so a polling client converges inside a normal client timeout.
+  Traces: elasticache__logs.slow-log-delivery-lands-the-engine-command-in-cloudwatch-logs (suite report section '### elasticache__logs', verdict [mismatch]).
+
+Related OPEN issues that do NOT cover this failure (the replay left this check unowned, so none of their replay keys matches this run's signature; read them together with this one): 20261124T110659Z-elasticache-logs-the-slow-log-delivery-join-makes.md (same check, replay key pinned to the frame 'records = _delivered(logs, log_group, cluster_id, since_ms)' — this run has no frame at all), 20261119T003525Z-elasticache-logs-delivered-slow-log-records-are-synthesised.md (ClientAddress placeholder '?:0', empty ClientName — an assertion further inside the same check), 20261111T005655Z-elasticache-data-plane-still-unreachable-and-multi-wait.md and 20261114T131431Z-elasticache-transient-lifecycle-windows-are-not-observable-creating.md.
+
+## Evidence
+Replay of suite simparity-behavioral-aws-v1 against this checkout. Overall: 168/198 passed (84.8%); per-service line 'elasticache__logs 1/2 (50%) 1 failed'.
+
+Failing check exactly as the report lists it:
+
+#### [mismatch] elasticache__logs.slow-log-delivery-lands-the-engine-command-in-cloudwatch-logs
+Error: Check timed out after 60.0s
+
+That single line is the complete diagnostic the replay produced — no stack frame, no assertion, no AWS error code and no HTTP status, because the run was cut off before the first graded observation. The check is NOT marked 'OWNED by' or 'ALREADY FILED' in the report.
+
+Expected (AWS): CreateCacheCluster answers 200 with CacheCluster echoing CacheClusterId and CacheClusterStatus 'creating'; DescribeCacheClusters then reports CacheClusterStatus 'available', exactly one CacheNodes entry with Endpoint.Address and Endpoint.Port, and a LogDeliveryConfigurations entry with LogType 'slow-log', DestinationType 'cloudwatch-logs', DestinationDetails.CloudWatchLogsDetails.LogGroup equal to the requested group, LogFormat 'json' and Status 'active'; the GETRANGE issued on that endpoint appears in the destination log group as a JSON record carrying CacheClusterId, CacheNodeId, Id, Timestamp, 'Duration (us)', Command, ClientAddress and ClientName; ModifyCacheCluster with ApplyImmediately=true and that configuration disabled drives Status off 'active' and the STRLEN issued in that window is NOT delivered; re-enabling returns Status to 'active' and the later TYPE is delivered again.
+Actual (emulator): none of the above is observed — the check is killed at the replay budget with no response graded.
+
+The cluster id, log-group name, parameter-group name, engine version, VPC CIDR and the record's Id/Timestamp/'Duration (us)' values, as well as the harness's own 60 s budget number, are per-run values and are not part of the requirement. The requirement is that each of these control-plane status members reaches its terminal enum value promptly and that the delivered slow-log record exists in the configured log group with the documented members.
+
+Model evidence: CreateCacheCluster input LogDeliveryConfigurations -> LogDeliveryConfigurationRequestList, output CacheCluster; DescribeCacheClusters output CacheClusters (CacheClusterStatus, CacheNodes[].Endpoint, LogDeliveryConfigurations), paginated on Marker; ModifyCacheCluster input LogDeliveryConfigurations + ApplyImmediately; LogDeliveryConfiguration.Status enum LogDeliveryConfigurationStatus = active|enabling|modifying|disabling|error.
+
+## Steps to Reproduce
+1. Boot the emulator from this checkout and replay suite simparity-behavioral-aws-v1, check elasticache__logs.slow-log-delivery-lands-the-engine-command-in-cloudwatch-logs.
+2. CreateCacheParameterGroup for the redis family DescribeCacheEngineVersions reports, then ModifyCacheParameterGroup with ParameterNameValues [{slowlog-log-slower-than, '0'}, {slowlog-max-len, '1000'}].
+3. CreateLogGroup in CloudWatch Logs, e.g. /aws/elasticache/<name>.
+4. CreateCacheCluster with Engine 'redis', CacheNodeType 'cache.t3.micro', NumCacheNodes 1, Port 6379, that parameter group, a cache subnet group, and LogDeliveryConfigurations [{LogType 'slow-log', DestinationType 'cloudwatch-logs', DestinationDetails.CloudWatchLogsDetails.LogGroup <group>, LogFormat 'json', Enabled true}]. Confirm the response echoes CacheClusterId with CacheClusterStatus 'creating'.
+5. Poll DescribeCacheClusters until CacheClusterStatus is 'available' and the slow-log LogDeliveryConfigurations entry reports Status 'active' with the requested LogGroup and LogFormat 'json'. Observe that the waits do not converge inside a normal client timeout.
+6. DescribeCacheClusters with ShowCacheNodeInfo=true, read CacheNodes[0].Endpoint, issue GETRANGE against it, then FilterLogEvents on the destination log group for a JSON slow-log record naming that verb and CacheClusterId.
+7. ModifyCacheCluster with ApplyImmediately=true and the slow-log configuration disabled; poll until its Status is no longer 'active', issue STRLEN and confirm no record arrives; re-enable it, confirm Status returns to 'active' and a later TYPE is delivered again.
+8. Re-replay the check: it must reach and grade these assertions instead of being killed at the replay bound.
