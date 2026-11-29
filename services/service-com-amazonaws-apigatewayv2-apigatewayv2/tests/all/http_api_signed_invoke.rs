@@ -2,32 +2,43 @@
 
 //! End-to-end tests for the SIGNED half of the `execute-api` HTTP data plane: what a
 //! deployed HTTP api stage answers a request that carries a SigV4 credential with, on an
-//! emulator that verifies request signatures.
+//! emulator that verifies request signatures and on one that verifies none.
 //!
 //! The RULE under test, over a SET of requests rather than one recorded call: every request
 //! addressed to a deployed stage is answered by THE STAGE, from the api's own records —
 //! the integration's answer, or the status and sentence the route's own records earn it —
-//! whatever credential the request carries and whichever signing name that credential's
-//! scope names. An invoke is signed under the data plane's own signing name (the
-//! `execute-api` service AWS publishes the invoke endpoint and the `execute-api:Invoke`
-//! action under), which is not the signing name of this service's control plane, so a
-//! credential gate keyed to the control plane's name would refuse every correctly signed
-//! invoke before the stage was reached.
+//! and never by a credential gate keyed to another signing name. An invoke is signed under
+//! the data plane's own signing name (the `execute-api` service AWS publishes the invoke
+//! endpoint and the `execute-api:Invoke` action under), which is not the signing name of
+//! this service's control plane, so a gate keyed to the control plane's name would refuse
+//! every correctly signed invoke before the stage was reached.
+//!
+//! What a route whose `AuthorizationType` is `AWS_IAM` admits is part of that answer: its
+//! caller is admitted only by a credential the emulator serving the request can VERIFY under
+//! this plane's signing name, so on an emulator that verifies signatures a credential it
+//! cannot verify — an access key id it holds no secret for, a signature over something else
+//! — earns that route's own `403` `{"message":"Forbidden"}`, exactly as carrying no
+//! credential at all does, while on an emulator that verifies none every presented
+//! credential is admitted as it stands. A route "open to everyone" (`NONE`) is reached
+//! either way, signed or not.
 //!
 //! The rows span what the rule generalises over: WHICH credential form the request carries
 //! (an `Authorization` header, a session credential with its security token, a presigned
 //! URL's query credential, a scope naming another Region, no credential at all), WHICH
 //! `AuthorizationType` the route declares (`AWS_IAM` and `NONE`), WHICH path is named (a
-//! route of the api and one it holds none for) and HOW the request addresses the api (its
+//! route of the api and one it holds none for), HOW the request addresses the api (its
 //! own endpoint host and the rewritten endpoint a client that resolves that host nowhere
-//! uses).
+//! uses) — and whether the emulator serving it verifies signatures at all, which every row
+//! is sent against both of.
 //!
-//! Authentication is genuinely ON for the rows: the control asserts a modelled
-//! control-plane operation is refused by the same emulator, which is what makes the served
-//! rows evidence of anything.
+//! Authentication is genuinely ON for the second pass: the control asserts a modelled
+//! control-plane operation is refused by the same emulator, which is what makes those rows
+//! evidence of anything. That a correctly signed invoke of an `AWS_IAM` route IS admitted by
+//! a verifying emulator is pinned, with a real signature, in
+//! `core/router/tests/all/apigatewayv2_iam_route_verifies_its_callers_signature.rs`.
 
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
+use smithy_server_runtime::{http, EmbeddedEmulator, MultiServiceRouter};
 
 use crate::api_lifecycle::{as_str, call, emulator};
 use crate::websocket_handshake_data_plane::{message, send, Answer};
@@ -55,7 +66,9 @@ const STAGE: &str = "live";
 const INTEGRATION_REACHED: u16 = 500;
 const INTEGRATION_REACHED_MESSAGE: &str = "Internal Server Error";
 
-/// The status and sentence an `AWS_IAM` route reached with no AWS credential earns.
+/// The status and sentence an `AWS_IAM` route earns a caller it does not admit: one that
+/// presented no AWS credential at all, and one whose credential the serving emulator cannot
+/// verify.
 const FORBIDDEN: u16 = 403;
 const FORBIDDEN_MESSAGE: &str = "Forbidden";
 
@@ -203,7 +216,8 @@ async fn assert_authenticating(emulator: &MultiServiceRouter) {
 }
 
 /// One invoke of the deployed stage: how it is addressed, what it carries, and the answer
-/// the api's own records earn it.
+/// the api's own records earn it — on an emulator that verifies no signature, and on one
+/// that verifies them.
 struct Row<'c> {
     case: &'c str,
     method: &'c str,
@@ -212,9 +226,12 @@ struct Row<'c> {
     /// The path as a client writes it, with any presigned query.
     path: String,
     headers: &'c [(&'c str, &'c str)],
-    status: u16,
-    /// The sentence under the `message` member the answer carries.
-    sentence: &'c str,
+    /// The status and sentence an emulator that verifies NO signature answers.
+    answered: (u16, &'c str),
+    /// The status and sentence an emulator that VERIFIES signatures answers, which differs
+    /// only where the row presents a credential that emulator cannot verify to a route that
+    /// requires one.
+    verified: (u16, &'c str),
 }
 
 /// Assert one invoke was answered with the status and `{"message": …}` sentence expected.
@@ -236,11 +253,6 @@ fn answered(case: &str, answer: &Answer, status: u16, sentence: &str) {
 async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage() {
     let mut emulator = emulator();
     let deployed = deploy(&emulator).await;
-
-    // From here on the SAME emulator verifies request signatures, as it does when it is
-    // started with request authentication on.
-    emulator.set_request_authentication(true);
-    assert_authenticating(&emulator).await;
 
     let header = authorization(REGION);
     let other_region = authorization("ap-southeast-2");
@@ -265,8 +277,8 @@ async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage()
             host: deployed.endpoint_host.clone(),
             path: format!("{stage_path}/signed"),
             headers: signed,
-            status: INTEGRATION_REACHED,
-            sentence: INTEGRATION_REACHED_MESSAGE,
+            answered: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
+            verified: (FORBIDDEN, FORBIDDEN_MESSAGE),
         },
         Row {
             case: "an AWS_IAM route, signed with a temporary credential and its session token",
@@ -274,8 +286,8 @@ async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage()
             host: deployed.endpoint_host.clone(),
             path: format!("{stage_path}/signed"),
             headers: session,
-            status: INTEGRATION_REACHED,
-            sentence: INTEGRATION_REACHED_MESSAGE,
+            answered: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
+            verified: (FORBIDDEN, FORBIDDEN_MESSAGE),
         },
         Row {
             case: "an AWS_IAM route, with a credential scope naming another Region",
@@ -283,8 +295,8 @@ async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage()
             host: deployed.endpoint_host.clone(),
             path: format!("{stage_path}/signed"),
             headers: signed_elsewhere,
-            status: INTEGRATION_REACHED,
-            sentence: INTEGRATION_REACHED_MESSAGE,
+            answered: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
+            verified: (FORBIDDEN, FORBIDDEN_MESSAGE),
         },
         Row {
             case: "an AWS_IAM route, reached as a presigned URL carrying its credential in the \
@@ -293,8 +305,8 @@ async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage()
             host: deployed.endpoint_host.clone(),
             path: format!("{stage_path}/signed{}", presigned_query(REGION)),
             headers: unsigned,
-            status: INTEGRATION_REACHED,
-            sentence: INTEGRATION_REACHED_MESSAGE,
+            answered: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
+            verified: (FORBIDDEN, FORBIDDEN_MESSAGE),
         },
         Row {
             case: "an AWS_IAM route, signed and addressed at the rewritten endpoint",
@@ -302,8 +314,8 @@ async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage()
             host: OWN_ENDPOINT.to_string(),
             path: format!("{rewritten}/signed"),
             headers: signed,
-            status: INTEGRATION_REACHED,
-            sentence: INTEGRATION_REACHED_MESSAGE,
+            answered: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
+            verified: (FORBIDDEN, FORBIDDEN_MESSAGE),
         },
         Row {
             case: "a route open to everyone, signed anyway",
@@ -311,8 +323,8 @@ async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage()
             host: deployed.endpoint_host.clone(),
             path: format!("{stage_path}/open"),
             headers: signed,
-            status: INTEGRATION_REACHED,
-            sentence: INTEGRATION_REACHED_MESSAGE,
+            answered: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
+            verified: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
         },
         Row {
             case: "a route open to everyone, carrying no credential at all",
@@ -320,8 +332,8 @@ async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage()
             host: deployed.endpoint_host.clone(),
             path: format!("{stage_path}/open"),
             headers: unsigned,
-            status: INTEGRATION_REACHED,
-            sentence: INTEGRATION_REACHED_MESSAGE,
+            answered: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
+            verified: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
         },
         Row {
             case: "an AWS_IAM route reached with no credential at all",
@@ -329,8 +341,8 @@ async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage()
             host: deployed.endpoint_host.clone(),
             path: format!("{stage_path}/signed"),
             headers: unsigned,
-            status: FORBIDDEN,
-            sentence: FORBIDDEN_MESSAGE,
+            answered: (FORBIDDEN, FORBIDDEN_MESSAGE),
+            verified: (FORBIDDEN, FORBIDDEN_MESSAGE),
         },
         Row {
             case: "a signed request to a path the api holds no route for",
@@ -338,8 +350,8 @@ async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage()
             host: deployed.endpoint_host.clone(),
             path: format!("{stage_path}/absent"),
             headers: signed,
-            status: NOT_FOUND,
-            sentence: NOT_FOUND_MESSAGE,
+            answered: (NOT_FOUND, NOT_FOUND_MESSAGE),
+            verified: (NOT_FOUND, NOT_FOUND_MESSAGE),
         },
         Row {
             case: "a signed request naming a verb no route of the api declares",
@@ -347,13 +359,159 @@ async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage()
             host: deployed.endpoint_host.clone(),
             path: format!("{stage_path}/open"),
             headers: signed,
-            status: NOT_FOUND,
-            sentence: NOT_FOUND_MESSAGE,
+            answered: (NOT_FOUND, NOT_FOUND_MESSAGE),
+            verified: (NOT_FOUND, NOT_FOUND_MESSAGE),
         },
     ];
 
+    // FIRST PASS: an emulator that verifies no signature at all. Every credential is accepted
+    // as presented, so what each row is answered is the api's own records alone.
     for row in &rows {
         let answer = send(&emulator, &row.host, row.method, &row.path, row.headers).await;
-        answered(row.case, &answer, row.status, row.sentence);
+        let (status, sentence) = row.answered;
+        answered(
+            &format!("{} [an emulator verifying no signature]", row.case),
+            &answer,
+            status,
+            sentence,
+        );
     }
+
+    // SECOND PASS: the SAME emulator, now verifying request signatures as it does when it is
+    // started with request authentication on. Only the rows that present a credential this
+    // emulator cannot verify to a route that requires one change.
+    emulator.set_request_authentication(true);
+    assert_authenticating(&emulator).await;
+    for row in &rows {
+        let answer = send(&emulator, &row.host, row.method, &row.path, row.headers).await;
+        let (status, sentence) = row.verified;
+        answered(
+            &format!("{} [an emulator verifying signatures]", row.case),
+            &answer,
+            status,
+            sentence,
+        );
+    }
+}
+
+/// RULE: a verifying emulator admits an `AWS_IAM` route's caller on the signature it can
+/// VERIFY — the one the credential this emulator published produces over this very request,
+/// under the data plane's own signing name — and on nothing else: the same request signed for
+/// another signing name, or altered after it was signed, is the route's own `403`
+/// `{"message":"Forbidden"}`, and a route open to everyone is reached either way.
+#[tokio::test]
+async fn an_aws_iam_route_admits_the_caller_whose_signature_this_emulator_verifies() {
+    let mut emulator = emulator();
+    let deployed = deploy(&emulator).await;
+
+    // From here on the SAME emulator verifies request signatures, as it does when it is
+    // started with request authentication on.
+    emulator.set_request_authentication(true);
+    assert_authenticating(&emulator).await;
+    // A handle onto that emulator, which is what carries the credential it accepts: the one
+    // identity an in-process caller can sign as, and the one its own verifier resolves.
+    let callback = EmbeddedEmulator::from_router(emulator.clone());
+
+    let stage_path = format!("/{STAGE}");
+    // The rows span what the rule generalises over: WHICH signing name the signature is
+    // computed under (this plane's own, and this service's control plane), whether the request
+    // was ALTERED after it was signed (so the signature is one over another request), and
+    // which `AuthorizationType` the route it reaches declares.
+    let cases = &[
+        SignedRow {
+            case: "an AWS_IAM route, signed for this plane's own signing name",
+            signing_name: INVOKE_SIGNING_NAME,
+            route: "signed",
+            altered: false,
+            answered: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
+        },
+        SignedRow {
+            case: "an AWS_IAM route, signed for this service's control plane instead",
+            signing_name: "apigateway",
+            route: "signed",
+            altered: false,
+            answered: (FORBIDDEN, FORBIDDEN_MESSAGE),
+        },
+        SignedRow {
+            case: "an AWS_IAM route, correctly signed and then altered",
+            signing_name: INVOKE_SIGNING_NAME,
+            route: "signed",
+            altered: true,
+            answered: (FORBIDDEN, FORBIDDEN_MESSAGE),
+        },
+        SignedRow {
+            case: "a route open to everyone, signed for this plane's own signing name",
+            signing_name: INVOKE_SIGNING_NAME,
+            route: "open",
+            altered: false,
+            answered: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
+        },
+        SignedRow {
+            case: "a route open to everyone, correctly signed and then altered",
+            signing_name: INVOKE_SIGNING_NAME,
+            route: "open",
+            altered: true,
+            answered: (INTEGRATION_REACHED, INTEGRATION_REACHED_MESSAGE),
+        },
+    ];
+
+    for row in cases {
+        let (case, signing_name, altered) = (row.case, row.signing_name, row.altered);
+        let (status, sentence) = row.answered;
+        let path = format!("{stage_path}/{}", row.route);
+        let mut request = http::Request::builder()
+            .method("GET")
+            .uri(format!("https://{}{path}", deployed.endpoint_host))
+            .header("host", &deployed.endpoint_host)
+            .body(Vec::new())
+            .expect("a well-formed request");
+        // The signature the emulator's own verifier re-computes, made with the credential that
+        // emulator vends through the one signer this tree has for an in-process caller.
+        ::service_common::in_process_sigv4::sign_callback_request(
+            &mut request,
+            signing_name,
+            REGION,
+            &callback,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: the request must sign: {error}"));
+        let signed: Vec<(String, String)> = request
+            .headers()
+            .iter()
+            // `send` carries the `Host` itself, and a field line stated twice is a different
+            // canonical request from the one the signature was computed over.
+            .filter(|(name, _)| name.as_str() != "host")
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_string(),
+                    value.to_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        let headers: Vec<(&str, &str)> = signed
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        // Altering the request AFTER it was signed leaves the signature one over a request
+        // nobody sent, which is the other half of "verified": a query parameter the signature
+        // does not cover.
+        let sent = if altered {
+            format!("{path}?altered=1")
+        } else {
+            path.clone()
+        };
+        let answer = send(&emulator, &deployed.endpoint_host, "GET", &sent, &headers).await;
+        answered(case, &answer, status, sentence);
+    }
+}
+
+/// One row of the signed table: which signing name the signature is computed under, which
+/// route it reaches, whether the request is altered after it was signed, and the answer that
+/// earns.
+struct SignedRow<'c> {
+    case: &'c str,
+    signing_name: &'c str,
+    route: &'c str,
+    altered: bool,
+    answered: (u16, &'c str),
 }

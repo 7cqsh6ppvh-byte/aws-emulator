@@ -20,6 +20,7 @@
 //! module touches state, and every function is total — a host, path or expression it
 //! cannot read answers `None` rather than panicking on a caller's input.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use aws_smithy_runtime_api::http::{Response as RtResponse, StatusCode};
@@ -388,17 +389,28 @@ where
     headers
 }
 
-/// The first label of `host` when `host` is an `execute-api` endpoint: the api id.
+/// The first label of `host` when `host` is an `execute-api` endpoint: the api id, as the
+/// store holds it.
 ///
 /// The shape is `{api-id}.execute-api.{region}.amazonaws.com` — a first label, then the
 /// [`EXECUTE_API_LABEL`] label, then at least a region and a domain. Any `:port` and
 /// userinfo is removed first, as the front door's own host reader does. The region and the
 /// domain are not matched against a list: an emulator serves whatever region a caller
 /// addresses, and a FIPS or a dualstack spelling of the same endpoint is the same endpoint.
-pub fn api_id_of_host(host: &str) -> Option<&str> {
+///
+/// A host is a DNS NAME, and a DNS name is case-insensitive (RFC 4343), so the whole reading
+/// is: the endpoint label is matched folded, and the api id is ANSWERED FOLDED — which is the
+/// id this service minted and the key its store holds the api under. A client that wrote the
+/// api's own endpoint in any other case therefore reaches the same api, at this emulator's
+/// front door as at the address an api's own socket landed on
+/// (`crate::service::invoke_plane_socket`, which folds the host it reads here for the same
+/// reason). Borrowed when the label is already folded, which is every spelling this service
+/// itself announces, so the common reading allocates nothing.
+pub fn api_id_of_host(host: &str) -> Option<Cow<'_, str>> {
     let mut labels = host_name(host).split('.');
     let api_id = labels.next()?;
-    let second = labels.next()?;
+    // Folded before it is matched, because the two spellings are one name.
+    let second = labels.next()?.to_ascii_lowercase();
     // The label is `execute-api` itself, or one of its endpoint VARIANTS, which AWS spells
     // with a suffix after a hyphen (`execute-api-fips`). A label that merely STARTS with
     // those characters (`execute-apifoo`) is a different host and is not claimed.
@@ -412,7 +424,21 @@ pub fn api_id_of_host(host: &str) -> Option<&str> {
     // A region label and a domain: `{api-id}.execute-api.{region}.amazonaws.com` has four
     // labels after the id, and the shortest form this accepts still has two, so a bare
     // `execute-api.something` (no api id in front) is not read as one.
-    (labels.count() >= 2).then_some(api_id)
+    (labels.count() >= 2).then(|| folded_label(api_id))
+}
+
+/// `label` of a host as the records of this service hold it: as written when it is already
+/// folded, and folded otherwise.
+///
+/// A DNS name is case-insensitive (RFC 4343), and every identifier this service mints is
+/// lower case, so folding a label is what makes the two spellings of one name resolve to one
+/// record. It is the one place that folding is done, so every reading of a host agrees.
+pub fn folded_label(label: &str) -> Cow<'_, str> {
+    if label.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(label.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(label)
+    }
 }
 
 /// Whether `path` addresses the `@connections` space of ApiGatewayManagementApi, in either
@@ -727,9 +753,19 @@ mod tests {
         ];
         for (host, expected) in cases {
             assert_eq!(
-                api_id_of_host(host),
+                api_id_of_host(host).as_deref(),
                 *expected,
                 "case {host:?}: expected the api id {expected:?}"
+            );
+            // A DNS name is case-insensitive (RFC 4343), so the same host written in any
+            // case names the same endpoint, and the api id is answered as the store holds
+            // it: folded.
+            let shouted = host.to_ascii_uppercase();
+            assert_eq!(
+                api_id_of_host(&shouted).as_deref(),
+                *expected,
+                "case {shouted:?}: expected the api id {expected:?}, a DNS name being \
+                 case-insensitive"
             );
         }
     }

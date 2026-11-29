@@ -110,7 +110,7 @@ fn resolved_in(store: &ServiceStore, host: Option<&str>, prefix: &str) -> Option
 fn resolved<'s>(
     store: &'s ServiceStore,
     host: Option<&str>,
-    addressing: (Option<&'s str>, &'s str),
+    addressing: (Option<::std::borrow::Cow<'s, str>>, &'s str),
 ) -> Option<AddressedStage> {
     let (addressed_api, stage_path) = addressing;
     let segments = path_segments(stage_path);
@@ -138,7 +138,7 @@ fn resolved<'s>(
     match addressed_api {
         // An addressing that names an api id answers for THAT api alone, whether or not this
         // emulator holds it: an endpoint of an api that does not exist serves no stage.
-        Some(api_id) => served_stage(store, api_id, stage_name),
+        Some(api_id) => served_stage(store, api_id.as_ref(), stage_name),
         // An addressing that names NO api id: a client on this machine cannot resolve an
         // api's `execute-api` host, so it reaches the emulator's own address, which carries
         // none. The stage is then resolved across the apis this emulator serves.
@@ -192,12 +192,12 @@ fn addressing<'a>(
     store: &'a ServiceStore,
     host: Option<&'a str>,
     prefix: &'a str,
-) -> (Option<&'a str>, &'a str) {
+) -> (Option<::std::borrow::Cow<'a, str>>, &'a str) {
     if let Some((api_id, rest)) = super::invoke::local_endpoint_path(prefix) {
         return (Some(api_id), rest);
     }
     if let Some(api_id) = host.and_then(|host| store.websocket_transport.api_at(host)) {
-        return (Some(api_id), prefix);
+        return (Some(::std::borrow::Cow::Borrowed(api_id)), prefix);
     }
     (host.and_then(api_id_of_host), prefix)
 }

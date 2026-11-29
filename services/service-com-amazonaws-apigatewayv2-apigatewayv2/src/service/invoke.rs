@@ -212,6 +212,9 @@ mod request_parameters;
 /// answered, before the client reads it.
 mod response_parameters;
 mod service_action;
+/// Whether the SigV4 credential an `AWS_IAM` route's caller presented AUTHENTICATES, asked of
+/// the emulator's own authenticator under this plane's own signing name.
+mod sigv4_authentication;
 /// WHICH identity provider a JWT authorizer's `Issuer` names, for a provider this emulator
 /// itself serves — the issuer such a provider mints its tokens under, which is the other name
 /// of the one provider the authorizer recorded.
@@ -533,14 +536,14 @@ fn resolve<'s, 'r>(
     }
     // LOCAL-ENDPOINT style next, because its marker is unambiguous on any host.
     if let Some((api_id, invoke_path)) = local_endpoint_path(addressed.path) {
-        return servable(store.apis.get(api_id)).map(|api| Resolved {
+        return servable(store.apis.get(api_id.as_ref())).map(|api| Resolved {
             api,
             invoke_path: Cow::Borrowed(invoke_path),
             custom_domain: None,
         });
     }
     if let Some(api_id) = addressed.host.and_then(api_id_of_host) {
-        return servable(store.apis.get(api_id)).map(|api| Resolved {
+        return servable(store.apis.get(api_id.as_ref())).map(|api| Resolved {
             api,
             invoke_path: Cow::Borrowed(addressed.path),
             custom_domain: None,
@@ -610,13 +613,15 @@ fn servable(api: Option<&Api>) -> Option<&Api> {
 /// Both spellings of the endpoint behind the marker resolve — the endpoint PREFIX followed
 /// by the api id (`/_aws/execute-api/{api-id}/…`), and the endpoint HOST itself
 /// (`/_aws/{api-id}.execute-api.{region}.amazonaws.com/…`) — because what a rewriter has
-/// to carry across is the host, and those are the two ways to write it.
+/// to carry across is the host, and those are the two ways to write it. The id read off the
+/// HOST spelling is folded, as a DNS name is ([`super::data_plane::api_id_of_host`]), while the
+/// id read off the PATH spelling is a path segment and stands as written.
 ///
 /// `pub(super)` because BOTH data planes are addressed this way: a client that rewrote a
 /// WebSocket api's endpoint into the emulator's carries the api id in the path exactly like
 /// this, so [`super::websocket`] reads the marker through this one function rather than
 /// writing a second reading of it.
-pub(super) fn local_endpoint_path(path: &str) -> Option<(&str, &str)> {
+pub(super) fn local_endpoint_path(path: &str) -> Option<(Cow<'_, str>, &str)> {
     let (marker, rest) = split_first_segment(path)?;
     if marker != LOCAL_ENDPOINT_PREFIX {
         return None;
@@ -629,6 +634,7 @@ pub(super) fn local_endpoint_path(path: &str) -> Option<(&str, &str)> {
     (endpoint == EXECUTE_API_LABEL)
         .then(|| split_first_segment(rest))
         .flatten()
+        .map(|(api_id, within)| (Cow::Borrowed(api_id), within))
 }
 
 /// Whether this api speaks the HTTP protocol: `ProtocolType` is an enum of exactly
@@ -719,12 +725,12 @@ fn claims_an_unresolved_endpoint<Eng: Send + Sync + 'static>(
         return false;
     }
     crate::state::service_state(engine)
-        .is_some_and(|state| !state.lock().apis.contains_key(api_id))
+        .is_some_and(|state| !state.lock().apis.contains_key(api_id.as_ref()))
 }
 
 /// The api id the ENDPOINT `addressed` names, or `None` for an address that names no endpoint
 /// of the `execute-api` space at all.
-fn addressed_endpoint_api_id<'r>(addressed: &Addressed<'r>) -> Option<&'r str> {
+fn addressed_endpoint_api_id<'r>(addressed: &Addressed<'r>) -> Option<Cow<'r, str>> {
     local_endpoint_path(addressed.path)
         .map(|(api_id, _)| api_id)
         .or_else(|| addressed.host.and_then(api_id_of_host))
@@ -794,22 +800,20 @@ fn claims<Eng: Send + Sync + 'static>(engine: &Eng, addressed: &Addressed<'_>) -
     })
 }
 
-/// Whether the request presents a SigV4 credential at all — in the `Authorization` header a
+/// Whether the request PRESENTS a SigV4 credential at all — in the `Authorization` header a
 /// signed SDK request carries, or in the `X-Amz-Credential` query parameter of a presigned
 /// URL.
 ///
-/// Only PRESENCE is read, which is all a route's `AuthorizationType` turns on: `AWS_IAM`
-/// authorizes the caller by IAM permissions, so a request carrying no credential at all is
-/// refused here, and one that carries a credential is admitted. The presigned form is read
-/// beside the header form because a presigned URL carries its credential in the query
-/// string, so reading only the header would refuse a presigned invoke of an `AWS_IAM` route
-/// that AWS admits.
-///
-/// Whether the SIGNATURE over that credential is correct is the emulator's own check, never
-/// a service's — and it is one the emulator cannot make for this plane: it verifies a
-/// request against the signing name of the service that claimed it, which for this service
-/// is its control plane's, while an invoke is signed under the data plane's own
-/// (`crate::service`'s module docs state the whole rule).
+/// PRESENCE only, which is one of the two things a route whose `AuthorizationType` is
+/// `AWS_IAM` needs to know about its caller: a request carrying no credential at all presents
+/// nobody, and is refused without anything being verified. Whether the credential a request
+/// DOES present authenticates — the access key id names a credential this emulator holds and
+/// the signature is the one that credential's secret produces — is
+/// [`sigv4_authentication::credential`]'s, through the emulator's OWN authenticator asked
+/// about this plane's signing name; a credential that does not authenticate is refused there,
+/// so presence alone admits nothing. The presigned form is read beside the header form because
+/// a presigned URL carries its credential in the query string, so reading only the header would
+/// refuse a presigned invoke of an `AWS_IAM` route that AWS admits.
 pub fn carries_sigv4_credential(req: &RtRequest) -> bool {
     if req
         .headers()
@@ -876,7 +880,7 @@ async fn served<Eng: Send + Sync + 'static>(
     // MEASURED over the whole invoke, because that is what the access log reports as the
     // latency of answering this request.
     let started = ::std::time::Instant::now();
-    let (answered, integration_latency) = match resolved(engine, req, &request_id) {
+    let (answered, integration_latency) = match resolved(engine, req, &request_id, Some(ctx)) {
         Err(answered) => (*answered, None),
         Ok((decoration, Answer::Now(response))) => (decorated(*response, &decoration), None),
         Ok((decoration, Answer::Dispatch(dispatch))) => {
@@ -921,7 +925,7 @@ pub fn serve_without_transport<Eng: Send + Sync + 'static>(
 ) -> RtResponse {
     let request_id = proxy_event::mint_request_id();
     let started = ::std::time::Instant::now();
-    let (answered, integration_latency) = match resolved(&**engine, req, &request_id) {
+    let (answered, integration_latency) = match resolved(&**engine, req, &request_id, None) {
         Err(answered) => (*answered, None),
         Ok((decoration, Answer::Now(response))) => (decorated(*response, &decoration), None),
         Ok((decoration, Answer::Dispatch(dispatch))) => {
@@ -1181,6 +1185,7 @@ fn resolved<Eng: Send + Sync + 'static>(
     engine: &Eng,
     req: &RtRequest,
     request_id: &str,
+    serving: Option<&OperationContext<'_>>,
 ) -> Result<(CorsDecoration, Answer), Box<RtResponse>> {
     let addressed = Addressed::of_request(req);
     let Some(state) = crate::state::service_state(engine) else {
@@ -1234,6 +1239,7 @@ fn resolved<Eng: Send + Sync + 'static>(
         req,
         request_id,
         decoration.preflight,
+        serving,
     );
     Ok((decoration, answer))
 }
@@ -1271,6 +1277,7 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
     req: &RtRequest,
     request_id: &str,
     gateway_answers_preflight: bool,
+    serving: Option<&OperationContext<'_>>,
 ) -> Answer {
     let api = resolved.api;
     // The request TARGET first: an HTTP api DECODES it ([`decoded_target`]) before it matches
@@ -1350,7 +1357,8 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
     // refused here never reaches the integration below, which is what makes an authorizer's
     // gate observable. A Lambda authorizer's own decision is the one part of it that needs
     // the backend, so it travels with the dispatch below.
-    let (authorizer, admitted_jwt) = match authorization(engine, api, stage, route_record, req) {
+    let (authorizer, admitted_jwt) =
+        match authorization(engine, api, stage, route_record, req, serving) {
         Authorization::Refused(refusal) => return Answer::Now(Box::new(refusal)),
         Authorization::Admitted(admitted_jwt) => (None, admitted_jwt),
         Authorization::DecidedByFunction(authorizer, identity) => {
@@ -1970,10 +1978,13 @@ enum Authorization {
 ///
 /// `NONE` admits every request — "NONE for open access" (`Route$AuthorizationType`).
 ///
-/// `AWS_IAM` needs a SigV4 credential, whose SIGNATURE the emulator itself verifies (a
-/// service never checks signatures), so only its presence is read here; a request carrying
-/// none is `403` `{"message":"Forbidden"}`. What this does NOT do, stated so a passing test
-/// is not read as more than it is: no IAM authorization DECISION is made. AWS evaluates
+/// `AWS_IAM` needs a credential that AUTHENTICATES: a request carrying none at all, and one
+/// carrying a credential whose signature this emulator's own authenticator does not verify
+/// under this plane's signing name ([`sigv4_authentication`]), are both `403`
+/// `{"message":"Forbidden"}` — one refusal class to the client, since what differs between
+/// them is about the caller's credential rather than about the api, and the class is written
+/// to this emulator's log instead. What this does NOT do, stated so a passing test is not
+/// read as more than it is: no IAM authorization DECISION is made. AWS evaluates
 /// `execute-api:Invoke` for the resolved principal, and this emulator models no caller
 /// identity and no policy evaluation, so the refusal an authenticated but unprivileged
 /// principal earns is not one it can produce.
@@ -2008,22 +2019,38 @@ fn authorization<Eng: Send + Sync + 'static>(
     stage: &Stage,
     route: &Route,
     req: &RtRequest,
+    serving: Option<&OperationContext<'_>>,
 ) -> Authorization {
     let authorization_type = route.authorization_type.as_str();
     if authorization_type == AUTHORIZATION_NONE {
         return Authorization::Admitted(None);
     }
     if authorization_type == AUTHORIZATION_AWS_IAM {
-        if carries_sigv4_credential(req) {
-            return Authorization::Admitted(None);
+        match sigv4_authentication::credential(req, serving) {
+            sigv4_authentication::Credential::Authenticated => {
+                return Authorization::Admitted(None)
+            }
+            sigv4_authentication::Credential::Absent => {
+                tracing::info!(
+                    api_id = %api.api_id,
+                    stage = %stage.stage_name,
+                    route_key = %route.route_key,
+                    "refusing an invoke of an AWS_IAM route that presented no credential"
+                );
+                return Authorization::Refused(forbidden());
+            }
+            sigv4_authentication::Credential::Unauthenticated(class) => {
+                tracing::info!(
+                    api_id = %api.api_id,
+                    stage = %stage.stage_name,
+                    route_key = %route.route_key,
+                    refused = %class,
+                    "refusing an invoke of an AWS_IAM route whose credential did not \
+                     authenticate"
+                );
+                return Authorization::Refused(forbidden());
+            }
         }
-        tracing::info!(
-            api_id = %api.api_id,
-            stage = %stage.stage_name,
-            route_key = %route.route_key,
-            "refusing an invoke of an AWS_IAM route that presented no credential"
-        );
-        return Authorization::Refused(forbidden());
     }
     let Some(authorizer) = route
         .authorizer_id

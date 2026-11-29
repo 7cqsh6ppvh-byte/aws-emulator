@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! Whether the SigV4 credential an `AWS_IAM` route's caller presented AUTHENTICATES: the access
+//! key id names a credential this emulator holds, and the signature was computed with that
+//! credential's secret.
+//!
+//! `Route$AuthorizationType` gives `AWS_IAM` "for using AWS IAM permissions", and AWS takes two
+//! decisions for such a request — it AUTHENTICATES the credential, and then AUTHORIZES
+//! `execute-api:Invoke` for the principal that credential speaks for. The first of those is this
+//! module's: a made-up access key id, and a real one signed with the wrong secret, are both
+//! refused before the api's own records decide anything and before any integration runs, so a
+//! caller holding no credential of this emulator cannot reach a route that AWS admits nobody to
+//! unsigned. (The second is not modelled here: this emulator evaluates no IAM policy, so the
+//! refusal an authenticated but unprivileged principal earns is not one it can produce —
+//! [`super::authorization`] states that limit where the decision is made.)
+//!
+//! ## Why this plane authenticates its own requests
+//!
+//! Signature verification belongs to the emulator, not to a service, and for every MODELLED
+//! operation it stays there: the front door verifies the credential against the signing name of
+//! the service that claimed the request. An invoke of a deployed stage is not a modelled
+//! operation and is not signed under this service's name — it is signed under
+//! [`EXECUTE_API_SIGNING_NAME`], the service AWS publishes the invoke endpoint and the
+//! `execute-api:Invoke` action under — so the front door cannot be pointed at it from here
+//! (`crate::service`'s module docs state the whole rule). What is NOT written here is the
+//! verification itself: it is the emulator's own [`SigV4Authenticator`], ASKED about this plane's
+//! signing name and this emulator's own credential store, so an invoke is held to the same
+//! canonical request, the same clock skew and the same chunk signatures every other request of
+//! this process is, and no second reading of SigV4 exists in this crate. The sibling REST data
+//! plane authenticates its own `AWS_IAM` methods through the same core authenticator.
+//!
+//! ## When it is asked at all
+//!
+//! Only where the emulator serving the request authenticates requests — read off the handle the
+//! request's own context carries, through the tree's one reading of that question. An emulator
+//! running with request authentication off checks no signature anywhere, and a stage of it must
+//! not be the one surface that does, or a client signing with a key that emulator never published
+//! would be refused by this plane alone.
+//!
+//! Nothing here reads or writes this service's records, and nothing it reads reaches a response:
+//! what a refusal tells the caller is the gateway's own sentence for a credential that did not
+//! admit the call ([`super::forbidden`]), and the CLASS is written only to this emulator's log.
+
+use ::aws_smithy_runtime_api::http::Request as RtRequest;
+use ::emulator_server::{RequestAuthenticator, SigV4Authenticator};
+use ::smithy_server_runtime::OperationContext;
+
+/// The signing name an invoke of a deployed stage is signed under: the `execute-api` service AWS
+/// publishes the invoke endpoint and the `execute-api:Invoke` action under, which is NOT this
+/// service's own (`apigateway`, the control plane's).
+const EXECUTE_API_SIGNING_NAME: &str = crate::state::EXECUTE_API_LABEL;
+
+/// The code the emulator's own authenticator refuses a signature that does not match with, read
+/// back so the log names the class rather than the authenticator's own sentence.
+const SIGNATURE_MISMATCH_CODE: &str = "SignatureDoesNotMatch";
+
+/// What the credential a request presented came to, for the route whose `AuthorizationType`
+/// requires one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Credential {
+    /// The request presented none at all.
+    Absent,
+    /// It presented one this emulator accepts for this plane: either the signature verified
+    /// against the credential's own secret, or this emulator verifies no signature anywhere.
+    Authenticated,
+    /// It presented one that did not authenticate. The class is for the record this emulator
+    /// keeps of the refusal; the caller is told the gateway's own sentence and nothing else.
+    Unauthenticated(&'static str),
+}
+
+/// The classes a presented credential is refused as, which are what a record of the refusal
+/// names: a credential nothing here could verify at all, one the authenticator will not act on
+/// (no secret for that access key id, a session token that does not belong to it, a signing
+/// window that has passed, or a scope naming another service), and a signature that is not the
+/// one that credential's secret produces over this request.
+const UNVERIFIABLE: &str = "a credential this seam cannot verify";
+const UNKNOWN_CREDENTIAL: &str = "a credential this emulator does not hold";
+const SIGNATURE_MISMATCH: &str = "a signature that does not match";
+
+/// The verdict on the credential `req` presents.
+///
+/// `serving` is the context the request is being served under, and `None` for the one seam that
+/// carries none ([`super::serve_without_transport`]): neither the credentials that emulator vends
+/// nor its credential store is reachable there, so a credential that cannot be verified is
+/// REFUSED rather than admitted — unless this process verifies no signature at all, where every
+/// credential is accepted as presented.
+pub(super) fn credential(req: &RtRequest, serving: Option<&OperationContext<'_>>) -> Credential {
+    if !super::carries_sigv4_credential(req) {
+        return Credential::Absent;
+    }
+    let Some(ctx) = serving else {
+        return if ::emulator_server::request_authentication::authentication_enabled() {
+            Credential::Unauthenticated(UNVERIFIABLE)
+        } else {
+            Credential::Authenticated
+        };
+    };
+    if !verifies_signatures(ctx) {
+        return Credential::Authenticated;
+    }
+    // Past the guard above this emulator DOES accept access keys, so the authenticator it accepts
+    // them through has to be there: a credential nothing can verify is refused rather than served.
+    let Some(authenticator) = SigV4Authenticator::minted_credentials() else {
+        return Credential::Unauthenticated(UNVERIFIABLE);
+    };
+    // The verification reads the request as the front door would: its method, its URI and its
+    // headers, beside the body the signature covers. A request this plane cannot re-present at all
+    // carries no signature anything could verify.
+    let Some(parts) = parts_of(req) else {
+        return Credential::Unauthenticated(SIGNATURE_MISMATCH);
+    };
+    let body = req.body().bytes().unwrap_or_default();
+    match authenticator.verify(
+        &parts,
+        body,
+        EXECUTE_API_SIGNING_NAME,
+        ctx.credential_store(),
+    ) {
+        Ok(()) => Credential::Authenticated,
+        Err(refused) if refused.code == SIGNATURE_MISMATCH_CODE => {
+            Credential::Unauthenticated(SIGNATURE_MISMATCH)
+        }
+        // Everything else the authenticator refuses is a credential it will not act on: it holds
+        // no secret for that access key id, the session token presented does not belong to it,
+        // the signing window has passed, or the scope names another service than the one an
+        // invoke of a deployed stage is signed under.
+        Err(_) => Credential::Unauthenticated(UNKNOWN_CREDENTIAL),
+    }
+}
+
+/// Whether the emulator this request is served through verifies a signature at all: one of the
+/// credentials it VENDS is an AWS access key, which is what a SigV4 signature is verified against.
+///
+/// Read through the tree's one reading of that question
+/// (`service_com_amazonaws_apigateway_backplanecontrolservice::state::accepts_access_keys`, whose
+/// own module states the rule), which the sibling `execute-api` data plane asks of the same handle
+/// — so neither plane can differ about whether a signature is checked.
+fn verifies_signatures(ctx: &OperationContext<'_>) -> bool {
+    ::service_com_amazonaws_apigateway_backplanecontrolservice::state::accepts_access_keys(
+        ctx.callback(),
+    )
+}
+
+/// `req` as the request parts the emulator's own authenticator reads: the method, the URI and
+/// every header, in the shapes `http` names them.
+///
+/// `None` when the request cannot be re-presented — a method, a URI or a header value the `http`
+/// types refuse — which is a request no signature could have been computed over either.
+fn parts_of(req: &RtRequest) -> Option<::http::request::Parts> {
+    let mut builder = ::http::Request::builder()
+        .method(req.method())
+        .uri(req.uri());
+    for (name, value) in req.headers().iter() {
+        builder = builder.header(name, value);
+    }
+    Some(builder.body(()).ok()?.into_parts().0)
+}
+
+#[cfg(test)]
+mod tests {
+    //! The pure rule this module owns: a request that presents NO credential is told apart from
+    //! one that presents a credential to verify, and the classes a refusal is recorded as are
+    //! distinct. That an `AWS_IAM` route serves a correctly signed invoke and refuses a forged
+    //! one is pinned end to end, against an emulator whose authentication is ON, in
+    //! `core/router/tests/all/apigatewayv2_iam_route_verifies_its_callers_signature.rs`.
+
+    use super::*;
+
+    /// A request carrying `headers`, as this plane is handed one.
+    fn request(headers: &[(&str, &str)], query: &str) -> RtRequest {
+        let mut builder = ::http::Request::builder()
+            .method("GET")
+            .uri(format!("https://abc1230000.execute-api.us-east-1.amazonaws.com/live/x{query}"));
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let built = builder
+            .body(::aws_smithy_types::body::SdkBody::empty())
+            .expect("a well-formed request");
+        RtRequest::try_from(built).expect("a runtime-api request")
+    }
+
+    /// One row: what the request carries, and whether that is a credential PRESENTED.
+    struct Presents {
+        case: &'static str,
+        headers: &'static [(&'static str, &'static str)],
+        query: &'static str,
+        presents: bool,
+    }
+
+    /// RULE: a request that presents no SigV4 credential is `Absent`, whatever else it carries,
+    /// and one that presents a credential is not — the two are a different refusal class to the
+    /// route that requires one.
+    #[test]
+    fn a_request_presenting_no_credential_is_told_from_one_presenting_a_credential() {
+        // The rows span the ways a credential travels (the header, the presigned query) against
+        // the requests that carry none (nothing at all, another authorization scheme, a query
+        // parameter that merely begins like the presigned one).
+        let cases = &[
+            Presents {
+                case: "no credential at all",
+                headers: &[],
+                query: "",
+                presents: false,
+            },
+            Presents {
+                case: "a bearer token",
+                headers: &[("authorization", "Bearer abc.def.ghi")],
+                query: "",
+                presents: false,
+            },
+            Presents {
+                case: "another query parameter",
+                headers: &[],
+                query: "?X-Amz-Credentials=1",
+                presents: false,
+            },
+            Presents {
+                case: "signed in the authorization header",
+                headers: &[(
+                    "authorization",
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261021/us-east-1/execute-api\
+                     /aws4_request, SignedHeaders=host, Signature=00",
+                )],
+                query: "",
+                presents: true,
+            },
+            Presents {
+                case: "signed as a presigned URL",
+                headers: &[],
+                query: "?X-Amz-Credential=AKIDEXAMPLE%2F20261021%2Fus-east-1%2Fexecute-api\
+                         %2Faws4_request",
+                presents: true,
+            },
+        ];
+        for row in cases {
+            let req = request(row.headers, row.query);
+            let verdict = credential(&req, None);
+            assert_eq!(
+                verdict == Credential::Absent,
+                !row.presents,
+                "case {:?}: expected presents={}, got {verdict:?}",
+                row.case,
+                row.presents
+            );
+        }
+    }
+
+    /// RULE: each refusal class is its own, so a record of a refused invoke names which one it
+    /// was rather than collapsing them.
+    #[test]
+    fn each_refusal_class_is_distinct() {
+        let classes = [UNVERIFIABLE, UNKNOWN_CREDENTIAL, SIGNATURE_MISMATCH];
+        for (at, class) in classes.iter().enumerate() {
+            assert!(
+                !class.is_empty(),
+                "case {class:?}: a class names what was refused"
+            );
+            for other in &classes[at + 1..] {
+                assert_ne!(
+                    class, other,
+                    "case {class:?}: expected a class of its own, got the same text as {other:?}"
+                );
+            }
+        }
+    }
+}

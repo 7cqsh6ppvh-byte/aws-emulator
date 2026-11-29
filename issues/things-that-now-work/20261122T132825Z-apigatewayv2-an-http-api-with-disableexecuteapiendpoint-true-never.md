@@ -43,3 +43,34 @@ Actual (emulator): no verdict inside the harness cap — the settled run of 404s
 5. GET the target's execute-api URL repeatedly: AWS answers HTTP 404 with body {"message":"Not Found"} and the backend is never invoked, while the twin's URL still answers 200 with the marker. Observe the emulator's status and body.
 6. Call UpdateApi(ApiId=<target>, DisableExecuteApiEndpoint=False) and GET the same URL: expect a settled 200 with the marker and the request visible in the backend's log.
 7. Re-replay apigatewayv2.deep-apigatewayv2-2-enforce-disable-execute-api-endpoint-404-and-restore.
+
+## Resolution
+
+The gate's STATUS and ENVELOPE were already what this report asks for (`404`
+`{"message":"Not Found"}`, decided before the route's integration is reached), but one
+addressing of an api's own default endpoint never reached that gate at all: the host of
+the endpoint was read CASE-SENSITIVELY, so a client that wrote
+`{API-ID}.EXECUTE-API.{REGION}.AMAZONAWS.COM` — the same DNS name, a DNS name being
+case-insensitive (RFC 4343) — was resolved to no api, and the front door answered
+`404 {"__type":"UnknownService"}` instead of the api's own answer, whether the member was
+set or not. The one reading both data planes share now folds the endpoint label and the api
+id it answers (`src/service/data_plane.rs::api_id_of_host`), as the socket an api's endpoint
+is published on already did, so every spelling of one name resolves to one api.
+
+Driven against the BOOTED binary over a real socket, in
+`core/router/tests/all/apigatewayv2_execute_api_host_disabled_endpoint.rs`: the documented
+host, that host with the dialled port written in, its upper-case spelling, the
+`execute-api-fips` variant label and the loopback-zone spelling all serve the route's Lambda
+function; with `DisableExecuteApiEndpoint` set, every one of them answers `404`
+`{"message":"Not Found"}` with nothing of the integration in it and no line in the
+function's own log for the refused request, while the twin api over the same function
+answers `200` in the same instant; clearing the member puts every spelling back to being
+served, with no redeployment.
+
+The replay check still reports `Error: Check timed out after 60.0s` — no status, no body and
+no verdict — exactly as it did before this change and as it has for every commit this check
+has been replayed against (the same check is carried by the closed
+`20261114T024946Z-apigatewayv2-3-net-new-causes-a-disabled-execute.md`). A later reader
+should treat it as UNGRADED rather than as evidence either way; what the emulator answers for
+every leg it describes is pinned by the suites named above.
+

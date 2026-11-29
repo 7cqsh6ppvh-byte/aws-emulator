@@ -335,7 +335,10 @@ fn resolve<'s>(
     // data plane reads, through that plane's one reading of it
     // ([`super::invoke::local_endpoint_path`]).
     if let Some((api_id, stage_path)) = super::invoke::local_endpoint_path(handshake.path) {
-        let api = store.apis.get(api_id).filter(|api| is_websocket(api))?;
+        let api = store
+            .apis
+            .get(api_id.as_ref())
+            .filter(|api| is_websocket(api))?;
         // The path already names the api, so a path that names no stage of it is still
         // this api's to answer: an endpoint that serves nothing (`403`).
         let stage_name = first_segment(stage_path).unwrap_or_default();
@@ -348,7 +351,10 @@ fn resolve<'s>(
     let stage_name = first_segment(handshake.path);
     match api_id_of_host(handshake.host) {
         Some(api_id) => {
-            let api = store.apis.get(api_id).filter(|api| is_websocket(api))?;
+            let api = store
+                .apis
+                .get(api_id.as_ref())
+                .filter(|api| is_websocket(api))?;
             // The host already names the api, so a path that names no stage of it is
             // still this api's to answer: an endpoint that serves nothing (`403`), not a
             // request this service cannot place.
@@ -392,7 +398,7 @@ fn resolve<'s>(
 /// the whole store to resolve against, while a socket already knows its api.
 pub(crate) fn stage_on_the_apis_socket(api_id: &str, path: &str) -> Option<String> {
     if let Some((marked, stage_path)) = super::invoke::local_endpoint_path(path) {
-        if marked != api_id {
+        if marked.as_ref() != api_id {
             return None;
         }
         return Some(first_segment(stage_path).unwrap_or_default().to_string());
