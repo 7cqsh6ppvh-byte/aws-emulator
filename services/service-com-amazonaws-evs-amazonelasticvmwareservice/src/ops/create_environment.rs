@@ -473,7 +473,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let vlan_plan = plan_vlans(&input.initial_vlans);
         failures.extend(vlan_failures(&input.initial_vlans, &vlan_plan));
         // The network the environment is deployed into, from Amazon EC2's own store,
-        // read before this service's own lock is taken.
+        // read before this service's own lock is taken: the VPC exists, all of its
+        // subnets exist in a single Availability Zone ("Amazon EVS requires that all VPC
+        // subnets exist in a single Availability Zone in a Region where the service is
+        // available", `vpcId` doc) and the service access subnet is one of them.
         //
         // LOCK ORDER. The checks and the provisioning below DO take EC2's store lock
         // while this service's guard is held, and `DeleteEnvironment` takes the two the

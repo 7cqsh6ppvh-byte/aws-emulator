@@ -13,6 +13,12 @@
 //! copy of what IAM knows. Nothing is cached: a VPC created a moment ago is usable at
 //! once, and one that has been deleted stops being usable at once.
 //!
+//! That store is also what decides whether the network a request names is one an
+//! environment can be deployed into AT ALL: Amazon EVS "requires that all VPC subnets
+//! exist in a single Availability Zone in a Region where the service is available"
+//! (`vpcId` doc), and which zones the VPC's subnets are in is EC2's fact too, so it is
+//! read there and nowhere else ([`network_failures`]).
+//!
 //! Every other member of such a request that names an EC2 resource of the caller's
 //! network is resolved in that same store, and against the same VPC: the security groups
 //! that "allow traffic between the Amazon EVS control plane and your VPC"
@@ -130,11 +136,83 @@ pub fn invalid_subnet_clause(subnet_id: &str, vpc_id: &str) -> ValidationExcepti
     )
 }
 
-/// Every failure of the preconditions that the network a `CreateEnvironment` request
-/// names exists: the VPC, and the service access subnet INSIDE that VPC.
+/// The clause `CreateEnvironment` states for a `vpcId` whose subnets do NOT all exist in
+/// one Availability Zone, naming the zones the account's own EC2 store reports for them.
 ///
-/// The subnet is only judged once the VPC resolves — a subnet is identified within the
-/// VPC that holds it, so an unknown VPC leaves nothing to judge it against, and the
+/// "Amazon EVS requires that all VPC subnets exist in a single Availability Zone in a
+/// Region where the service is available" (`vpcId` doc), so a VPC spread over two zones
+/// is not a VPC an environment can be deployed into. The sentence names the id the
+/// request gave and the zones the store holds its subnets in, so a caller knows which
+/// subnets to move; stated in the same form as [`invalid_vpc_clause`], because it is the
+/// same kind of failure: a member naming a network the environment cannot be deployed
+/// into.
+pub fn multi_zone_vpc_clause(vpc_id: &str, zones: &[String]) -> ValidationExceptionField {
+    super::field_failure_stated(
+        "vpcId",
+        format!(
+            "The VPC id {vpc_id} has subnets in more than one Availability Zone \
+             ({zones}). Amazon EVS requires that all VPC subnets exist in a single \
+             Availability Zone in a Region where the service is available.",
+            zones = zones.join(", "),
+        ),
+    )
+}
+
+/// WHICH Availability Zone one stored subnet record states it is in, as a pair: the zone's
+/// id, which is what two records are compared by, and the zone as the record spells it,
+/// which is what a refusal names.
+///
+/// A zone's name and its id are the same derived pair (EC2's own
+/// [`ec2::zone_id_for_zone_name`]), so a record carrying a name is compared by the id of
+/// that name and a record carrying only an id by the id itself: two subnets of ONE zone
+/// are one zone however each of them records it. `None` for a record that states neither,
+/// which is evidence of no zone at all — the same reading [`environment_zone`] takes of a
+/// service access subnet that names none.
+fn subnet_zone(subnet: &ec2_types::Subnet) -> Option<(String, String)> {
+    let stated = |value: &Option<String>| {
+        value
+            .as_deref()
+            .filter(|zone| !zone.is_empty())
+            .map(str::to_string)
+    };
+    match stated(&subnet.availability_zone) {
+        Some(zone_name) => Some((
+            ec2::zone_id_for_zone_name(&zone_name).unwrap_or_else(|| zone_name.clone()),
+            zone_name,
+        )),
+        None => stated(&subnet.availability_zone_id).map(|zone_id| (zone_id.clone(), zone_id)),
+    }
+}
+
+/// The distinct Availability Zones the account's EC2 store holds the subnets of `vpc_id`
+/// in, named as the subnets spell them and sorted, so a refusal names them the same way
+/// for one store whatever order the subnets were created in.
+fn vpc_subnet_zones(store: &ec2::ComAmazonawsEc2Amazonec2State, vpc_id: &str) -> Vec<String> {
+    let by_zone: std::collections::BTreeMap<String, String> = store
+        .subnets
+        .values()
+        .filter(|subnet| subnet.vpc_id.as_deref() == Some(vpc_id))
+        .filter_map(subnet_zone)
+        .collect();
+    let mut zones: Vec<String> = by_zone.into_values().collect();
+    zones.sort();
+    zones.dedup();
+    zones
+}
+
+/// Every failure of the preconditions that the network a `CreateEnvironment` request
+/// names is one an environment can be deployed into: the VPC exists, all of ITS subnets
+/// exist in a single Availability Zone, and the service access subnet is one of them.
+///
+/// The single-zone requirement is the `vpcId` member's own ("Amazon EVS requires that all
+/// VPC subnets exist in a single Availability Zone in a Region where the service is
+/// available"), and it is the premise everything this service places for the environment
+/// rests on: [`environment_zone`] takes the service access subnet's zone as the zone the
+/// VLAN subnets and the instance each host IS are placed in, which states a fact about the
+/// caller's VPC that only this check makes true.
+///
+/// The subnets are only judged once the VPC resolves — a subnet is identified within the
+/// VPC that holds it, so an unknown VPC leaves nothing to judge them against, and the
 /// refusal then names only the VPC. An unreadable EC2 store reports no failure at all.
 pub fn network_failures<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -148,15 +226,19 @@ pub fn network_failures<Eng: Send + Sync + 'static>(
     if !store.vpcs.contains_key(vpc_id) {
         return vec![invalid_vpc_clause(vpc_id)];
     }
+    let mut failures = Vec::new();
+    let zones = vpc_subnet_zones(&store, vpc_id);
+    if zones.len() > 1 {
+        failures.push(multi_zone_vpc_clause(vpc_id, &zones));
+    }
     let subnet_in_vpc = store
         .subnets
         .get(service_access_subnet_id)
         .is_some_and(|subnet| subnet.vpc_id.as_deref() == Some(vpc_id));
-    if subnet_in_vpc {
-        Vec::new()
-    } else {
-        vec![invalid_subnet_clause(service_access_subnet_id, vpc_id)]
+    if !subnet_in_vpc {
+        failures.push(invalid_subnet_clause(service_access_subnet_id, vpc_id));
     }
+    failures
 }
 
 /// The clause stated for a `securityGroups` entry that is not a security group of the VPC
@@ -1238,7 +1320,9 @@ pub fn vlan_placement_failures<Eng: Send + Sync + 'static>(
 /// "Amazon EVS requires that all VPC subnets exist in a single Availability Zone in a
 /// Region where the service is available" (`vpcId` doc), and the service access subnet
 /// is one of those subnets, so ITS zone is the environment's zone and the VLAN subnets
-/// are provisioned there. A service access subnet the store holds without a zone leaves
+/// are provisioned there. That is no premise taken on trust: [`network_failures`] refuses
+/// a create whose VPC holds subnets in more than one zone, so the subnet's zone IS the
+/// VPC's. A service access subnet the store holds without a zone leaves
 /// the Region's first zone, which is the zone `CreateSubnet` itself picks for a request
 /// that names none; `None` when neither names one, which is no zone to put a subnet in.
 ///
