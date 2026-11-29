@@ -59,14 +59,9 @@ const ABSENT_UUID: &str = "00000000-0000-0000-0000-000000000000";
 const UNAUTHORIZED: &str = "UnauthorizedException";
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// The modelled error a constraint on a value that travelled in the request URI keeps:
-/// the body-schema check never sees it, so it is the service's own refusal.
+/// The modelled error every constraint this model declares is refused with, whichever
+/// constraint was broken and wherever in the request the offending value travelled.
 const VALIDATION: &str = "ValidationException";
-
-/// The code this endpoint answers a BODY value outside a modelled `@length` bound with.
-/// It is not a modelled operation error: the check is made where the body is read, in
-/// front of the service's own validation.
-const BAD_REQUEST: &str = "BadRequestException";
 
 /// One wire answer, reduced to what a client branches on.
 #[derive(Debug)]
@@ -233,8 +228,7 @@ fn absent_labels() -> Vec<(&'static str, String)> {
 /// len 1..255 with the same pattern; `contactArn` len 1..2048 pattern
 /// `^arn:[a-z-]+?:[a-z-]+?:[a-z0-9-]*?:([0-9]{12})?:[a-zA-Z0-9-:/]+$`;
 /// `clientToken` len 1..4096), with the code an AUTHORIZED caller gets for each: the
-/// boundary's `BadRequestException` for a body value outside a `@length` bound, and the
-/// modelled `ValidationException` for every class the service validates itself.
+/// modelled `ValidationException`, for every constraint class alike.
 fn create_session_bodies() -> Vec<(&'static str, Value, &'static str)> {
     vec![
         ("a body the model accepts", json!({ "name": "a-session" }), ""),
@@ -247,7 +241,7 @@ fn create_session_bodies() -> Vec<(&'static str, Value, &'static str)> {
         (
             "a description under the Description minimum length",
             json!({ "name": "a-session", "description": "" }),
-            BAD_REQUEST,
+            VALIDATION,
         ),
         (
             "a contactArn outside the GenericArn pattern",
@@ -257,7 +251,7 @@ fn create_session_bodies() -> Vec<(&'static str, Value, &'static str)> {
         (
             "a clientToken under the ClientToken minimum length",
             json!({ "name": "a-session", "clientToken": "" }),
-            BAD_REQUEST,
+            VALIDATION,
         ),
     ]
 }

@@ -22,10 +22,9 @@
 //!   for the shared name — exactly one service claims every request, and no route of this
 //!   model is answered by a routing failure (`500 AmbiguousService`, `404 UnknownService`);
 //! * a value outside a modelled enumeration's value set is refused with HTTP 400 and the
-//!   error code `BadRequestException`, for every operation and every enum member, including
-//!   an operation that is still scaffolded — the refusal happens where the body is read,
-//!   before the handler — while a constraint this service validates itself keeps the
-//!   modelled `ValidationException`.
+//!   modelled error code `ValidationException`, for every operation and every enum member,
+//!   including an operation that is still scaffolded — the validating walk refuses the
+//!   request before any handler runs — and so is every other constraint class.
 //!
 //! The cross-service halves (which of the two mounted views claims a request, and that both
 //! word the enum refusal the same way) are pinned in `core/router/tests/all/`, the only
@@ -415,17 +414,18 @@ async fn every_modelled_route_is_answered_by_the_service_and_never_by_a_routing_
 }
 
 #[tokio::test]
-async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
+async fn a_value_outside_a_modelled_enum_is_refused_with_the_modelled_error() {
     let router = router();
 
     // (case, method, uri, body, expected status, expected error code)
     //
     // One row per enumeration the model declares on an INPUT member, spanning both an
-    // implemented operation and a still-scaffolded one (the refusal happens where the body
-    // is read, so the scaffold's 501 never gets the chance to answer), a member on the
-    // request's top level and one nested inside a structure, and — as controls — the same
-    // operations with a value the enum does declare, plus a violation of a constraint the
-    // service validates itself, which keeps the modelled `ValidationException`.
+    // implemented operation and a still-scaffolded one (the validating walk refuses the
+    // request before any handler runs, so the scaffold's 501 never gets the chance to
+    // answer), a member on the request's top level and one nested inside a structure, and —
+    // as controls — the same operations with a value the enum does declare, plus a
+    // violation of another constraint class, which carries the same modelled
+    // `ValidationException`.
     //
     // The value sets are the model's own: `AssistantType` [AGENT], `AssociationType`
     // [KNOWLEDGE_BASE], `KnowledgeBaseType` [CUSTOM, EXTERNAL, QUICK_RESPONSES],
@@ -439,7 +439,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
             "/assistants".to_string(),
             json!({"name": "enum-row-1", "type": "NOT_A_REAL_ASSISTANT_TYPE"}),
             400,
-            "BadRequestException",
+            "ValidationException",
         ),
         (
             "CreateAssistant with a lowercased AssistantType value",
@@ -447,7 +447,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
             "/assistants".to_string(),
             json!({"name": "enum-row-2", "type": "agent"}),
             400,
-            "BadRequestException",
+            "ValidationException",
         ),
         (
             "CreateKnowledgeBase with a knowledgeBaseType outside KnowledgeBaseType",
@@ -455,7 +455,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
             "/knowledgeBases".to_string(),
             json!({"name": "enum-row-3", "knowledgeBaseType": "NOT_A_KNOWLEDGE_BASE_TYPE"}),
             400,
-            "BadRequestException",
+            "ValidationException",
         ),
         (
             "CreateAssistantAssociation with an associationType outside AssociationType",
@@ -466,7 +466,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
                 "association": {"knowledgeBaseId": ID}
             }),
             400,
-            "BadRequestException",
+            "ValidationException",
         ),
         (
             "StartImportJob with an importJobType outside ImportJobType",
@@ -474,7 +474,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
             format!("/knowledgeBases/{ID}/importJobs"),
             json!({"importJobType": "NOT_AN_IMPORT_JOB_TYPE", "uploadId": "upload-1"}),
             400,
-            "BadRequestException",
+            "ValidationException",
         ),
         (
             "SearchContent with a nested filter field outside FilterField",
@@ -488,7 +488,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
                 }
             }),
             400,
-            "BadRequestException",
+            "ValidationException",
         ),
         (
             "SearchContent with a nested filter operator outside FilterOperator",
@@ -502,7 +502,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
                 }
             }),
             400,
-            "BadRequestException",
+            "ValidationException",
         ),
         // The refused value is echoed into the message, so a value carrying the error
         // envelope's own metacharacters must come back as a well-formed JSON body with the
@@ -514,7 +514,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
             "/assistants".to_string(),
             json!({"name": "enum-row-8", "type": "\"}, \"__type\": \"Spoofed\", \"x\": \""}),
             400,
-            "BadRequestException",
+            "ValidationException",
         ),
         (
             "CreateAssistant with a type that carries a backslash, a newline and markup",
@@ -522,7 +522,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
             "/assistants".to_string(),
             json!({"name": "enum-row-9", "type": "A\\B\nC</script>"}),
             400,
-            "BadRequestException",
+            "ValidationException",
         ),
         (
             "CreateAssistant breaking BOTH the enum and the Name pattern",
@@ -530,7 +530,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
             "/assistants".to_string(),
             json!({"name": "!!!", "type": "NOT_A_REAL_ASSISTANT_TYPE"}),
             400,
-            "BadRequestException",
+            "ValidationException",
         ),
     ];
 
@@ -549,8 +549,8 @@ async fn a_value_outside_a_modelled_enum_is_refused_as_a_bad_request() {
         );
     }
 
-    // The controls: a declared enum value is NOT refused this way, and a constraint this
-    // service validates itself answers the error its model declares for it.
+    // The controls: a declared enum value is NOT refused at all, and another constraint
+    // class carries the same modelled error.
     let controls: Vec<(&str, &str, String, Value, &str)> = vec![
         (
             "CreateAssistant with the AssistantType value the model declares",

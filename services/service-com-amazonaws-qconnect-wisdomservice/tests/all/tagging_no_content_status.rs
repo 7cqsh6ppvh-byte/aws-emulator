@@ -363,7 +363,7 @@ async fn a_refusal_and_a_response_carrying_members_keep_their_own_status() {
         refused.status, refused.body
     );
     assert!(
-        refused.error_type.contains("BadRequestException"),
+        refused.error_type.contains("ValidationException"),
         "case {case:?}: expected the code this endpoint refuses a value outside a modelled \
          bound with, got x-amzn-errortype {:?} with {}",
         refused.error_type,

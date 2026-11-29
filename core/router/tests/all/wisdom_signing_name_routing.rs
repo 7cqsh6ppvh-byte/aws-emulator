@@ -17,15 +17,15 @@
 //! `wisdom_qconnect_signing_name_routing.rs`; this suite does not restate them. What it
 //! adds is the ONE endpoint-wide property neither that suite nor a service-level suite
 //! asserts, because it needs both registrations mounted at once: a value outside a
-//! modelled enumeration's value set is refused with HTTP 400, the error code
-//! `BadRequestException` — the deserialization boundary's code — and the one sentence this
-//! endpoint states for a body it will not read, whichever view answers the request, the
-//! shared endpoint name's or the legacy model's own registration key's, while a constraint
-//! a view validates itself keeps the modelled `ValidationException`.
+//! constraint a model declares is refused with HTTP 400, the modelled error code
+//! `ValidationException` and AWS's constraint-violation sentence — the violation count, the
+//! value submitted, the member path it sat at and the requirement it broke, with an
+//! enumerated type's admissible set listed in sorted order — whichever view answers the
+//! request, the shared endpoint name's or the legacy model's own registration key's.
 //!
 //! Rows span the keys a request can resolve to, the enumerations the two models declare
 //! (one shared by both, one only the superset model has), an implemented and a scaffolded
-//! operation, and the two refusal classes.
+//! operation, and the other constraint classes.
 
 use std::sync::Arc;
 
@@ -47,11 +47,19 @@ const LEGACY_REGISTRATION_KEY: &str = "com-amazonaws-wisdom-wisdomservice";
 /// An example `UuidOrArn` path label: the form every id label in both models takes.
 const ID: &str = "11111111-1111-1111-1111-111111111111";
 
-/// The error code the boundary that reads a request body answers with, and the one
-/// sentence it words that refusal with — neither of them a modelled operation error,
-/// because the refusal is made before any handler runs.
-const BODY_REFUSAL_CODE: &str = "BadRequestException";
-const INVALID_REQUEST_BODY: &str = "Invalid request body";
+/// The error code every constraint class of either model is refused with: the one both
+/// models declare for input an operation will not accept, and the only constraint-refusal
+/// code either declares.
+const VALIDATION: &str = "ValidationException";
+
+/// The clause a refusal of a value outside an enumeration states, with the admissible set
+/// in the sorted order this endpoint lists one in.
+fn enum_clause(value: &str, member: &str, permitted: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: Member must satisfy enum value set: [{permitted}]"
+    )
+}
 
 type QConnect =
     service_com_amazonaws_qconnect_wisdomservice::EmulatedService<engine::InMemoryEngine>;
@@ -121,18 +129,37 @@ async fn call(
     (status, code, parsed)
 }
 
+/// One row: the case, the method, the URI, the route key the request's scope resolves to,
+/// the JSON body, the expected status and error code, and the whole message the refusal
+/// states (`None` where only the class is asserted).
+type RefusalRow = (
+    &'static str,
+    &'static str,
+    String,
+    &'static str,
+    Value,
+    u16,
+    &'static str,
+    Option<String>,
+);
+
 #[tokio::test]
 async fn an_undeclared_enum_value_is_refused_the_same_way_by_either_view() {
     let router = router_with_both_views();
 
-    // (case, method, uri, route key, body, expected status, expected code)
+    // (case, method, uri, route key, body, expected status, expected code, expected message)
     //
     // The same class of input under both keys: the enumerations both models declare
     // (`AssistantType` [AGENT], `KnowledgeBaseType` [EXTERNAL, CUSTOM, QUICK_RESPONSES, …])
     // and one only the superset model declares (`AIAgentType`), on an implemented and on a
-    // scaffolded operation, against the controls for the refusal class each view validates
-    // itself.
-    let rows: Vec<(&str, &str, String, &str, Value, u16, &str)> = vec![
+    // scaffolded operation, against the controls — the other constraint classes, which
+    // carry the same code with their own requirement stated.
+    //
+    // `KnowledgeBaseType` is declared with FEWER values in the legacy model than in the
+    // superset one (it has no MESSAGE_TEMPLATES or MANAGED), so the admissible set a refusal
+    // lists is the set the model that served the request declares — the one fact about this
+    // clause the two views do not share.
+    let rows: Vec<RefusalRow> = vec![
         (
             "CreateAssistant with a type outside AssistantType, shared endpoint name",
             "POST",
@@ -140,7 +167,8 @@ async fn an_undeclared_enum_value_is_refused_the_same_way_by_either_view() {
             SHARED_SIGNING_NAME,
             json!({"name": "enum-1", "type": "NOT_A_REAL_ASSISTANT_TYPE"}),
             400,
-            "BadRequestException",
+            VALIDATION,
+            Some(enum_clause("NOT_A_REAL_ASSISTANT_TYPE", "type", "AGENT")),
         ),
         (
             "CreateAssistant with a type outside AssistantType, legacy registration key",
@@ -149,7 +177,8 @@ async fn an_undeclared_enum_value_is_refused_the_same_way_by_either_view() {
             LEGACY_REGISTRATION_KEY,
             json!({"name": "enum-2", "type": "NOT_A_REAL_ASSISTANT_TYPE"}),
             400,
-            "BadRequestException",
+            VALIDATION,
+            Some(enum_clause("NOT_A_REAL_ASSISTANT_TYPE", "type", "AGENT")),
         ),
         (
             "CreateKnowledgeBase with a knowledgeBaseType outside KnowledgeBaseType, \
@@ -159,7 +188,12 @@ async fn an_undeclared_enum_value_is_refused_the_same_way_by_either_view() {
             SHARED_SIGNING_NAME,
             json!({"name": "enum-3", "knowledgeBaseType": "NOT_A_KNOWLEDGE_BASE_TYPE"}),
             400,
-            "BadRequestException",
+            VALIDATION,
+            Some(enum_clause(
+                "NOT_A_KNOWLEDGE_BASE_TYPE",
+                "knowledgeBaseType",
+                "CUSTOM, EXTERNAL, MANAGED, MESSAGE_TEMPLATES, QUICK_RESPONSES",
+            )),
         ),
         (
             "CreateKnowledgeBase with a knowledgeBaseType outside KnowledgeBaseType, \
@@ -169,7 +203,12 @@ async fn an_undeclared_enum_value_is_refused_the_same_way_by_either_view() {
             LEGACY_REGISTRATION_KEY,
             json!({"name": "enum-4", "knowledgeBaseType": "NOT_A_KNOWLEDGE_BASE_TYPE"}),
             400,
-            "BadRequestException",
+            VALIDATION,
+            Some(enum_clause(
+                "NOT_A_KNOWLEDGE_BASE_TYPE",
+                "knowledgeBaseType",
+                "CUSTOM, EXTERNAL, QUICK_RESPONSES",
+            )),
         ),
         (
             "CreateAIAgent with a type outside AIAgentType — an enum only the superset \
@@ -184,10 +223,17 @@ async fn an_undeclared_enum_value_is_refused_the_same_way_by_either_view() {
                 "configuration": {"manualSearchAIAgentConfiguration": {}}
             }),
             400,
-            "BadRequestException",
+            VALIDATION,
+            Some(enum_clause(
+                "NOT_AN_AI_AGENT_TYPE",
+                "type",
+                "ANSWER_RECOMMENDATION, CASE_SUMMARIZATION, EMAIL_GENERATIVE_ANSWER, \
+                 EMAIL_OVERVIEW, EMAIL_RESPONSE, MANUAL_SEARCH, NOTE_TAKING, ORCHESTRATION, \
+                 SELF_SERVICE",
+            )),
         ),
-        // Controls: the refusal classes each view validates itself keep the code their
-        // models declare.
+        // Controls: the other constraint classes carry the same code, each stating its own
+        // requirement rather than the enumeration clause.
         (
             "CreateAssistant with a name outside the modelled Name pattern, shared \
              endpoint name",
@@ -196,7 +242,8 @@ async fn an_undeclared_enum_value_is_refused_the_same_way_by_either_view() {
             SHARED_SIGNING_NAME,
             json!({"name": "!!!", "type": "AGENT"}),
             400,
-            "ValidationException",
+            VALIDATION,
+            None,
         ),
         (
             "CreateAssistant with the required name absent, legacy registration key",
@@ -205,27 +252,37 @@ async fn an_undeclared_enum_value_is_refused_the_same_way_by_either_view() {
             LEGACY_REGISTRATION_KEY,
             json!({"type": "AGENT"}),
             400,
-            "ValidationException",
+            VALIDATION,
+            None,
         ),
     ];
 
-    for (case, method, uri, route_key, body, expected_status, expected_code) in rows {
-        let (status, code, parsed) =
-            call(&router, method, &uri, route_key, Some(&body)).await;
+    for (case, method, uri, route_key, body, expected_status, expected_code, expected_message) in
+        rows
+    {
+        let (status, code, parsed) = call(&router, method, &uri, route_key, Some(&body)).await;
         assert_eq!(
             (status, code.as_str()),
             (expected_status, expected_code),
             "case {case:?}: expected HTTP {expected_status} {expected_code:?}, got {status} \
              {code:?} ({parsed})"
         );
-        if expected_code == BODY_REFUSAL_CODE {
-            // One endpoint, one answer: the sentence is the same whichever view served the
-            // request, and it carries nothing of the request.
-            assert_eq!(
-                parsed.get("message").and_then(Value::as_str),
-                Some(INVALID_REQUEST_BODY),
-                "case {case:?}: expected the one sentence this class states, got {parsed}"
-            );
+        let message = parsed
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match expected_message {
+            // One endpoint, one sentence: the clause reads the same whichever view served
+            // the request, down to the admissible set that view's model declares.
+            Some(expected) => assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            ),
+            None => assert!(
+                message.contains("failed to satisfy constraint: ")
+                    && !message.contains("enum value set"),
+                "case {case:?}: expected this class's own requirement stated, got {message:?}"
+            ),
         }
     }
 }

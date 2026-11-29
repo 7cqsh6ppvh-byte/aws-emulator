@@ -75,109 +75,48 @@
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
-use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service, ViolationKind};
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
 /// The data planes this service publishes URLs into, served behind the emulator's own
 /// authentication.
 mod data_plane;
 
-/// The error code this endpoint answers a request the boundary in front of the service
-/// refuses with: `BadRequestException`, HTTP 400.
+/// `refusal` with every enumerated type's value set listed in LEXICOGRAPHIC order, and any
+/// refusal that carries no violation returned as it came.
 ///
-/// It is NOT a modelled error — no operation in this model (nor in the legacy Amazon
-/// Connect Wisdom view of the same endpoint) declares it
-/// (`smithy_query(query="operation", operation="CreateAssistant")`:
-/// `AccessDeniedException`, `ConflictException`, `ServiceQuotaExceededException`,
-/// `ValidationException`) — because the refusal is made where the request body is read
-/// against the operation's input schema, in front of the operation's own validation. TWO
-/// classes reach it, both recorded for this endpoint:
+/// A refusal of a value outside an enumerated type names the values that type admits, and
+/// this endpoint states that set sorted: this model declares a type's members in an order of
+/// its own (`smithy_query(query="shape",shape="MessageType")` reads `TEXT`,
+/// `TOOL_USE_RESULT`, `DATA`), which is a fact about the model and not about the type. The
+/// re-ordering happens BEFORE the clauses are rendered, so the envelope, the error count,
+/// the member path, the echoed value and every requirement sentence still come from the one
+/// place that writes them, and the order itself is the fleet's one home for it
+/// (`service_common::validation_message::in_sorted_enum_order`).
 ///
-/// * a value outside a modelled enumeration's value set, which the input shape cannot hold
-///   at all;
-/// * a body value outside a modelled `@length` bound.
+/// The order is over the declared values themselves rather than over a table of enums here,
+/// so every member targeting any enumerated type of this model — at any depth, carried in
+/// the body or in the query string — is stated alike, and a type the model gains needs no
+/// row anywhere. Which values a member ADMITS is never decided here: that stays the type the
+/// member targets, and only the ORDER the admissible set is listed in moves.
 ///
-/// Both are answered with the one sentence [`INVALID_REQUEST_BODY_MESSAGE`] states — the
-/// recorded wire answer for each of them.
-///
-/// Every other refusal class keeps the error its model declares: a value outside a
-/// `@pattern`, an absent `@required` member, a value outside a `@range` and a `@length`
-/// refusal of a value that travelled in the query string are all the modelled
-/// `ValidationException`, with the constraint-stating sentence AWS words it with.
-///
-/// The legacy Amazon Connect Wisdom view of this endpoint
-/// (`services/service-com-amazonaws-wisdom-wisdomservice/src/service.rs`) answers under its
-/// own registration key rather than the `wisdom` endpoint identity this view serves, and
-/// words its own refusals from its own constants.
-///
-/// The code itself is owned by `crate::scaffolded::BAD_REQUEST_CODE`, so the class a
-/// handler refuses through `crate::scaffolded::Scaffolded::bad_request` and the class the
-/// boundary catches here carry ONE code rather than drifting apart.
-const BODY_REFUSAL_CODE: &str = crate::scaffolded::BAD_REQUEST_CODE;
-
-/// The sentence this endpoint refuses a body the boundary in front of the service will not
-/// read with. It carries NOTHING from the request — no value, member name or bound — which
-/// is what the recorded wire answers of this endpoint for both of that boundary's classes
-/// carry.
-///
-/// The sentence itself is the workspace's ONE copy of it
-/// (`service_common::front_door::INVALID_REQUEST_BODY`), which several AWS REST services
-/// answer a body their front door will not read with, so it cannot drift per crate. What
-/// is this service's own is only WHICH classes are refused there — see
-/// [`refuses_the_request_body`] — and the legacy Amazon Connect Wisdom view of this
-/// endpoint words the enumeration class from the same shared constant.
-const INVALID_REQUEST_BODY_MESSAGE: &str = ::service_common::front_door::INVALID_REQUEST_BODY;
-
-/// The member names this model binds to the request QUERY STRING whose values a modelled
-/// `@length` bound can refuse: the continuation tokens
-/// (`smithy_query(query="operation",operation="ListKnowledgeBases,GetRecommendations,GetNextMessage")`
-/// gives `nextToken`, `nextChunkToken` and `nextMessageToken` as `@httpQuery` members of
-/// `NextToken`/`NonEmptyString`, both `len 1..`).
-///
-/// A length refusal of one of these is NOT a refusal of the request BODY — the value
-/// travelled in the URI, which the body check never reads — so it keeps the modelled
-/// `ValidationException` this service declares for input it validates itself. Every other
-/// member a `@length` bound can refuse in this model is a body member: a path label is
-/// refused by its `@pattern` and a query integer by its `@range`, and neither of those
-/// classes is answered here.
-///
-/// Matched by NAME because this seam is handed the violation alone, never the operation
-/// whose schema bound the member; the one place that costs anything is `QueryAssistant`,
-/// which carries `nextToken` in its body, where a length refusal of it therefore also
-/// keeps the modelled error. See [`refuses_the_request_body`].
-const QUERY_TOKEN_MEMBERS: [&str; 3] = ["nextToken", "nextChunkToken", "nextMessageToken"];
-
-/// Whether these violations include a refusal of the request BODY by the boundary that
-/// reads it against the operation's input schema: a value outside a modelled
-/// enumeration's value set, which the input shape cannot hold at all, or a `@length`
-/// violation on a member the request did not carry in its query string
-/// ([`QUERY_TOKEN_MEMBERS`]).
-///
-/// `any`, not `all`: the body is checked against the operation's input schema BEFORE the
-/// service validates anything, so a request whose body that check rejects is answered
-/// there whatever else the same request also gets wrong — which keeps the answer
-/// independent of the order the members happen to be walked in.
-///
-/// Only the first path segment is looked at: a violation inside a structure, a list
-/// element or a map entry (`searchExpression.filters.1.member.field`) is a violation of
-/// the body member that carries it, and no query parameter has members of its own.
-fn refuses_the_request_body(violations: &[smithy_server_runtime::Violation]) -> bool {
-    violations.iter().any(|violation| {
-        let member = violation
-            .path
-            .split('.')
-            .next()
-            .unwrap_or(violation.path.as_str());
-        match violation.kind {
-            // An enumeration's value set is part of the input SHAPE, so the refusal is the
-            // boundary's wherever the value travelled.
-            ViolationKind::EnumValue(_) => true,
-            ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => {
-                !QUERY_TOKEN_MEMBERS.contains(&member)
-            }
-            _ => false,
-        }
-    })
+/// The legacy Amazon Connect Wisdom view of this SAME endpoint
+/// (`services/service-com-amazonaws-wisdom-wisdomservice/src/service.rs`) states its
+/// constraint refusals identically, from its own copy of this function and of
+/// `override_refusal`: the two are one endpoint, so a client must not get a different code
+/// or sentence for the same input depending on which key it addressed. Change one and
+/// change the other.
+fn in_lexicographic_enum_order(refusal: &Refusal) -> Refusal {
+    match refusal {
+        Refusal::Invalid(violations) => Refusal::Invalid(
+            violations
+                .iter()
+                .map(::service_common::validation_message::in_sorted_enum_order)
+                .collect(),
+        ),
+        // An authentication refusal carries no violation to re-order.
+        other => other.clone(),
+    }
 }
 
 /// Every member of this model that declares `@timestampFormat("date-time")`, by the
@@ -488,34 +427,31 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // which is also what this service's model declares for a constraint it
         // validates itself).
         //
-        // Two classes are refused by the boundary in front of the service instead, with
-        // the code [`BODY_REFUSAL_CODE`] names and the one sentence
-        // [`INVALID_REQUEST_BODY_MESSAGE`] states: a value outside a modelled enumeration's
-        // value set, which the input shape cannot hold at all, and a body value outside a
-        // modelled `@length` bound. Neither answer carries anything from the request — the
-        // offending value, the member name and the bound or value set are all absent from
-        // it — which is what the recorded wire answers of this endpoint for those classes
-        // carry.
+        // EVERY modelled input constraint this model declares is refused the one way: 400
+        // with the error code the operation declares for input it will not accept
+        // (`ValidationException` — every operation of this model declares it and none
+        // declares any other code for a constraint violation), carrying AWS's
+        // constraint-violation sentence, which names the violation count, the member the
+        // request carried the offending value at and the requirement that value broke. That
+        // holds whichever constraint was broken (a `@length` bound, a `@range`, a
+        // `@pattern`, an enumerated type's value set, an absent `@required` member) and
+        // wherever the value travelled (the body, a path label or the query string): the
+        // member path and the requirement are properties of the model, not of which part of
+        // the request carried the value.
         //
-        // Every other class — a `@pattern`, an absent `@required` member, a `@range`, and
-        // a length refusal of a value that travelled in the query string — is stated by
-        // the workspace's ONE renderer of an AWS constraint refusal,
-        // `service_common::aws_validation_refusal`: it keeps the framework's envelope, its
-        // member paths and every other requirement, and restates only the two renderings
-        // that are AWS's rather than the framework's — a `@pattern` quoted without the
-        // whole-value anchors a model wraps the service's expression in, and a collection's
-        // `@length` clause stated without a value half. The code and status stay the
-        // framework's own for that class, 400 `ValidationException`, which is also what
-        // this service's model declares for a constraint it validates itself.
-        match refusal {
-            Refusal::Invalid(violations) if refuses_the_request_body(violations) => {
-                Some(Refused {
-                    code: BODY_REFUSAL_CODE.to_string(),
-                    message: INVALID_REQUEST_BODY_MESSAGE.to_string(),
-                })
-            }
-            _ => ::service_common::aws_validation_refusal(refusal),
-        }
+        // The sentence is stated by the workspace's ONE renderer of an AWS constraint
+        // refusal, `service_common::aws_validation_refusal`: it keeps the framework's
+        // envelope, its member paths, its error count and every other requirement, and
+        // restates only the two renderings that are AWS's rather than the framework's — a
+        // `@pattern` quoted without the whole-value anchors a model wraps the service's
+        // expression in, and a collection's `@length` clause stated without a value half. A
+        // member this model marks `@sensitive` states no value either, which the framework
+        // itself drops from the clause (the generated schemas carry that trait), so a
+        // refused query, prompt or message never travels back in an error body.
+        //
+        // The one thing chosen here is the ORDER an enumerated type's admissible set is
+        // listed in — see [`in_lexicographic_enum_order`].
+        ::service_common::aws_validation_refusal(&in_lexicographic_enum_order(refusal))
     }
 
     fn override_routing_error(
