@@ -894,3 +894,46 @@ pub async fn json_rpc(
     };
     (status, parsed)
 }
+
+/// Send one `restJson1` call against a service mounted BESIDE Auto Scaling, the way a client
+/// makes it: the operation's own method and path, a JSON body where it carries one, and a
+/// credential scoped to `signing_name`, which is what the router picks the service from.
+///
+/// THE ONE COPY for every suite here that drives a `restJson1` service over the wire, beside
+/// [`json_rpc`] for an `awsJson` one — a notification this service delivers by invoking a
+/// function is observed where a client observes it, so the function and its grant are created
+/// through that service's own wire.
+pub async fn rest_json(
+    router: &MultiServiceRouter,
+    signing_name: &str,
+    method: &str,
+    path: &str,
+    body: Option<::serde_json::Value>,
+) -> (u16, ::serde_json::Value) {
+    let payload = body.map(|value| value.to_string()).unwrap_or_default();
+    let request = http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
+        .header("content-type", "application/json")
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/{signing_name}\
+                 /aws4_request, SignedHeaders=host, Signature=abc"
+            ),
+        )
+        .body(bytes::Bytes::from(payload))
+        .expect("a valid request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let answered = response.body().clone();
+    let parsed = if answered.is_empty() {
+        ::serde_json::json!({})
+    } else {
+        ::serde_json::from_slice(&answered).unwrap_or_else(|_| {
+            ::serde_json::json!({ "__unparsed": String::from_utf8_lossy(&answered) })
+        })
+    };
+    (status, parsed)
+}

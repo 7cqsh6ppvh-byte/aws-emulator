@@ -11,10 +11,11 @@
 //! "autoscaling:TEST_NOTIFICATION""
 //! (`smithy_query(query="doc",shape="PutLifecycleHookType",member="NotificationTargetARN")`),
 //! and the role beside it is "the ARN of the IAM role that allows the Auto Scaling group to
-//! publish to the specified notification target" (same shape, `RoleARN`). So a call that
-//! names either half of that pair PUBLISHES the message to the target the hook would stand
-//! with, under the role it would stand with, and the publish is part of the call rather than
-//! something the next capacity change gets to:
+//! publish to the specified notification target", "valid only if the notification target is an
+//! Amazon SNS topic or an Amazon SQS queue" (same shape, `RoleARN`). So a call that names either
+//! half of that pair PUBLISHES the message to the target the hook would stand with, under the
+//! role it would stand with, and the publish is part of the call rather than something the next
+//! capacity change gets to:
 //!
 //! * a role the account's own IAM answers may NOT perform the publish on that target makes
 //!   the call fail — synchronously, with `ValidationError` and
@@ -23,6 +24,11 @@
 //! * a role that may publish makes the call succeed AND the target receive one
 //!   `autoscaling:TEST_NOTIFICATION` for the group, which is the only thing that proves the
 //!   pair is usable before an instance is ever held by the hook.
+//!
+//! This module is about the targets that pair carries a role FOR. A target this service notifies
+//! by INVOKING it carries no role, so what admits its test message is the target's own resource
+//! policy ([`super::lifecycle_hook_invoked_target`]) — the same rule, asked of the configuration
+//! that governs that kind of target.
 //!
 //! The rule is the one the model states for the door that PUTS a hook: it is
 //! `PutLifecycleHookType$NotificationTargetARN` that carries the sentence about the test
@@ -118,7 +124,7 @@ pub fn unable_to_publish_message(target_arn: &str, role_arn: &str) -> String {
 }
 
 /// The test message `target_arn` is owed for `group`, or `None` when the value names no
-/// target this service publishes to.
+/// target this service delivers a message to at all.
 ///
 /// `request_id` is the id of the call that named the target: the notification reports which
 /// request produced it, exactly as the confirmation of a notification configuration does.
@@ -129,7 +135,9 @@ pub fn owed_test_message(
     request_id: &str,
     at: SystemTime,
 ) -> Option<PendingTargetMessage> {
-    publish_action(target_arn)?;
+    if !super::lifecycle_hook_notifications::notified_target(target_arn) {
+        return None;
+    }
     Some(PendingTargetMessage {
         target_arn: target_arn.to_string(),
         message: super::sns_notifications::test_notification_document(group, request_id, at),

@@ -22,17 +22,23 @@
 //! request names is resolved.
 //!
 //! The target and the role are ONE configuration: a write that would leave the hook standing
-//! with a notification target and no role to publish under is refused with `ValidationError`
-//! and stores no hook, whichever of the two members the request carried
-//! ([`crate::state::put_lifecycle_hook`]).
+//! with a notification target it would have to PUBLISH to and no role to publish under is
+//! refused with `ValidationError` and stores no hook, whichever of the two members the request
+//! carried ([`crate::state::put_lifecycle_hook`]).
 //!
 //! A request that names either half of a hook's notification pair is proved against it
 //! before anything is written: the call publishes an `autoscaling:TEST_NOTIFICATION` message
 //! to the target the hook would stand with, under the role it would stand with, so a role IAM
 //! answers may not publish there refuses the call with `ValidationError` and stores no hook
-//! ([`crate::state::lifecycle_hook_test_notification`]). A hook that would stand with a
+//! ([`crate::state::lifecycle_hook_test_notification`]). A hook that would stand with such a
 //! target and NO role is refused for the pair itself, since there would be no role to publish
 //! under at all ([`crate::state::lifecycle_hooks`]).
+//!
+//! The ONE target that stands with no role is the one this service notifies by INVOKING it: the
+//! message is delivered as the service-linked role the group is bound to, so what proves that
+//! target is its OWN resource policy, and a target whose policy admits that invocation to nobody
+//! refuses the call the same way and stores no hook
+//! ([`crate::state::lifecycle_hook_invoked_target`]).
 //!
 //! ## Shape of an operation
 //!
@@ -245,14 +251,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The TARGET and the ROLE the hook WOULD STAND with, which are what the publish below
         // is made to and under: a member the request omits keeps the value the stored hook
-        // carries, and an empty notification target leaves the hook with none. Read in a
-        // critical section that ENDS here, because the decision that follows asks IAM over the
-        // in-process hop — so this service's lock is not held across an await.
+        // carries, and an empty notification target leaves the hook with none. The group's own
+        // service-linked role and ARN are read with them, because a target this service notifies
+        // by INVOKING it is reached as that role and a grant on it may be scoped by that ARN.
+        // Read in a critical section that ENDS here, because the decision that follows asks
+        // another service over the in-process hop — so this service's lock is not held across an
+        // await.
         //
         // A hook belongs to a group, so a name no group answers to is refused in the
         // detail form this operation serves: the detail states that no such group
         // exists, naming the one the request asked for.
-        let (standing_target, standing_role) = {
+        let (standing_target, standing_role, service_linked_role_arn, group_arn) = {
             let mut state = state.lock();
             state.materialize_due(&*self.engine, now);
             let Some(group) = state.groups.get(&group_name) else {
@@ -264,32 +273,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (
                 crate::state::standing_notification_target(stored, &put),
                 crate::state::standing_role_arn(stored, &put),
+                group.service_linked_role_arn.clone(),
+                group.arn.clone(),
             )
         };
 
-        // The pair this call PROVES, if any: a call that names either member of it publishes
-        // the test message to the standing target under the standing role — specifying a
-        // target sends the message to it, and pointing an existing target at another role
-        // sends it under that role. A call that names neither changes nothing about the pair,
-        // and one that CLEARS the target leaves none to prove.
-        let proved = (put.notification_target_arn.is_some() || put.role_arn.is_some())
-            .then(|| standing_target.zip(standing_role))
+        // The target this call PROVES, if any: a call that names either member of the pair
+        // proves the target the hook would stand with — specifying a target sends the message to
+        // it, and pointing an existing target at another role sends it under that role. A call
+        // that names neither changes nothing about the pair, and one that CLEARS the target
+        // leaves none to prove.
+        let proved_target = (put.notification_target_arn.is_some() || put.role_arn.is_some())
+            .then(|| standing_target.clone())
             .flatten();
-        // Proved before the hook is written, so a role IAM answers may not publish there
-        // refuses the call and leaves the group's hooks exactly as they were
-        // ([`crate::state::lifecycle_hook_test_notification`]). Asked with no lock of this
-        // service's store held.
-        if let Some((target, role)) = proved.as_ref() {
-            if let Some(refusal) =
-                crate::state::lifecycle_hook_test_notification::unpublishable_target_error(
-                    ctx,
-                    &crate::state::request_region(ctx.parts()),
-                    target,
-                    role,
-                )
-                .await
-            {
-                return Err(refusal);
+        // Proved before the hook is written, so a target this service cannot carry the message to
+        // refuses the call and leaves the group's hooks exactly as they were. WHICH question is
+        // asked follows from how the target is notified: a target published to under the hook's
+        // role is asked of IAM about that role
+        // ([`crate::state::lifecycle_hook_test_notification`]), and a target notified by being
+        // invoked is asked of the target's own resource policy
+        // ([`crate::state::lifecycle_hook_invoked_target`]). Asked with no lock of this service's
+        // store held.
+        if let Some(target) = proved_target.as_deref() {
+            if crate::state::lifecycle_hook_invoked_target::notified_by_invocation(target) {
+                if let Some(refusal) =
+                    crate::state::lifecycle_hook_invoked_target::uninvocable_target_error(
+                        ctx.callback(),
+                        target,
+                        &service_linked_role_arn,
+                        &group_arn,
+                    )
+                    .await
+                {
+                    return Err(refusal);
+                }
+            } else if let Some(role) = standing_role.as_deref() {
+                if let Some(refusal) =
+                    crate::state::lifecycle_hook_test_notification::unpublishable_target_error(
+                        ctx,
+                        &crate::state::request_region(ctx.parts()),
+                        target,
+                        role,
+                    )
+                    .await
+                {
+                    return Err(refusal);
+                }
             }
         }
 
@@ -349,13 +378,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             let held =
                 holds_launches && state.hold_launches_in_flight(&*self.engine, &group_name, now);
-            // The test message the proved pair is PROVED by, rendered against the group as
+            // The test message the proved target is PROVED by, rendered against the group as
             // it now stands and delivered once the store's lock is released: the target has
-            // to receive it for the pair to be usable, and the role was already answered for
-            // above.
-            let test_messages: Vec<crate::state::PendingTargetMessage> = proved
-                .as_ref()
-                .and_then(|(target, _role)| {
+            // to receive it for the configuration to be usable, and whatever admits the delivery
+            // was already answered for above.
+            let test_messages: Vec<crate::state::PendingTargetMessage> = proved_target
+                .as_deref()
+                .and_then(|target| {
                     state.groups.get(&group_name).and_then(|group| {
                         crate::state::lifecycle_hook_test_notification::owed_test_message(
                             group,

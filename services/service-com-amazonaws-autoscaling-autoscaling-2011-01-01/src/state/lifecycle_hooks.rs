@@ -24,16 +24,23 @@
 //!
 //! # The notification pair
 //!
-//! A hook's notification target and its role are ONE configuration, not two independent
-//! members: the role is "the ARN of the IAM role that allows the Auto Scaling group to
-//! publish to the specified notification target"
-//! (`smithy_query(query="doc",shape="PutLifecycleHookType",member="RoleARN")`), so a hook
-//! holding a target with no role could never publish a notification to it. A write that
-//! would leave the hook STANDING with a target and no role is therefore refused
-//! ([`LifecycleHookRefusal::RoleMissingForNotificationTarget`]) rather than stored, and the
-//! pair is read the way every other member is read — the request's value where it carries
-//! one, the stored hook's otherwise — which is what makes the role "optional when updating
-//! existing hooks" for a hook that already carries one.
+//! A hook's notification target and its role are ONE configuration: the role is "the ARN of the
+//! IAM role that allows the Auto Scaling group to publish to the specified notification target"
+//! (`smithy_query(query="doc",shape="PutLifecycleHookType",member="RoleARN")`), so a hook holding
+//! a target it would have to publish to with no role could never publish a notification to it. A
+//! write that would leave the hook STANDING with such a target and no role is therefore refused
+//! ([`LifecycleHookRefusal::RoleMissingForNotificationTarget`]) rather than stored, and the pair
+//! is read the way every other member is read — the request's value where it carries one, the
+//! stored hook's otherwise — which is what makes the role "optional when updating existing
+//! hooks" for a hook that already carries one.
+//!
+//! The ONE target that stands with NO role is the one this service does not publish to at all:
+//! the role is "valid only if the notification target is an Amazon SNS topic or an Amazon SQS
+//! queue" (same member), and a target this service notifies by INVOKING it
+//! ([`super::lifecycle_hook_invoked_target`]) is reached as the service-linked role the group is
+//! bound to and admitted by the target's own resource policy, so a hook standing with one and no
+//! role is a hook that can still be notified and is stored. Every other standing target keeps the
+//! requirement.
 
 use std::collections::BTreeMap;
 
@@ -83,9 +90,11 @@ pub const DEFAULT_LIFECYCLE_ACTION_RESULT: &str = "ABANDON";
 /// uses to notify you when an instance is in a wait state for the lifecycle hook. You
 /// can specify either an Amazon SNS topic or an Amazon SQS queue"
 /// (`smithy_query(query="doc",shape="PutLifecycleHookType",member="NotificationTargetARN")`),
-/// so the target is a resource of a service Amazon EC2 Auto Scaling publishes a
-/// notification to, and the vendor field of the ARN is what says which. The refusal
-/// below states this set, so a caller is told which vendors it may choose from.
+/// so the target is a resource of a service Amazon EC2 Auto Scaling notifies — by publishing to
+/// it under the hook's role, or by invoking it
+/// ([`super::lifecycle_hook_notifications::notified_target`]) — and the vendor field of the ARN
+/// is what says which. The refusal below states this set, so a caller is told which vendors it
+/// may choose from.
 pub const NOTIFICATION_TARGET_VENDORS: &[&str] = &["sqs", "sns", "lambda"];
 
 /// The result that lets the transition a lifecycle hook holds an instance at CARRY ON,
@@ -164,8 +173,8 @@ pub enum LifecycleHookRefusal {
     /// refusal states the member and both documented bounds, so what the request named is
     /// not carried.
     HeartbeatOutOfRange,
-    /// The write would leave the hook standing with a notification target and no role to
-    /// publish to it under: see this module's own documentation.
+    /// The write would leave the hook standing with a notification target it would have to
+    /// publish to and no role to publish to it under: see this module's own documentation.
     RoleMissingForNotificationTarget,
     /// The group already holds [`MAX_LIFECYCLE_HOOKS_PER_GROUP`] hooks and this request
     /// would create one more.
@@ -238,11 +247,16 @@ pub fn put_lifecycle_hook(
 ) -> Result<(), LifecycleHookRefusal> {
     validate_lifecycle_hook_members(put)?;
 
-    // The pair the hook would STAND with once this write landed: a target with no role to
-    // publish under is a hook that could never deliver a notification, so it is refused
-    // before the first member is written (see this module's own documentation).
+    // The pair the hook would STAND with once this write landed: a target with no role to publish
+    // under is a hook that could never deliver a notification, so it is refused before the first
+    // member is written. The one exception is the target this service notifies by INVOKING it,
+    // which has no role to stand with at all (see this module's own documentation).
     let stored = hooks.get(name);
-    if standing_notification_target(stored, put).is_some()
+    if standing_notification_target(stored, put)
+        .as_deref()
+        .is_some_and(|target| {
+            !super::lifecycle_hook_invoked_target::notified_by_invocation(target)
+        })
         && standing_role_arn(stored, put).is_none()
     {
         return Err(LifecycleHookRefusal::RoleMissingForNotificationTarget);
@@ -481,10 +495,10 @@ pub fn too_many_hooks_message() -> String {
     format!("You cannot have more than {MAX_LIFECYCLE_HOOKS_PER_GROUP} hooks per Auto Scaling group")
 }
 
-/// The message a write that would leave a hook standing with a notification target and no
-/// role to publish under is refused with: the two members it is about, as the model names
-/// them, and nothing else — the sentence states the pairing rule, which is the same whatever
-/// the request carried.
+/// The message a write that would leave a hook standing with a notification target it would have
+/// to publish to under a role, and no role to publish under, is refused with: the two members it
+/// is about, as the model names them, and nothing else — the sentence states the pairing rule,
+/// which is the same whatever the request carried.
 pub fn role_required_for_notification_target_message() -> String {
     "'RoleARN' parameter required when 'NotificationTargetARN' parameter is specified".to_string()
 }

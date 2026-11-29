@@ -7,9 +7,8 @@
 //!
 //! A lifecycle hook's `NotificationTargetARN` is "the Amazon Resource Name (ARN) of the
 //! notification target that Amazon EC2 Auto Scaling uses to NOTIFY YOU when an instance is
-//! in a wait state for the lifecycle hook. You can specify either an Amazon SNS topic or an
-//! Amazon SQS queue. … This operation uses the JSON format when sending notifications to an
-//! Amazon SQS queue"
+//! in a wait state for the lifecycle hook. … This operation uses the JSON format when sending
+//! notifications to an Amazon SQS queue"
 //! (`smithy_query(query="doc",shape="PutLifecycleHookType",member="NotificationTargetARN")`),
 //! and the hook's `NotificationMetadata` is "additional information that you want to include
 //! any time Amazon EC2 Auto Scaling sends a message to the notification target" (same shape).
@@ -31,7 +30,8 @@
 //!
 //! Every message of a lifecycle hook travels the way every notification of this service
 //! does: the AWS SDK over the emulator's own in-process callback
-//! ([`super::sns_notifications`] for a topic, `service_common::sqs_client` for a queue), so
+//! ([`super::sns_notifications`] for a topic, `service_common::sqs_client` for a queue, and
+//! [`super::lifecycle_hook_invoked_target`] for a target that is notified by being INVOKED), so
 //! nothing here opens a socket or leaves the host — the ARN a caller supplied is not an
 //! address this code dials, it is a resource the request is routed to INSIDE this process, so
 //! the target has to be one this emulator itself holds or that target's own service answers
@@ -61,6 +61,18 @@ pub(crate) const SQS_PUBLISH: (&str, &str) = ("sqs", "sqs:SendMessage");
 /// `Publish` to it is authorized by ("Actions defined by Amazon SNS").
 pub(crate) const SNS_PUBLISH: (&str, &str) = ("sns", "sns:Publish");
 
+/// Whether `target_arn` names a target this service delivers a message to at all — one it
+/// publishes to under the hook's role, or one it notifies by invoking it
+/// ([`super::lifecycle_hook_invoked_target`]).
+///
+/// A value of any other vendor, and one this emulator reads no ARN out of, names nothing to
+/// deliver to, so no message is owed for it.
+#[must_use]
+pub fn notified_target(target_arn: &str) -> bool {
+    publish_action(target_arn).is_some()
+        || super::lifecycle_hook_invoked_target::notified_by_invocation(target_arn)
+}
+
 /// One message waiting for the notification target of a lifecycle hook: the target it goes
 /// to and the document that target receives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,13 +84,14 @@ pub struct PendingTargetMessage {
 }
 
 /// The action the publish to `target_arn` is authorized by, or `None` for a value that names
-/// no target this service publishes a notification to.
+/// no target this service publishes a notification to UNDER THE HOOK'S ROLE.
 ///
-/// The vendor field of the ARN is what says which service holds the target — "you can
-/// specify either an Amazon SNS topic or an Amazon SQS queue"
-/// (`PutLifecycleHookType$NotificationTargetARN`) — and each of those two publishes one
-/// action for the delivery. A value of any other vendor, and one this emulator reads no ARN
-/// out of, names nothing to publish to, so there is no publish to authorize.
+/// The vendor field of the ARN is what says which service holds the target, and the two the role
+/// is "valid only if" the target is a resource of — an Amazon SNS topic and an Amazon SQS queue
+/// (`PutLifecycleHookType$RoleARN`) — each publish one action for the delivery. A value of any
+/// other vendor is not published to under a role at all: a function is notified by being INVOKED
+/// ([`super::lifecycle_hook_invoked_target`]), and a value this emulator reads no ARN out of
+/// names nothing to deliver to.
 #[must_use]
 pub fn publish_action(target_arn: &str) -> Option<&'static str> {
     match ::service_common::arn::vendor(target_arn)? {
@@ -96,7 +109,9 @@ pub fn publish_action(target_arn: &str) -> Option<&'static str> {
 #[must_use]
 pub fn owed_for_hold(hold: &PendingLifecycleActionEvent) -> Option<PendingTargetMessage> {
     let target_arn = hold.notification_target_arn.as_deref()?;
-    publish_action(target_arn)?;
+    if !notified_target(target_arn) {
+        return None;
+    }
     Some(PendingTargetMessage {
         target_arn: target_arn.to_string(),
         message: hold_document(hold),
@@ -184,6 +199,17 @@ pub async fn deliver(
             .await;
             continue;
         }
+        if vendor == super::lifecycle_hook_invoked_target::LAMBDA_INVOKE.0 {
+            // A function is not published to: it is RUN with the message as its event, which is
+            // how this service notifies a target it reaches as its own service-linked role.
+            super::lifecycle_hook_invoked_target::invoke(
+                callback,
+                &message.target_arn,
+                &message.message,
+            )
+            .await;
+            continue;
+        }
         if vendor != SQS_PUBLISH.0 {
             continue;
         }
@@ -229,8 +255,9 @@ mod tests {
     }
 
     /// RULE: the publish a notification target receives a message by is the action the
-    /// target's OWN service publishes for a delivery to it, and a value naming no such target
-    /// has none.
+    /// target's OWN service publishes for a delivery to it, and only a target the hook's role
+    /// publishes to under that role has one — a target this service INVOKES has none, and
+    /// neither has a value naming no target at all.
     ///
     /// The rows span the vendors the member admits and the values that name no target at all.
     #[test]
@@ -250,7 +277,7 @@ mod tests {
                 Some("sns:Publish"),
             ),
             (
-                "a vendor this service publishes no notification to",
+                "a function, which is notified by being invoked rather than published to",
                 "arn:aws:lambda:us-west-2:000000000000:function:hook".to_string(),
                 None,
             ),
@@ -266,6 +293,45 @@ mod tests {
             assert_eq!(
                 actual, *expected,
                 "case {case:?}: expected {expected:?} for {target:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a message is owed to every target this service delivers one to — the two it
+    /// publishes to under the hook's role and the one it notifies by invoking it — and to no
+    /// value that names no target at all.
+    #[test]
+    fn a_message_is_owed_to_every_target_this_service_delivers_one_to() {
+        let account = ::engine::emulator_account_id();
+        let rows: &[(&str, String, bool)] = &[
+            ("a queue of this account", queue_arn("hook-q"), true),
+            (
+                "a topic of this account",
+                format!("arn:aws:sns:us-west-2:{account}:hook-t"),
+                true,
+            ),
+            (
+                "a function of this account",
+                format!("arn:aws:lambda:us-west-2:{account}:function:hook"),
+                true,
+            ),
+            (
+                "a bucket, which this service notifies no target of",
+                "arn:aws:s3:::hook-bucket".to_string(),
+                false,
+            ),
+            ("no ARN at all", "not-an-arn".to_string(), false),
+            (
+                "the empty value a request clears a target with",
+                String::new(),
+                false,
+            ),
+        ];
+        for (case, target, expected) in rows {
+            let actual = notified_target(target);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected} for {target:?}, got {actual}"
             );
         }
     }

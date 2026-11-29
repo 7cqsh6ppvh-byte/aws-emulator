@@ -90,6 +90,12 @@ aws-sdk-eventbridge = { version = "1", default-features = false }
 # (`state::sns_notifications`). Only the generated client is needed — the emulator supplies
 # the transport, so the SDK's own HTTPS stack is left out.
 aws-sdk-sns = { version = "1", default-features = false }
+# The AWS SDK for AWS Lambda, driven over the same in-process callback: a lifecycle hook whose
+# notification target is a function is notified by INVOKING that function, and what admits the
+# invocation is the function's own resource-based policy as its service reports it
+# (`state::lifecycle_hook_invoked_target`). Only the generated client is needed — the emulator
+# supplies the transport, so the SDK's own HTTPS stack is left out.
+aws-sdk-lambda = { version = "1", default-features = false }
 # `cron`: the crontab expression a scheduled action's `Recurrence` states its schedule as,
 # read through the maintained parser this workspace already reads cron with rather than a
 # grammar written here (`state::recurrence`).
@@ -125,6 +131,13 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # whose group must hold instances a Classic Load Balancer's health checks ANSWER launches them
 # from a template carrying the program that starts their server.
 base64 = "0.22"
+# AWS Lambda and CloudWatch Logs are mounted beside them for the suite whose lifecycle hook
+# names a FUNCTION as its notification target: the test message is delivered by invoking that
+# function, and the lines the running handler printed are read out of its own log group.
+service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
+# The deployment package that suite uploads is a .zip archive it writes in memory.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

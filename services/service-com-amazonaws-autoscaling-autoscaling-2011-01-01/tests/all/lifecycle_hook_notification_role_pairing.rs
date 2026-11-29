@@ -1,26 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The notification PAIR of a lifecycle hook, over the awsQuery wire: a hook may not be
-//! stored carrying a notification target without the role that publishes to it.
+//! stored carrying a notification target it would have to PUBLISH to without the role that
+//! publishes to it.
 //!
-//! The RULE under test, in one sentence: a hook's `NotificationTargetARN` and its `RoleARN`
-//! are ONE configuration — the role is "the ARN of the IAM role that allows the Auto Scaling
-//! group to publish to the specified notification target"
-//! (`smithy_query(query="doc",shape="PutLifecycleHookType",member="RoleARN")`) — so a write
-//! that would leave the hook standing with a target and no role is refused with HTTP 400
+//! The RULE under test, in one sentence: a hook's `NotificationTargetARN` and its `RoleARN` are
+//! ONE configuration — the role is "the ARN of the IAM role that allows the Auto Scaling group to
+//! publish to the specified notification target"
+//! (`smithy_query(query="doc",shape="PutLifecycleHookType",member="RoleARN")`) — so a write that
+//! would leave the hook standing with such a target and no role is refused with HTTP 400
 //! `ValidationError` and stores nothing, while the identical write with a role standing is
 //! served and read back off the group. The role is "required for new lifecycle hooks, but
-//! optional when updating existing hooks" (same member), so the role that STANDS is the one
-//! the request carries where it carries one and the stored hook's otherwise.
+//! optional when updating existing hooks" (same member), so the role that STANDS is the one the
+//! request carries where it carries one and the stored hook's otherwise. The one target that
+//! needs none is the one this service does not publish to at all — the role is "valid only if the
+//! notification target is an Amazon SNS topic or an Amazon SQS queue" (same member) — which is
+//! the target it notifies by INVOKING it.
 //!
-//! The tables span what that rule generalises over: which vendor the target names (each
-//! vendor the service accepts, a resource field carrying further colons, another partition,
+//! The tables span what that rule generalises over: which vendor the target names (each vendor
+//! the service would publish to, a resource field carrying further characters, another partition,
 //! and a value naming no vendor at all), which WRITER carried it (the upsert or the hook
-//! specifications of a group create), whether the write CREATES or UPDATES the hook, where
-//! the standing role comes from (the request, the stored hook, nowhere), and the writes that
-//! leave no standing target at all (no member, the empty value, a role alone). Every row
-//! reads the group's hooks back through `DescribeLifecycleHooks`, so no row can pass on a
-//! refusal that stored something anyway — or on an accepted call that stored nothing.
+//! specifications of a group create), whether the write CREATES or UPDATES the hook, where the
+//! standing role comes from (the request, the stored hook, nowhere), and the writes that need no
+//! role at all (no standing target, the empty value, a role alone, and the one target this
+//! service notifies by INVOKING it, which `lifecycle_hook_lambda_notification_target.rs` pins end
+//! to end). Every row reads the group's hooks back through `DescribeLifecycleHooks`, so no row
+//! can pass on a refusal that stored something anyway — or on an accepted call that stored
+//! nothing.
 //!
 //! `lifecycle_hooks.rs` owns the hook harness; it is driven from here rather than copied.
 
@@ -42,12 +48,13 @@ use crate::support::{
 const ROLE_REQUIRED: &str =
     "'RoleARN' parameter required when 'NotificationTargetARN' parameter is specified";
 
-/// The vendors the service accepts a notification target of, from the model's own
-/// documentation for `PutLifecycleHookType$NotificationTargetARN` ("You can specify either an
-/// Amazon SNS topic or an Amazon SQS queue") as this service's own refusal states the set it
-/// takes — a target of any OTHER vendor is refused on its vendor instead, which
-/// `lifecycle_hook_and_notification_refusals.rs` covers.
-fn accepted_targets() -> Vec<(&'static str, String)> {
+/// The targets the pairing rule is about: every value a hook may stand with that this service
+/// would have to PUBLISH to — each vendor it publishes a notification to, and a value that names
+/// no vendor at all — none of which can be notified without the role that publishes to it. A
+/// target of a vendor this service notifies no target of is refused on its vendor instead
+/// (`lifecycle_hook_and_notification_refusals.rs`), and the one target that stands with no role is
+/// pinned in `lifecycle_hook_lambda_notification_target.rs`.
+fn role_bearing_targets() -> Vec<(&'static str, String)> {
     let account = ::engine::emulator_account_id();
     vec![
         (
@@ -59,8 +66,8 @@ fn accepted_targets() -> Vec<(&'static str, String)> {
             format!("arn:aws:sqs:{REGION}:{account}:asg-pair-queue"),
         ),
         (
-            "a Lambda function version, so the resource field carries further colons",
-            format!("arn:aws:lambda:{REGION}:{account}:function:asg-pair-fn:7"),
+            "a queue whose name carries the characters a name may carry",
+            format!("arn:aws:sqs:{REGION}:{account}:asg-pair-queue_2.fifo"),
         ),
         (
             "a topic of another partition",
@@ -148,13 +155,13 @@ async fn create_group_with_hook(
     )
 }
 
-/// RULE: a target with no role standing is refused with the pairing sentence and stores
-/// nothing, whichever vendor the target names and whichever writer carried it — and the
-/// identical write with a role is served and reports both members back.
+/// RULE: a target the hook would have to publish to, with no role standing, is refused with the
+/// pairing sentence and stores nothing, whichever value it is and whichever writer carried it —
+/// and the identical write with a role is served and reports both members back.
 #[tokio::test]
 async fn a_notification_target_with_no_role_is_refused_and_stores_nothing() {
     for writer in [Writer::Upsert, Writer::GroupCreateSpecification] {
-        for (index, (target_case, target)) in accepted_targets().into_iter().enumerate() {
+        for (index, (target_case, target)) in role_bearing_targets().into_iter().enumerate() {
             let case = format!("{writer:?} / {target_case}");
             let hook = "hook-pair";
 
@@ -342,11 +349,13 @@ async fn the_standing_role_may_come_from_the_stored_hook() {
     );
 }
 
-/// RULE: the rule is about the target the hook would STAND with, so a write that leaves it
-/// standing with none needs no role at all — no target member, the empty value that clears a
-/// stored target, and a role named on its own are each served.
+/// RULE: the rule is about the target the hook would have to publish to, so a write that leaves
+/// it standing with no such target needs no role at all — no target member, the empty value that
+/// clears a stored target, a role named on its own, and the target this service notifies by
+/// invoking it are each served.
 #[tokio::test]
-async fn a_write_that_leaves_no_standing_target_needs_no_role() {
+async fn a_write_that_leaves_no_target_to_publish_to_needs_no_role() {
+    let account = ::engine::emulator_account_id();
     // (case, the members the write carries beyond the names and the transition)
     let rows: Vec<(&str, Vec<(String, String)>)> = vec![
         ("no target member at all", Vec::new()),
@@ -381,12 +390,57 @@ async fn a_write_that_leaves_no_standing_target_needs_no_role() {
             "case {case:?}: expected HTTP 200, got {status} {code:?}: {message:?}"
         );
         let stored = described_hook(&router, &group, hook).await;
+        let named = |member: &str| {
+            members
+                .iter()
+                .find(|(key, _)| key == member)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        };
         assert_eq!(
-            stored.notification_target_arn,
-            String::new(),
-            "case {case:?}: the hook must hold no target, got {stored:?}"
+            (
+                stored.notification_target_arn.as_str(),
+                stored.role_arn.as_str()
+            ),
+            (
+                named("NotificationTargetARN").as_str(),
+                named("RoleARN").as_str()
+            ),
+            "case {case:?}: the hook must hold exactly the pair the write named, got {stored:?}"
         );
     }
+
+    // A function is the target this service notifies WITHOUT a role: no AWS Lambda is mounted
+    // beside this suite, so nothing answers about the function's own policy and the write is
+    // served with no role — what the grant on such a target decides is pinned end to end in
+    // `lifecycle_hook_lambda_notification_target.rs`.
+    let router = router_with(new_engine());
+    let group = "asg-pair-function";
+    create_group(&router, group).await;
+    let function = format!("arn:aws:lambda:{REGION}:{account}:function:asg-pair-fn:7");
+    let (status, code, message) = put_hook(
+        &router,
+        group,
+        "hook-function",
+        &[
+            p("LifecycleTransition", TRANSITIONS[0]),
+            p("NotificationTargetARN", function.clone()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a function target needs no role, got {status} {code:?}: {message:?}"
+    );
+    let stored = described_hook(&router, group, "hook-function").await;
+    assert_eq!(
+        (
+            stored.notification_target_arn.as_str(),
+            stored.role_arn.as_str()
+        ),
+        (function.as_str(), ""),
+        "the stored hook must carry the function and no role, got {stored:?}"
+    );
 
     // The same holds for a hook that HELD a pair: clearing the target needs no role named
     // again, and the cleared hook can then be updated without one.

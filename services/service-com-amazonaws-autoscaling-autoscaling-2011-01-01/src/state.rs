@@ -270,6 +270,10 @@ pub mod sns_notifications;
 /// and the refusal of a hook whose role may not publish to that target.
 pub mod lifecycle_hook_test_notification;
 
+/// The notification target this service notifies by INVOKING it, and the resource policy that
+/// admits the invocation — the half of the same rule that governs a target carrying no role.
+pub mod lifecycle_hook_invoked_target;
+
 /// The notification target of a lifecycle hook: the message each hold that hook takes owes
 /// it, and the one delivery every message of a hook travels by.
 pub mod lifecycle_hook_notifications;

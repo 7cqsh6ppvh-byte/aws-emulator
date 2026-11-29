@@ -16,11 +16,11 @@
 //! and stores no hook, while a pair that can makes the target RECEIVE the message.
 //!
 //! The rows span what the rule generalises over: which service holds the target (an Amazon
-//! SQS queue, an Amazon SNS topic, a vendor this service publishes no notification to), what
-//! the role's documents say (nothing at all, the action on that very target, the action on
-//! every resource, every action of that service, the action on ANOTHER resource, another
-//! service's action, an allow beside an explicit deny), whether IAM holds the role at all,
-//! and which half of the pair the request named (both, the target alone, the role alone).
+//! SQS queue, an Amazon SNS topic, a function, which this service notifies without a role at
+//! all), what the role's documents say (nothing at all, the action on that very target, the
+//! action on every resource, every action of that service, the action on ANOTHER resource,
+//! another service's action, an allow beside an explicit deny), whether IAM holds the role at
+//! all, and which half of the pair the request named (both, the target alone, the role alone).
 //!
 //! IAM, Amazon SQS and Amazon SNS are mounted BESIDE Auto Scaling and Amazon EC2 on the SAME
 //! engine, so the decision is taken against the account's real IAM records and the delivery
@@ -469,7 +469,10 @@ enum Target {
     OtherQueue,
     /// A topic of the account.
     Topic,
-    /// A resource of a vendor this service publishes no notification to.
+    /// A function, which this service notifies WITHOUT a role: no AWS Lambda is mounted here,
+    /// so nothing answers about that function's own policy and the role decides nothing for it
+    /// (`lifecycle_hook_lambda_notification_target.rs` pins what the grant on such a target
+    /// decides).
     Unpublishable,
 }
 
@@ -485,8 +488,8 @@ async fn a_hook_is_refused_when_its_role_may_not_publish_to_its_target() {
     let queue = given_queue(&router, case, "hook-publish-q").await;
     let other = given_queue(&router, case, "hook-publish-other-q").await;
     let (topic, _subscriber) = given_topic_with_subscriber(&router, case, "hook-publish-t").await;
-    // A resource of a vendor this service publishes no notification to: the member admits
-    // the value, and there is no publish to authorize for it.
+    // A function, which this service notifies by INVOKING it rather than by publishing under the
+    // hook's role: the member admits the value, and no role is asked about for it.
     let unpublishable = format!(
         "arn:aws:lambda:{REGION}:{}:function:hook-publish",
         ::engine::emulator_account_id()
@@ -557,7 +560,7 @@ async fn a_hook_is_refused_when_its_role_may_not_publish_to_its_target() {
             refused: false,
         },
         Row {
-            case: "a target of a vendor this service publishes no notification to",
+            case: "a function, which no role is asked about",
             target: Target::Unpublishable,
             document: None,
             held_by_iam: true,
