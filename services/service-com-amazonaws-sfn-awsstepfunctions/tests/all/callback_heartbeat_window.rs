@@ -41,6 +41,12 @@
 //! event — so a window that is never reset and a window that is never enforced both fail
 //! here.
 //!
+//! The rows whose worker reports progress only AFTER some of its work — where the window a
+//! heartbeat starts again is the one the HAND-OVER opened — are a table of their own
+//! ([`crate::callback_heartbeat_window_after_work`]), driven through this suite's own worker,
+//! warm-up ([`given_warm_worker`]) and assertions ([`assert_window_row`]) so that neither the
+//! handler nor the harness exists twice.
+//!
 //! The harness is `lambda_task_control_flow`'s `Chain` (Step Functions and Lambda over one
 //! engine); `tests/all/main.rs` declares every suite of this target, so it is reached
 //! through `crate::lambda_task_control_flow`.
@@ -155,8 +161,10 @@ def handler(event, context):
 "#;
 
 /// What the rule says one row's execution must end as.
+///
+/// `pub(crate)` for the reason [`Row`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ends {
+pub(crate) enum Ends {
     /// Every idle span stayed inside the window the state declared, and the task's whole
     /// duration inside whatever bounded it: the settlement the worker sent decides, so the
     /// execution succeeds carrying the document that settlement named.
@@ -166,23 +174,30 @@ enum Ends {
 }
 
 /// One row: the bounds a callback `Task` declares, and how its worker spends them.
-struct Row {
-    case: &'static str,
+///
+/// `pub(crate)`, not private: `tests/all/main.rs` declares every suite of this target as a
+/// module of one crate, so the sibling table whose rows report progress only after some of
+/// the work states its rows in this shape rather than carrying a second worker and a second
+/// harness ([`crate::callback_heartbeat_window_after_work`]).
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
     /// `HeartbeatSeconds`: the window one report of progress opens.
-    heartbeat_seconds: u64,
+    pub(crate) heartbeat_seconds: u64,
     /// `TimeoutSeconds` where the row declares one, which bounds the task's whole duration
     /// however often it is heartbeated.
-    timeout_seconds: Option<u64>,
+    pub(crate) timeout_seconds: Option<u64>,
     /// Whether the worker reports progress AS SOON AS it holds the token, before doing any
     /// of the work — so the window the hand-over opened has to cover nothing but this
     /// emulator's own start-up of the invocation, and every span below is measured from a
-    /// report the worker made itself.
-    reports_at_once: bool,
+    /// report the worker made itself. A row that sets it FALSE spends its first idle span —
+    /// that start-up and the work it does before reporting — inside the window the hand-over
+    /// opened, which is the one a heartbeat then starts again.
+    pub(crate) reports_at_once: bool,
     /// The span the worker works before each further heartbeat it sends, in seconds.
-    beats: &'static [f64],
+    pub(crate) beats: &'static [f64],
     /// And the span it works after the last of them, before settling the task.
-    then: f64,
-    ends: Ends,
+    pub(crate) then: f64,
+    pub(crate) ends: Ends,
 }
 
 impl Row {
@@ -301,18 +316,20 @@ async fn history_types(chain: &Chain, case: &str, execution: &str) -> Vec<String
         .collect()
 }
 
-/// Every row: a heartbeat inside the window starts it again, so a worker that reports
-/// progress settles its task however long its work runs, while a window nothing reported
-/// progress inside — and the task's own whole-duration bound — close it with
-/// `States.Timeout`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_heartbeat_inside_the_window_keeps_a_callback_task_alive() {
-    let chain = Chain::new();
+/// The worker every row of this rule's tables invokes, with its execution environment
+/// ALREADY standing; answers the function's ARN.
+///
+/// The build of that environment — admission to the run envelope, the package expanded, the
+/// interpreter started, the handler's module imported — is paid here, where no task's window
+/// is open, rather than inside the first window of the first row ([`WARMING`]).
+///
+/// `pub(crate)` for the reason [`Row`] is: one worker and one warm-up serve both tables of
+/// this rule, and each `Chain` carries an engine of its own, so the same function name is a
+/// function of that chain alone.
+pub(crate) async fn given_warm_worker(chain: &Chain) -> String {
     let function = chain
         .given_function_of(WORKER, WORKER_SOURCE, Some(FUNCTION_TIMEOUT_SECONDS))
         .await;
-    // The build of the worker's execution environment is paid HERE, where no task's window
-    // is open, rather than inside the first window of the first row ([`WARMING`]).
     let warmed = chain
         .invoked(WARM_UP_CASE, WORKER, &json!({ WARMING: true }))
         .await;
@@ -322,73 +339,104 @@ async fn a_heartbeat_inside_the_window_keeps_a_callback_task_alive() {
         "case {WARM_UP_CASE:?}: the warm-up must be the worker's own run, so that every row \
          below is served by an environment this emulator already has standing, got {warmed}"
     );
+    function
+}
 
-    for (index, row) in ROWS.iter().enumerate() {
-        let case = row.case;
-        let settled = chain
-            .ran(
-                case,
-                &format!("heartbeat-window-{index}"),
-                &definition(row, &function),
-                &json!({}),
-            )
-            .await;
-        let execution = string(&settled, "executionArn");
-        let types = history_types(&chain, case, &execution).await;
-        let timed_out = types.iter().any(|event| event == EVENT_TASK_TIMED_OUT);
-        match row.ends {
-            Ends::Settled => {
-                assert_eq!(
-                    settled.get("status").and_then(Value::as_str),
-                    Some(SUCCEEDED),
-                    "case {case:?}: expected {SUCCEEDED} for a task heartbeated inside its \
-                     {}s window, got {settled}",
-                    row.heartbeat_seconds
-                );
-                // The document the worker settled with says how many of its heartbeats this
-                // service answered: one entry per heartbeat the row sends, so a heartbeat
-                // that was refused is reported here as the refusal's own code rather than
-                // passing as a served one.
-                let carried: Value = settled
-                    .get("output")
-                    .and_then(Value::as_str)
-                    .map(|text| {
-                        serde_json::from_str(text)
-                            .unwrap_or_else(|why| panic!("case {case:?}: the output is JSON: {why}"))
-                    })
-                    .unwrap_or_else(|| panic!("case {case:?}: expected an output in {settled}"));
-                let answered: Vec<String> =
-                    (0..row.heartbeats()).map(|_| BEAT.to_string()).collect();
-                assert_eq!(
-                    carried,
-                    json!({ "beats": answered }),
-                    "case {case:?}: expected every heartbeat answered and the settlement's own \
-                     document, got {carried}"
-                );
-                assert!(
-                    !timed_out,
-                    "case {case:?}: no {EVENT_TASK_TIMED_OUT} may be recorded for a task whose \
-                     window was reset in time, got {types:?}"
-                );
-            }
-            Ends::TimedOut => {
-                assert_eq!(
-                    settled.get("status").and_then(Value::as_str),
-                    Some(FAILED),
-                    "case {case:?}: expected {FAILED} once a bound the state declared ran out, \
-                     got {settled}"
-                );
-                assert_eq!(
-                    settled.get("error").and_then(Value::as_str),
-                    Some(TIMEOUT_ERROR),
-                    "case {case:?}: expected {TIMEOUT_ERROR}, got {settled}"
-                );
-                assert!(
-                    timed_out,
-                    "case {case:?}: expected a {EVENT_TASK_TIMED_OUT} event for the closed task, \
-                     got {types:?}"
-                );
-            }
+/// Run ONE row as the state machine `machine`, against the worker `function_arn` names, and
+/// assert what the rule says it must end as: the status and error this service reports, how
+/// many of the row's heartbeats it answered, and whether the history carries the timeout
+/// event — so a window that is never reset and a window that is never enforced both fail
+/// here.
+///
+/// `pub(crate)` for the reason [`Row`] is.
+pub(crate) async fn assert_window_row(
+    chain: &Chain,
+    machine: &str,
+    function_arn: &str,
+    row: &Row,
+) {
+    let case = row.case;
+    let settled = chain
+        .ran(case, machine, &definition(row, function_arn), &json!({}))
+        .await;
+    let execution = string(&settled, "executionArn");
+    let types = history_types(chain, case, &execution).await;
+    let timed_out = types.iter().any(|event| event == EVENT_TASK_TIMED_OUT);
+    match row.ends {
+        Ends::Settled => {
+            assert_eq!(
+                settled.get("status").and_then(Value::as_str),
+                Some(SUCCEEDED),
+                "case {case:?}: expected {SUCCEEDED} for a task heartbeated inside its \
+                 {}s window, got {settled}",
+                row.heartbeat_seconds
+            );
+            assert_eq!(
+                settled.get("error").and_then(Value::as_str),
+                None,
+                "case {case:?}: a settled execution reports no error, got {settled}"
+            );
+            // The document the worker settled with says how many of its heartbeats this
+            // service answered: one entry per heartbeat the row sends, so a heartbeat
+            // that was refused is reported here as the refusal's own code rather than
+            // passing as a served one.
+            let carried: Value = settled
+                .get("output")
+                .and_then(Value::as_str)
+                .map(|text| {
+                    serde_json::from_str(text)
+                        .unwrap_or_else(|why| panic!("case {case:?}: the output is JSON: {why}"))
+                })
+                .unwrap_or_else(|| panic!("case {case:?}: expected an output in {settled}"));
+            let answered: Vec<String> = (0..row.heartbeats()).map(|_| BEAT.to_string()).collect();
+            assert_eq!(
+                carried,
+                json!({ "beats": answered }),
+                "case {case:?}: expected every heartbeat answered and the settlement's own \
+                 document, got {carried}"
+            );
+            assert!(
+                !timed_out,
+                "case {case:?}: no {EVENT_TASK_TIMED_OUT} may be recorded for a task whose \
+                 window was reset in time, got {types:?}"
+            );
         }
+        Ends::TimedOut => {
+            assert_eq!(
+                settled.get("status").and_then(Value::as_str),
+                Some(FAILED),
+                "case {case:?}: expected {FAILED} once a bound the state declared ran out, \
+                 got {settled}"
+            );
+            assert_eq!(
+                settled.get("error").and_then(Value::as_str),
+                Some(TIMEOUT_ERROR),
+                "case {case:?}: expected {TIMEOUT_ERROR}, got {settled}"
+            );
+            assert!(
+                timed_out,
+                "case {case:?}: expected a {EVENT_TASK_TIMED_OUT} event for the closed task, \
+                 got {types:?}"
+            );
+        }
+    }
+}
+
+/// Every row: a heartbeat inside the window starts it again, so a worker that reports
+/// progress settles its task however long its work runs, while a window nothing reported
+/// progress inside — and the task's own whole-duration bound — close it with
+/// `States.Timeout`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_heartbeat_inside_the_window_keeps_a_callback_task_alive() {
+    let chain = Chain::new();
+    let function = given_warm_worker(&chain).await;
+    for (index, row) in ROWS.iter().enumerate() {
+        assert_window_row(
+            &chain,
+            &format!("heartbeat-window-{index}"),
+            &function,
+            row,
+        )
+        .await;
     }
 }
