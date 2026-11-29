@@ -103,7 +103,7 @@ use super::validation_message_wording::error_envelope;
 const REGION: &str = "us-west-2";
 
 /// The access key id the suite signs with.
-const ACCESS_KEY_ID: &str = "AKIDEMULATOR";
+pub(crate) const ACCESS_KEY_ID: &str = "AKIDEMULATOR";
 
 /// A SigV4 `Authorization` header whose credential scope names this service's signing
 /// name (the router's routing key), the region the handlers record and `ACCESS_KEY_ID`.
@@ -113,7 +113,7 @@ fn signed_request_parts() -> http::request::Parts {
 
 /// The same request metadata, signed by `access_key_id`: a caller's identity is read off
 /// the SigV4 credential scope, so this is how a second principal calls.
-fn signed_request_parts_for(access_key_id: &str) -> http::request::Parts {
+pub(crate) fn signed_request_parts_for(access_key_id: &str) -> http::request::Parts {
     let (parts, ()) = http::Request::builder()
         .method("POST")
         .uri("/service/CloudWatchOmniFrontend/operation/Unused")
@@ -1072,12 +1072,12 @@ async fn a_deleted_view_resolves_to_nothing_and_frees_its_name() {
 
 /// A second principal: the access key id a request signs with is what this service reads
 /// the caller's identity from, so this is a different owner of sessions.
-const OTHER_ACCESS_KEY_ID: &str = "AKIDSECONDCALLER";
+pub(crate) const OTHER_ACCESS_KEY_ID: &str = "AKIDSECONDCALLER";
 
 impl Omni {
     /// The request metadata of a call another principal signed, as a context the
     /// operations take.
-    fn ctx_with<'a>(&'a self, parts: &'a http::request::Parts) -> OperationContext<'a> {
+    pub(crate) fn ctx_with<'a>(&'a self, parts: &'a http::request::Parts) -> OperationContext<'a> {
         OperationContext::new(
             parts,
             self.service.definition().identity(),
@@ -1085,8 +1085,14 @@ impl Omni {
         )
     }
 
+    /// The shared engine every operation of this emulator holds, so a suite can drive an
+    /// operation this one does not wrap.
+    pub(crate) fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
+    }
+
     /// `StartTelemetryQuerySession`, signed by `access_key_id`.
-    async fn start_session_signed_by(
+    pub(crate) async fn start_session_signed_by(
         &self,
         access_key_id: &str,
         session_name: Option<&str>,
@@ -1103,7 +1109,7 @@ impl Omni {
     }
 
     /// `StartTelemetryQuerySession`, signed by the suite's own principal.
-    async fn start_session(
+    pub(crate) async fn start_session(
         &self,
         session_name: Option<&str>,
     ) -> Result<StartTelemetryQuerySessionOutput, StartTelemetryQuerySessionError> {
@@ -1112,7 +1118,7 @@ impl Omni {
     }
 
     /// `ListTelemetryQuerySessions`, signed by `access_key_id`.
-    async fn list_sessions_signed_by(
+    pub(crate) async fn list_sessions_signed_by(
         &self,
         access_key_id: &str,
         input: &ListTelemetryQuerySessionsInput,
@@ -1124,7 +1130,7 @@ impl Omni {
     }
 
     /// `ListTelemetryQuerySessions`, signed by the suite's own principal.
-    async fn list_sessions(
+    pub(crate) async fn list_sessions(
         &self,
         input: &ListTelemetryQuerySessionsInput,
     ) -> Result<ListTelemetryQuerySessionsOutput, ListTelemetryQuerySessionsError> {
@@ -1135,7 +1141,7 @@ impl Omni {
 /// Whether `session_id` has the form the model fixes for a session id:
 /// `@length(1..64)` and `^[a-z0-9-]+$` on `StartTelemetryQuerySessionResponse$sessionId`,
 /// from `smithy_query(query="operation",operation="StartTelemetryQuerySession")`.
-fn is_modelled_session_id(session_id: &str) -> bool {
+pub(crate) fn is_modelled_session_id(session_id: &str) -> bool {
     (1..=64).contains(&session_id.len())
         && session_id
             .chars()
@@ -1152,7 +1158,7 @@ fn is_modelled_session_id(session_id: &str) -> bool {
 ///
 /// The rows differ along what a name can differ in: whether there is one, its length at
 /// both published bounds, its case, and the punctuation its pattern admits.
-fn session_name_cases() -> Vec<(String, Option<String>)> {
+pub(crate) fn session_name_cases() -> Vec<(String, Option<String>)> {
     [
         ("no name at all", None),
         ("the shortest name the model admits", Some("s".to_string())),

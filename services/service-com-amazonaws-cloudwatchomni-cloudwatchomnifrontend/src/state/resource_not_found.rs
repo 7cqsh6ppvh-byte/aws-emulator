@@ -69,6 +69,14 @@ pub const ACCESS_PROFILE_NOT_FOUND_MESSAGE: &str = "Access profile not found";
 /// shape name, `AccessGrant`, and carrying no identifier.
 pub const ACCESS_GRANT_NOT_FOUND_MESSAGE: &str = "AccessGrant not found";
 
+/// The message a request for a telemetry query session the caller holds nothing under
+/// earns, whichever operation addressed it.
+///
+/// Recorded behavior: wholly FIXED text — the sentence the model gives
+/// `ResourceNotFoundException` itself, with its trailing period — carrying neither the
+/// session id the request addressed nor anything of what the caller holds.
+pub const QUERY_SESSION_NOT_FOUND_MESSAGE: &str = "The specified resource does not exist.";
+
 /// The message a request for a dashboard the store holds nothing under earns, whichever
 /// operation addressed it: the dashboard id the request carried, and no space id.
 pub fn dashboard_not_found_message(dashboard_id: &str) -> String {

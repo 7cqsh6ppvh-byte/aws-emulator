@@ -217,6 +217,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             owner,
             created_at,
             last_activity_at: created_at,
+            // A session a start minted is open: nothing has terminated it yet.
+            stopped_at: None,
         };
         let session_name = stored.session_name.clone();
         store.query_sessions.insert(session_id.clone(), stored);

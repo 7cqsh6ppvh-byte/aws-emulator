@@ -1578,7 +1578,7 @@ mod query_session;
 pub use query_session::{
     decode_query_session_page_token, encode_query_session_page_token, mint_query_session_id,
     session_name_rejection, StoredQuerySession, QUERY_SESSION_QUOTA,
-    RESERVED_SESSION_NAME_PREFIX, SESSION_NAME_NOT_VALID_MESSAGE,
+    QUERY_SESSION_RESOURCE_TYPE, RESERVED_SESSION_NAME_PREFIX, SESSION_NAME_NOT_VALID_MESSAGE,
 };
 
 /// The rules a domain create is admitted under, and the text each refusal carries. It
@@ -1608,7 +1608,8 @@ pub use space_admission::space_already_exists_message;
 pub use resource_not_found::{
     alert_not_found_message, dashboard_not_found_message, view_not_found_message,
     ACCESS_GRANT_NOT_FOUND_MESSAGE, ACCESS_PROFILE_NOT_FOUND_MESSAGE, DASHBOARD_NOT_FOUND_RESOURCE,
-    DOMAIN_NOT_FOUND_MESSAGE, SPACE_NOT_FOUND_MESSAGE, VIEW_NOT_FOUND_RESOURCE,
+    DOMAIN_NOT_FOUND_MESSAGE, QUERY_SESSION_NOT_FOUND_MESSAGE, SPACE_NOT_FOUND_MESSAGE,
+    VIEW_NOT_FOUND_RESOURCE,
 };
 
 pub use resource_conflict::{
