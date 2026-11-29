@@ -21,9 +21,11 @@
 //!   it is the colon-delimited text `aws:<account>:<issuer name>:issuer-fingerprint`,
 //!   which a client can construct for itself, so every read of every license of one
 //!   issuer name reports that same value and another issuer name reports another;
-//! * every instant this service renders from the clock — `License.CreateTime` here —
-//!   is a Z-suffixed ISO8601-UTC instant at millisecond precision or none: three
-//!   fractional digits at most, never the microseconds a host clock also offers.
+//! * the instants this service mints are reported in ONE form each, whatever the host
+//!   clock's sub-second part: `License.CreateTime` as whole seconds since the Unix
+//!   epoch in a decimal string, and the calendar instants of the consumption path as
+//!   Z-suffixed ISO8601-UTC whole seconds. A caller's own instants (`Validity`) are
+//!   reported as the caller wrote them.
 //! * `ClientToken` is an idempotency key: the repeat of an accepted create reports
 //!   the license that create minted and mints nothing new.
 //! * a license body this store will not hold is refused with a modelled 400 and
@@ -63,10 +65,16 @@ const ISSUER_FINGERPRINT_SUFFIX: &str = "issuer-fingerprint";
 /// (`smithy_query(query="shape",shape="ISO8601DateTime")`).
 const ISO8601_MAX_LEN: usize = 50;
 
-/// The most fractional-second digits an instant License Manager reports carries: a
-/// millisecond. The modelled pattern admits any number of them, so the precision is
-/// the service's, and the recorded license body renders three digits or none.
-const MAX_SUBSECOND_DIGITS: usize = 3;
+/// The fractional-second digits a CALENDAR instant License Manager reports carries:
+/// none. The modelled pattern of `ISO8601DateTime` leaves the fractional group
+/// optional, so the precision is the service's, and the recorded bodies carry whole
+/// seconds — `YYYY-MM-DDThh:mm:ssZ`.
+const RENDERED_SUBSECOND_DIGITS: usize = 0;
+
+/// 2020-01-01T00:00:00Z in whole seconds since the Unix epoch: the floor an instant
+/// this emulator minted from the host clock is after, so a constant or a zero cannot
+/// pass for one.
+const EPOCH_SECONDS_FLOOR: i64 = 1_577_836_800;
 
 /// How many licenses the create-time sweep mints: enough consecutive clock reads
 /// that the sub-second part differs from row to row, and few enough to stay fast.
@@ -286,17 +294,50 @@ fn assert_round_trip(case: &str, stored: &Value, body: &Value, arn: &str) {
     let create_time = stored["CreateTime"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the stored license carries no CreateTime: {stored}"));
-    assert!(
-        DateTime::from_str(create_time, Format::DateTime).is_ok(),
-        "case {case:?}: CreateTime {create_time:?} is not an ISO8601-UTC instant"
-    );
-    assert_rendered_instant(case, "License.CreateTime", create_time);
+    assert_license_create_time(case, create_time);
 }
 
-/// Assert that `value` is an instant in the form License Manager reports one in:
-/// Z-suffixed UTC, inside the modelled length of `ISO8601DateTime`, and carrying at
-/// most [`MAX_SUBSECOND_DIGITS`] fractional digits — the precision a client parsing
-/// or string-matching the value expects.
+/// Assert that `value` is the creation instant of a license record in the form
+/// License Manager reports one in: whole seconds since the Unix epoch as a decimal
+/// string — digits only, no calendar text and no sub-second part — and an instant
+/// inside the window this process has been running in rather than a constant.
+///
+/// The window ends at a clock reading the assertion takes for itself, after the
+/// create: a value past it would name a moment that has not happened.
+pub(crate) fn assert_license_create_time(case: &str, value: &str) {
+    assert!(
+        !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()),
+        "case {case:?}: expected CreateTime to be whole seconds since the epoch, got {value:?}"
+    );
+    let seconds: i64 = value
+        .parse()
+        .unwrap_or_else(|e| panic!("case {case:?}: CreateTime {value:?} is not a number ({e})"));
+    assert!(
+        seconds >= EPOCH_SECONDS_FLOOR,
+        "case {case:?}: CreateTime {value:?} is before {EPOCH_SECONDS_FLOOR}, so it cannot be \
+         the instant this license was minted at"
+    );
+    let ceiling = now_epoch_seconds();
+    assert!(
+        seconds <= ceiling,
+        "case {case:?}: CreateTime {value:?} is past the clock reading {ceiling}, so it names a \
+         moment that has not happened"
+    );
+}
+
+/// Now, in whole seconds since the Unix epoch, as the harness reads the clock for
+/// itself: the upper bound an instant the service minted before this call must be
+/// inside.
+fn now_epoch_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since_epoch| since_epoch.as_secs() as i64)
+}
+
+/// Assert that `value` is a calendar instant in the ONE form License Manager reports
+/// one in: Z-suffixed UTC, inside the modelled length of `ISO8601DateTime`, and
+/// carrying exactly [`RENDERED_SUBSECOND_DIGITS`] fractional digits — the single
+/// shape a client parsing or string-matching the value sees on every call.
 ///
 /// Shared with the sibling suites, which drive the other operations that report an
 /// instant this service reads off the clock.
@@ -311,10 +352,16 @@ pub(crate) fn assert_rendered_instant(case: &str, member: &str, value: &str) {
     });
     let fraction = civil.split_once('.').map_or("", |(_, fraction)| fraction);
     assert!(
-        (fraction.is_empty() || fraction.len() == MAX_SUBSECOND_DIGITS)
+        fraction.len() == RENDERED_SUBSECOND_DIGITS
             && fraction.bytes().all(|byte| byte.is_ascii_digit()),
-        "case {case:?}: expected {member} to carry {MAX_SUBSECOND_DIGITS} fractional digits or \
-         none, got {value:?}"
+        "case {case:?}: expected {member} to carry exactly {RENDERED_SUBSECOND_DIGITS} \
+         fractional digits, got {value:?}"
+    );
+    // One form on every call: the civil part is the whole second, so nothing in the
+    // rendering depends on where in the second the clock happened to be.
+    assert!(
+        !civil.contains('.'),
+        "case {case:?}: expected {member} to carry no fractional-second field, got {value:?}"
     );
 }
 
@@ -714,14 +761,14 @@ async fn an_issuer_key_fingerprint_is_the_account_and_the_issuer_name() {
     }
 }
 
-/// The rule for the instants this service reads off the clock: `CreateTime` is
-/// reported at the precision License Manager reports an instant at — millisecond or
-/// none — whatever instant the clock was at, and a read reports the stored value
-/// rather than a fresh one.
+/// The rule for the creation instant this service reads off the clock: `CreateTime`
+/// is reported in the ONE form License Manager reports it in — whole seconds since
+/// the Unix epoch, as a decimal string — whatever instant the clock was at, and a
+/// read reports the stored value rather than a fresh one.
 #[tokio::test]
-async fn a_license_create_time_is_reported_at_millisecond_precision() {
+async fn a_license_create_time_is_reported_as_whole_epoch_seconds() {
     let router = emulator();
-    let mut previous: Option<(String, f64)> = None;
+    let mut previous: Option<(String, i64)> = None;
 
     for index in 0..PRECISION_SWEEP_LICENSES {
         let case = format!("license {index} of the create-time sweep");
@@ -735,7 +782,7 @@ async fn a_license_create_time_is_reported_at_millisecond_precision() {
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: the license carries no CreateTime: {stored}"))
             .to_string();
-        assert_rendered_instant(&case, "License.CreateTime", &create_time);
+        assert_license_create_time(&case, &create_time);
 
         // The read is a report: a second read reports the instant the create stored,
         // not the instant of the read.
@@ -748,9 +795,9 @@ async fn a_license_create_time_is_reported_at_millisecond_precision() {
 
         // Truncating the clock keeps its order: a license minted later is never
         // reported as created before one minted earlier.
-        let secs = DateTime::from_str(&create_time, Format::DateTime)
-            .unwrap_or_else(|e| panic!("case {case:?}: CreateTime {create_time:?} ({e})"))
-            .as_secs_f64();
+        let secs: i64 = create_time
+            .parse()
+            .unwrap_or_else(|e| panic!("case {case:?}: CreateTime {create_time:?} ({e})"));
         if let Some((earlier_case, earlier_secs)) = &previous {
             assert!(
                 secs >= *earlier_secs,
@@ -762,16 +809,72 @@ async fn a_license_create_time_is_reported_at_millisecond_precision() {
     }
 }
 
+/// The same rule at the helper that renders it, over sub-second parts no clock can be
+/// asked for: the rows differ in the sub-second remainder — none at all, a remainder
+/// below one millisecond, each end of the millisecond range, and the last nanosecond
+/// below a whole second, which rounding would carry into the next second — and every
+/// row reports the whole second the reading fell in.
+#[test]
+fn a_create_time_is_the_whole_epoch_second_of_the_reading() {
+    // 2026-01-01T00:00:00Z, as whole seconds since the Unix epoch: a calendar instant
+    // a client can check the rendering against by hand.
+    const EPOCH_SECS: u64 = 1_767_225_600;
+
+    // (case, the sub-second NANOseconds of the reading)
+    let rows: [(&str, u32); 7] = [
+        ("a whole second", 0),
+        ("a remainder below one millisecond", 999_999),
+        ("the first millisecond", 1_000_000),
+        ("half a second", 500_000_000),
+        ("a hundred milliseconds", 100_000_000),
+        ("the last whole millisecond", 999_000_000),
+        ("the last nanosecond below the next second", 999_999_999),
+    ];
+
+    let expected = EPOCH_SECS.to_string();
+    for (case, nanos) in rows {
+        let at = UNIX_EPOCH + Duration::new(EPOCH_SECS, nanos);
+        let rendered =
+            service_com_amazonaws_licensemanager_awslicensemanager::state::license_create_time(at);
+        assert_eq!(
+            rendered, expected,
+            "case {case:?}: expected {expected:?}, got {rendered:?}"
+        );
+        // The same reading, rendered as the calendar instant the consumption path
+        // reports, names that same second — the two forms are one timeline.
+        let calendar = service_com_amazonaws_licensemanager_awslicensemanager::state::iso8601(at);
+        let calendar_secs = DateTime::from_str(&calendar, Format::DateTime)
+            .unwrap_or_else(|e| panic!("case {case:?}: {calendar:?} ({e})"))
+            .secs();
+        assert_eq!(
+            calendar_secs,
+            EPOCH_SECS as i64,
+            "case {case:?}: the calendar rendering {calendar:?} names another second"
+        );
+    }
+
+    // The next second is a different value, so the rendering is the reading and not a
+    // constant.
+    let next = service_com_amazonaws_licensemanager_awslicensemanager::state::license_create_time(
+        UNIX_EPOCH + Duration::new(EPOCH_SECS + 1, 0),
+    );
+    assert_eq!(
+        next,
+        (EPOCH_SECS + 1).to_string(),
+        "the next second must report as itself, got {next:?}"
+    );
+}
+
 /// The same rule at the one place every instant this service reports is rendered,
 /// driven over sub-second parts a host clock cannot be asked for: the rows differ in
 /// the sub-second remainder — none at all, a remainder below one millisecond, each
-/// end of the millisecond range, a millisecond field with a trailing zero that must
-/// not be trimmed, and the last nanosecond below a whole second, which rounding
-/// would carry into the next second.
+/// end of the millisecond range, a remainder whose millisecond field ends in a zero,
+/// and the last nanosecond below a whole second, which rounding would carry into the
+/// next second. Every row renders to the same whole second.
 #[test]
-fn an_instant_is_rendered_to_the_millisecond_or_to_the_whole_second() {
-    // 2026-01-01T00:00:00Z, so every row's expectation reads as the rendering plus
-    // its sub-second field.
+fn an_instant_is_rendered_to_the_whole_second() {
+    // 2026-01-01T00:00:00Z, so every row's expectation reads as that whole second
+    // however far into it the reading fell.
     const EPOCH_SECS: u64 = 1_767_225_600;
 
     // (case, the sub-second NANOseconds of the instant, the instant as reported)
@@ -782,32 +885,32 @@ fn an_instant_is_rendered_to_the_millisecond_or_to_the_whole_second() {
             999_999,
             "2026-01-01T00:00:00Z",
         ),
-        ("the first millisecond", 1_000_000, "2026-01-01T00:00:00.001Z"),
+        ("the first millisecond", 1_000_000, "2026-01-01T00:00:00Z"),
         (
             "a millisecond and a remainder below the next",
             1_999_999,
-            "2026-01-01T00:00:00.001Z",
+            "2026-01-01T00:00:00Z",
         ),
         (
-            "a millisecond field with a trailing zero",
+            "a millisecond field ending in a zero",
             10_000_000,
-            "2026-01-01T00:00:00.010Z",
+            "2026-01-01T00:00:00Z",
         ),
-        ("half a second", 500_000_000, "2026-01-01T00:00:00.500Z"),
+        ("half a second", 500_000_000, "2026-01-01T00:00:00Z"),
         (
-            "a hundred milliseconds, two trailing zeros",
+            "a hundred milliseconds",
             100_000_000,
-            "2026-01-01T00:00:00.100Z",
+            "2026-01-01T00:00:00Z",
         ),
         (
             "the last whole millisecond",
             999_000_000,
-            "2026-01-01T00:00:00.999Z",
+            "2026-01-01T00:00:00Z",
         ),
         (
             "the last nanosecond below the next second",
             999_999_999,
-            "2026-01-01T00:00:00.999Z",
+            "2026-01-01T00:00:00Z",
         ),
     ];
 
@@ -820,6 +923,127 @@ fn an_instant_is_rendered_to_the_millisecond_or_to_the_whole_second() {
         );
         assert_rendered_instant(case, "the rendered instant", &rendered);
     }
+}
+
+/// The form of a reported value with every digit blanked out, so two renderings of
+/// different moments compare as the same SHAPE: `2026-01-01T00:00:00Z` becomes
+/// `####-##-##T##:##:##Z`, and a ten-digit epoch second becomes ten `#`.
+fn instant_form(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if c.is_ascii_digit() { '#' } else { c })
+        .collect()
+}
+
+/// The single form the CALENDAR instants of this service are rendered in: a whole
+/// second, Z-suffixed, no fractional field.
+const WHOLE_SECOND_FORM: &str = "####-##-##T##:##:##Z";
+
+/// The rendering of `License.CreateTime` is ONE form, not a form per clock reading:
+/// every read reports it as digits alone, whatever sub-second part the clock happened
+/// to be at when the create read it, and the value is the create's own instant.
+///
+/// Driven end to end over the license bodies the round-trip table spans (differing in
+/// entitlements, consumption configuration, validity form, optional members and home
+/// Region) plus a run of consecutive creates, so the rows cover clock readings that
+/// fall on and off a whole second; the form every row reports must be the same one.
+#[tokio::test]
+async fn every_reported_license_create_time_carries_one_form() {
+    let router = emulator();
+    let before = now_epoch_seconds();
+
+    let mut cases: Vec<(String, Value)> = round_trip_rows()
+        .into_iter()
+        .map(|(case, body)| (case.to_string(), body))
+        .collect();
+    // Consecutive creates: separate clock readings, so the sub-second part differs
+    // from row to row and a rendering that depended on it would show here.
+    for index in 0..PRECISION_SWEEP_LICENSES {
+        let mut body = base_body(&format!("token-one-form-{index}"));
+        body["LicenseName"] = json!(format!("one-form-{index}"));
+        body["ProductSKU"] = json!(format!("sku-one-form-{index}"));
+        cases.push((format!("consecutive create {index}"), body));
+    }
+
+    let mut forms: BTreeMap<String, String> = BTreeMap::new();
+    for (case, body) in cases {
+        let arn = create_ok(&router, &case, &body).await;
+        let stored = get_ok(&router, &case, &arn).await;
+        let create_time = stored["CreateTime"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the license carries no CreateTime: {stored}"))
+            .to_string();
+
+        assert_license_create_time(&case, &create_time);
+        let seconds: i64 = create_time
+            .parse()
+            .unwrap_or_else(|e| panic!("case {case:?}: CreateTime {create_time:?} ({e})"));
+        assert!(
+            seconds >= before,
+            "case {case:?}: CreateTime {seconds} is before the clock reading {before} this test \
+             took, so it is not this create's instant"
+        );
+
+        forms.insert(instant_form(&create_time), case);
+    }
+
+    assert_eq!(
+        forms.len(),
+        1,
+        "every reported CreateTime must carry one form; got {forms:?}"
+    );
+}
+
+/// The same single-form rule at the helper the CALENDAR instants of this service go
+/// through, over sub-second parts no clock can be asked for: the sweep steps across a
+/// whole second in a stride that divides neither a second nor a millisecond, so the
+/// rows land on and between millisecond boundaries, and every row must render to the
+/// second the reading fell in — the reading with its sub-second part dropped.
+#[test]
+fn the_rendered_form_does_not_depend_on_the_sub_second_part() {
+    // 2026-01-01T00:00:00Z, the second every row of the sweep falls in.
+    const EPOCH_SECS: u64 = 1_767_225_600;
+    /// A stride that divides neither a second nor a millisecond, so the sweep lands
+    /// on, just under and just over the millisecond boundaries.
+    const NANOS_STRIDE: u32 = 7_919_321;
+
+    let whole_second = service_com_amazonaws_licensemanager_awslicensemanager::state::iso8601(
+        UNIX_EPOCH + Duration::new(EPOCH_SECS, 0),
+    );
+    assert_eq!(
+        instant_form(&whole_second),
+        WHOLE_SECOND_FORM,
+        "the whole second rendered as {whole_second:?}, not as {WHOLE_SECOND_FORM:?}"
+    );
+
+    let mut nanos = 0u32;
+    while nanos < 1_000_000_000 {
+        let case = format!("a reading {nanos} nanoseconds into the second");
+        let rendered = service_com_amazonaws_licensemanager_awslicensemanager::state::iso8601(
+            UNIX_EPOCH + Duration::new(EPOCH_SECS, nanos),
+        );
+        assert_eq!(
+            rendered, whole_second,
+            "case {case:?}: expected {whole_second:?}, got {rendered:?}"
+        );
+        assert_rendered_instant(&case, "the rendered instant", &rendered);
+        nanos += NANOS_STRIDE;
+    }
+
+    // The next second is a different instant, so truncating is not flattening: the
+    // reading one nanosecond past the second renders as that next second.
+    let next_second = service_com_amazonaws_licensemanager_awslicensemanager::state::iso8601(
+        UNIX_EPOCH + Duration::new(EPOCH_SECS + 1, 1),
+    );
+    assert_ne!(
+        next_second, whole_second,
+        "the next second must render as itself, got {next_second:?}"
+    );
+    assert_eq!(
+        instant_form(&next_second),
+        WHOLE_SECOND_FORM,
+        "the next second rendered as {next_second:?}, not as {WHOLE_SECOND_FORM:?}"
+    );
 }
 
 #[tokio::test]

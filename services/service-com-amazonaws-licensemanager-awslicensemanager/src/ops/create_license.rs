@@ -231,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             entitlements: input.entitlements,
             consumption_configuration: input.consumption_configuration,
             license_metadata: input.license_metadata,
-            create_time: crate::state::now_iso8601(),
+            create_time: crate::state::now_license_create_time(),
             version: crate::state::FIRST_LICENSE_VERSION.to_string(),
             client_token: input.client_token,
         };

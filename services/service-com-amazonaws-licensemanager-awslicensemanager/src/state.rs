@@ -318,7 +318,8 @@ pub struct StoredLicense {
     /// Absent when the create carried none, so a read reports what the caller set
     /// and nothing more.
     pub license_metadata: Option<Vec<Metadata>>,
-    /// The ISO8601-UTC instant this record was minted at.
+    /// The instant this record was minted at, in the form a read reports it:
+    /// [`license_create_time`].
     pub create_time: String,
     /// The license version this record is, as a decimal counted from
     /// [`FIRST_LICENSE_VERSION`].
@@ -1999,53 +2000,65 @@ pub fn license_arn(region: &str, id: &str) -> String {
     )
 }
 
-/// The fractional-second digits an instant this service reports carries when it
-/// carries any: three, a millisecond. The modelled pattern of `ISO8601DateTime`
-/// admits any number of them, so the precision is the service's to choose, and
-/// License Manager reports an instant to the millisecond — never to the microseconds
-/// or nanoseconds a host clock can also offer, and never to one or two digits.
-const RENDERED_SUBSECOND_DIGITS: usize = 3;
+/// The instant reported for a clock reading this emulator cannot render: the epoch,
+/// a bounded fallback so no handler has to carry a formatting failure.
+const EPOCH_INSTANT: &str = "1970-01-01T00:00:00Z";
 
-/// Nanoseconds per millisecond: what the sub-second part of a clock reading is
-/// truncated by before it is rendered.
-const NANOS_PER_MILLI: u32 = 1_000_000;
-
-/// Now, as the ISO8601-UTC instant `License.CreateTime` and every other instant this
-/// service reports carries.
+/// Now, as the ISO8601-UTC instant the instants on the consumption path —
+/// `CheckoutLicense.IssuedAt` and the `Expiration` computed from it — carry.
 pub fn now_iso8601() -> String {
     iso8601(SystemTime::now())
 }
 
-/// `at` as the ISO8601-UTC instant this service reports: `YYYY-MM-DDThh:mm:ss.sssZ`,
-/// or `YYYY-MM-DDThh:mm:ssZ` for an instant that falls on a whole second — the two
-/// forms License Manager reports an instant in, both admitted by the member's
-/// modelled pattern.
+/// Now, as the `CreateTime` of a license record this service mints.
+pub fn now_license_create_time() -> String {
+    license_create_time(SystemTime::now())
+}
+
+/// `at` as the form License Manager reports the creation instant of a license record
+/// in — `License.CreateTime` and `GrantedLicense.CreateTime`: whole seconds since the
+/// Unix epoch, written as a decimal string, with no sub-second part and no calendar
+/// text.
 ///
-/// `Format::DateTime` renders RFC 3339 in UTC, but at whatever sub-second precision
-/// the instant handed to it holds — for a host clock, microseconds or finer — and
-/// with trailing zeros dropped, which would leave one or two digits. So the whole
-/// second is rendered through it and the millisecond field is written here. The
-/// millisecond is TRUNCATED, not rounded, so the instant reported is at or before the
-/// one the clock read and never names a moment that has not happened yet.
+/// That member targets `ISO8601DateTime`, whose pattern spells out a calendar
+/// rendering, but the pattern does not describe what License Manager serves for this
+/// member: the recorded response carries the epoch-second form, and so does the
+/// service's own API example for reading a license, where the `Validity` range the
+/// caller supplied is reported as the calendar text it was given and `CreateTime` —
+/// the instant the service itself mints — is reported as seconds. The members that
+/// echo a caller's instant are therefore left exactly as the caller wrote them, and
+/// only the instants this service mints are rendered here.
+///
+/// The sub-second part is DROPPED, not rounded, so the instant reported is at or
+/// before the one handed in and never names a moment that has not happened yet.
+pub fn license_create_time(at: SystemTime) -> String {
+    // `DateTime::from` splits the reading into whole seconds and a NON-NEGATIVE
+    // sub-second remainder, so the seconds alone are the reading truncated towards
+    // the past.
+    ::aws_smithy_types::DateTime::from(at).secs().to_string()
+}
+
+/// `at` as the ONE ISO8601-UTC form this service reports a calendar instant in:
+/// `YYYY-MM-DDThh:mm:ssZ`, a whole second carrying no fractional-second field,
+/// whatever sub-second part the reading handed in held.
+///
+/// The modelled pattern of `ISO8601DateTime` leaves the fractional group optional,
+/// so the precision is the service's: License Manager reports an instant to the
+/// second, and reports it in that single form on every call — a client that parses,
+/// string-matches or round-trips the value sees one shape rather than one that comes
+/// and goes with the host clock's sub-second part.
+///
+/// The sub-second part is DROPPED, not rounded, so the instant reported is at or
+/// before the one handed in and never names a moment that has not happened yet.
 pub fn iso8601(at: SystemTime) -> String {
-    let instant = ::aws_smithy_types::DateTime::from(at);
-    let millis = instant.subsec_nanos() / NANOS_PER_MILLI;
-    let whole_second = ::aws_smithy_types::DateTime::from_secs(instant.secs())
+    // `DateTime::from` splits the reading into whole seconds and a NON-NEGATIVE
+    // sub-second remainder, so rebuilding from the seconds alone drops the remainder
+    // and moves the instant towards the past. `Format::DateTime` renders RFC 3339 in
+    // UTC, and an instant with no sub-second part renders with no fractional field.
+    let whole_second = ::aws_smithy_types::DateTime::from(at).secs();
+    ::aws_smithy_types::DateTime::from_secs(whole_second)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        // That format renders every instant this type can hold; the epoch is the
-        // bounded fallback, so no handler has to carry a formatting failure.
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
-    match whole_second.strip_suffix('Z') {
-        // An instant on a whole second carries no fractional field at all.
-        Some(_) if millis == 0 => whole_second,
-        Some(civil) => format!(
-            "{civil}.{millis:0width$}Z",
-            width = RENDERED_SUBSECOND_DIGITS
-        ),
-        // Unreachable for a UTC rendering, which that format always suffixes with
-        // `Z`; an instant with no `Z` to replace is reported as rendered.
-        None => whole_second,
-    }
+        .unwrap_or_else(|_| EPOCH_INSTANT.to_string())
 }
 
 /// Whether `region` is an AWS Region token: the only text this service lets into a

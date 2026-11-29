@@ -33,7 +33,7 @@
 //!   CLIENT constructs from the account and the issuer name it created the license
 //!   with, `aws:<account>:<issuer name>:issuer-fingerprint`;
 //! * every instant a checkout and an extension report from the clock is a Z-suffixed
-//!   ISO8601-UTC instant at millisecond precision or none.
+//!   ISO8601-UTC instant at whole-second precision.
 //!
 //! Each table row differs in what those rules generalise over: the entitlement's
 //! unit, whether it caps a count and allows overage, how many units are requested,
@@ -1625,9 +1625,9 @@ async fn a_checkout_resolves_a_license_by_the_fingerprint_a_client_constructs() 
 
 /// The rule for every instant this service reads off the clock, here on the checkout
 /// path: `IssuedAt`, and the `Expiration` a checkout and an extension compute from
-/// it, carry millisecond precision or none.
+/// it, are reported as whole seconds with no fractional field.
 #[tokio::test]
-async fn a_checkout_reports_its_instants_at_millisecond_precision() {
+async fn a_checkout_reports_its_instants_at_whole_second_precision() {
     let (router, _engine) = emulator();
 
     // The rows differ in the checkout type, which is what decides whether the
