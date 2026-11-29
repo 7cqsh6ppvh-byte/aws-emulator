@@ -220,7 +220,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The caller-sized lists this update would PERSIST, bounded for the same reason the
         // create's are: the model bounds none of them, so one request could otherwise size
-        // one stored record arbitrarily.
+        // one stored record arbitrarily. Asked HERE, ahead of the cluster this update is
+        // scoped to, because these are the very lists the hops below carry into IAM and
+        // EC2: this bound is what keeps those hops from being sized by the request.
         let slurm = input.slurm_configuration.as_ref();
         let stored_lists: [(&str, usize); 4] = [
             ("subnetIds", input.subnet_ids.as_ref().map_or(0, Vec::len)),

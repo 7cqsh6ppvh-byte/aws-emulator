@@ -201,11 +201,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // locked so the session registry is never reached while the guard is held.
         let caller = crate::state::cluster_authorization::caller_principal_arn(&*self.engine, ctx);
 
+        let mut state = state.lock();
+        state.settle();
+
+        // The cluster this create is scoped to has to resolve, and WHICH refusal an identifier
+        // that resolves to none earns is decided by its FORM: a generated cluster id names a
+        // cluster that is not there — which is what lets provisioning code that creates a
+        // cluster and then a queue by the id it was handed treat "not there yet" as
+        // retryable — and a cluster NAME is a permissions failure; see
+        // `crate::state::cluster_authorization`. That question is a total `str::starts_with`
+        // over the identifier as received — no index, no parse, no store — so asking it while
+        // this store's guard is held cannot fail for any value a caller sends. The principal a
+        // denial names was read before this store was locked, and nothing is written either
+        // way.
+        let Some(cluster_id) = state.cluster_id_for(&input.cluster_identifier) else {
+            return Err(match crate::state::cluster_authorization::cluster_refusal(
+                &caller,
+                Self::NAME,
+                &input.cluster_identifier,
+            ) {
+                crate::state::cluster_authorization::ClusterRefusal::NotFound(refusal) => {
+                    CreateQueueErrorModeled::ResourceNotFoundException(refusal)
+                }
+                crate::state::cluster_authorization::ClusterRefusal::Denied(refusal) => {
+                    CreateQueueErrorModeled::AccessDeniedException(refusal)
+                }
+            }
+            .into());
+        };
+
+        // The bounds this service holds the QUEUE RECORD to, asked once the cluster that
+        // record would be written inside has resolved: neither is a bound the model places
+        // on the request at the boundary, so each is a rule about the resource and cannot
+        // decide a request whose cluster is not there.
+        //
         // The caller-sized lists this create would PERSIST. The model bounds neither
         // `ComputeNodeGroupConfigurationList` nor the Slurm settings list, so one
         // request could otherwise size one stored record arbitrarily. `tags` needs no
         // entry: `RequestTagMap` is modelled `@length(min: 1, max: 200)` with bounded
-        // keys and values, enforced at the boundary.
+        // keys and values, enforced at the boundary. Only the LENGTH is asked here; which
+        // groups the list names, and how many of them it has to name, are the questions
+        // asked further below, against the cluster this create is scoped to.
         let slurm = input.slurm_configuration.as_ref();
         let stored_lists: [(&str, usize); 2] = [
             (
@@ -242,35 +278,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(CreateQueueErrorModeled::ServiceQuotaExceededException(refusal).into());
         }
-
-        let mut state = state.lock();
-        state.settle();
-
-        // The cluster this create is scoped to has to resolve, and WHICH refusal an identifier
-        // that resolves to none earns is decided by its FORM: a generated cluster id names a
-        // cluster that is not there — which is what lets provisioning code that creates a
-        // cluster and then a queue by the id it was handed treat "not there yet" as
-        // retryable — and a cluster NAME is a permissions failure; see
-        // `crate::state::cluster_authorization`. That question is a total `str::starts_with`
-        // over the identifier as received — no index, no parse, no store — so asking it while
-        // this store's guard is held cannot fail for any value a caller sends. The principal a
-        // denial names was read before this store was locked, and nothing is written either
-        // way.
-        let Some(cluster_id) = state.cluster_id_for(&input.cluster_identifier) else {
-            return Err(match crate::state::cluster_authorization::cluster_refusal(
-                &caller,
-                Self::NAME,
-                &input.cluster_identifier,
-            ) {
-                crate::state::cluster_authorization::ClusterRefusal::NotFound(refusal) => {
-                    CreateQueueErrorModeled::ResourceNotFoundException(refusal)
-                }
-                crate::state::cluster_authorization::ClusterRefusal::Denied(refusal) => {
-                    CreateQueueErrorModeled::AccessDeniedException(refusal)
-                }
-            }
-            .into());
-        };
 
         // An `@idempotencyToken` retry returns the first call's result and has no
         // further effect. What the token is remembered with is the resource the first

@@ -51,6 +51,12 @@ mod absent_generated_cluster_id;
 #[path = "cluster_scoped_refusals/every_cluster_scoped_operation.rs"]
 mod every_cluster_scoped_operation;
 
+/// WHEN a bound this service holds a stored record to is asked, relative to resolving the
+/// cluster that record would live inside. Declared here for the same reason the sibling above
+/// is: a file deeper than `tests/all/` is declared by its own parent module.
+#[path = "cluster_scoped_refusals/record_bounds_follow_cluster_resolution.rs"]
+mod record_bounds_follow_cluster_resolution;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use service_com_amazonaws_pcs_awsparallelcomputingservice::state::MAX_TAGS_PER_RESOURCE;
@@ -88,6 +94,42 @@ fn error_code(payload: &Value) -> String {
         .next()
         .unwrap_or_default()
         .to_string()
+}
+
+/// The sentence PCS states a cluster it cannot find with: fixed text throughout, echoing no
+/// value the caller sent. Stated once for this tree, and read by every suite under it.
+const CLUSTER_NOT_FOUND: &str = "AWS PCS couldn't find the cluster you specified.";
+
+/// What a cluster not-found reports in `resourceType`: the kind of IDENTIFIER that did not
+/// resolve, as the service names it.
+const CLUSTER_IDENTIFIER_KIND: &str = "Cluster ID";
+
+/// Assert `refused` is the modelled cluster not-found naming `identifier`, with none of the
+/// members a refusal of the caller carries.
+fn assert_cluster_not_found(case: &str, status: u16, refused: &Value, identifier: &str) {
+    assert_eq!(
+        (status, error_code(refused).as_str()),
+        (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
+        "case {case}: expected the cluster not-found, got {status} with {refused}"
+    );
+    assert_eq!(
+        (
+            refused["message"].as_str(),
+            refused["resourceId"].as_str(),
+            refused["resourceType"].as_str()
+        ),
+        (
+            Some(CLUSTER_NOT_FOUND),
+            Some(identifier),
+            Some(CLUSTER_IDENTIFIER_KIND)
+        ),
+        "case {case}: expected the fixed cluster sentence with the identifier as supplied \
+         and its kind, got {refused}"
+    );
+    assert!(
+        refused.get("Message").is_none(),
+        "case {case}: a not-found carries no IAM sentence, got {refused}"
+    );
 }
 
 /// A `CreateCluster` request carrying every `@required` member, under `name`.

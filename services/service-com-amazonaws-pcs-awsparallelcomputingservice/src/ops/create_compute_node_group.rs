@@ -242,6 +242,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored record arbitrarily. `tags` needs no entry: `RequestTagMap` is modelled
         // `@length(min: 1, max: 200)` with bounded keys and values, enforced at the
         // boundary.
+        //
+        // Asked HERE, ahead of the cluster this create is scoped to, because these are the
+        // very lists the hops below carry into IAM and EC2: this bound is what keeps those
+        // hops from being sized by the request, so it cannot wait for a store lookup that
+        // happens after them.
         let slurm = input.slurm_configuration.as_ref();
         let stored_lists: [(&str, usize); 4] = [
             ("subnetIds", input.subnet_ids.len()),
@@ -281,20 +286,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::scaling_range_violation`]).
         if let Some(refusal) = crate::state::scaling_range_violation(&input.scaling_configuration) {
             return Err(CreateComputeNodeGroupErrorModeled::ValidationException(refusal).into());
-        }
-
-        // A resource holds at most `MAX_TAGS_PER_RESOURCE` tags on EVERY path that writes
-        // them, so a create carrying more is refused by the same question a `TagResource`
-        // past the ceiling is refused by (`crate::state::tag_quota_violation`);
-        // `RequestTagMap`'s modelled maximum bounds one request, not the resource.
-        if let Some(refusal) = crate::state::created_tag_quota_violation(
-            crate::state::COMPUTE_NODE_GROUP,
-            &input.compute_node_group_name,
-            input.tags.as_ref(),
-        ) {
-            return Err(
-                CreateComputeNodeGroupErrorModeled::ServiceQuotaExceededException(refusal).into(),
-            );
         }
 
         let region = crate::state::request_region(ctx);
@@ -389,6 +380,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             .into());
         };
+
+        // A resource holds at most `MAX_TAGS_PER_RESOURCE` tags on EVERY path that writes
+        // them, so a create carrying more is refused by the same question a `TagResource`
+        // past the ceiling is refused by (`crate::state::tag_quota_violation`);
+        // `RequestTagMap`'s modelled maximum bounds one request, not the resource. That
+        // ceiling is this service's own rule about the RECORD it would write, not a bound
+        // the model places on the request at the boundary, so it is asked once the cluster
+        // that record would be written inside has resolved — the lists above are asked
+        // earlier because they are what keeps the hops into other services from being sized
+        // by the request.
+        if let Some(refusal) = crate::state::created_tag_quota_violation(
+            crate::state::COMPUTE_NODE_GROUP,
+            &input.compute_node_group_name,
+            input.tags.as_ref(),
+        ) {
+            return Err(
+                CreateComputeNodeGroupErrorModeled::ServiceQuotaExceededException(refusal).into(),
+            );
+        }
 
         // An `@idempotencyToken` retry returns the first call's result and has no
         // further effect. What the token is remembered with is the resource the first

@@ -205,12 +205,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The caller-sized lists this update would PERSIST, bounded for the same reason
-        // the create's are: the model bounds none of them. The accounting purge time it
-        // would persist is held to the same exclusion the create path holds it to — the
-        // member's `@range` admits the one value its documentation excludes, because a
-        // `@range` states an interval and cannot leave a hole inside it. Both are decided
-        // before the store is touched, so a refused update leaves the cluster as it was.
+        // The accounting purge time this update would persist is held to the same exclusion
+        // the create path holds it to — the member's `@range` admits the one value its
+        // documentation excludes, because a `@range` states an interval and cannot leave a
+        // hole inside it. Decided before the store is touched, so a refused update leaves
+        // the cluster as it was.
         if let Some(slurm) = input.slurm_configuration.as_ref() {
             if let Some(refusal) = crate::state::purge_time_violation(
                 slurm
@@ -219,29 +218,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .and_then(|accounting| accounting.default_purge_time_in_days),
             ) {
                 return Err(UpdateClusterErrorModeled::ValidationException(refusal).into());
-            }
-
-            let stored_lists: [(&str, usize); 3] = [
-                (
-                    "slurmConfiguration.slurmCustomSettings",
-                    slurm.slurm_custom_settings.as_ref().map_or(0, Vec::len),
-                ),
-                (
-                    "slurmConfiguration.slurmdbdCustomSettings",
-                    slurm.slurmdbd_custom_settings.as_ref().map_or(0, Vec::len),
-                ),
-                (
-                    "slurmConfiguration.cgroupCustomSettings",
-                    slurm.cgroup_custom_settings.as_ref().map_or(0, Vec::len),
-                ),
-            ];
-            for (member, entries) in stored_lists {
-                if let Some(constraint) = crate::state::stored_list_violation(entries) {
-                    return Err(UpdateClusterErrorModeled::ValidationException(
-                        crate::state::field_validation(member, constraint),
-                    )
-                    .into());
-                }
             }
         }
 
@@ -258,6 +234,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+
+            // The bound this service holds the CLUSTER RECORD to, asked once the identifier
+            // naming that record has resolved: the model places no such bound on the request
+            // at the boundary, so it is a rule about the resource and cannot decide a request
+            // whose cluster is not there.
+            //
+            // The caller-sized lists this update would PERSIST, bounded for the same reason
+            // the create's are: the model bounds none of them, so one request could otherwise
+            // size one stored record arbitrarily. Decided before the record is touched, so a
+            // refused update leaves the cluster as it was.
+            if let Some(slurm) = input.slurm_configuration.as_ref() {
+                let stored_lists: [(&str, usize); 3] = [
+                    (
+                        "slurmConfiguration.slurmCustomSettings",
+                        slurm.slurm_custom_settings.as_ref().map_or(0, Vec::len),
+                    ),
+                    (
+                        "slurmConfiguration.slurmdbdCustomSettings",
+                        slurm.slurmdbd_custom_settings.as_ref().map_or(0, Vec::len),
+                    ),
+                    (
+                        "slurmConfiguration.cgroupCustomSettings",
+                        slurm.cgroup_custom_settings.as_ref().map_or(0, Vec::len),
+                    ),
+                ];
+                for (member, entries) in stored_lists {
+                    if let Some(constraint) = crate::state::stored_list_violation(entries) {
+                        return Err(UpdateClusterErrorModeled::ValidationException(
+                            crate::state::field_validation(member, constraint),
+                        )
+                        .into());
+                    }
+                }
+            }
 
             // An `@idempotencyToken` retry returns the first call's result and has NO further
             // effect, so the stored cluster is answered without applying the change a second

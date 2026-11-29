@@ -26,49 +26,14 @@
 //! Driven over the awsJson1_0 wire through the router the emulator serves from, on the
 //! harness [`crate::cluster_lifecycle`] builds.
 
-use serde_json::{json, Value};
+use serde_json::json;
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 
 use super::{
-    cluster_scoped_calls, create_cluster, create_compute_node_group, error_code, not_authorized,
+    assert_cluster_not_found, cluster_scoped_calls, create_cluster, create_compute_node_group,
+    error_code, not_authorized,
 };
 use crate::cluster_lifecycle::{call, emulator};
-
-/// The sentence PCS states a cluster it cannot find with: fixed text throughout, echoing no
-/// value the caller sent.
-const CLUSTER_NOT_FOUND: &str = "AWS PCS couldn't find the cluster you specified.";
-
-/// What a cluster not-found reports in `resourceType`: the kind of IDENTIFIER that did not
-/// resolve, as the service names it.
-const CLUSTER_IDENTIFIER_KIND: &str = "Cluster ID";
-
-/// Assert `refused` is the modelled cluster not-found naming `identifier`, with none of the
-/// members a refusal of the caller carries.
-fn assert_cluster_not_found(case: &str, status: u16, refused: &Value, identifier: &str) {
-    assert_eq!(
-        (status, error_code(refused).as_str()),
-        (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-        "case {case}: expected the cluster not-found, got {status} with {refused}"
-    );
-    assert_eq!(
-        (
-            refused["message"].as_str(),
-            refused["resourceId"].as_str(),
-            refused["resourceType"].as_str()
-        ),
-        (
-            Some(CLUSTER_NOT_FOUND),
-            Some(identifier),
-            Some(CLUSTER_IDENTIFIER_KIND)
-        ),
-        "case {case}: expected the fixed cluster sentence with the identifier as supplied \
-         and its kind, got {refused}"
-    );
-    assert!(
-        refused.get("Message").is_none(),
-        "case {case}: a not-found carries no IAM sentence, got {refused}"
-    );
-}
 
 /// RULE: a cluster-scoped child operation whose `clusterIdentifier` carries the generated-id
 /// prefix and resolves to no cluster is refused the modelled `ResourceNotFoundException` for

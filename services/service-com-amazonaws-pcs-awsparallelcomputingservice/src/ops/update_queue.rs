@@ -188,6 +188,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The principal a refusal of the CALLER names, read before this service's store is
+        // locked so the session registry is never reached while the guard is held.
+        let caller = crate::state::cluster_authorization::caller_principal_arn(&*self.engine, ctx);
+
+        let mut state = state.lock();
+        state.settle();
+
+        // The cluster this update is scoped to has to resolve, and WHICH refusal an
+        // identifier that resolves to none earns is decided by its FORM: a generated cluster
+        // id names a cluster that is not there, a cluster NAME is a permissions failure; see
+        // `crate::state::cluster_authorization`.
+        let Some(cluster_id) = state.cluster_id_for(&input.cluster_identifier) else {
+            return Err(match crate::state::cluster_authorization::cluster_refusal(
+                &caller,
+                Self::NAME,
+                &input.cluster_identifier,
+            ) {
+                crate::state::cluster_authorization::ClusterRefusal::NotFound(refusal) => {
+                    UpdateQueueErrorModeled::ResourceNotFoundException(refusal)
+                }
+                crate::state::cluster_authorization::ClusterRefusal::Denied(refusal) => {
+                    UpdateQueueErrorModeled::AccessDeniedException(refusal)
+                }
+            }
+            .into());
+        };
+
+        // The bound this service holds the QUEUE RECORD to, asked once the cluster that
+        // record lives inside has resolved: the model places no such bound on the request at
+        // the boundary, so it is a rule about the resource and cannot decide a request whose
+        // cluster is not there.
+        //
         // The caller-sized lists this update would PERSIST, bounded for the same reason the
         // create's are: the model bounds neither of them, so one request could otherwise
         // size one stored record arbitrarily.
@@ -215,33 +247,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
-
-        // The principal a refusal of the CALLER names, read before this service's store is
-        // locked so the session registry is never reached while the guard is held.
-        let caller = crate::state::cluster_authorization::caller_principal_arn(&*self.engine, ctx);
-
-        let mut state = state.lock();
-        state.settle();
-
-        // The cluster this update is scoped to has to resolve, and WHICH refusal an
-        // identifier that resolves to none earns is decided by its FORM: a generated cluster
-        // id names a cluster that is not there, a cluster NAME is a permissions failure; see
-        // `crate::state::cluster_authorization`.
-        let Some(cluster_id) = state.cluster_id_for(&input.cluster_identifier) else {
-            return Err(match crate::state::cluster_authorization::cluster_refusal(
-                &caller,
-                Self::NAME,
-                &input.cluster_identifier,
-            ) {
-                crate::state::cluster_authorization::ClusterRefusal::NotFound(refusal) => {
-                    UpdateQueueErrorModeled::ResourceNotFoundException(refusal)
-                }
-                crate::state::cluster_authorization::ClusterRefusal::Denied(refusal) => {
-                    UpdateQueueErrorModeled::AccessDeniedException(refusal)
-                }
-            }
-            .into());
-        };
 
         // The queue the update is addressed to, resolved by its generated id or by its name
         // — the two forms `QueueIdentifier` allows.
