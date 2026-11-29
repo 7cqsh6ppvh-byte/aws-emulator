@@ -666,6 +666,39 @@ pub const TARGET_RESOURCES: &[TargetResource] = &[
         named: rds::RDS_DB_INSTANCE,
         denied: None,
     },
+    // `arn:aws:states:::aws-sdk:fis:tagResource` applies tags to the resource its
+    // `resourceArn` names — "the Amazon Resource Name (ARN) of the resource"
+    // (`smithy_query(query="operation",operation="TagResource",model_path="services/
+    // service-com-amazonaws-fis-faultinjectionsimulator/smithy-model/
+    // com-amazonaws-fis-faultinjectionsimulator.json")`) — so the member IS the resource
+    // `fis:TagResource` is taken on, while `arn:aws:states:::aws-sdk:fis:startExperiment`
+    // acts on the TEMPLATE its `experimentTemplateId` names
+    // ([`fis::FIS_EXPERIMENT_TEMPLATE`]). Each publishes its permission under its own
+    // operation name, so neither entry states an action of its own. Neither operation
+    // models an access-denied error — the tag write declares no error at all and the start
+    // only this service's own conflict, not-found, quota and validation faults — so a
+    // refusal of either carries the code that service's front door answers such a call
+    // with ([`Api::access_denied_code`]) and reaches a `Task` state under its base SDK
+    // exception. Each entry names its member by the spelling that operation's own MODEL
+    // uses — the same constant its path binding needs ([`fis::FIS_REST`]) — which the
+    // reading of it resolves either way, member names being compared without regard to
+    // case ([`TargetResource::every_named_in`]).
+    TargetResource {
+        integration: fis::TAG_RESOURCE_INTEGRATION,
+        action: None,
+        member: fis::RESOURCE_ARN_MEMBER,
+        default: None,
+        named: TargetNaming::Arn,
+        denied: None,
+    },
+    TargetResource {
+        integration: fis::START_EXPERIMENT_INTEGRATION,
+        action: None,
+        member: fis::EXPERIMENT_TEMPLATE_ID_MEMBER,
+        default: None,
+        named: fis::FIS_EXPERIMENT_TEMPLATE,
+        denied: None,
+    },
     // The AWS Secrets Manager operations that act on ONE secret, the one their `SecretId`
     // names: each takes it as `@required` — "the ARN or name of the secret" — and
     // publishes its permission under its own operation name, so the access request is

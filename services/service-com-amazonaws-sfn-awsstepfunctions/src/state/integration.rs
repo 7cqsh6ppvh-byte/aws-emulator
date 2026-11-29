@@ -4617,6 +4617,10 @@ mod apigatewayv2;
 /// Amazon RDS's own wire facts, reached through the AWS SDK integration family alone.
 mod rds;
 
+/// AWS Fault Injection Service's own wire facts, reached through the AWS SDK integration
+/// family alone.
+mod fis;
+
 /// AWS Secrets Manager's own wire facts, reached through the AWS SDK integration family
 /// alone.
 mod secretsmanager;
