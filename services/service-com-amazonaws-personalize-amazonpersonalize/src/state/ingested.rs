@@ -222,13 +222,16 @@ fn entity_collection(dataset: &DatasetRecord) -> Option<(ingestion::MetadataKind
 /// for, on the other hand, is not that row's identity to protect, and the property is kept
 /// like any other rather than lost. The derived keys are snapshotted first, so one property
 /// can never shadow another that differs from it only in case. Names are compared the way
-/// every field name in this crate is: case-insensitively.
+/// every field name in this crate is: through the spelling correspondence Amazon
+/// Personalize documents between a `properties` key and the field it names
+/// ([`crate::state::names_same_field`]), so a property sent under the camel-case spelling
+/// of a column the row already derived is dropped like any other naming of it.
 fn merge_properties(row: &mut Row, properties: Option<&::serde_json::Value>) {
     let derived: Vec<String> = row.keys().cloned().collect();
     for (name, value) in columns_of(properties) {
         if derived
             .iter()
-            .any(|column| column.eq_ignore_ascii_case(&name))
+            .any(|column| crate::state::names_same_field(column, &name))
         {
             continue;
         }

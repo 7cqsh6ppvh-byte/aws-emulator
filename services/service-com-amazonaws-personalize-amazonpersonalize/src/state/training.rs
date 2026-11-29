@@ -226,9 +226,13 @@ pub fn train(
 
 /// Record an entry's metadata columns: every column of its own row except the one that
 /// names it, which is the entry's id rather than a column of its metadata.
+///
+/// The id column is recognised through the same spelling correspondence every other reader
+/// of a record's columns uses ([`crate::state::names_same_field`]), so no spelling of it
+/// reads back as an attribute of the entry it identifies.
 fn describe(entry: &mut Entry, row: &Row, id_column: &str) {
     for (name, value) in row {
-        if name.eq_ignore_ascii_case(id_column) || value.is_empty() {
+        if crate::state::names_same_field(name, id_column) || value.is_empty() {
             continue;
         }
         entry.attributes.insert(name.clone(), value.clone());

@@ -107,27 +107,31 @@ pub const RESERVED_PROPERTY_KEYS: [&str; 6] = [
     "impression",
 ];
 
-/// The characters of the interaction FIELD a `properties` key names: the key without its
+/// The characters of the dataset FIELD a `properties` key names: the key without its
 /// word separators and with its case folded.
 ///
 /// A key and the field it names are TWO SPELLINGS of one name. `Event$properties` /
-/// `ActionInteraction$properties` state the correspondence — "The keys use camel case
-/// names that match the fields in the Item interactions dataset's schema. In the above
-/// example, the `numberOfRatings` would match the 'NUMBER_OF_RATINGS' field defined in the
-/// Item interactions dataset's schema" — so the two differ only in case and in the
-/// underscores that separate the words, and folding both away leaves one form per field.
-fn field_characters(name: &str) -> impl Iterator<Item = char> + '_ {
+/// `ActionInteraction$properties` and the three metadata `properties` members state the
+/// correspondence — "The keys use camel case names that match the fields in the Item
+/// interactions dataset's schema. In the above example, the `numberOfRatings` would match
+/// the 'NUMBER_OF_RATINGS' field defined in the Item interactions dataset's schema" — so
+/// the two differ only in case and in the underscores that separate the words, and folding
+/// both away leaves one form per field.
+pub fn field_characters(name: &str) -> impl Iterator<Item = char> + '_ {
     name.chars()
         .filter(|character| *character != '_')
         .map(|character| character.to_ascii_lowercase())
 }
 
-/// Whether two `properties` keys name the SAME interaction field
-/// ([`field_characters`]) — the comparison a reserved keyword is screened by, because a
-/// keyword is reserved as the field it names: Amazon Personalize fills such a field from
-/// the record's own member, so no key naming one is a key a caller may send, in whichever
-/// spelling the request writes that name.
-fn names_same_field(key: &str, other: &str) -> bool {
+/// Whether two names are two spellings of ONE dataset field ([`field_characters`]).
+///
+/// The comparison a reserved keyword is screened by, because a keyword is reserved as the
+/// field it names: Amazon Personalize fills such a field from the record's own member, so
+/// no key naming one is a key a caller may send, in whichever spelling the request writes
+/// that name. It is the same question anything else asks of a record's column name and a
+/// schema field's name — whether the two name one field — so it is public for a reader of
+/// a dataset's records to match the two with rather than re-deriving the correspondence.
+pub fn names_same_field(key: &str, other: &str) -> bool {
     field_characters(key).eq(field_characters(other))
 }
 

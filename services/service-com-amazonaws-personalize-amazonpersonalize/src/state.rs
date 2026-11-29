@@ -766,6 +766,26 @@ pub fn declared_schema_fields(schema_document: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether two names are two SPELLINGS of one dataset field: the name a record carries a
+/// column under and the name the dataset's schema declares that field with.
+///
+/// The correspondence Amazon Personalize documents for the records a client puts in — "The
+/// keys use camel case names that match the fields in the schema for the Items dataset. In
+/// the previous example, the `numberOfRatings` matches the 'NUMBER_OF_RATINGS' field
+/// defined in the Items schema"
+/// (`smithy_query(query="doc", shape="Item", member="properties")`) — so two spellings of
+/// one field differ only in case and in the word separators between its words, and nothing
+/// reading a dataset's records matches a column to a field any other way.
+///
+/// The ingestion plane already screens a `properties` key against a dataset's columns by
+/// exactly this comparison, so this crate matches with ITS implementation of the rule
+/// rather than a second one.
+pub fn names_same_field(column: &str, field: &str) -> bool {
+    ::service_com_amazonaws_personalizeevents_amazonpersonalizeevents::state::names_same_field(
+        column, field,
+    )
+}
+
 /// The one dataset type Amazon Personalize provides a tracking id with: an Action
 /// interactions dataset, whose `trackingId` a caller "specif[ies] in the
 /// `PutActionInteractions` API operation"

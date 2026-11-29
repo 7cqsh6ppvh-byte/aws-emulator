@@ -201,7 +201,7 @@ pub fn too_many_rows_message(dataset_arn: &str) -> String {
 /// row's column spelling comes from: those rows are the ones a dataset import job read out
 /// of a file whose header names the schema's fields, so a caller reading them back
 /// addresses them by the name it wrote in the schema rather than by the canonical name
-/// this crate matches a field with (case-insensitively) internally.
+/// this crate matches a field with internally ([`crate::state::names_same_field`]).
 ///
 /// Empty for a dataset whose schema this store no longer holds; the records' own column
 /// names stand then.
@@ -217,12 +217,14 @@ pub fn schema_fields(
 }
 
 /// The name a column is exported under: the schema's own spelling of the field it names,
-/// matched the way every field name in this crate is matched (case-insensitively), or the
-/// column's own name for one the schema does not declare.
+/// matched the way every field name in this crate is matched
+/// ([`crate::state::names_same_field`] — case and word separators folded, so a property put
+/// under the camel-case spelling the service documents is exported under the field the
+/// schema declares), or the column's own name for one the schema does not declare.
 fn exported_column(schema_fields: &[String], column: &str) -> String {
     schema_fields
         .iter()
-        .find(|field| field.eq_ignore_ascii_case(column))
+        .find(|field| crate::state::names_same_field(column, field))
         .cloned()
         .unwrap_or_else(|| column.to_string())
 }

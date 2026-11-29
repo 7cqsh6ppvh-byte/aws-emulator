@@ -312,11 +312,12 @@ pub async fn run_import(
 }
 
 /// The value of the column `name` in `row`, matched the way Amazon Personalize matches a
-/// schema field name — case-insensitively, exactly as `CreateSchema` checks the fields a
-/// document declares — or `None` when the row carries no such column.
+/// column of a record to the field it names ([`crate::state::names_same_field`]: case and
+/// word separators folded, the two spellings of one field) — or `None` when the row carries
+/// no such column.
 pub fn column<'a>(row: &'a Row, name: &str) -> Option<&'a str> {
     row.iter()
-        .find(|(column, _)| column.eq_ignore_ascii_case(name))
+        .find(|(column, _)| crate::state::names_same_field(column, name))
         .map(|(_, value)| value.as_str())
         .filter(|value| !value.is_empty())
 }

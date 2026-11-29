@@ -27,6 +27,11 @@
 //! is written under the column names the record itself carries. A column the schema
 //! declares no field for keeps the name the record carries either way.
 //!
+//! Where that rename applies, a record's column and the schema's field are two SPELLINGS of
+//! one name, differing in case and in the underscores between the words
+//! (`smithy_query(query="doc", shape="Item", member="properties")`), and the export writes
+//! the schema's.
+//!
 //! The suites are TABLES: the rows vary what the rule generalises over (the dataset type,
 //! the ingestion mode including its default, which half of the dataset holds data, the
 //! spelling the schema and the records name their fields with, whether an optional member
@@ -1701,6 +1706,7 @@ fn metadata_put(dataset_type: &str) -> (&'static str, &'static str, &'static str
     match dataset_type {
         "Items" => ("/items", "items", "itemId"),
         "Users" => ("/users", "users", "userId"),
+        "Actions" => ("/actions", "actions", "actionId"),
         other => panic!("{other:?} is not a metadata dataset type this table covers"),
     }
 }
@@ -1812,6 +1818,185 @@ async fn put_metadata_is_exported_under_the_schemas_field_names_and_replaced_in_
                     case.case
                 );
             }
+        }
+    }
+}
+
+/// One row of the spelling table: a metadata dataset whose schema declares `columns`, one
+/// record PUT with `properties`, and the cells the export of it must be addressable by.
+///
+/// The two spellings of one field are what varies: a record's `properties` "keys use camel
+/// case names that match the fields in the schema for the Items dataset. In the previous
+/// example, the `numberOfRatings` matches the 'NUMBER_OF_RATINGS' field defined in the
+/// Items schema" (`smithy_query(query="doc", shape="Item", member="properties")`), so a
+/// key and the field it names differ in case and in the underscores between the words.
+struct SpellingCase {
+    case: &'static str,
+    /// `Items`, `Users` or `Actions` — the three kinds of metadata record a batch put
+    /// addresses by the dataset's own ARN (`PutItems` / `PutUsers` / `PutActions`).
+    dataset_type: &'static str,
+    /// The fields the dataset's schema declares, the one a record of this type is keyed by
+    /// first.
+    columns: &'static [&'static str],
+    /// The `properties` the one record is PUT with, as the JSON object's own keys.
+    properties: &'static [(&'static str, &'static str)],
+    /// The `(column, value)` cells the exported row must carry.
+    expected_cells: &'static [(&'static str, &'static str)],
+    /// Column names the exported header must NOT carry.
+    absent_columns: &'static [&'static str],
+}
+
+/// The table: one row per (kind of metadata record, the spelling the schema declares its
+/// fields in, the spelling the record writes its property key in, whether the schema
+/// declares the property at all) the column-naming rule generalises over. The id of the
+/// one record is the same in every row, because what varies is the NAMING of its columns.
+const SPELLING_CASES: &[SpellingCase] = &[
+    SpellingCase {
+        case: "an item property put in camel case is exported under the schema's field",
+        dataset_type: "Items",
+        columns: &["ITEM_ID", "NUMBER_OF_RATINGS"],
+        properties: &[("numberOfRatings", "12")],
+        expected_cells: &[("ITEM_ID", "record-0"), ("NUMBER_OF_RATINGS", "12")],
+        absent_columns: &["numberOfRatings", "item_id"],
+    },
+    SpellingCase {
+        case: "a user property put in camel case is exported under the schema's field",
+        dataset_type: "Users",
+        columns: &["USER_ID", "MEMBER_SINCE"],
+        properties: &[("memberSince", "2019-01-01")],
+        expected_cells: &[("USER_ID", "record-0"), ("MEMBER_SINCE", "2019-01-01")],
+        absent_columns: &["memberSince", "user_id"],
+    },
+    SpellingCase {
+        // Actions are the third kind of metadata record, and `PutActions` documents the
+        // same correspondence for `Action$properties`.
+        case: "an action property put in camel case is exported under the schema's field",
+        dataset_type: "Actions",
+        columns: &["ACTION_ID", "ACTION_VALUE"],
+        properties: &[("actionValue", "100")],
+        expected_cells: &[("ACTION_ID", "record-0"), ("ACTION_VALUE", "100")],
+        absent_columns: &["actionValue", "action_id"],
+    },
+    SpellingCase {
+        // The export names the column as the SCHEMA declares it, whatever spelling that
+        // is — not an upper-case or a lower-case normal form of its own.
+        case: "a schema declaring its fields in mixed case is what the export spells them in",
+        dataset_type: "Items",
+        columns: &["Item_Id", "Number_Of_Ratings"],
+        properties: &[("numberOfRatings", "7")],
+        expected_cells: &[("Item_Id", "record-0"), ("Number_Of_Ratings", "7")],
+        absent_columns: &["ITEM_ID", "item_id", "numberOfRatings", "NUMBER_OF_RATINGS"],
+    },
+    SpellingCase {
+        case: "a lower-case schema is exported in that spelling, not the record's key",
+        dataset_type: "Users",
+        columns: &["user_id", "member_since"],
+        properties: &[("memberSince", "2019-01-01")],
+        expected_cells: &[("user_id", "record-0"), ("member_since", "2019-01-01")],
+        absent_columns: &["USER_ID", "memberSince", "MEMBER_SINCE"],
+    },
+    SpellingCase {
+        // A column the schema declares no field for keeps the name the record carries,
+        // beside the ones it does declare.
+        case: "a property no field of the schema names keeps the key it was put under",
+        dataset_type: "Items",
+        columns: &["ITEM_ID", "GENRE"],
+        properties: &[("genre", "drama"), ("shelfLife", "7")],
+        expected_cells: &[
+            ("ITEM_ID", "record-0"),
+            ("GENRE", "drama"),
+            ("shelfLife", "7"),
+        ],
+        absent_columns: &["genre", "SHELF_LIFE", "shelf_life"],
+    },
+    SpellingCase {
+        // What identifies a record comes from the record's own member, so a property
+        // naming the id field — in EITHER spelling — cannot reshape the row's identity.
+        case: "a property naming the id field in camel case does not reshape the row",
+        dataset_type: "Items",
+        columns: &["ITEM_ID", "GENRE"],
+        properties: &[("itemId", "not-the-id"), ("genre", "drama")],
+        expected_cells: &[("ITEM_ID", "record-0"), ("GENRE", "drama")],
+        absent_columns: &["itemId", "item_id", "genre"],
+    },
+];
+
+#[tokio::test]
+async fn a_put_property_is_exported_under_the_schema_field_its_key_names() {
+    for case in SPELLING_CASES {
+        let emulator = Exporter::new();
+        emulator.create_bucket().await;
+        let suffix = short(case.case);
+        let group = emulator.active_group(case.case, &suffix).await;
+        let dataset = emulator
+            .dataset(case.case, &suffix, &group, case.dataset_type, case.columns)
+            .await;
+
+        let (route, list_member, id_member) = metadata_put(case.dataset_type);
+        let properties: serde_json::Map<String, Value> = case
+            .properties
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), json!(value)))
+            .collect();
+        emulator
+            .ingest(
+                route,
+                &json!({
+                    "datasetArn": dataset,
+                    list_member: [json!({
+                        id_member: "record-0",
+                        "properties": Value::Object(properties).to_string(),
+                    })],
+                }),
+                case.case,
+            )
+            .await;
+
+        let job_name = format!("export-{suffix}");
+        let folder = format!("exports/spelling-{suffix}");
+        let arn = emulator
+            .export_ok(
+                case.case,
+                &job_name,
+                &dataset,
+                &format!("s3://{BUCKET}/{folder}/"),
+                Some("PUT"),
+            )
+            .await;
+        let job = emulator.await_terminal(case.case, &arn).await;
+        assert_eq!(
+            job["status"].as_str().unwrap_or(""),
+            "ACTIVE",
+            "case {:?}: expected the export job to reach ACTIVE, got {job}",
+            case.case
+        );
+
+        let body = emulator
+            .object(&format!("{folder}/{job_name}.csv"), case.case)
+            .await;
+        let (header, rows) = exported_rows(&body);
+        assert_eq!(
+            rows.len(),
+            1,
+            "case {:?}: expected the one PUT record to be exported, got {rows:?}",
+            case.case
+        );
+        let row = &rows[0];
+        for (column, value) in case.expected_cells {
+            assert_eq!(
+                row.get(*column).map(String::as_str),
+                Some(*value),
+                "case {:?}: expected the exported record to carry {column}={value:?}, got \
+                 {row:?} (header {header:?})",
+                case.case
+            );
+        }
+        for absent in case.absent_columns {
+            assert!(
+                !header.contains(&(*absent).to_string()),
+                "case {:?}: expected the header NOT to name {absent:?}, got {header:?}",
+                case.case
+            );
         }
     }
 }
